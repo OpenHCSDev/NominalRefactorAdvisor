@@ -1,10 +1,3 @@
-"""Finite factorization evidence algebra for semantic duplication.
-
-Each semantic object is a row and each observed invariant is an axis.  The
-module derives finite relations without choosing a refactoring normal form,
-authority placement, or locally optimal transformation.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
@@ -27,7 +20,6 @@ CoverNodeT = TypeVar('CoverNodeT')
 
 @dataclass(frozen=True)
 class FactorizationRow:
-    """One semantic object embedded in a finite axis product."""
     object_name: str
     axis_values: AxisSignature
     source_name: str | None = None
@@ -43,7 +35,6 @@ class FactorizationRow:
     def project(self, axis_names: Iterable[AxisName]) -> AxisSignature: return tuple(((axis_name, self.value_for(axis_name)) for axis_name in axis_names))
 
 class FiniteCoverRelation(ABC, Generic[CoverNodeT]):
-    """ABC for finite posets with one derived cover-edge algorithm."""
     @property
     @abstractmethod
     def cover_elements(self) -> tuple[CoverNodeT, ...]: raise NotImplementedError
@@ -52,12 +43,10 @@ class FiniteCoverRelation(ABC, Generic[CoverNodeT]):
     @property
     def cover_edges(self) -> tuple[tuple[CoverNodeT, CoverNodeT], ...]:
         return tuple(((candidate, parent) for candidate in self.cover_elements for parent in self.cover_elements if not (candidate == parent or not self.refines(candidate, parent) or any((self.refines(candidate, middle) and self.refines(middle, parent) and (middle != candidate) and (middle != parent) for middle in self.cover_elements)))))
-
 FormalConcept = declare_record('FormalConcept', [('extent', 'frozenset[str]'), ('intent', 'frozenset[ConceptAttribute]')], namespace={'refines': lambda self, other: self.extent <= other.extent and self.intent >= other.intent, 'axis_names': property(lambda self: frozenset((axis_name for axis_name, _ in self.intent)))})
 
 @dataclass(frozen=True)
 class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
-    """Concept lattice derived from object-axis incidence."""
     concepts: tuple[FormalConcept, ...]
     cover_elements = AliasProperty[tuple[FormalConcept, ...]]('concepts')
     @classmethod
@@ -75,8 +64,7 @@ class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
     def refines(self, child: FormalConcept, parent: FormalConcept) -> bool: return child.refines(parent)
     def abstraction_of(self, object_names: Iterable[str]) -> frozenset[ConceptAttribute]:
         extent = frozenset(object_names)
-        if (matching := tuple((concept for concept in self.concepts if concept.extent == extent))): return matching[0].intent
-        return frozenset.intersection(*containing) if (containing := tuple((concept.intent for concept in self.concepts if extent <= concept.extent))) else frozenset()
+        return matching[0].intent if (matching := tuple((concept for concept in self.concepts if concept.extent == extent))) else frozenset.intersection(*containing) if (containing := tuple((concept.intent for concept in self.concepts if extent <= concept.extent))) else frozenset()
     def concretization_of(self, intent: Iterable[ConceptAttribute]) -> frozenset[str]:
         intent_set = frozenset(intent)
         return frozenset.union(*containing) if (containing := tuple((concept.extent for concept in self.concepts if intent_set <= concept.intent))) else frozenset()
@@ -86,7 +74,6 @@ class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
 
 @dataclass(frozen=True)
 class AxisIndependenceModel:
-    """Matroid-like independence witness over finite semantic axes."""
     axis_system: FiniteAxisSystem[str, AxisName]
     @classmethod
     def from_rows(cls, rows: Iterable[FactorizationRow]) -> AxisIndependenceModel: return cls(FiniteAxisSystem.from_rows(((row.object_name, dict(row.axis_values)) for row in rows)))
@@ -102,14 +89,12 @@ class AxisIndependenceModel:
     def dependent_axis_pairs(self) -> AxisPairRows: return tuple(((left, right) for left, right in combinations(self.axis_system.axes, 2) if not self.orthogonal(left, right)))
     @property
     def independent_axis_pairs(self) -> AxisPairRows: return tuple(((left, right) for left, right in combinations(self.axis_system.axes, 2) if self.orthogonal(left, right)))
-
 OwnershipProjection = declare_record('OwnershipProjection', [('owner_name', 'str'), ('projection_name', 'str'), ('target_name', 'str')])
 ProjectionDiagram = declare_record('ProjectionDiagram', [('source_name', 'str'), ('target_name', 'str'), ('paths', 'tuple[ProjectionPath, ...]')])
 ResidueHookNamesCarrier = declare_record('ResidueHookNamesCarrier', [('classvar_names', 'tuple[str, ...]'), ('property_hook_names', 'tuple[str, ...]'), ('behavior_hook_names', 'tuple[str, ...]')])
 
 @dataclass(frozen=True)
 class OwnershipClosure:
-    """Transitive ownership graph for projection-derived semantics."""
     projections: tuple[OwnershipProjection, ...]
     @classmethod
     def from_rows(cls, rows: Iterable[FactorizationRow], *, owner_axis_name: AxisName='owner') -> OwnershipClosure:
@@ -117,9 +102,7 @@ class OwnershipClosure:
         for row in rows:
             if owner_axis_name not in row.axis_names: continue
             owner_name = str(row.value_for(owner_axis_name))
-            for axis_name, axis_value in row.axis_values:
-                if axis_name == owner_axis_name: continue
-                projections.add(OwnershipProjection(owner_name, axis_name, str(axis_value)))
+            projections.update((OwnershipProjection(owner_name, axis_name, str(axis_value)) for axis_name, axis_value in row.axis_values if not axis_name == owner_axis_name))
         return cls(sorted_tuple(projections, key=repr))
     def transitive_targets(self, owner_name: str) -> frozenset[str]:
         targets: set[str] = set()
@@ -145,8 +128,7 @@ class OwnershipClosure:
                 paths.append((current, *path))
                 return
             for predecessor in sorted_tuple(predecessors):
-                if predecessor in path: continue
-                visit(predecessor, (current, *path))
+                if predecessor not in path: visit(predecessor, (current, *path))
         if target_name in self.nodes: visit(target_name, ())
         return sorted_tuple(paths)
     def successors(self, source_name: str) -> frozenset[str]: return frozenset((projection.target_name for projection in self.projections if projection.owner_name == source_name))
@@ -157,15 +139,13 @@ class OwnershipClosure:
                 paths.append(path)
                 return
             for successor in sorted_tuple(successors):
-                if successor in path: continue
-                visit(successor, (*path, successor))
+                if successor not in path: visit(successor, (*path, successor))
         if source_name in self.nodes: visit(source_name, (source_name,))
         return sorted_tuple(paths)
     def paths_between(self, source_name: str, target_name: str) -> tuple[ProjectionPath, ...]: return tuple((path for path in self.paths_from(source_name) if target_name in path and path[:path.index(target_name) + 1][-1] == target_name))
     def projection_diagram(self, source_name: str, target_name: str) -> ProjectionDiagram: return ProjectionDiagram(source_name, target_name, sorted_tuple(frozenset((path[:path.index(target_name) + 1] for path in self.paths_from(source_name) if target_name in path))))
     def commuting_projection_pairs(self) -> tuple[tuple[ProjectionDiagram, ProjectionDiagram], ...]:
-        diagrams = tuple((self.projection_diagram(source, target) for source in self.nodes for target in self.nodes if source != target and len(self.projection_diagram(source, target).paths) >= 2))
-        return tuple(((left, right) for left, right in combinations(diagrams, 2) if left.source_name == right.source_name and left.target_name == right.target_name))
+        return tuple(((left, right) for left, right in combinations(tuple((self.projection_diagram(source, target) for source in self.nodes for target in self.nodes if source != target and len(self.projection_diagram(source, target).paths) >= 2)), 2) if left.source_name == right.source_name and left.target_name == right.target_name))
     def dominators(self, target_name: str) -> frozenset[str]: return frozenset() if not (paths := self.paths_to(target_name)) else frozenset.intersection(*(frozenset(path) for path in paths))
     def postdominators(self, source_name: str) -> frozenset[str]: return frozenset() if not (paths := self.paths_from(source_name)) else frozenset.intersection(*(frozenset(path) for path in paths))
     def nearest_dominator(self, target_name: str, *, include_target: bool=False) -> str | None:
@@ -180,13 +160,9 @@ class OwnershipClosure:
         targets = frozenset(target_names)
         reachable = self.transitive_targets(owner_name) | {owner_name}
         return sorted_tuple(tuple((projection for projection in self.projections if projection.owner_name in reachable and projection.owner_name in targets and (projection.target_name not in targets))), key=repr)
-    def canonical_owner(self, target_name: str) -> str | None:
-        if (dominator := self.nearest_dominator(target_name)) is not None: return dominator
-        return owners[0] if (owners := sorted_tuple((projection.owner_name for projection in self.projections if target_name in self.transitive_targets(projection.owner_name)))) else None
+    def canonical_owner(self, target_name: str) -> str | None: return dominator if (dominator := self.nearest_dominator(target_name)) is not None else owners[0] if (owners := sorted_tuple((projection.owner_name for projection in self.projections if target_name in self.transitive_targets(projection.owner_name)))) else None
 
 def factorization_axis_catalog_certificate(rows: Iterable[FactorizationRow], *, shared_objects: tuple[str, ...]=('axis_catalog',), per_axis_objects: tuple[str, ...]=('axis_row',), residual_object_count: int=0) -> CompressionCertificate:
-    """Certify replacing repeated row/axis declarations with a catalog."""
     row_tuple = tuple(rows)
     axis_names = FiniteAxisSystem.from_rows(((row.object_name, dict(row.axis_values)) for row in row_tuple)).axes
-    independent_source_count = len(frozenset((row.source_name for row in row_tuple if row.source_name)))
-    return CompressionCertificate.from_object_family(manual_object_count=len(row_tuple) * len(axis_names), replacement_shape=ObjectFamilyShape(shared_objects=shared_objects, per_axis_objects=per_axis_objects), semantic_axes=axis_names, residual_object_count=residual_object_count, independent_source_count=max(independent_source_count, 1))
+    return CompressionCertificate.from_object_family(manual_object_count=len(row_tuple) * len(axis_names), replacement_shape=ObjectFamilyShape(shared_objects=shared_objects, per_axis_objects=per_axis_objects), semantic_axes=axis_names, residual_object_count=residual_object_count, independent_source_count=max(len(frozenset((row.source_name for row in row_tuple if row.source_name))), 1))

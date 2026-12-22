@@ -1,4 +1,3 @@
-"""Detector for a dataclass field that an inherited property or abstract member hides."""
 from __future__ import annotations
 from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -35,7 +34,6 @@ def _decorator_called_name(decorator: ast.expr) -> str:
     return ExpressionReference.decoded(decorator).called_name
 
 def _dataclass_owns_fields(decorators: list[ast.expr]) -> bool:
-    """Whether `@dataclass(slots=True)` makes each field a slot descriptor the class owns: the class attribute is the slot, not a deleted default, so an ancestor's property never shows."""
     for decorator in decorators:
         if type(decorator) is not ast.Call: continue
         assert isinstance(decorator, ast.Call)
@@ -65,7 +63,6 @@ ClassBindingSite = declare_record('ClassBindingSite', [('class_symbol', 'str'), 
 ClassBindingModule = declare_record('ClassBindingModule', [('sites', 'tuple[ClassBindingSite, ...]')], _bases=(RestatingSiteModule,))
 
 class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
-    """Per-module projection of class-body bindings and the runtime binding each leaves."""
     item_type = ClassBindingModule
     focused_report_local_only = False
     @classmethod
@@ -102,14 +99,13 @@ def _shadowed_fields(class_index: CompactClassFamilyIndex, binding_modules: Sequ
         for site in module.sites: bindings.setdefault((site.class_symbol, site.name), site)
     authority = class_index.declared_mro_authority
     for (class_symbol, name), field_site in sorted(bindings.items()):
-        if not field_site.unbound_field or (allowed_field_classes is not None and class_symbol not in allowed_field_classes) or class_symbol not in class_index.classes_by_symbol: continue
-        for ancestor in authority.lookup_prefix(class_symbol)[1:]:
-            if (binding := bindings.get((ancestor.symbol, name))) is None: continue
-            if binding.descriptor: yield ShadowedFieldSite(field_site, binding)
-            if not binding.unbound_field: break
+        if not (not field_site.unbound_field or (allowed_field_classes is not None and class_symbol not in allowed_field_classes) or class_symbol not in class_index.classes_by_symbol):
+            for ancestor in authority.lookup_prefix(class_symbol)[1:]:
+                if (binding := bindings.get((ancestor.symbol, name))) is None: continue
+                if binding.descriptor: yield ShadowedFieldSite(field_site, binding)
+                if not binding.unbound_field: break
 
 class DataclassFieldShadowedByDescriptorDetector(CompactClassIndexMultiProjectionDetector):
-    """Detect a no-default dataclass field that an inherited property or abstract member hides."""
     detector_id = "dataclass_field_shadowed_by_descriptor"
     supports_focused_report_scope = True
     @classmethod

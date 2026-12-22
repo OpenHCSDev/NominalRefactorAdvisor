@@ -18,7 +18,6 @@ Exit status: 0 when stdout and the exit status agree, 1 when they differ, with a
 The base tree's own path in its output is read as the working tree's, so a path a probe prints
 is not counted as a difference.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -37,13 +36,13 @@ from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 _BUILD_ARTIFACT_GLOBS = ('*.so', '*.pyd')
-"""Compiled extensions a source checkout cannot import without, and git does not track."""
+'Compiled extensions a source checkout cannot import without, and git does not track.'
+
 def _git(root: Path, *args: str) -> str: return subprocess.run(('git', '-C', str(root), *args), capture_output=True, text=True, check=True).stdout.strip()
 _ORIGIN_HOOK_SOURCE = 'import atexit, json, os, sys\nfrom pathlib import Path\n\ndef _record_origins() -> None:\n    out_path = os.environ.get("NRA_VERIFY_ORIGINS_FILE", "")\n    tracked_raw = os.environ.get("NRA_VERIFY_TRACKED_MODULES", "")\n    if not out_path or not tracked_raw:\n        return\n    tracked = set(json.loads(tracked_raw))\n    origins: dict[str, str] = {}\n    for name, module in list(sys.modules.items()):\n        if name not in tracked or module is None:\n            continue\n        mod_file = module.__dict__.get("__file__")\n        if mod_file and str(mod_file):\n            origins[name] = str(Path(str(mod_file)).resolve())\n    Path(out_path).write_text(json.dumps(origins), encoding="utf-8")\n\natexit.register(_record_origins)\n'
 ImportedModuleOrigin = declare_record('ImportedModuleOrigin', [('module_name', 'str'), ('origin', 'Path')])
 
 def _edited_module_names(repo_root: Path, base_commit: str) -> frozenset[str]:
-    """Return dotted module names for Python files changed since `base_commit`."""
     if not (diff_out := _git(repo_root, 'diff', '--name-only', base_commit, '--', '*.py')): return frozenset()
     source_bases = tuple((base.resolve() for base in DeclaredRoot.source_bases(repo_root)))
     names: set[str] = set()
@@ -58,7 +57,6 @@ def _edited_module_names(repo_root: Path, base_commit: str) -> frozenset[str]:
 
 @dataclass(frozen=True)
 class ProbeRun:
-    """One probe's observable result in one tree."""
     tree: Path
     returncode: int
     stdout: str
@@ -66,10 +64,8 @@ class ProbeRun:
     imported_origins: tuple[ImportedModuleOrigin, ...] = ()
     @classmethod
     def of(cls, tree: Path, command: Sequence[str], *, other_tree: Path, tracked_modules: frozenset[str]=frozenset()) -> ProbeRun:
-        """Run `command` in `tree` with that tree's sources first on `PYTHONPATH`; inherited entries inside `other_tree` are dropped, so the base never imports the head's code."""
         environment = ChildSearchPath(tuple(DeclaredRoot.source_bases(tree)), excluded=(other_tree,)).environment()
-        is_python_probe = bool(command) and Path(command[0]).name.startswith('python')
-        if tracked_modules and is_python_probe:
+        if tracked_modules and (bool(command) and Path(command[0]).name.startswith('python')):
             with tempfile.TemporaryDirectory(prefix='nra-verify-origins-') as hook_dir:
                 hook_root = Path(hook_dir)
                 (hook_root / 'sitecustomize.py').write_text(_ORIGIN_HOOK_SOURCE, encoding='utf-8')
@@ -80,22 +76,16 @@ class ProbeRun:
                 environment['NRA_VERIFY_TRACKED_MODULES'] = json.dumps(sorted(tracked_modules))
                 completed = subprocess.run(command, cwd=tree, env=environment, capture_output=True, text=True, check=False)
                 recorded: tuple[ImportedModuleOrigin, ...] = ()
-                if origins_file.is_file():
-                    raw_origins: dict[str, str] = json.loads(origins_file.read_text(encoding='utf-8'))
-                    recorded = tuple((ImportedModuleOrigin(name, Path(origin_str)) for name, origin_str in sorted(raw_origins.items())))
+                if origins_file.is_file(): recorded = tuple((ImportedModuleOrigin(name, Path(origin_str)) for name, origin_str in sorted(json.loads(origins_file.read_text(encoding='utf-8')).items())))
                 return cls(tree, completed.returncode, completed.stdout, completed.stderr, recorded)
         return cls(tree, (completed := subprocess.run(command, cwd=tree, env=environment, capture_output=True, text=True, check=False)).returncode, completed.stdout, completed.stderr)
     def outside_tree_origins(self, expected_root: Path) -> tuple[ImportedModuleOrigin, ...]:
-        """Return tracked modules that loaded from outside `expected_root`."""
         resolved_root = expected_root.resolve()
         return tuple((item for item in self.imported_origins if not item.origin.resolve().is_relative_to(resolved_root)))
-    def observed(self, tree_root: Path, shown_as: Path) -> list[str]:
-        """Stdout and exit status, with `tree_root` written as `shown_as`: the base tree's path is not a difference the change made."""
-        return [*self.stdout.replace(str(tree_root), str(shown_as)).splitlines(), f'[exit status {self.returncode}]']
+    def observed(self, tree_root: Path, shown_as: Path) -> list[str]: return [*self.stdout.replace(str(tree_root), str(shown_as)).splitlines(), f'[exit status {self.returncode}]']
 
 @dataclass(frozen=True)
 class BaseTree:
-    """A cached detached checkout of one base commit, submodules included."""
     root: Path
     commit: str
     path: Path
@@ -113,9 +103,7 @@ class BaseTree:
         _git(self.root, 'worktree', 'add', '--detach', str(self.path), self.commit)
         _git(self.path, 'submodule', 'update', '--init', '--recursive')
     def copy_untracked(self, globs: Sequence[str]) -> list[str]:
-        """Copy untracked files matching `globs` from the working tree where the base lacks them; returns their repository-relative paths."""
-        submodules = _git(self.root, 'submodule', '--quiet', 'foreach', '--recursive', 'echo $displaypath').splitlines()
-        listed = [f'{prefix}{path}' for prefix, repository in [('', self.root)] + [(f'{sub}/', self.root / sub) for sub in submodules] for path in _git(repository, 'ls-files', '--others', '--ignored', '--exclude-standard').splitlines()]
+        listed = [f'{prefix}{path}' for prefix, repository in [('', self.root)] + [(f'{sub}/', self.root / sub) for sub in _git(self.root, 'submodule', '--quiet', 'foreach', '--recursive', 'echo $displaypath').splitlines()] for path in _git(repository, 'ls-files', '--others', '--ignored', '--exclude-standard').splitlines()]
         copied = []
         for relative in listed:
             source = self.root / relative
@@ -126,9 +114,7 @@ class BaseTree:
                 copied.append(relative)
         return copied
 
-def probe_command(probe: str, command: Sequence[str]) -> list[str]:
-    """The command one probe runs: a pytest node, a Python file, or an explicit command."""
-    return list(command) if command else [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', probe] if '::' in probe else [sys.executable, probe]
+def probe_command(probe: str, command: Sequence[str]) -> list[str]: return list(command) if command else [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', probe] if '::' in probe else [sys.executable, probe]
 
 def run_verify_argv(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog='nra verify', description=__doc__.splitlines()[0])

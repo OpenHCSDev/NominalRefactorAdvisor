@@ -1,32 +1,25 @@
-"""Detector for bare-literal call-site overrides of owner class default constants."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Sequence, Iterable
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.owner_default_literal_override import OwnerDefaultConstant, OwnerDefaultLiteralOverrideSite, _decode_scalar_literal, _extract_class_owner_defaults, _is_test_path, _reference_parts
+from nominal_refactor_advisor.refactors.owner_default_literal_override import OwnerDefaultConstant, OwnerDefaultLiteralOverrideSite, _decode_scalar_literal, _extract_class_owner_defaults, _is_test_path, _reference_parts, DropRedundantOwnerDefaultArgOperation, OwnerDefaultCallSiteSpec
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.owner_default_literal_override import DropRedundantOwnerDefaultArgOperation
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeActionKey
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeActionKey, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.refactors.owner_default_literal_override import OwnerDefaultCallSiteSpec
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
-from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
-from collections.abc import Iterable
 CompactLiteralKwargCall = declare_record('CompactLiteralKwargCall', [('enclosing_classes', 'tuple[str, ...]'), ('col_offset', 'int'), ('func_parts', 'tuple[str, ...]'), ('literal_kwargs', 'tuple[tuple[str, int | float | bool, str], ...]')], _bases=(RestatingSite,))
 OwnerDefaultProjectionSite = declare_record('OwnerDefaultProjectionSite', [('module_name', 'str'), ('owner_defaults', 'tuple[OwnerDefaultConstant, ...]'), ('literal_calls', 'tuple[CompactLiteralKwargCall, ...]')], _bases=(RestatingSite,))
 OwnerDefaultProjectionModule = declare_record('OwnerDefaultProjectionModule', [('sites', 'tuple[OwnerDefaultProjectionSite, ...]')], _bases=(RestatingSiteModule,))
@@ -77,7 +70,6 @@ def _collect_owner_default_projection(module: ParsedModule) -> Iterator[OwnerDef
         yield OwnerDefaultProjectionSite(file_path=module.file_path, lineno=1, symbol=module.module_name, group=module.module_name, detail=(), module_name=module.module_name, owner_defaults=tuple(_collector_owner_defaults), literal_calls=tuple(_collector_literal_calls))
 
 class OwnerDefaultLiteralOverrideProjectionFamily(RestatingSiteFamily[OwnerDefaultProjectionModule]):
-    """Per-module compact projection for owner-default literal overrides."""
     item_type = OwnerDefaultProjectionModule
     focused_report_local_only = False
     @classmethod
@@ -89,7 +81,6 @@ class OwnerDefaultLiteralOverrideDetector(
     CompactClassIndexMultiProjectionDetector,
     IssueDetector,
 ):
-    """Detect consumer constructor calls passing bare scalar literals for owner-defaulted kwargs."""
     module_projection_families = (OwnerDefaultLiteralOverrideProjectionFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     @classmethod
@@ -163,9 +154,8 @@ class OwnerDefaultLiteralOverrideDetector(
         return FindingRecipeActionKey.from_finding_file_subjects(finding, (((call_loc := finding.evidence[0]).file_path, f'{call_loc.symbol}@{call_loc.line}'),))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 2: return self.rejected_evaluation('owner default override synthesis requires call-site and owner-constant evidence', (NeededInput.PROOF,))
-        call_loc = finding.evidence[0]
-        owner_loc = finding.evidence[1]
-        if ':' not in call_loc.symbol or '.' not in owner_loc.symbol: return self.rejected_evaluation('owner default override evidence must name `caller:param` and `Owner.CONSTANT`', (NeededInput.PROOF,))
+        if ':' not in (call_loc := finding.evidence[0]).symbol or '.' not in (owner_loc := finding.evidence[1]).symbol:
+            return self.rejected_evaluation('owner default override evidence must name `caller:param` and `Owner.CONSTANT`', (NeededInput.PROOF,))
         _, param_name = call_loc.symbol.rsplit(':', 1)
         owner_qualname, constant_name = owner_loc.symbol.rsplit('.', 1)
         snapshot = context.execution_snapshot()

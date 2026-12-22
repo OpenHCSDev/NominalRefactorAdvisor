@@ -1,4 +1,3 @@
-"""Restated identity: a string that spells a class, module, family member or enum value the scan declares."""
 from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -61,7 +60,6 @@ class _RestatedIdentityBaseline:
 def _base_restated_identity_slot() -> list[_RestatedIdentityBaseline | None]: return [None]
 
 class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, RestatingSite], DeclarationReferenceFindingRecipeSynthesizer):
-    """A string literal that spells a declared class, module, family member or enum value in a position that uses it."""
     module_projection_families = (IdentitySpellingFamily, DeclaredIdentityFamily)
     supports_focused_report_scope = True
     @classmethod
@@ -71,12 +69,11 @@ class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, Re
             if isinstance(item, ModuleDeclarations):
                 for cls_decl in item.classes:
                     local_decl_strings.add(cls_decl.name)
-                    for _attr, val in cls_decl.constants: local_decl_strings.add(val)
-                    for _attr, val in cls_decl.keywords: local_decl_strings.add(val)
-                    for val in cls_decl.enumerators: local_decl_strings.add(val)
+                    local_decl_strings.update((val for _attr, val in cls_decl.constants))
+                    local_decl_strings.update((val for _attr, val in cls_decl.keywords))
+                    local_decl_strings.update((val for val in cls_decl.enumerators))
         local_decl_strings.discard('')
-        has_target_sites = any((isinstance(item, RestatingSiteModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(IdentitySpellingFamily, ())))
-        if not local_decl_strings and (not has_target_sites): return {}
+        if not local_decl_strings and (not any((isinstance(item, RestatingSiteModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(IdentitySpellingFamily, ())))): return {}
         matching: set[str] = set(scope_context.target_module_names)
         if local_decl_strings: matching.update(scope_context.modules_mentioning_quoted_literals(local_decl_strings))
         return {IdentitySpellingFamily: frozenset(matching), DeclaredIdentityFamily: None}
@@ -95,21 +92,16 @@ class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, Re
                 changed_decl_mods: list[ModuleDeclarations] = []
                 if decls_sem_equal:
                     for dm in decl_modules:
-                        if (old_dm := base_decl_by_path.get(dm.file_path)) is dm: continue
-                        if old_dm is None or not (True if old_dm is dm else False if old_dm.module_name != dm.module_name or old_dm.imports != dm.imports or old_dm.from_imports != dm.from_imports or (old_dm.rebound != dm.rebound) or (old_dm.renamed != dm.renamed) or (old_dm.imported != dm.imported) or (old_dm.names != dm.names) or (len(old_dm.classes) != len(dm.classes)) or (tuple((name for name, _line in old_dm.bound_after)) != tuple((name for name, _line in dm.bound_after))) else all((replace(a, line=0) == replace(b, line=0) for a, b in zip(old_dm.classes, dm.classes, strict=True)))):
+                        if (old_dm := base_decl_by_path.get(dm.file_path)) is not dm and (old_dm is None or not (True if old_dm is dm else False if old_dm.module_name != dm.module_name or old_dm.imports != dm.imports or old_dm.from_imports != dm.from_imports or (old_dm.rebound != dm.rebound) or (old_dm.renamed != dm.renamed) or (old_dm.imported != dm.imported) or (old_dm.names != dm.names) or (len(old_dm.classes) != len(dm.classes)) or (tuple((name for name, _line in old_dm.bound_after)) != tuple((name for name, _line in dm.bound_after))) else all((replace(a, line=0) == replace(b, line=0) for a, b in zip(old_dm.classes, dm.classes, strict=True))))):
                             decls_sem_equal = False
                             changed_decl_mods.append(dm)
-                else:
-                    for dm in decl_modules:
-                        if (old_dm := base_decl_by_path.get(dm.file_path)) is not dm: changed_decl_mods.append(dm)
+                else: changed_decl_mods.extend((dm for dm in decl_modules if (old_dm := base_decl_by_path.get(dm.file_path)) is not dm))
                 if decls_sem_equal:
                     resolved: list[RestatingSite] = []
                     for sm in site_modules:
                         if base_site_mod_by_name.get(sm.module_name) is sm:
                             if (cached_sites := base_resolved_by_name.get(sm.module_name)): resolved.extend(cached_sites)
-                        else:
-                            for site in sm.sites:
-                                if (found := context.resolve(site)) is not None: resolved.append(found)
+                        else: resolved.extend((found for site in sm.sites if (found := context.resolve(site)) is not None))
                     return super().findings_from_sites(resolved, context.with_carriers(resolved))
                 base_id = base.identities
                 dirty_site_mods: set[str] = {sm.module_name for sm in site_modules if base_site_mod_by_name.get(sm.module_name) is not sm}
@@ -124,26 +116,21 @@ class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, Re
                     for attr in changed_members: dirty_site_mods.update(base.mods_by_member_attr.get(attr, ()))
                 if changed_classes or bases_changed or inst_changed:
                     for attr in base_id.members.keys() | context.members.keys(): dirty_site_mods.update(base.mods_by_member_attr.get(attr, ()))
-                lookups_changed = base_id.lookups != context.lookups
-                if changed_classes or changed_members or bases_changed or lookups_changed:
+                if changed_classes or changed_members or bases_changed or (base_id.lookups != context.lookups):
                     for method in base_id.all_lookup_methods | context.all_lookup_methods: dirty_site_mods.update(base.mods_by_lookup_method.get(method, ()))
                 for lit in {k for k in base_id.enum_values.keys() | context.enum_values.keys() if base_id.enum_values.get(k) != context.enum_values.get(k)}: dirty_site_mods.update(base.mods_by_enum_lit.get(lit, ()))
                 if changed_decl_mods or len(decl_modules) != len(base_decl_by_path):
-                    for dm in changed_decl_mods:
-                        if dm.module_name in base.mods_with_enum_value: dirty_site_mods.add(dm.module_name)
+                    dirty_site_mods.update((dm.module_name for dm in changed_decl_mods if dm.module_name in base.mods_with_enum_value))
                     for lit in base_id.enum_values.keys() | context.enum_values.keys(): dirty_site_mods.update(base.mods_by_enum_lit.get(lit, ()))
                     imports_changed = len(decl_modules) != len(base_decl_by_path) or any(((old_dm := base_decl_by_path.get(dm.file_path)) is None or old_dm.imported != dm.imported for dm in changed_decl_mods))
                     if imports_changed:
                         for mods in base.mods_by_module_lit.values(): dirty_site_mods.update(mods)
-                        for sm in site_modules:
-                            if not base_id.class_names.transitive_external(sm.module_name) or not context.class_names.transitive_external(sm.module_name): dirty_site_mods.add(sm.module_name)
+                        dirty_site_mods.update((sm.module_name for sm in site_modules if not base_id.class_names.transitive_external(sm.module_name) or not context.class_names.transitive_external(sm.module_name)))
                 resolved = []
                 for sm in site_modules:
                     if sm.module_name not in dirty_site_mods:
                         if (cached_sites := base_resolved_by_name.get(sm.module_name)): resolved.extend(cached_sites)
-                    else:
-                        for site in sm.sites:
-                            if (found := context.resolve(site)) is not None: resolved.append(found)
+                    else: resolved.extend((found for site in sm.sites if (found := context.resolve(site)) is not None))
                 return super().findings_from_sites(resolved, context.with_carriers(resolved))
             resolved_by_name: dict[str, tuple[RestatingSite, ...]] = {}
             all_resolved: list[RestatingSite] = []
@@ -158,14 +145,10 @@ class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, Re
     def findings_from_sites(self, sites: Iterable[RestatingSite], context: DeclaredIdentities) -> list[RefactorFinding]:
         resolved = [found for site in sites if (found := context.resolve(site)) is not None]
         return super().findings_from_sites(resolved, context.with_carriers(resolved))
-    def describe(self, sites: Sequence[RestatingSite], context: DeclaredIdentities) -> str:
-        spelled = [f'{IdentitySpelling.positions()[site.detail[0]].spelling(site.detail)} ({site.detail[0]}, line {site.lineno})' for site in sites]
-        return f'{sites[0].symbol} spells {sites[0].group} {len(sites)} time(s): {_listed(spelled)}.'
+    def describe(self, sites: Sequence[RestatingSite], context: DeclaredIdentities) -> str: return f"{sites[0].symbol} spells {sites[0].group} {len(sites)} time(s): {_listed([f'{IdentitySpelling.positions()[site.detail[0]].spelling(site.detail)} ({site.detail[0]}, line {site.lineno})' for site in sites])}."
     def owner(self, sites: Sequence[RestatingSite], context: DeclaredIdentities) -> str: return self.restated.owner if not (declared := context.declarations_of(sites)) else f"{self.restated.owner} Declared at {_listed((f'`{location.symbol}` ({location.file_path}:{location.line})' for location in declared))}."
     def evidence(self, sites: Sequence[RestatingSite], context: DeclaredIdentities) -> tuple[SourceLocation, ...]: return (*super().evidence(sites, context), *context.declarations_of(sites))
     def finding_context(self, sites: Sequence[RestatingSite], context: DeclaredIdentities) -> dict[str, object]:
-        if (carried := context.carried_rewrites(sites)): return {'metrics': CarriedReferenceRewrites(carried)}
-        if (covering := context.covering_rewrites(sites)): return {'metrics': CoveredReferenceRewrites(covering)}
-        return {'metrics': StoppedReferenceRewrites(site_kinds)} if (site_kinds := tuple(sorted({site.detail[0] for site in sites}))) else {}
+        return {'metrics': CarriedReferenceRewrites(carried)} if (carried := context.carried_rewrites(sites)) else {'metrics': CoveredReferenceRewrites(covering)} if (covering := context.covering_rewrites(sites)) else {'metrics': StoppedReferenceRewrites(site_kinds)} if (site_kinds := tuple(sorted({site.detail[0] for site in sites}))) else {}
 
 __all__ = ('RestatedIdentityDetector',)

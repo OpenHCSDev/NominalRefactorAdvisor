@@ -1,7 +1,7 @@
-"""Bounded statement-span method/function extraction with free-variable binding."""
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 import ast
-from collections.abc import Sequence
+from collections.abc import Sequence, Iterable
 from dataclasses import dataclass
 from functools import singledispatch
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_line_numbers, statement_start_line
@@ -9,7 +9,6 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
-from collections.abc import Iterable
 _FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 def _line_start_offsets(source: str) -> list[int]:
@@ -47,7 +46,6 @@ def _collect_local_annotations(source: str, stmts: Sequence[ast.stmt]) -> dict[s
     return annotations
 
 class _FunctionLocator(ast.NodeVisitor):
-    """Find a target method/function by `(owner_qualname, method_name)` and sibling names."""
     def __init__(self, owner_qualname: str, method_name: str) -> None:
         self._target_parts = tuple((p for p in owner_qualname.split('.') if p))
         self._method_name = method_name
@@ -102,7 +100,6 @@ def _is_async_fn(_node: ast.AST) -> bool:
     return False
 
 class _ScopeBindingCollector:
-    """Collect reads before local writes and all local bindings across a statement slice."""
     def __init__(self) -> None:
         self.reads_in_order: list[str] = []
         self._reads_seen: set[str] = set()
@@ -192,8 +189,6 @@ def _control_flow_probe(_roots: Iterable[ast.AST]):
     has_scope_mutation = False
     has_outer_loop_jump = False
     _loop_depth = 0
-    def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         nonlocal _loop_depth, has_outer_loop_jump, has_return, has_scope_mutation, has_yield
         match _node:
@@ -208,19 +203,19 @@ def _control_flow_probe(_roots: Iterable[ast.AST]):
                 if _loop_depth == 0: has_outer_loop_jump = True
             case ast.For():
                 _loop_depth += 1
-                _visit_children(_node)
+                visit_children(_node, _visit)
                 _loop_depth -= 1
             case ast.AsyncFor():
                 _loop_depth += 1
-                _visit_children(_node)
+                visit_children(_node, _visit)
                 _loop_depth -= 1
             case ast.While():
                 _loop_depth += 1
-                _visit_children(_node)
+                visit_children(_node, _visit)
                 _loop_depth -= 1
             case ast.FunctionDef() | ast.AsyncFunctionDef(): return
             case ast.ClassDef(): return
-            case _: _visit_children(_node)
+            case _: visit_children(_node, _visit)
     for _root in _roots: _visit(_root)
     return (has_outer_loop_jump, has_return, has_scope_mutation, has_yield)
 
@@ -236,8 +231,7 @@ def _stmt_always_returns(_stmt: ast.stmt) -> bool:
 def _stmts_always_return(stmts: Sequence[ast.stmt]) -> bool: return any((_stmt_always_returns(stmt) for stmt in stmts))
 
 def _dedent_and_reindent(lines: Sequence[str], target_indent: str) -> str:
-    non_blank = [line for line in lines if line.strip()]
-    min_indent = min((len(line) - len(line.lstrip(' ')) for line in non_blank), default=0)
+    min_indent = min((len(line) - len(line.lstrip(' ')) for line in [line for line in lines if line.strip()]), default=0)
     rendered: list[str] = []
     for line in lines:
         if not line.strip(): rendered.append('\n')
@@ -246,7 +240,6 @@ def _dedent_and_reindent(lines: Sequence[str], target_indent: str) -> str:
 
 @dataclass(frozen=True, kw_only=True)
 class ExtractMethodOperation(RepositorySourceReprovedOperation):
-    """Extract a contiguous statement span in a method or function into a named helper."""
     owner_qualname: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec())
     method_name: str
     start_line: int
@@ -313,8 +306,7 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         all_args: list[ast.arg] = [*args.posonlyargs, *args.args, *args.kwonlyargs]
         if args.vararg: all_args.append(args.vararg)
         if args.kwarg: all_args.append(args.kwarg)
-        for arg in all_args:
-            if (decls := declared_annotations(arg)) and (rendered := _source_segment_single_line(source, decls[0])): annotations[arg.arg] = rendered
+        annotations.update({arg.arg: rendered for arg in all_args if (decls := declared_annotations(arg)) and (rendered := _source_segment_single_line(source, decls[0]))})
         ann_map = annotations
         ann_map.update(_collect_local_annotations(parsed.source, before_stmts))
         formatted_params: list[str] = []
@@ -334,20 +326,14 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         body_indent = f'{fn_indent}    '
         stmt_indent = ' ' * span_stmts[0].col_offset
         if not (helper_body := _dedent_and_reindent(lines[span_start_line - 1:span_end_line], body_indent)).endswith('\n'): helper_body += '\n'
-        if not tail_returns and live_outputs:
-            ret_targets = ', '.join(live_outputs)
-            helper_body += f'{body_indent}return {ret_targets}\n'
+        if not tail_returns and live_outputs: helper_body += f"{body_indent}return {', '.join(live_outputs)}\n"
         header_lines: list[str] = ['\n']
         if helper_decorator: header_lines.append(f'{fn_indent}{helper_decorator}\n')
         header_lines.append(f"{fn_indent}{('async def' if is_async else 'def')} {self.helper_name}({', '.join(formatted_params)}){ret_ann_suffix}:\n")
         helper_source = ''.join(header_lines) + helper_body
         call_args = ', '.join(free_inputs)
         call_expr = f"{('await ' if is_async else '')}{call_prefix}{self.helper_name}({call_args})"
-        if tail_returns: call_line = f'{stmt_indent}return {call_expr}\n'
-        elif live_outputs:
-            lhs = ', '.join(live_outputs)
-            call_line = f'{stmt_indent}{lhs} = {call_expr}\n'
-        else: call_line = f'{stmt_indent}{call_expr}\n'
+        call_line = f'{stmt_indent}return {call_expr}\n' if tail_returns else f"{stmt_indent}{', '.join(live_outputs)} = {call_expr}\n" if live_outputs else f'{stmt_indent}{call_expr}\n'
         insert_offset = offsets[_end_line_of(fn_node)]
         replacements = (SourceTextSpanReplacement.from_offsets(start_offset=offsets[span_start_line - 1], end_offset=offsets[span_end_line], replacement_source=call_line), SourceTextSpanReplacement.from_offsets(start_offset=insert_offset, end_offset=insert_offset, replacement_source=helper_source))
         return (SourceTextGeometry(parsed.source).nominal_edit(file_path=source_path, replacements=replacements),)

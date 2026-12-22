@@ -11,7 +11,6 @@ from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 
 @dataclass(frozen=True)
 class _QualifiedReferenceTarget:
-    """A module-qualified target whose uses require resolved binding evidence."""
     token: str
     head: str
     member: str
@@ -26,21 +25,13 @@ class _QualifiedReferenceTarget:
 
 @dataclass(frozen=True)
 class _TypedMemberTarget(_QualifiedReferenceTarget):
-    """A dotted `Class.member` call target, matched through resolved receiver types.
-
-    `x.member(...)` counts when `x`'s resolved type has `Class` in its MRO, so a call made
-    through an annotated parameter, an `X | None`, a `type[X]` or a factory-returned local is
-    found even though its source text never spells `Class`.
-    """
     class_fqn: str
     scope_note: str
     @classmethod
     def parse(cls, index: RepositoryQueryIndex, token: str) -> _TypedMemberTarget:
         head, _, member = token.rpartition('.')
         if len((matches := index.find_classes(head))) == 1: return cls(token, head, member, matches[0].fqn, '')
-        if matches:
-            names = ', '.join(sorted((match.fqn for match in matches))[:4])
-            return cls(token, head, member, '', f'{head} names {len(matches)} classes here ({names}); only receivers typed exactly as one of them are matched')
+        if matches: return cls(token, head, member, '', f"{head} names {len(matches)} classes here ({', '.join(sorted((match.fqn for match in matches))[:4])}); only receivers typed exactly as one of them are matched")
         return cls(token, head, member, '', f'scope: this repo only. {head} is declared outside {index.root}: receivers typed {head} are matched, but subclasses and callers in other repos are not seen')
     def matches_spelling(self, full_chain: str) -> bool: return full_chain == self.token or full_chain.endswith(f'.{self.token}')
     def receiver_reads(self, index: RepositoryQueryIndex) -> Sequence[ResolvedFieldAccessTuple]: return index.accesses_by_name(ReadAccess).get(self.member, ())
@@ -98,12 +89,11 @@ class CallsQueryVerb(SubtreeScoped):
                 if matched_target: hits.append((rel_path, lineno, scope, matched_target, 'call', loop_depth, expr))
             if dotted_targets:
                 for fname, lineno, scope, mode, owner_hint, loop_depth, _receiver_type, _receiver_chain in fields_by_path.get(mod.source_path, ()):
-                    if in_loop_only and loop_depth <= 0: continue
-                    if (rel_path, lineno, (full_chain := f'{owner_hint}.{fname}')) in called_dotted_keys: continue
-                    for target in dotted_targets:
-                        if target.matches_spelling(full_chain):
-                            hits.append((rel_path, lineno, scope, target.token, f'attr:{mode}', loop_depth, full_chain))
-                            break
+                    if not (in_loop_only and loop_depth <= 0 or (rel_path, lineno, (full_chain := f'{owner_hint}.{fname}')) in called_dotted_keys):
+                        for target in dotted_targets:
+                            if target.matches_spelling(full_chain):
+                                hits.append((rel_path, lineno, scope, target.token, f'attr:{mode}', loop_depth, full_chain))
+                                break
         typed_targets = dotted_targets
         hit_sites = {(item[0], item[1], item[3]) for item in hits}
         unresolved_receivers: dict[str, int] = {}
@@ -130,6 +120,6 @@ class CallsQueryVerb(SubtreeScoped):
             if (note := typed.scope_text()): lines.append(f'  {typed.token}: {note}')
             if unresolved_receivers.get(typed.token): lines.append(f'  {typed.token}: unresolved receivers: {unresolved_receivers[typed.token]} untyped `x.{typed.member}` reads not attributed to any class')
         limit = args.limit
-        for rel_path, lineno, scope, matched_target, kind, loop_depth, expr in limit.take(hits): lines.append(f"  {f'[loop={loop_depth}]':<8s} {rel_path}:{lineno}  in {scope}  :: {expr}  [{kind}]")
+        lines.extend((f"  {f'[loop={loop_depth}]':<8s} {rel_path}:{lineno}  in {scope}  :: {expr}  [{kind}]" for rel_path, lineno, scope, matched_target, kind, loop_depth, expr in limit.take(hits)))
         lines.extend(limit.more(len(hits), '  '))
         return QueryResult.from_lines(lines, {'targets': list(targets), 'in_subtrees': list(subtrees), 'in_loop_only': in_loop_only, 'total': len(hits), 'in_loop_count': in_loop_count, 'counts_by_target': counts_by_target, 'unresolved_receivers': unresolved_receivers, 'scope_notes': {typed.token: note for typed in typed_targets if (note := typed.scope_text())}, 'sites': [{'file': item[0], 'line': item[1], 'scope': item[2], 'target': item[3], 'kind': item[4], 'loop_depth': item[5], 'expr': item[6]} for item in hits]})

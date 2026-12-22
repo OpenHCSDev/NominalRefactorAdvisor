@@ -1,4 +1,3 @@
-"""Rename a function or method parameter across its declaration, body, family overrides, and every proved keyword call site in the repository, optionally updating its type annotation."""
 from __future__ import annotations
 import ast
 from nominal_refactor_advisor.codemod_call_binding import _module_calls_by_line
@@ -7,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
-from nominal_refactor_advisor.ast_projection import CallNodeCollector, CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import CallNodeCollector, CallKeywords, ExpressionReference, ShallowAstNodeProbe, visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
@@ -29,55 +28,35 @@ from nominal_refactor_advisor.source_execution import SourceInitializerSignature
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 class ParameterMethodCalls(AnsweredMethod):
-    """Keep super-shaped reads until the original native invocation names its ABI.
-
-    Lexical membership is neither a destination nor an exclusion proof. In
-    particular, an explicit super call outside the family still needs binding.
-    Other member operations retain AnsweredMethod's existing super policy.
-    """
     def collect_super_references(self, receiver: TypedReceiver, parents: Mapping[ast.AST, ast.AST], receivers: list[TypedReceiver]) -> None: receivers.append(receiver)
     @cached_property
     def _modules_by_file(self) -> dict[str, tuple[ParsedModule, ...]]:
-        """Index owner metadata once without projecting or resolving any module."""
         modules: dict[str, list[ParsedModule]] = {}
         for module in self.snapshot.product_flow_repository.modules: modules.setdefault(module.file_path, []).append(module)
         return {file_path: tuple(owners) for file_path, owners in modules.items()}
     @cached_property
     def _call_sites_by_file(self) -> dict[str, dict[SourceByteSpan, tuple[tuple[CompactFlowContext, CompactFunctionCall], ...]]]: return {}
     def call_sites_for_file(self, file_path: str) -> dict[SourceByteSpan, tuple[tuple[CompactFlowContext, CompactFunctionCall], ...]]:
-        """Index raw occurrences once for a requested file; resolve none here.
-
-        Preserve all matching owners, contexts and calls in repository order.
-        In particular, repeated contexts at one span must remain ambiguous.
-        """
         if file_path not in self._call_sites_by_file:
             repository = self.snapshot.product_flow_repository
             sites: dict[SourceByteSpan, list[tuple[CompactFlowContext, CompactFunctionCall]]] = {}
             for module in self._modules_by_file.get(file_path, ()):
                 for context in repository.source_projection(module).compact.flow_contexts:
-                    if context.file_path != file_path: continue
-                    for call in context.flow.calls: sites.setdefault(call.target_use.source_span, []).append((context, call))
+                    if context.file_path == file_path:
+                        for call in context.flow.calls: sites.setdefault(call.target_use.source_span, []).append((context, call))
             self._call_sites_by_file[file_path] = {span: tuple(occurrences) for span, occurrences in sites.items()}
         return self._call_sites_by_file[file_path]
     def call_resolutions_for_target(self, file_path: str, span: SourceByteSpan) -> tuple[CompactFunctionCallResolution, ...]:
-        """Resolve only the selected site's original, multiplicity-preserved calls."""
         repository = self.snapshot.product_flow_repository
         return tuple((repository.resolve_function_call(context, call) for context, call in self.call_sites_for_file(file_path).get(span, ())))
     def declarations_for_targets(self, targets: frozenset[tuple[str, SourceByteSpan]]) -> dict[tuple[str, SourceByteSpan], CompactFunctionDeclaration]:
-        """Project exact native target owners before filtering their declarations.
-
-        Unrelated files cannot own these compilation/file/span handles. Selecting
-        by file identity retains ambiguous module names and all matching owners;
-        the existing declaration multiplicity authority still decides uniqueness.
-        """
         repository = self.snapshot.product_flow_repository
         target_files = frozenset((file_path for file_path, _ in targets))
         return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle((declaration for module in repository.modules if module.native_compilation.identity.file_path in target_files for declaration in repository.source_projection(module).compact.function_declarations if (declaration.execution.compilation.file_path, declaration.source_span) in targets), lambda declaration: (declaration.execution.compilation.file_path, declaration.source_span))
     def answering_parameter_calls(self, keyword: str, targets: frozenset[tuple[str, SourceByteSpan]]) -> tuple[AnsweredUse, ...]:
         repository = self.snapshot.product_flow_repository
         declarations = self.declarations_for_targets(targets)
-        for target in targets:
-            if target not in declarations: raise NeedsInput('Parameter target needs one exact native declaration', NeededInput.PROOF)
+        for target in targets: NeedsInput.fail_if(target not in declarations, 'Parameter target needs one exact native declaration', NeededInput.PROOF)
         executions = tuple(((declaration.execution.compilation, declaration.source_span) for declaration in declarations.values()))
         ordinary: list[TypedReceiver] = []
         native: list[AnsweredUse] = []
@@ -105,7 +84,6 @@ def _locate_parameter(fn: FunctionNode, parameter_name: str) -> ast.arg | None: 
 def _comprehension_bound_names(generators: list[ast.comprehension]) -> frozenset[str]: return frozenset((ident for generator in generators for sub in ast.walk(generator.target) if (ident := ExpressionReference.decoded(sub).identifier) is not None))
 
 def parameter_body_names(fn: FunctionNode, parameter_name: str) -> list[ast.Name]:
-    _roots = fn.body
     matches: list[ast.Name] = []
     def _visit_nested_function(node: FunctionNode) -> None:
         for dec in node.decorator_list: _visit(dec)
@@ -124,8 +102,6 @@ def parameter_body_names(fn: FunctionNode, parameter_name: str) -> list[ast.Name
             for idx, gen in enumerate(gens):
                 if idx > 0: _visit(gen.iter)
                 for cond in gen.ifs: _visit(cond)
-    def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.Name():
@@ -149,12 +125,11 @@ def parameter_body_names(fn: FunctionNode, parameter_name: str) -> list[ast.Name
                         for cond in gen.ifs: _visit(cond)
             case ast.FunctionDef() | ast.AsyncFunctionDef(): _visit_nested_function(_node)
             case ast.ListComp() | ast.SetComp() | ast.GeneratorExp(): _visit_sequence_comp(_node)
-            case _: _visit_children(_node)
-    for _root_item in _roots: _visit(_root_item)
+            case _: visit_children(_node, _visit)
+    for _root_item in fn.body: _visit(_root_item)
     return matches
 
 def require_free_parameter_name(fn: FunctionNode, file_path: str, new_name: str, change: str) -> None:
-    """Refuse when `fn` already declares, binds or reads `new_name`: `change` (which makes `new_name` a parameter) would collide with it or shadow what it reads."""
     if new_name in all_parameter_names(fn.args): raise NeedsInput(f'{file_path}:{fn.lineno} `{fn.name}` already declares parameter {new_name!r}', NeededInput.SOURCE_CHANGE)
     if new_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(fn.body): raise NeedsInput(f'{file_path}:{fn.lineno} `{fn.name}` already binds local {new_name!r}', NeededInput.SOURCE_CHANGE)
     for node in parameter_body_names(fn, new_name): raise NeedsInput(f'{file_path}:{node.lineno} `{fn.name}` already reads {new_name!r}; {change} would shadow it', NeededInput.SOURCE_CHANGE)
@@ -176,17 +151,14 @@ def _method_in_class_body(class_node: ast.ClassDef, method_name: str) -> Functio
     return None
 
 def declaring_class(snapshot: CodemodSourceSnapshot, file_path: str, method_qualname: str) -> tuple[ResolvedClassTarget, str]:
-    """The class a `Class.method` qualname declared in `file_path` names, and the method's name."""
     class_qualname, method_name = method_qualname.rsplit('.', 1)
     return (ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(file_path, class_qualname)), method_name)
 
 def overriding_declarations(answered: AnsweredMethod, method_name: str) -> tuple[tuple[str, FunctionNode], ...]:
-    """Each family class below the method's class that declares `method_name` again in its own body, with the file declaring it."""
     class_index = answered.snapshot.required_class_family_index
     return tuple(((desc_cls.file_path, override_fn) for desc_sym in sorted(answered.descendants) if (desc_cls := class_index.class_for(desc_sym)) is not None if (override_fn := _method_in_class_body(desc_cls.node, method_name)) is not None))
 
 class DirectCallProbe(ShallowAstNodeProbe):
-    """Checks whether a parent node is an `ast.Call` whose `func` is `expected_func`."""
     def __init__(self, expected_func: ast.AST) -> None:
         self.expected_func = expected_func
         self.calls: list[ast.Call] = []
@@ -264,13 +236,12 @@ def _method_call_keyword_replacements(answered: AnsweredMethod, initializer_decl
 
 @dataclass(frozen=True, kw_only=True)
 class RenameFunctionParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprovedOperation):
-    """Rename `parameter_name` of a function or class method to `new_name` across its declaration, lexical body reads, overriding family methods, and every proved keyword call site in the repository. Optionally updates the parameter's annotation and adds its companion import."""
     parameter_name: str
     new_name: str
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         annotation_source = self.validated_annotation()
-        if not self.new_name.isidentifier() or keyword_module.iskeyword(self.new_name): raise NeedsInput(f'renaming parameter needs a valid Python identifier, not {self.new_name!r}', NeededInput.SOURCE_CHANGE)
-        if self.new_name == self.parameter_name and annotation_source is None: raise NeedsInput(f'renaming parameter {self.parameter_name!r} needs a different new_name or a new_annotation', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not self.new_name.isidentifier() or keyword_module.iskeyword(self.new_name), f'renaming parameter needs a valid Python identifier, not {self.new_name!r}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(self.new_name == self.parameter_name and annotation_source is None, f'renaming parameter {self.parameter_name!r} needs a different new_name or a new_annotation', NeededInput.SOURCE_CHANGE)
         _target_id, target, target_node = self.target_node_from_context(snapshot)
         if (fn_node := as_function_node(target_node)) is None: raise NeedsInput(f'{self.operation_key()} requires a function or method target, got {type(target_node).__name__}', NeededInput.SOURCE_CHANGE)
         if (primary_arg := _locate_parameter(fn_node, self.parameter_name)) is None:
@@ -287,8 +258,7 @@ class RenameFunctionParameterOperation(AnnotatedRenamePayloadMixin, RepositorySo
                 method_name = ''
             if source_class is not None:
                 answered = ParameterMethodCalls(snapshot, source_class, fn_node)
-                for override_path, override_fn in overriding_declarations(answered, method_name):
-                    if (override_arg := _locate_parameter(override_fn, self.parameter_name)) is not None: method_targets.append((override_path, override_fn, override_arg))
+                method_targets.extend(((override_path, override_fn, override_arg) for override_path, override_fn in overriding_declarations(answered, method_name) if (override_arg := _locate_parameter(override_fn, self.parameter_name)) is not None))
         if self.new_name != self.parameter_name:
             for decl_path, decl_fn, _ in method_targets: require_free_parameter_name(decl_fn, decl_path, self.new_name, f'renaming {self.parameter_name!r} to {self.new_name!r}')
         for decl_path, decl_fn, decl_arg in method_targets:
@@ -332,9 +302,8 @@ class RenameFunctionParameterOperation(AnnotatedRenamePayloadMixin, RepositorySo
                     collector = CallNodeCollector()
                     collector.visit(parsed.module)
                     for node in collector.calls:
-                        if authority.qualified_name_at(node.func, line=node.lineno) != target_symbol: continue
-                        geometry = geometry_for(snapshot, geometries, parsed.file_path)
-                        _collect_call_keyword_replacements(parsed.file_path, geometry, node, qualname, parameter_name, new_name, out)
+                        if authority.qualified_name_at(node.func, line=node.lineno) == target_symbol:
+                            _collect_call_keyword_replacements(parsed.file_path, geometry_for(snapshot, geometries, parsed.file_path), node, qualname, parameter_name, new_name, out)
         rationale = self.rationale or f'Rename parameter {self.parameter_name!r} to {self.new_name!r} on `{target.qualname}`.'
         edits: list[NominalSourceEdit] = []
         for file_path, file_reps in sorted(replacements_by_file.items()):

@@ -1,12 +1,3 @@
-"""One mypy build per scan, whose exported types answer every receiver it is asked about.
-
-mypy is an optional extra (`nominal-refactor-advisor[types]`). Without it, or
-when the build fails, every receiver gets a `FailedReceiverType` naming why,
-so the report says the owner is unresolved and why; nothing is skipped
-silently. The build runs in process once; each receiver is then a lookup in
-its type map, keyed by the receiver's exact source span.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import logging
@@ -89,12 +80,6 @@ CompilerNamespaceDirectory = declare_member('CompilerNamespaceDirectory', (Compi
 
 @dataclass(frozen=True)
 class CompilerSourcePaths:
-    """One path authority for canonical receiver queries and imported aliases.
-
-    Canonical names come from the source model, not the available-provider set.
-    Imported aliases retain their own names and addresses; they do not become
-    additional canonical receiver states merely because their file is shared.
-    """
     canonical_names: tuple[str, ...]
     namespaces: tuple[CompilerNamespacePath, ...]
     namespace_directories: tuple[CompilerNamespaceDirectory, ...] = ()
@@ -113,26 +98,19 @@ class CompilerSourcePaths:
         for source in self.namespaces: grouped.setdefault(source.original, []).append(source)
         return MappingProxyType({path: tuple(sources) for path, sources in grouped.items()})
     @cached_property
-    def native_originals(self) -> Mapping[str, str]:
-        """Names granted by original native lookup, independent of view addresses."""
-        return MappingProxyType({source.module: source.original for source in (*self.namespaces, *self.namespace_directories)})
+    def native_originals(self) -> Mapping[str, str]: return MappingProxyType({source.module: source.original for source in (*self.namespaces, *self.namespace_directories)})
     @cached_property
     def canonical_paths(self) -> Mapping[str, str]: return MappingProxyType({name: self.by_module[name].original for name in self.canonical_names})
     def reselected(self, canonical: Mapping[str, str]) -> CompilerSourcePaths | None:
-        """Select existing bindings; a new binding needs native source preparation."""
         for name, original in canonical.items():
             if (source := self.by_module.get(name)) is None or source.original != original: return None
         return CompilerSourcePaths(tuple(canonical), self.namespaces, self.namespace_directories)
-    def original_path(self, address: str) -> str:
-        """Unprojected external provider paths keep their original identity."""
-        return self.original_by_address.get(address, address)
+    def original_path(self, address: str) -> str: return self.original_by_address.get(address, address)
     def original_files(self, values: Mapping[str, tuple[ValueT, ...]]) -> dict[str, tuple[ValueT, ...]]:
-        """Restore file keys without overwriting another namespace's values."""
         grouped: dict[str, list[ValueT]] = {}
         for address, items in values.items(): grouped.setdefault(self.original_path(address), []).extend(items)
         return {path: tuple(items) for path, items in grouped.items()}
     def canonical_states(self, graph: Mapping[str, StateT], names: Iterable[str] | None=None) -> dict[str, StateT]:
-        """Select canonical states; a delta visits only its named modules."""
         selected: dict[str, StateT] = {}
         owners: dict[str, str] = {}
         for name in self.canonical_names if names is None else names:
@@ -142,7 +120,6 @@ class CompilerSourcePaths:
             selected[original] = graph[name]
         return selected
     def changed_views(self, changed: Iterable[tuple[str, str, str]], active_names: Container[str]) -> tuple[tuple[str, str, str], ...]:
-        """Expand caller-selected canonical edits across active alias instances."""
         selected: dict[str, tuple[str, set[str]]] = {}
         for name, original, text in changed:
             if name not in self.canonical_paths: raise ValueError(f'An imported alias is not a canonical source edit: {name}')
@@ -158,7 +135,6 @@ TYPES_EXTRA = "pip install 'nominal-refactor-advisor[types]'"
 TypeCheckerTiming = declare_record('TypeCheckerTiming', [('build_seconds', 'float', 0.0), ('lookup_seconds', 'float', 0.0), ('lookups', 'int', 0)], _bases=(DataclassJsonReport,))
 
 class TypeCheckerTimingLedger:
-    """Collects the type-checker timing of the scan that opened it."""
     _active: ClassVar[ContextVar[TypeCheckerTimingLedger]]
     def __init__(self) -> None: self.timing = TypeCheckerTiming()
     def record(self, timing: TypeCheckerTiming) -> None: self.timing = TypeCheckerTiming(build_seconds=round(self.timing.build_seconds + timing.build_seconds, 3), lookup_seconds=round(self.timing.lookup_seconds + timing.lookup_seconds, 3), lookups=self.timing.lookups + timing.lookups)
@@ -176,7 +152,6 @@ class TypeCheckerTimingLedger:
 TypeCheckerTimingLedger._active = ContextVar('type_checker_timing_ledger', default=TypeCheckerTimingLedger())
 
 class ScannedBuildRequest(ABC):
-    """Which scanned modules an in-memory receiver build starts from."""
     @abstractmethod
     def settled(self, sources: SourceTexts, path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> ScannedBuild: raise NotImplementedError
 
@@ -184,7 +159,6 @@ WholeScanRequest = declare_record('WholeScanRequest', _bases=(ScannedBuildReques
 
 @dataclass(frozen=True)
 class AskedFilesRequest(ScannedBuildRequest):
-    """The import closure of the files whose receivers are asked about first."""
     paths: frozenset[str]
     def settled(self, sources: SourceTexts, path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> ScannedBuild:
         closure = ImportClosureBuild({module.module_name: module for module in sources.modules})
@@ -193,34 +167,24 @@ class AskedFilesRequest(ScannedBuildRequest):
         return closure.settled(len(path_by_module))
 
 class TypeCheckerSources(ABC):
-    """What one build reads: files on disk, or parsed modules' own text."""
     @abstractmethod
     def build_sources(self, options: Options) -> list[BuildSource]: raise NotImplementedError
-    def parsed_trees(self) -> Mapping[str, ast.Module]:
-        """Already-parsed ASTs keyed by file path when the source holds them."""
-        return {}
+    def parsed_trees(self) -> Mapping[str, ast.Module]: return {}
     @abstractmethod
-    def ast_resolver(self) -> AstAnnotationResolver:
-        """Build a PEP 484 AST annotation resolver over these sources."""
-        raise NotImplementedError
+    def ast_resolver(self) -> AstAnnotationResolver: raise NotImplementedError
     def pathed(self, options: Options) -> tuple[tuple[str, BuildSource], ...]:
-        """Every source with the file it reads; mypy's optional path is refused here, once."""
         pathed = []
         for source in self.build_sources(options):
             if source.path is None: raise ValueError(f'mypy source `{source.module}` names no file')
             pathed.append((source.path, source))
         return tuple(pathed)
     def resolve_answers(self, asked) -> Mapping[ReceiverSpan, ReceiverType]:
-        """Resolve requested receiver-type answers from this source snapshot."""
         session = TypeCheckerSession._built(self, RequestedSpanExpressions.of(asked))
         try: return session.receiver_types(asked)
         finally: session.stop()
-    def started(self, request: ScannedBuildRequest=WholeScanRequest()) -> TypeCheckerSession:
-        """Build these sources once with exported types, or name why that failed: a session for receivers asked about later, so it keeps every file's types."""
-        return TypeCheckerSession._built(self, AllBuiltExpressions())
+    def started(self, request: ScannedBuildRequest=WholeScanRequest()) -> TypeCheckerSession: return TypeCheckerSession._built(self, AllBuiltExpressions())
     @contextmanager
     def scoped_session(self, spans: Iterable[ReceiverSpan]) -> Iterator[TypeCheckerSession]:
-        """Build these sources once, formatting and exporting only `spans`."""
         session = TypeCheckerSession._built(self, RequestedSpanExpressions.of(spans))
         try: yield session
         finally: session.stop()
@@ -228,7 +192,6 @@ class TypeCheckerSources(ABC):
 SourceFiles = declare_record('SourceFiles', [('paths', 'frozenset[str]')], _bases=(TypeCheckerSources,), namespace={'build_sources': lambda self, options: importlib.import_module('mypy.find_sources').create_source_list(sorted(self.paths), options), 'ast_resolver': lambda self: build_ast_resolver_for_files(self.paths)})
 
 class SourceState(TypeCheckerSources):
-    """Every file one build reads, with its module name and text."""
     @property
     @abstractmethod
     def state(self) -> tuple[tuple[str, str, str], ...]: ...
@@ -236,7 +199,6 @@ class SourceState(TypeCheckerSources):
         build_source = importlib.import_module('mypy.modulefinder').BuildSource
         return [build_source(path, name, text=text) for path, name, text in self.state]
     def content_digest(self) -> str:
-        """Exact content fingerprint of every (path, module_name, text) in this build."""
         digest = hashlib.blake2b(digest_size=16)
         for path, name, text in sorted(self.state):
             digest.update(path.encode('utf-8'))
@@ -251,16 +213,12 @@ TextState = declare_record('TextState', [('texts', 'tuple[tuple[str, str, str], 
 
 @dataclass(frozen=True)
 class SourceTexts(SourceState):
-    """Parsed modules' own text under their own names: a search state that exists only in memory types the same as one written to disk."""
     modules: tuple[ParsedModule, ...]
     def parsed_trees(self) -> Mapping[str, ast.Module]: return {module.file_path: module.module for module in self.modules}
     def ast_resolver(self) -> AstAnnotationResolver: return AstAnnotationResolver(path_by_module={m.module_name: m.file_path for m in self.modules}, text_by_module={m.module_name: m.source for m in self.modules}, parsed_by_path={m.file_path: (m.module_name, m.module) for m in self.modules})
     @property
-    def state(self) -> tuple[tuple[str, str, str], ...]:
-        """Everything a build of these modules reads: each one's file, name and text."""
-        return tuple(((module.file_path, module.module_name, module.source) for module in self.modules))
+    def state(self) -> tuple[tuple[str, str, str], ...]: return tuple(((module.file_path, module.module_name, module.source) for module in self.modules))
     def content_digest(self) -> str:
-        """Exact content fingerprint using already-computed per-module source signatures."""
         digest = hashlib.blake2b(digest_size=16)
         for module in sorted(self.modules, key=lambda m: (m.file_path, m.module_name)):
             digest.update(module.file_path.encode('utf-8'))
@@ -312,7 +270,6 @@ def _writes_receiver_attribute(node: ast.AST, receiver_names: frozenset[str]) ->
     return False
 
 def _has_exported_body_effect(fn: ast.FunctionDef | ast.AsyncFunctionDef, receiver_names: frozenset[str]) -> bool:
-    """Whether a function body can affect types outside itself (receiver attribute definitions, globals, nested classes, or `yield` making an `async def` an async generator)."""
     is_async = isinstance(fn, ast.AsyncFunctionDef)
     stack: list[ast.AST] = list(fn.body)
     while stack:
@@ -321,7 +278,6 @@ def _has_exported_body_effect(fn: ast.FunctionDef | ast.AsyncFunctionDef, receiv
     return False
 
 def _elide_unrequested_annotated_bodies(text: str, requested_ranges: tuple[tuple[int, int], ...], tree: ast.Module | None=None) -> str:
-    """Replace annotated function bodies that hold no requested span and have no exported body effect with `...`, preserving line numbers when spans exist in the file. Mypy reads the declared signature without type-checking unrequested bodies."""
     if tree is None:
         try: tree = ast.parse(text)
         except SyntaxError: return text
@@ -335,9 +291,7 @@ def _elide_unrequested_annotated_bodies(text: str, requested_ranges: tuple[tuple
         else:
             merged_starts.append(start)
             merged_ends.append(end)
-    def _overlaps_requested(fn_start: int, fn_end: int) -> bool:
-        if not merged_starts: return False
-        return (idx := (bisect_right(merged_starts, fn_end) - 1)) >= 0 and merged_ends[idx] >= fn_start
+    def _overlaps_requested(fn_start: int, fn_end: int) -> bool: return False if not merged_starts else (idx := (bisect_right(merged_starts, fn_end) - 1)) >= 0 and merged_ends[idx] >= fn_start
     def visit_block(stmts: list[ast.stmt], in_class: bool) -> None:
         for stmt in stmts:
             if isinstance(stmt, ast.ClassDef):
@@ -369,7 +323,6 @@ def _elide_unrequested_annotated_bodies(text: str, requested_ranges: tuple[tuple
     return ''.join(output)
 
 class ExpressionExtractionScope(ABC):
-    """Which built expressions a mypy run checks in untyped defs and exports."""
     @abstractmethod
     def configure_options(self, options: Options, unique: Sequence[tuple[str, BuildSource]]) -> None: raise NotImplementedError
     @abstractmethod
@@ -398,7 +351,6 @@ class ExpressionExtractionScope(ABC):
         )
 
 class LazyInferredTypes(Mapping[ReceiverSpan, InferredReceiverType]):
-    """Format mypy types on first lookup so unqueried spans cost zero formatting."""
     def __init__(self, raw: dict[ReceiverSpan, Type], options: Options, format_type_bare: object, mypy_types: ModuleType) -> None:
         self._raw = raw
         self._options = options
@@ -416,7 +368,6 @@ class LazyInferredTypes(Mapping[ReceiverSpan, InferredReceiverType]):
 
 @dataclass(frozen=True)
 class AllBuiltExpressions(ExpressionExtractionScope):
-    """Check untyped defs and export every typed expression across all built files."""
     def configure_options(self, options: Options, unique: Sequence[tuple[str, BuildSource]]) -> None: return None
     def prepare_sources(self, unique: Sequence[tuple[str, BuildSource]], parsed_trees: Mapping[str, ast.Module] | None=None) -> list[BuildSource]: return [source for _path, source in unique]
     def extract(self, result: BuildResult, options: Options, unique_paths: frozenset[str], compiler_sources: CompilerNamespaceSources) -> Mapping[ReceiverSpan, InferredReceiverType]:
@@ -425,16 +376,15 @@ class AllBuiltExpressions(ExpressionExtractionScope):
         subexpressions = importlib.import_module('mypy.server.subexpr').get_subexpressions
         raw: dict[ReceiverSpan, Type] = {}
         for original, state in compiler_sources.canonical_states(result.graph).items():
-            if original not in unique_paths or state.tree is None: continue
-            for expression in subexpressions(state.tree):
-                if (found := result.types.get(expression)) is not None:
-                    span = ReceiverSpan(original, expression.line, expression.column, expression.end_line, expression.end_column)
-                    raw[span] = found
+            if not (original not in unique_paths or state.tree is None):
+                for expression in subexpressions(state.tree):
+                    if (found := result.types.get(expression)) is not None:
+                        span = ReceiverSpan(original, expression.line, expression.column, expression.end_line, expression.end_column)
+                        raw[span] = found
         return LazyInferredTypes(raw, options, format_type_bare, mypy_types)
 
 @dataclass(frozen=True)
 class RequestedSpanExpressions(ExpressionExtractionScope):
-    """Check untyped defs only in files holding requested spans, elide unrequested annotated function bodies so mypy skips checking them, and export only those spans."""
     file_paths: frozenset[str]
     coords_by_file: Mapping[str, frozenset[tuple[int, int, int, int]]]
     line_ranges_by_file: Mapping[str, tuple[tuple[int, int], ...]]
@@ -480,8 +430,7 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
                 except (OSError, UnicodeDecodeError):
                     prepared.append(source)
                     continue
-            elided = _elide_unrequested_annotated_bodies(raw, self.line_ranges_by_file.get(path, ()), trees.get(path))
-            prepared.append(build_source(source.path, source.module, text=elided))
+            prepared.append(build_source(source.path, source.module, text=_elide_unrequested_annotated_bodies(raw, self.line_ranges_by_file.get(path, ()), trees.get(path))))
         return prepared
     def extract(self, result: BuildResult, options: Options, unique_paths: frozenset[str], compiler_sources: CompilerNamespaceSources) -> Mapping[ReceiverSpan, InferredReceiverType]:
         format_type_bare = importlib.import_module('mypy.messages').format_type_bare
@@ -489,17 +438,15 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
         subexpressions = importlib.import_module('mypy.server.subexpr').get_subexpressions
         raw: dict[ReceiverSpan, Type] = {}
         for original, state in compiler_sources.canonical_states(result.graph).items():
-            if original not in unique_paths or state.tree is None or (not (needed := self.coords_by_file.get(original))): continue
-            for expression in subexpressions(state.tree):
-                if (coords := (expression.line, expression.column, expression.end_line, expression.end_column)) not in needed: continue
-                if (found := result.types.get(expression)) is not None:
-                    span = ReceiverSpan(original, *coords)
-                    raw[span] = found
+            if not (original not in unique_paths or state.tree is None or (not (needed := self.coords_by_file.get(original)))):
+                for expression in subexpressions(state.tree):
+                    if (coords := (expression.line, expression.column, expression.end_line, expression.end_column)) in needed and (found := result.types.get(expression)) is not None:
+                        span = ReceiverSpan(original, *coords)
+                        raw[span] = found
         return LazyInferredTypes(raw, options, format_type_bare, mypy_types)
 
 @contextmanager
 def _quiet_mypy() -> Iterator[None]:
-    """Keep successful builds quiet; retain compiler output on a failed build."""
     stdout, stderr = (io.StringIO(), io.StringIO())
     try:
         with redirect_stderr(stderr), redirect_stdout(stdout): yield
@@ -509,34 +456,15 @@ def _quiet_mypy() -> Iterator[None]:
         raise
 
 def _put_memory_file_with_mtime(fscache: FileSystemCache, hash_digest: Callable[[bytes], str], path: str, text: str, mtime: int, register_in_dir: bool) -> None:
-    """Register `text` at `path` in `fscache` and always stamp its stat with `mtime`.
-
-    Unlike `FineGrainedTypeChecker._put_memory_file`, matching retained bytes still
-    updates `stat_or_none_cache[path]` so incremental `validate_meta` sees the exact
-    virtual mtime instead of a live workspace timestamp.
-    """
     if (retained := fscache.read_cache.get(path)) is not None and (text == (decoded := importlib.import_module('mypy.util').decode_python_encoding(retained)) or text == decoded.replace('\r\n', '\n').replace('\r', '\n')):
         fscache.stat_or_none_cache[path] = os.stat_result((stat.S_IFREG | 420, 0, 0, 1, 0, 0, len(retained), mtime, mtime, mtime))
         return
     FineGrainedTypeChecker._put_memory_file(fscache, hash_digest, path, text, mtime, register_in_dir=register_in_dir)
 
-def _mark_memory_file_absent(fscache: FileSystemCache, path: str) -> None:
-    """Hide a deleted baseline file from mypy's filesystem cache even if still on disk."""
-    fscache.read_cache.pop(path, None)
-    fscache.hash_cache.pop(path, None)
-    fscache.read_error_cache.pop(path, None)
-    fscache.stat_or_none_cache[path] = None
-    fscache.isfile_case_cache[path] = False
-    fscache.exists_case_cache[path] = False
-    if (parent := os.path.normpath(os.path.dirname(path))) in fscache.listdir_cache and (name := os.path.basename(path)) in (entries := fscache.listdir_cache[parent]): entries.remove(name)
-
 @dataclass(frozen=True)
 class SourceBuildCachePolicy:
-    """How `CompilerNamespaceSources.prepared` materializes source entries for mypy."""
     def scope(self) -> str: return uuid4().hex
-    def virtual_namespace_root(self) -> Path | None:
-        """Deterministic virtual root for repo modules, or None to use original paths when unique."""
-        return None
+    def virtual_namespace_root(self) -> Path | None: return None
     def seed_filesystem(self, filesystem: FileSystemCache, hash_digest: Callable[[bytes], str], canonical: Sequence[tuple[str, BuildSource]], mtime: int) -> int:
         for original, source in canonical:
             if source.text is not None:
@@ -547,7 +475,6 @@ class SourceBuildCachePolicy:
 
 @dataclass(frozen=True)
 class IncrementalCacheBuildPolicy(SourceBuildCachePolicy):
-    """Deterministic virtual scope, per-file mtimes, and text-free BuildSource entries so mypy reads bytes from `fscache` and validates serialized SQLite cache entries."""
     namespace_scope: str
     mtimes: Mapping[str, int] = field(default_factory=dict)
     default_mtime: int = 1
@@ -555,7 +482,15 @@ class IncrementalCacheBuildPolicy(SourceBuildCachePolicy):
     def scope(self) -> str: return self.namespace_scope
     def virtual_namespace_root(self) -> Path | None: return advisor_cache_layout.type_baseline_cache_dir() / 'ns' / self.namespace_scope
     def seed_filesystem(self, filesystem: FileSystemCache, hash_digest: Callable[[bytes], str], canonical: Sequence[tuple[str, BuildSource]], mtime: int) -> int:
-        for path in self.absent_paths: _mark_memory_file_absent(filesystem, path)
+        for path in self.absent_paths:
+            fscache = filesystem
+            fscache.read_cache.pop(path, None)
+            fscache.hash_cache.pop(path, None)
+            fscache.read_error_cache.pop(path, None)
+            fscache.stat_or_none_cache[path] = None
+            fscache.isfile_case_cache[path] = False
+            fscache.exists_case_cache[path] = False
+            if (parent := os.path.normpath(os.path.dirname(path))) in fscache.listdir_cache and (name := os.path.basename(path)) in (entries := fscache.listdir_cache[parent]): entries.remove(name)
         for original, source in canonical:
             file_mtime = self.mtimes.get(original, self.default_mtime)
             if source.text is not None: _put_memory_file_with_mtime(filesystem, hash_digest, original, source.text, file_mtime, register_in_dir=not os.path.exists(original))
@@ -567,12 +502,6 @@ _DEFAULT_SOURCE_BUILD_POLICY = SourceBuildCachePolicy()
 
 @dataclass
 class CompilerNamespaceSources:
-    """Native compiler views of retained providers, never new source births.
-
-    Only original entries and original native lookup grant importable names.
-    Canonical source names remain a separate receiver-query selection. Virtual
-    addresses stay inside the original native package/typeshed policy roots.
-    """
     paths: CompilerSourcePaths
     entries: list[BuildSource]
     filesystem: FileSystemCache
@@ -627,7 +556,6 @@ class CompilerNamespaceSources:
         if project: prepared.materialize(granted, mtime)
         return prepared
     def materialize(self, names: Iterable[str], mtime: int) -> None:
-        """Project granted views from their one original byte/stat observation."""
         filesystem = self.filesystem
         for name in names:
             path = self.paths.by_module[name]
@@ -644,72 +572,52 @@ class CompilerNamespaceSources:
                 parent = os.path.dirname(path.address)
                 FineGrainedTypeChecker._ensure_virtual_dir(filesystem, parent, mtime)
                 filesystem.listdir_cache[parent].append(os.path.basename(path.address))
-    def refresh_original(self, original: str, mtime: int) -> None:
-        """Refresh available views without granting an unselected namespace."""
-        self.materialize((view.module for view in self.paths.by_original[original] if view.address in self.filesystem.read_cache), mtime)
+    def refresh_original(self, original: str, mtime: int) -> None: self.materialize((view.module for view in self.paths.by_original[original] if view.address in self.filesystem.read_cache), mtime)
     def canonical_states(self, graph: Mapping[str, State], names: Iterable[str] | None=None) -> dict[str, State]:
         selected_names = self.paths.canonical_names if names is None else tuple(names)
         for name in selected_names:
-            if name not in self.paths.canonical_paths: continue
-            if (state := graph.get(name)) is not None and os.path.abspath(state.xpath) != os.path.abspath(self.paths.by_module[name].address): raise ValueError(f'Canonical namespace loaded another provider: {name}')
+            if name in self.paths.canonical_paths and (state := graph.get(name)) is not None and (os.path.abspath(state.xpath) != os.path.abspath(self.paths.by_module[name].address)):
+                raise ValueError(f'Canonical namespace loaded another provider: {name}')
         return self.paths.canonical_states(graph, selected_names)
 
 class TypeCheckerSession(ABC):
-    """The scan's type checker: one finished build, or the reason there is none."""
     @abstractmethod
     def receiver_types(self, spans: Iterable[ReceiverSpan]) -> Mapping[ReceiverSpan, ReceiverType]: raise NotImplementedError
     def prewarm_files(self, paths: Iterable[str]) -> None: """Ensure receiver types are ready for `paths` before parallel synthesis forks."""
-    def stop(self) -> None:
-        """Release any process-global mypy caches no longer owned by a live session."""
-        release_mypy_process_global_caches()
+    def stop(self) -> None: release_mypy_process_global_caches()
     @property
     @abstractmethod
-    def status(self) -> str:
-        """What the type checker could answer: how much it typed, or why nothing."""
-        raise NotImplementedError
-    def file_version(self, file_path: str) -> int | None:
-        """Per-file monotonic version for incremental sessions, or None when unversioned."""
-        return None
+    def status(self) -> str: raise NotImplementedError
+    def file_version(self, file_path: str) -> int | None: return None
     @staticmethod
     def _active_incremental() -> FineGrainedTypeChecker | None: return None if ScanCache.active() is None else _incremental_type_checker_slot()[0]
     @staticmethod
-    def has_active_incremental() -> bool:
-        """Whether an in-memory incremental type checker is active in this scope."""
-        return TypeCheckerSession._active_incremental() is not None
+    def has_active_incremental() -> bool: return TypeCheckerSession._active_incremental() is not None
     @staticmethod
     def start_active_speculative_sync(sources: SourceTexts) -> None:
-        """Start an asynchronous copy-on-write mypy delta sync in a child process so subsequent ``started(sources)`` can merge its results if unchanged."""
         if (existing := TypeCheckerSession._active_incremental()) is not None: existing.start_speculative_sync(sources)
     @staticmethod
     def send_active_speculative_followup(sources: SourceTexts) -> None:
-        """Send a follow-up stage delta to an already-running speculative mypy sync so it finishes syncing and extracting before settlement arrives."""
         if (existing := TypeCheckerSession._active_incremental()) is not None: existing.send_speculative_followup(sources)
     @staticmethod
     def cancel_active_speculative_sync() -> None:
-        """Abort and reap any in-flight speculative mypy sync owned by this process."""
         if (existing := TypeCheckerSession._active_incremental()) is not None: existing.cancel_speculative_sync()
     @staticmethod
     def seed_incremental(sources: SourceTexts) -> TypeCheckerSession:
-        """Seed or sync an in-memory fine-grained mypy engine inside the active ``ScanCache.scope()`` so subsequent queries and forked workers share it COW."""
         if ScanCache.active() is None: return TypeCheckerSession.started(sources)
         if (existing := (slot := _incremental_type_checker_slot())[0]) is not None and (synced := existing.sync_corpus(sources)) is not None: return synced
         built = FineGrainedTypeChecker.seeded(sources)
         slot[0] = built.fine_grained_or_none()
         return built
     @staticmethod
-    def started(sources: TypeCheckerSources, request: ScannedBuildRequest=WholeScanRequest()) -> TypeCheckerSession:
-        """Build these sources once with exported types, or name why that failed: a session for receivers asked about later, so it keeps every file's types (an in-memory build may hold only what `request` asks about, grown on demand)."""
-        return sources.started(request)
+    def started(sources: TypeCheckerSources, request: ScannedBuildRequest=WholeScanRequest()) -> TypeCheckerSession: return sources.started(request)
     @staticmethod
-    def answers(sources: TypeCheckerSources, spans: Iterable[ReceiverSpan]) -> Mapping[ReceiverSpan, ReceiverType]:
-        """Build these sources once and answer `spans`. Only the files that hold one check untyped defs and only the requested spans are formatted and exported."""
-        return sources.resolve_answers(tuple(spans))
+    def answers(sources: TypeCheckerSources, spans: Iterable[ReceiverSpan]) -> Mapping[ReceiverSpan, ReceiverType]: return sources.resolve_answers(tuple(spans))
     @staticmethod
     def _built(
         sources: TypeCheckerSources,
         scope: ExpressionExtractionScope,
     ) -> TypeCheckerSession:
-        """One build of `sources`, configured and exported according to `scope`."""
         if importlib.util.find_spec("mypy") is None:
             return AstAnnotationTypeChecker(
                 sources.ast_resolver(),
@@ -770,11 +678,6 @@ class TypeCheckerSession(ABC):
         return session
     @staticmethod
     def capture_compiler_providers(corpus: SubmittedSourceCorpus, graph: Mapping[str, State], compiler_sources: CompilerNamespaceSources) -> SubmittedSourceCorpus:
-        """Capture a successor corpus from actual, still-current compiler reads.
-
-                This does not mutate a submitted receipt or certify fresh resolution.
-                Unseen providers, negative lookups and generative readers stay OPEN.
-                """
         files = {source.identity.resolved_path: source for source in corpus.files}
         filesystem = compiler_sources.filesystem
         hash_digest = importlib.import_module('mypy.util').hash_digest
@@ -782,8 +685,8 @@ class TypeCheckerSession(ABC):
             if state.path is None or filesystem.isdir(state.path): continue
             if (path := Path(compiler_sources.paths.original_path(state.path))).suffix not in ('.py', '.pyi'): raise ValueError(f'Compiler provider is not retained Python source: {path}')
             if state.path not in filesystem.read_cache: raise ValueError(f'Compiler provider has no original byte observation: {path}')
-            observed = filesystem.read_cache[state.path]
-            if filesystem.hash_cache.get(state.path) != state.source_hash or hash_digest(observed) != state.source_hash: raise ValueError(f'Compiler provider hash differs from its graph state: {path}')
+            if filesystem.hash_cache.get(state.path) != state.source_hash or hash_digest((observed := filesystem.read_cache[state.path])) != state.source_hash:
+                raise ValueError(f'Compiler provider hash differs from its graph state: {path}')
             identity = PythonModulePathIdentity.from_compiler_path(path, module_name)
             resolved = identity.resolved_path
             _ = identity.declared_import_root
@@ -801,11 +704,6 @@ class TypeCheckerSession(ABC):
         return SubmittedSourceCorpus(corpus.root_sources, tuple(files.values()))
     @staticmethod
     def compiler_filesystem() -> FileSystemCache:
-        """Seed mypy's byte/hash owner from retained inputs, not live providers.
-
-            Uncaptured resolution stays live and unsupported for precise admission.
-            Positive provider bytes are not a fresh import-closure certificate.
-            """
         filesystem = importlib.import_module('mypy.fscache').FileSystemCache()
         hash_digest = importlib.import_module('mypy.util').hash_digest
         directory_leaves: dict[str, list[str]] = defaultdict(list)
@@ -823,7 +721,6 @@ class TypeCheckerSession(ABC):
         return filesystem
     @staticmethod
     def options() -> Options:
-        """The build every scan's type check shares."""
         options = importlib.import_module("mypy.options").Options()
         options.incremental = False
         options.strict_equality = True
@@ -844,11 +741,9 @@ class TypeCheckerSession(ABC):
         return options
     @staticmethod
     def unique_sources(sources: TypeCheckerSources, options: Options) -> tuple[list[tuple[str, BuildSource]], dict[str, str]]:
-        """The sources mypy can build together, and why each other one is left out: mypy refuses the whole build when two files claim one module name."""
         sources_by_module: defaultdict[str, list[tuple[str, BuildSource]]] = defaultdict(list)
         for path, source in sources.pathed(options): sources_by_module[source.module].append((path, source))
-        shared = {path: f'module `{module}` is shared by {len(found)} scanned files' for module, found in sources_by_module.items() if len(found) > 1 for path, _source in found}
-        return ([only for only, *rest in sources_by_module.values() if not rest], shared)
+        return ([only for only, *rest in sources_by_module.values() if not rest], {path: f'module `{module}` is shared by {len(found)} scanned files' for module, found in sources_by_module.items() if len(found) > 1 for path, _source in found})
     @staticmethod
     @contextmanager
     def session(sources: TypeCheckerSources) -> Iterator[TypeCheckerSession]:
@@ -858,15 +753,11 @@ class TypeCheckerSession(ABC):
     @staticmethod
     @contextmanager
     def scoped_session(sources: TypeCheckerSources, spans: Iterable[ReceiverSpan]) -> Iterator[TypeCheckerSession]:
-        """Build these sources once, formatting and exporting only `spans`."""
         with sources.scoped_session(spans) as session: yield session
-    def fine_grained_or_none(self):
-        """Return this session when fine-grained, else None."""
-        return None
+    def fine_grained_or_none(self): return None
 
 @dataclass(frozen=True)
 class AstAnnotationTypeChecker(TypeCheckerSession):
-    """PEP 484 AST annotation type checker used when mypy is unavailable."""
     resolver: AstAnnotationResolver
     fallback_reason: str
     def receiver_types(self, spans: Iterable[ReceiverSpan]) -> Mapping[ReceiverSpan, ReceiverType]:
@@ -882,11 +773,9 @@ UnavailableTypeChecker = declare_record('UnavailableTypeChecker', [('reason', 's
 
 @dataclass
 class DeferredTypeChecker(TypeCheckerSession):
-    """One build of these sources, started by the first question asked of it, so a caller with several checks pays for the build once and only when a receiver needs it."""
     sources: TypeCheckerSources
     _started: TypeCheckerSession | None = None
     def prewarm(self, request: ScannedBuildRequest=WholeScanRequest()) -> TypeCheckerSession:
-        """Start and bind this session once so forked workers share it copy-on-write; an in-memory build may hold only what `request` asks about, grown as more is."""
         if self._started is None: self._started = TypeCheckerSession.started(self.sources, request)
         return self._started
     def prewarm_files(self, paths: Iterable[str]) -> None:
@@ -904,8 +793,6 @@ class DeferredTypeChecker(TypeCheckerSession):
     def status(self) -> str: return 'not started' if self._started is None else self._started.status
 
 def _type_info_conjunction(info: object, types: ModuleType) -> tuple[str, ...]:
-    """Class fullnames a mypy `TypeInfo` satisfies simultaneously (one for a plain class,
-    every base class for a synthetic mypy `<subclass of A and B>` intersection)."""
     if getattr(info, "is_intersection", False):
         return tuple(
             chain.from_iterable(_classes_of(base, types) for base in info.bases)  # type: ignore[attr-defined]
@@ -913,7 +800,6 @@ def _type_info_conjunction(info: object, types: ModuleType) -> tuple[str, ...]:
     return (info.fullname,)  # type: ignore[attr-defined]
 
 def _type_info_families(info: object) -> tuple[str, ...]:
-    """Non-protocol family roots a class-object `TypeInfo` denotes."""
     if getattr(info, "is_intersection", False):
         return tuple(
             base.type.fullname
@@ -928,12 +814,9 @@ def _type_info_families(info: object) -> tuple[str, ...]:
 def _instance_conjunction(
     proper: Type, types: ModuleType
 ) -> tuple[str, ...]:
-    """Class fullnames an `Instance` satisfies simultaneously (one for a plain class,
-    every base class for a synthetic mypy `<subclass of A and B>` intersection)."""
     return _type_info_conjunction(proper.type, types)  # type: ignore[attr-defined]
 
 def _conjunctions_of(found: Type, mypy_types: ModuleType | None=None) -> tuple[tuple[str, ...], ...]:
-    """Union branches of conjunctive class fullnames a mypy type inhabits."""
     types = importlib.import_module('mypy.types') if mypy_types is None else mypy_types
     match (proper := types.get_proper_type(found)):
         case types.Instance(): return (conj,) if (conj := _instance_conjunction(proper, types)) else ()
@@ -945,7 +828,6 @@ def _conjunctions_of(found: Type, mypy_types: ModuleType | None=None) -> tuple[t
     return ()
 
 def _classes_of(found: Type, mypy_types: ModuleType | None=None) -> tuple[str, ...]:
-    """The classes a mypy type is: the decoder at the type checker's boundary."""
     types = importlib.import_module('mypy.types') if mypy_types is None else mypy_types
     match (proper := types.get_proper_type(found)):
         case types.Instance(): return _instance_conjunction(proper, types)
@@ -957,7 +839,6 @@ def _classes_of(found: Type, mypy_types: ModuleType | None=None) -> tuple[str, .
     return ()
 
 def _instances_only(found: Type, mypy_types: ModuleType | None=None) -> bool:
-    """Whether every value of a mypy type is an instance that is not a class. A class is itself an instance of `type`, `object`, its metaclass and any protocol it satisfies, so none of those, nor an unknown type, proves it."""
     types = importlib.import_module('mypy.types') if mypy_types is None else mypy_types
     match (proper := types.get_proper_type(found)):
         case types.Instance():
@@ -968,7 +849,6 @@ def _instances_only(found: Type, mypy_types: ModuleType | None=None) -> bool:
     return False
 
 def _families_of(found: Type, mypy_types: ModuleType | None=None) -> tuple[str, ...]:
-    """The classes `C` when every value of a mypy type is a class `C` or a subclass: `type[C]` for a class that is no protocol, or a union of them; otherwise none."""
     types = importlib.import_module('mypy.types') if mypy_types is None else mypy_types
     match (proper := types.get_proper_type(found)):
         case types.TypeType():
@@ -981,13 +861,11 @@ def _families_of(found: Type, mypy_types: ModuleType | None=None) -> tuple[str, 
 
 @dataclass(frozen=True)
 class BuiltTypeChecker(TypeCheckerSession):
-    """A finished build's types for the scanned files, keyed by expression span."""
     inferred: Mapping[ReceiverSpan, InferredReceiverType]
     shared: Mapping[str, str]
     ast_fallback: AstAnnotationResolver | None = None
     @classmethod
     def of(cls, result: BuildResult, options: Options, paths: frozenset[str], shared: Mapping[str, str], compiler_sources: CompilerNamespaceSources, scope: ExpressionExtractionScope=AllBuiltExpressions(), ast_fallback: AstAnnotationResolver | None=None) -> BuiltTypeChecker:
-        """The selected typed expressions of the scanned files, with the classes each is."""
         return cls(scope.extract(result, options, paths, compiler_sources), shared, ast_fallback)
     def receiver_types(self, spans: Iterable[ReceiverSpan]) -> Mapping[ReceiverSpan, ReceiverType]:
         started = perf_counter()
@@ -1002,9 +880,7 @@ class BuiltTypeChecker(TypeCheckerSession):
     @property
     def status(self) -> str: return f'mypy typed {len(self.inferred)} expression(s); {len(self.shared)} file(s) left out for a module name another file shares'
 
-def _fine_grained_update_fits(delta_size: int, corpus: Mapping[str, object]) -> bool:
-    """Whether a delta of `delta_size` modules is one fine-grained update of `corpus`, rather than a different corpus that a fresh build serves better."""
-    return delta_size <= max(32, len(corpus) // 2)
+def _fine_grained_update_fits(delta_size: int, corpus: Mapping[str, object]) -> bool: return delta_size <= max(32, len(corpus) // 2)
 
 ExpressionCoords = tuple[int, int, int | None, int | None]
 
@@ -1016,7 +892,6 @@ _LARGE_REPO_SEED_MODULE_THRESHOLD = 200
 _LARGE_REPO_SEED_MIN_AVAILABLE_KIB = 2_621_440  # 2.5 GiB
 
 def _host_has_seed_headroom(unique_module_count: int) -> bool:
-    """Skip whole-repo cold disk-cache seeding when host RAM is already tight for a large repo."""
     if unique_module_count < _LARGE_REPO_SEED_MODULE_THRESHOLD: return True
     try: memory = HostMemory.read()
     except OSError: return True
@@ -1027,7 +902,6 @@ def _ancestor_modules(module_name: str) -> tuple[str, ...]:
     return tuple(('.'.join(parts[:end]) for end in range(1, len(parts))))
 
 class _ImportedReachVisitor(ast.NodeVisitor):
-    """Single-pass AST visitor collecting imported attribute chains, bare module loads, and dotted string constants without materializing ``ModuleNodeIndex``."""
     def __init__(self, bound_targets: Mapping[str, set[str]], modules: set[str], packages: set[str]) -> None:
         self._bound_targets = bound_targets
         self._modules = modules
@@ -1068,7 +942,6 @@ class _ImportedReachVisitor(ast.NodeVisitor):
                     self._modules.add(acc)
 
 class _LoadContextProbe(ast.NodeVisitor):
-    """Check whether an ``ast.expr_context`` is ``ast.Load`` via visitor dispatch."""
     def __init__(self) -> None: self._matched = False
     def is_load(self, ctx: ast.expr_context) -> bool:
         self._matched = False
@@ -1078,7 +951,6 @@ class _LoadContextProbe(ast.NodeVisitor):
     def generic_visit(self, _node: ast.AST) -> None: return
 
 class _AttrRootProbe(ast.NodeVisitor):
-    """Peel nested ``ast.Attribute`` nodes and identify root ``ast.Name`` loads."""
     def __init__(self) -> None:
         self._nested: tuple[ast.expr, str] | None = None
         self._name: ast.Name | None = None
@@ -1096,16 +968,6 @@ class _AttrRootProbe(ast.NodeVisitor):
 
 @dataclass(frozen=True)
 class MypyImportReach(ParsedModuleFact):
-    """The other modules a mypy build of one module reads.
-
-    A partial build holds every scanned module its selected modules read,
-    transitively, keeping package exports and in-memory source overlays aligned
-    with a whole-scan build. A module reads its ancestor packages; each module an import names,
-    with that module's ancestors; each name a ``from`` import takes, when it is a
-    submodule; and every submodule under a module object an import binds, since mypy
-    resolves ``pkg.sub`` to any ``pkg.sub`` its build holds, imported here or not.
-    Every import statement counts, reachable or not: holding a module nothing reads
-    changes no type."""
     modules: frozenset[str]
     packages: frozenset[str]
     'The module objects an import binds: every scanned module under one is read too.'
@@ -1117,13 +979,13 @@ class MypyImportReach(ParsedModuleFact):
         statements = parsed_module.fact(ModuleImportStatements)
         from_statements = frozenset(statements.import_froms)
         for statement in statements.imports:
-            if statement in from_statements: continue
-            for alias in statement.names:
-                modules.add(alias.name)
-                modules.update(_ancestor_modules(alias.name))
-                local = alias.asname if alias.asname else alias.name.partition('.')[0]
-                target = alias.name if alias.asname else alias.name.partition('.')[0]
-                bound_targets.setdefault(local, set()).add(target)
+            if statement not in from_statements:
+                for alias in statement.names:
+                    modules.add(alias.name)
+                    modules.update(_ancestor_modules(alias.name))
+                    local = alias.asname if alias.asname else alias.name.partition('.')[0]
+                    target = alias.name if alias.asname else alias.name.partition('.')[0]
+                    bound_targets.setdefault(local, set()).add(target)
         for statement, base in parsed_module.fact(ModuleImportFromTargets).entries:
             modules.add(base)
             modules.update(_ancestor_modules(base))
@@ -1140,18 +1002,13 @@ class MypyImportReach(ParsedModuleFact):
         return cls(frozenset(modules), frozenset(packages))
 
 class ScannedBuild(ABC):
-    """Which scanned modules a live receiver build holds, and what a delta grows it by."""
     def covers_whole_scan(self) -> bool: return False
     @abstractmethod
     def holds(self, module_name: str) -> bool: raise NotImplementedError
     @abstractmethod
-    def delta(self, changed: list[tuple[str, str]], removed: list[tuple[str, str]], asked: Sequence[str], entered: Sequence[str], path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
-        """For one source delta whose `entered` modules are new to the scan: the changed and removed modules mypy updates, and the modules the build grows by to hold what they and the `asked` modules read."""
-        raise NotImplementedError
+    def delta(self, changed: list[tuple[str, str]], removed: list[tuple[str, str]], asked: Sequence[str], entered: Sequence[str], path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]: raise NotImplementedError
     @abstractmethod
-    def unbuilt(self, module_names: Iterable[str]) -> list[str]:
-        """Those of `module_names` the build does not hold yet."""
-        raise NotImplementedError
+    def unbuilt(self, module_names: Iterable[str]) -> list[str]: raise NotImplementedError
     @abstractmethod
     def describe(self, scanned: int) -> str: raise NotImplementedError
 
@@ -1159,7 +1016,6 @@ WholeScanBuild = declare_member('WholeScanBuild', (ScannedBuild,), covers_whole_
 
 @dataclass
 class ImportClosureBuild(ScannedBuild):
-    """The scanned modules some asked-about files read, transitively (their ``MypyImportReach`` within the scan), grown as questions and edits reach more."""
     parsed_by_module: dict[str, ParsedModule]
     built: set[str] = field(default_factory=set)
     def _reach(self, module_name: str, path: str, text: str) -> MypyImportReach:
@@ -1169,7 +1025,6 @@ class ImportClosureBuild(ScannedBuild):
             self.parsed_by_module[module_name] = parsed
         return parsed.fact(MypyImportReach)
     def grow(self, roots: Iterable[str], path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> list[str]:
-        """Add the scanned modules `roots` read, `roots` among them, that the build lacks, and return them. The build is closed already, so the walk stops at each built module but a root."""
         names = sorted(path_by_module)
         pending = [root for root in roots if root in path_by_module]
         seen = set(pending)
@@ -1191,7 +1046,6 @@ class ImportClosureBuild(ScannedBuild):
         self.built.update(grown)
         return sorted(grown)
     def _read_by_built(self, entered: Sequence[str], path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> list[str]:
-        """Those of the `entered` modules, new to the scan, that a built module reads."""
         new = set(entered)
         read: set[str] = set()
         for module_name in self.built if new else ():
@@ -1199,9 +1053,7 @@ class ImportClosureBuild(ScannedBuild):
             read.update(new & reach.modules)
             read.update((name for name in new for package in reach.packages if name.startswith(package + '.')))
         return sorted(read)
-    def settled(self, scanned: int) -> ScannedBuild:
-        """This closure, or the whole scan when it holds nothing or everything."""
-        return self if 0 < len(self.built) < scanned else WholeScanBuild()
+    def settled(self, scanned: int) -> ScannedBuild: return self if 0 < len(self.built) < scanned else WholeScanBuild()
     def holds(self, module_name: str) -> bool: return module_name in self.built
     def delta(self, changed: list[tuple[str, str]], removed: list[tuple[str, str]], asked: Sequence[str], entered: Sequence[str], path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
         built_removed = [(module_name, path) for module_name, path in removed if module_name in self.built]
@@ -1214,12 +1066,9 @@ class ImportClosureBuild(ScannedBuild):
     def describe(self, scanned: int) -> str: return f'{len(self.built)} built, the import closure of those asked about, of {scanned} module(s)'
 
 @ScanCache.cached
-def _incremental_type_checker_slot() -> list[FineGrainedTypeChecker | None]:
-    """The active fine-grained mypy engine for this ``ScanCache.scope()``, if seeded."""
-    return [None]
+def _incremental_type_checker_slot() -> list[FineGrainedTypeChecker | None]: return [None]
 
 def release_mypy_process_global_caches(*, force: bool=False) -> int:
-    """Release mypy's process-global AST and subtype-cache singletons when no incremental `FineGrainedTypeChecker` is live in the active `ScanCache`."""
     if not force and (ScanCache.active() is not None and _incremental_type_checker_slot()[0] is not None): return 0
     released = 0
     if 'mypy.modules_state' in sys.modules:
@@ -1248,7 +1097,6 @@ def release_mypy_process_global_caches(*, force: bool=False) -> int:
 ResidentRepoStore.register_clearable(release_mypy_process_global_caches)
 
 def _type_checker_temp_dir() -> str:
-    """Scratch directory on the persistent cache filesystem (avoids small /tmp tmpfs quotas and keeps SQLite temp files on the same filesystem as cached baselines)."""
     temp_dir = advisor_cache_layout.type_baseline_cache_dir() / 'tmp'
     temp_dir.mkdir(parents=True, exist_ok=True)
     return str(temp_dir)
@@ -1260,7 +1108,6 @@ def _cleanup_owned_tempdir(temp_dir: tempfile.TemporaryDirectory[str], owner_pid
 
 @dataclass(frozen=True)
 class _ExportedTypeDiskCache:
-    """Per-seed SQLite cache of formatted expression types for untouched seeded files."""
     db_path: Path
     sources_digest: str
     def _connect(self) -> sqlite3.Connection:
@@ -1291,15 +1138,12 @@ class _ExportedTypeDiskCache:
 
 @dataclass(frozen=True)
 class _FineGrainedSessionDiskCache:
-    """Persistent fine-grained SQLite cache for `FineGrainedTypeChecker.seeded`."""
     cache_root: Path
     @classmethod
     def default(cls) -> _FineGrainedSessionDiskCache: return cls(cache_root=advisor_cache_layout.type_baseline_cache_dir() / 'fg_sessions')
     @staticmethod
     def _lineage_digest(unique: Sequence[tuple[str, BuildSource]], options: Options) -> str:
-        version_mod = importlib.import_module('mypy.version')
-        top_packages = sorted({source.module.split('.', 1)[0] for _path, source in unique})
-        return hashlib.sha256(json.dumps({'v': 2, 'mypy': str(getattr(version_mod, '__version__', '')), 'py': [sys.version_info.major, sys.version_info.minor], 'opt_py': list(options.python_version), 'untyped': bool(options.check_untyped_defs), 'packages': top_packages}, sort_keys=True).encode('utf-8')).hexdigest()
+        return hashlib.sha256(json.dumps({'v': 2, 'mypy': str(getattr(importlib.import_module('mypy.version'), '__version__', '')), 'py': [sys.version_info.major, sys.version_info.minor], 'opt_py': list(options.python_version), 'untyped': bool(options.check_untyped_defs), 'packages': sorted({source.module.split('.', 1)[0] for _path, source in unique})}, sort_keys=True).encode('utf-8')).hexdigest()
     def db_path(self, digest: str) -> Path: return self.cache_root / digest[:2] / f'{digest}.db'
     def exported_types_db_path(self, digest: str) -> Path: return self.cache_root / digest[:2] / f'{digest}.exported_types.sqlite'
     def meta_path(self, digest: str) -> Path: return self.cache_root / digest[:2] / f'{digest}.meta.json'
@@ -1435,16 +1279,9 @@ class _FineGrainedSessionDiskCache:
             if not allow_seed or not self._seed_db(digest, unique): return None
             loaded = self._load_from_db(digest, unique)
         if loaded is None: return None
-        sources_digest = hashlib.sha256(json.dumps(self._source_hashes(unique), sort_keys=True).encode('utf-8')).hexdigest()
-        return (*loaded, _ExportedTypeDiskCache(db_path=self.exported_types_db_path(digest), sources_digest=sources_digest))
+        return (*loaded, _ExportedTypeDiskCache(db_path=self.exported_types_db_path(digest), sources_digest=hashlib.sha256(json.dumps(self._source_hashes(unique), sort_keys=True).encode('utf-8')).hexdigest()))
 
 class FineGrainedTypeChecker(TypeCheckerSession):
-    """One live in-memory mypy ``FineGrainedBuildManager`` updated on source deltas.
-
-    Seeded once before ``RefactorSearch`` forks so every worker inherits the built
-    module graph copy-on-write and updates only the files a candidate move changed,
-    without touching disk or rebuilding untouched modules.
-    """
     def __init__(self, manager: FineGrainedBuildManager, compiler_sources: CompilerNamespaceSources, options: Options, format_type_bare: object, mypy_types: ModuleType, subexpressions: Callable[[MypyFile], list[Expression]], module_prefix: Callable[[dict[str, State], str], str | None], hash_digest: Callable[[bytes], str], text_by_module: dict[str, str], path_by_module: dict[str, str], shared: dict[str, str], build_scope: ScannedBuild, cache_tempdir: tempfile.TemporaryDirectory[str] | None=None, lazy_export: bool=False, exported_types_cache: _ExportedTypeDiskCache | None=None) -> None:
         self._manager = manager
         self._compiler_sources = compiler_sources
@@ -1479,7 +1316,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         if cache_tempdir is not None: weakref.finalize(self, _cleanup_owned_tempdir, cache_tempdir, os.getpid())
     @staticmethod
     def options() -> Options:
-        """The native receiver-update mode, before namespace roots are projected."""
         options = TypeCheckerSession.options()
         options.incremental = True
         options.fine_grained_incremental = True
@@ -1490,38 +1326,36 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         options.preserve_asts = True
         options.ignore_errors = False
         return options
-    def _rebuild_whole_scan(self) -> bool:
-        """Replace a small closure build in place with a whole-scan build, freeing the closure graph first so memory never holds two mypy builds at once."""
-        build = importlib.import_module('mypy.build')
-        errors = importlib.import_module('mypy.errors')
-        modulefinder = importlib.import_module('mypy.modulefinder')
-        update_mod = importlib.import_module('mypy.server.update')
-        canonical = [(path, modulefinder.BuildSource(path, module_name, None)) for module_name, path in self._path_by_module.items()]
-        self._state_by_path.clear()
-        self._raw_by_file.clear()
-        self._formatted_by_file.clear()
-        self._split_typed_coords_by_file.clear()
-        self._failed = True
-        del self._manager
-        gc.collect()
-        started = perf_counter()
-        self._options = self.options()
-        self._compiler_sources = CompilerNamespaceSources.prepared(canonical, [source for _path, source in canonical], self._fscache, self._options, self._mtime)
-        self._mtime = self._compiler_sources.mtime
-        try:
-            with _quiet_mypy(): self._manager = update_mod.FineGrainedBuildManager(build.build(self._compiler_sources.entries, self._options, fscache=self._fscache))
-        except errors.CompileError: return False
-        self._failed = False
-        self._state_by_path = self._compiler_sources.canonical_states(self._manager.graph)
-        self._build_scope = WholeScanBuild()
-        TypeCheckerTimingLedger.active().record(TypeCheckerTiming(build_seconds=perf_counter() - started))
-        return True
     def _grow_to_whole_scan(self) -> bool:
         if self._failed or not self._flush_deferred_split_delta(): return False
         if not (unbuilt := self._build_scope.unbuilt(self._path_by_module)):
             self._build_scope = WholeScanBuild()
             return not self._failed
-        if not _fine_grained_update_fits(len(unbuilt), self._path_by_module): return self._rebuild_whole_scan()
+        if not _fine_grained_update_fits(len(unbuilt), self._path_by_module):
+            build = importlib.import_module('mypy.build')
+            errors = importlib.import_module('mypy.errors')
+            modulefinder = importlib.import_module('mypy.modulefinder')
+            update_mod = importlib.import_module('mypy.server.update')
+            canonical = [(path, modulefinder.BuildSource(path, module_name, None)) for module_name, path in self._path_by_module.items()]
+            self._state_by_path.clear()
+            self._raw_by_file.clear()
+            self._formatted_by_file.clear()
+            self._split_typed_coords_by_file.clear()
+            self._failed = True
+            del self._manager
+            gc.collect()
+            started = perf_counter()
+            self._options = self.options()
+            self._compiler_sources = CompilerNamespaceSources.prepared(canonical, [source for _path, source in canonical], self._fscache, self._options, self._mtime)
+            self._mtime = self._compiler_sources.mtime
+            try:
+                with _quiet_mypy(): self._manager = update_mod.FineGrainedBuildManager(build.build(self._compiler_sources.entries, self._options, fscache=self._fscache))
+            except errors.CompileError: return False
+            self._failed = False
+            self._state_by_path = self._compiler_sources.canonical_states(self._manager.graph)
+            self._build_scope = WholeScanBuild()
+            TypeCheckerTimingLedger.active().record(TypeCheckerTiming(build_seconds=perf_counter() - started))
+            return True
         if self._apply_delta_and_touched([], [], self._shared, unbuilt) is None: return False
         self._build_scope = WholeScanBuild()
         return not self._failed
@@ -1585,9 +1419,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
     def seeded(
         cls, sources: SourceTexts, request: ScannedBuildRequest = WholeScanRequest()
     ) -> TypeCheckerSession:
-        """Seed one live ``FineGrainedBuildManager`` over ``sources`` in memory: over
-        every one, or over what `request` asks about, grown as later questions and
-        edits reach more."""
         if importlib.util.find_spec("mypy") is None:
             return AstAnnotationTypeChecker(
                 sources.ast_resolver(),
@@ -1687,7 +1518,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         )
         return checker
     def _retire_unreachable_instances(self) -> tuple[str, ...]:
-        """Retire native graph instances, leaving available source views intact."""
         graph = self._manager.graph
         reachable = frozenset(DirectedGraph({None: tuple((name for name in self._path_by_module if self._build_scope.holds(name))), **{name: tuple((dependency for dependency in chain(state.ancestors or (), state.dependencies) if dependency in graph)) for name, state in graph.items()}}).reachable_from(None))
         if (retired := [(name, state.xpath) for name, state in graph.items() if name not in reachable]): self._manager.update([], retired)
@@ -1702,8 +1532,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         shared: dict[str, str],
         asked: Iterable[str] = (),
     ) -> set[str] | None:
-        """Apply one source delta; a closure build also grows by the scanned modules
-        the changed built modules and the `asked` modules newly read."""
         asked = tuple(asked)
         if not any((changed, removed, asked)):
             self._shared = shared
@@ -1903,7 +1731,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         return (formatted_by_file, typed_coords_by_file)
     @staticmethod
     def _changed_top_level_symbols(old_text: str, new_text: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
-        """Return `(changed_declared_symbols, added_referenced_names, added_import_modules)` via AST comparison of top-level statements."""
         try:
             old_mod = ast.parse(old_text)
             new_mod = ast.parse(new_text)
@@ -1929,11 +1756,10 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             if isinstance(stmt, ast.ImportFrom):
                 if (key := (stmt.module, tuple((alias.name for alias in stmt.names)))) not in old_imports:
                     if stmt.module: added_import_mods.add(stmt.module)
-                    for alias in stmt.names: added_refs.add(alias.name)
+                    added_refs.update((alias.name for alias in stmt.names))
                 continue
             if isinstance(stmt, ast.Import):
-                if (key := (None, tuple((alias.name for alias in stmt.names)))) not in old_imports:
-                    for alias in stmt.names: added_import_mods.add(alias.name)
+                if (key := (None, tuple((alias.name for alias in stmt.names)))) not in old_imports: added_import_mods.update((alias.name for alias in stmt.names))
                 continue
             dumped = ast.dump(stmt)
             for name in _stmt_names(stmt):
@@ -1959,7 +1785,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                     elif isinstance(node, ast.Attribute): old_refs.add(node.attr)
         return (frozenset(changed_symbols), frozenset(added_refs - old_refs), frozenset(added_import_mods))
     def _partition_independent_delta(self, changed: list[tuple[str, str, str]]) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]], dict[str, frozenset[str]], dict[str, frozenset[str]]] | None:
-        """Partition ``changed`` into two balanced groups weighted by fine-grained mypy trigger fanout and module size, keeping coupled modules together."""
         if len(changed) < 4: return None
         deps_map = self._manager.deps
         graph = self._manager.graph
@@ -2031,8 +1856,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         req_r: int,
         res_w: int,
     ) -> tuple[bool, object]:
-        """Execute stage-0 (optionally 2-way split-parallel when independent)
-        and optional stage-1 follow-up inside the speculative child."""
         split = self._partition_independent_delta(changed)
         split_b_result: tuple[
             set[str],
@@ -2262,14 +2085,8 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             all_touched
         )
         return (True, (all_touched, formatted_by_file, typed_coords_by_file))
-    def _speculative_sync_pays(self, changed: list[tuple[str, str, str]], removed: list[tuple[str, str]]) -> bool:
-        """A background child pays for an edit-only delta of three or more modules that is still one fine-grained update."""
-        return not removed and len(changed) >= 3 and all((self._path_by_module.get(name) == path for name, path, _text in changed)) and _fine_grained_update_fits(len(changed), self._path_by_module)
+    def _speculative_sync_pays(self, changed: list[tuple[str, str, str]], removed: list[tuple[str, str]]) -> bool: return not removed and len(changed) >= 3 and all((self._path_by_module.get(name) == path for name, path, _text in changed)) and _fine_grained_update_fits(len(changed), self._path_by_module)
     def start_speculative_sync(self, sources: SourceTexts) -> None:
-        """Fork one child to typecheck ``sources`` delta against this live engine
-        in the background and wait for any follow-up delta on a second pipe, so
-        subsequent ``sync_corpus`` transitions ``stage0 -> final`` sequentially
-        inside the already-warm child."""
         if (
             not sys.platform.startswith("linux")
             or self._deferred_split_delta
@@ -2412,11 +2229,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 return self
         return None
     def sync_corpus(self, sources: SourceTexts) -> TypeCheckerSession | None:
-        """Update this live engine to match a full corpus ``sources``.
-
-                            Returns ``None`` if too many modules changed (different corpus) or mypy
-                            encountered a blocking error so the caller falls back to a fresh build.
-                            """
         unique, shared = TypeCheckerSession.unique_sources(sources, self._options)
         next_by_module = {source.module: (path, source.text or '') for path, source in unique}
         changed = [(module_name, path, text) for module_name, (path, text) in next_by_module.items() if self._path_by_module.get(module_name) != path or self._text_by_module.get(module_name) != text]
@@ -2431,7 +2243,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             if not self._flush_deferred_split_delta(): return None
         return None if not _fine_grained_update_fits(len(changed) + len(removed), self._path_by_module) or not self._apply_delta(changed, removed, shared) else self
     def sync_overlay(self, sources: SourceTexts) -> TypeCheckerSession | None:
-        """Update only files present in a subset ``sources`` without removing untouched modules from the live corpus."""
         unique, shared = TypeCheckerSession.unique_sources(sources, self._options)
         changed: list[tuple[str, str, str]] = []
         for path, source in unique:
@@ -2454,7 +2265,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._raw_by_file[file_path] = raw
         return raw
     def _ensure_exported_files(self, paths: Iterable[str]) -> None:
-        """Populate expression types and ASTs on demand for cached files."""
         if self._failed: return
         to_export: list[tuple[str, str]] = []
         export_paths: list[str] = []
@@ -2463,8 +2273,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             if path in seen_paths or path in self._exported_files: continue
             seen_paths.add(path)
             if self._state_by_path.get(path) is None: continue
-            views = self._compiler_sources.paths.by_original.get(path, ())
-            if (canonical_view := next((view for view in views if view.module in self._compiler_sources.paths.canonical_paths), None)) is None: continue
+            if (canonical_view := next((view for view in self._compiler_sources.paths.by_original.get(path, ()) if view.module in self._compiler_sources.paths.canonical_paths), None)) is None: continue
             to_export.append((canonical_view.module, canonical_view.address))
             export_paths.append(path)
         if not to_export: return
@@ -2515,8 +2324,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         if exported_paths and self._exported_types_cache is not None and (not self._has_applied_delta):
             to_store: dict[str, dict[ExpressionCoords, InferredReceiverType]] = {}
             for path in exported_paths:
-                raw_types = self._file_raw_types(path)
-                inferred_map = {coords: ExpressionExtractionScope._inferred_type(found, self._options, self._format_type_bare, self._mypy_types) for coords, found in raw_types.items()}
+                inferred_map = {coords: ExpressionExtractionScope._inferred_type(found, self._options, self._format_type_bare, self._mypy_types) for coords, found in self._file_raw_types(path).items()}
                 self._cached_inferred_by_file[path] = inferred_map
                 to_store[path] = inferred_map
             self._exported_types_cache.store_many(to_store)
@@ -2549,7 +2357,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             return refined
         return FailedReceiverType(f'the build exported no type at {span.location}')
     def _build_asked(self, paths: Iterable[str]) -> None:
-        """Grow a closure build by the import closure of each scanned file asked about."""
         if self._failed or not (unbuilt := set(paths).difference(self._state_by_path)): return
         module_by_path = {path: module for module, path in self._path_by_module.items()}
         if not (asked := self._build_scope.unbuilt((module_by_path[path] for path in unbuilt if path in module_by_path))) or (self._deferred_split_delta and (not self._flush_deferred_split_delta())): return
@@ -2564,7 +2371,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         TypeCheckerTimingLedger.active().record(TypeCheckerTiming(lookup_seconds=perf_counter() - started, lookups=len(answers)))
         return answers
     def stop(self) -> None:
-        """Keep a ScanCache-owned engine alive; release standalone tempdirs and mypy globals."""
         if ScanCache.active() is not None and _incremental_type_checker_slot()[0] is self: return
         if self._cache_tempdir is not None:
             _cleanup_owned_tempdir(self._cache_tempdir, os.getpid())
@@ -2577,22 +2383,12 @@ class FineGrainedTypeChecker(TypeCheckerSession):
 __all__ = ('BuiltTypeChecker', 'FineGrainedTypeChecker', 'SourceFiles', 'SourceTexts', 'TypeCheckerSession', 'TypeCheckerSources', 'TypeCheckerTiming', 'TypeCheckerTimingLedger', 'UnavailableTypeChecker')
 
 @ScanCache.cached
-def _type_errors_by_state() -> dict[tuple[tuple[str, str, str], ...], TypeErrors]:
-    """The scan's whole-tree type errors, by the source state they were built from."""
-    return {}
+def _type_errors_by_state() -> dict[tuple[tuple[str, str, str], ...], TypeErrors]: return {}
 
 _LINE_IN_MESSAGE = re.compile('\\bline \\d+')
 
 @dataclass
 class _DeserializedBuiltinsRepair:
-    """Restore `__builtins__` on deserialized stdlib function types.
-
-    Upstream mypy's `SymbolTable.write()`/`serialize()` skips every entry named
-    `__builtins__` (assuming module-level builtins), which silently drops the
-    `__builtins__` property from deserialized `types.FunctionType` and
-    `builtins.function` stubs. Copying its return type from `__globals__` keeps
-    incremental diagnostics byte-for-byte identical to cold builds.
-    """
     _TARGETS: ClassVar[tuple[tuple[str, str], ...]] = (('types', 'FunctionType'), ('builtins', 'function'))
     modules: dict[str, MypyFile] | None = None
     repaired: set[tuple[str, str]] = field(default_factory=set)
@@ -2618,7 +2414,6 @@ class _DeserializedBuiltinsRepair:
         if len(self.repaired) == len(self._TARGETS): self.done = True
 
 def _deserialized_builtins_plugins(options: Options) -> list[Plugin]:
-    """Build one mypy `Plugin` instance per build without a top-level `mypy` import."""
     plugin_base: type[Plugin] = importlib.import_module('mypy.plugin').Plugin
     repair = _DeserializedBuiltinsRepair()
     def set_modules(self: Plugin, modules: dict[str, MypyFile]) -> None:
@@ -2630,7 +2425,6 @@ def _deserialized_builtins_plugins(options: Options) -> list[Plugin]:
     return [type('_DeserializedBuiltinsPropertyPlugin', (plugin_base,), {'set_modules': set_modules, 'get_type_analyze_hook': repair_hook, 'get_attribute_hook': repair_hook})(options)]
 
 def _finalize_deserialized_builtins_repair(manager: BuildManager) -> None:
-    """Run the builtins repair once after `build.build` and detach the temporary Python hook plugin so subsequent isolated type exports stay in compiled mypyc."""
     _DeserializedBuiltinsRepair(modules=manager.modules).repair()
     plugins = cast('ChainedPlugin', manager.plugin)._plugins
     plugins[:] = [entry for entry in plugins if type(entry).__name__ != '_DeserializedBuiltinsPropertyPlugin']
@@ -2640,28 +2434,18 @@ def _mypy_cache_db_relative_path(options: Options) -> Path:
     return Path(f'{major}.{minor}') / 'cache.db'
 
 def _checkpoint_sqlite_cache(db_path: Path) -> None:
-    """Fold WAL frames into a single self-contained immutable SQLite cache file."""
     connection = sqlite3.connect(str(db_path))
     try: connection.execute('PRAGMA journal_mode=DELETE')
     finally: connection.close()
 
 def child_type_errors(states: tuple[tuple[tuple[str, str, str], ...], ...], inputs: PythonModuleInputs) -> tuple[dict[str, tuple[str, ...]], ...]:
-    """Build each state in one scan under its caller's retained input authority."""
     with inputs.activated(), ScanCache.isolated_scope(): return tuple((dict(TypeErrors.of(TextState(texts)).by_file) for texts in states))
 
 def child_type_errors_incremental(head_state: tuple[tuple[str, str, str], ...], base_state: tuple[tuple[str, str, str], ...], baseline_db: str, namespace_scope: str, base_errors_by_file: dict[str, tuple[str, ...]] | None, inputs: PythonModuleInputs) -> dict[str, tuple[str, ...]]:
-    """Build `head_state` incrementally from an immutable baseline SQLite cache."""
     with inputs.activated(), ScanCache.isolated_scope():
         return dict(TypeErrors.incremental_from_baseline(TextState(head_state), TextState(base_state), Path(baseline_db), namespace_scope=namespace_scope, base_errors=None if base_errors_by_file is None else TypeErrors(base_errors_by_file)).by_file)
 
-def _content_mtime(text: str) -> int:
-    """Deterministic positive virtual mtime >= 2 derived from file content.
-
-    Keeps `default_mtime = 1` reserved for untouched silently-followed disk modules
-    while letting seeded baseline builds and head builds share identical mtimes for
-    every unchanged explicit module across commits.
-    """
-    return value if (value := (int.from_bytes(hashlib.blake2s(text.encode('utf-8'), digest_size=4).digest(), 'big') & 2147483647)) >= 2 else 2
+def _content_mtime(text: str) -> int: return value if (value := (int.from_bytes(hashlib.blake2s(text.encode('utf-8'), digest_size=4).digest(), 'big') & 2147483647)) >= 2 else 2
 
 def _head_mtimes(head: SourceState, base_by_path: Mapping[str, str]) -> dict[str, int]:
     mtimes: dict[str, int] = {}
@@ -2679,12 +2463,6 @@ def _repo_relative_path(path: str, repo_root: Path) -> str:
 
 @dataclass(frozen=True)
 class AnchorBaselineMeta:
-    """Worktree-invariant content manifest for one immutable fine-grained anchor SQLite DB.
-
-    Allows advancing `origin/main` by up to N files (or comparing a `head` branch across
-    any worktree of the same repo) via zero-copy `FineGrainedBuildManager` in ~0.9s
-    instead of rebuilding a 25-120s coarse baseline SQLite DB on every merge.
-    """
     db_path: str
     namespace_scope: str
     module_fingerprints: dict[str, tuple[str, str, int]]
@@ -2706,7 +2484,6 @@ class AnchorBaselineMeta:
             return None
         return None if loaded.namespace_scope != expected_scope or not loaded.has_existing_db() else loaded
     def remap_errors_by_file(self, repo_root: Path, target_paths_by_rel: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
-        """Project worktree-relative anchor errors onto `repo_root`'s exact file paths."""
         resolved_root = repo_root.resolve()
         by_file: dict[str, tuple[str, ...]] = {}
         for rel, messages in self.errors_by_rel_path.items():
@@ -2714,10 +2491,6 @@ class AnchorBaselineMeta:
             by_file[mapped] = messages
         return by_file
     def diff_target(self, repo_root: Path, target: SourceState) -> tuple[list[str], list[tuple[str, str]], dict[str, int], dict[str, str]]:
-        """Compare `target` against the anchor fingerprints in O(|target|).
-
-                        Returns `(changed_paths, removed_mod_and_path, mtimes, target_paths_by_rel)`.
-                        """
         resolved_root = repo_root.resolve()
         changed_paths: list[str] = []
         mtimes: dict[str, int] = {}
@@ -2741,17 +2514,14 @@ class AnchorBaselineMeta:
         return (changed_paths, [(mod_name, rel if os.path.isabs(rel) else str(resolved_root / rel)) for rel, (mod_name, _prev_hash, _prev_mtime) in self.module_fingerprints.items() if rel not in seen_rels], mtimes, target_paths_by_rel)
 
 def child_type_errors_from_anchor(target_state: tuple[tuple[str, str, str], ...], repo_root: str, anchor: AnchorBaselineMeta, max_changed: int, base_state: tuple[tuple[str, str, str], ...], base_errors_by_file: dict[str, tuple[str, ...]], inputs: PythonModuleInputs) -> dict[str, tuple[str, ...]]:
-    """Compute head `target_state` errors incrementally from `anchor` in an isolated child."""
     with inputs.activated(), ScanCache.isolated_scope():
         return dict(TypeErrors.incremental_from_anchor(TextState(target_state), TextState(base_state), Path(repo_root), anchor, base_errors=TypeErrors(base_errors_by_file), max_changed=max_changed).by_file)
 
 def child_advance_baseline_from_anchor(target_state: tuple[tuple[str, str, str], ...], repo_root: str, anchor: AnchorBaselineMeta, max_changed: int, inputs: PythonModuleInputs, destination_db: str | None=None) -> dict[str, tuple[str, ...]] | None:
-    """Advance baseline errors from `anchor` in an isolated child, or return None on rebuild."""
     with inputs.activated(), ScanCache.isolated_scope():
         return None if (advanced := TypeErrors.advance_baseline_from_anchor(TextState(target_state), Path(repo_root), anchor, max_changed=max_changed, destination_db=None if destination_db is None else Path(destination_db))) is None else dict(advanced.by_file)
 
 def child_type_errors_baseline(base_state: tuple[tuple[str, str, str], ...], destination_db: str, namespace_scope: str, inputs: PythonModuleInputs, seed_db: str | None=None) -> dict[str, tuple[str, ...]]:
-    """Build `base_state` and publish its SQLite cache in an isolated child."""
     with inputs.activated(), ScanCache.isolated_scope():
         return dict(TypeErrors.build_baseline_cache(TextState(base_state), Path(destination_db), namespace_scope=namespace_scope, seed_db=None if seed_db is None else Path(seed_db)).by_file)
 
@@ -2768,11 +2538,6 @@ _TYPE_ERRORS_ANCHOR_CHILD = f'import os, pickle, sys; from {__name__} import {ch
 _TYPE_ERRORS_ANCHOR_ADVANCE_CHILD = f'import os, pickle, sys; from {__name__} import {child_advance_baseline_from_anchor.__name__}; sys.stdout.buffer.write(pickle.dumps({child_advance_baseline_from_anchor.__name__}(*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)'
 
 class PendingTypeErrorsChild:
-    """An isolated mypy diagnostic child running concurrently with structural analysis.
-
-    Uses unlinked temporary files for stdin/stdout/stderr so large pickled payloads
-    never block on OS pipe buffers and the parent stays single-threaded (fork-safe).
-    """
     def __init__(self, script: str, payload: bytes, label: str) -> None:
         self._label = label
         self._finished = False
@@ -2788,9 +2553,7 @@ class PendingTypeErrorsChild:
             self._stderr_file.close()
             raise
         finally: stdin_file.close()
-    def ready(self) -> bool:
-        """Whether an uncollected successful result can be read without waiting."""
-        return not self._finished and self._proc.poll() == 0
+    def ready(self) -> bool: return not self._finished and self._proc.poll() == 0
     def wait_bytes(self) -> bytes:
         if self._finished: raise RuntimeError(f'the {self._label} child was already collected')
         self._finished = True
@@ -2804,8 +2567,7 @@ class PendingTypeErrorsChild:
             stdout = self._stdout_file.read()
             if rc != 0:
                 self._stderr_file.seek(0)
-                stderr = self._stderr_file.read()
-                raise RuntimeError(f'the {self._label} child process failed:\n' + stderr.decode(errors='replace')[-2000:])
+                raise RuntimeError(f'the {self._label} child process failed:\n' + self._stderr_file.read().decode(errors='replace')[-2000:])
             return stdout
         except BaseException:
             if self._proc.poll() is None:
@@ -2831,19 +2593,15 @@ class PendingTypeErrorsChild:
             self._stderr_file.close()
 
 def _run_type_errors_child(script: str, payload: bytes, label: str) -> bytes:
-    """Execute one isolated mypy diagnostic child and return its pickled stdout."""
     if (child := subprocess.run(ChildSearchPath.this_package().isolated_argv(script), input=payload, capture_output=True, check=False, env=ChildSearchPath.this_package().environment())).returncode != 0:
         raise RuntimeError(f'the {label} child process failed:\n' + child.stderr.decode(errors='replace')[-2000:])
     return child.stdout
 
 @dataclass(frozen=True)
 class TypeErrors:
-    """The errors one whole-tree build reports, by file and message: a change is proved type-safe when the build of its result reports none the build of its source does not. Lines are left out, since an edit moves the lines below it."""
     by_file: Mapping[str, tuple[str, ...]]
     @classmethod
-    def from_errors_by_file(cls, by_file: Mapping[str, tuple[str, ...]]) -> TypeErrors:
-        """Snapshot a mutable per-file error map into an immutable `TypeErrors`."""
-        return cls(dict(by_file))
+    def from_errors_by_file(cls, by_file: Mapping[str, tuple[str, ...]]) -> TypeErrors: return cls(dict(by_file))
     @staticmethod
     def _parse_error_lines(lines: Iterable[str]) -> dict[str, tuple[str, ...]]:
         found: defaultdict[str, list[str]] = defaultdict(list)
@@ -2855,22 +2613,13 @@ class TypeErrors:
         return {path: tuple(messages) for path, messages in found.items()}
     @classmethod
     def of(cls, sources: SourceState) -> TypeErrors:
-        """Fresh native diagnostics, memoized only for the exact same source state.
-
-            Native whole-module refresh can change inferred members and both invent
-            and lose errors on unchanged source. Each distinct state needs its own
-            build; the inference session's mutable graph is not a diagnostic receipt.
-            """
         built = _type_errors_by_state()
         if (state := sources.state) not in built: built[state] = cls._built(sources)
         return built[state]
     @classmethod
-    def is_available(cls) -> bool:
-        """Whether mypy is importable in this runtime for whole-tree error diffs."""
-        return importlib.util.find_spec('mypy') is not None
+    def is_available(cls) -> bool: return importlib.util.find_spec('mypy') is not None
     @staticmethod
     def options() -> Options:
-        """Diagnostic build flags, shared by the exact baseline key and fresh builds."""
         options = TypeCheckerSession.options()
         options.incremental = True
         options.fine_grained_incremental = False
@@ -2885,8 +2634,7 @@ class TypeErrors:
         options.ignore_errors = False
         return options
     @classmethod
-    def require_available(cls) -> None:
-        if not cls.is_available(): raise NeedsInput(f'mypy is not installed ({TYPES_EXTRA})', NeededInput.PROOF)
+    def require_available(cls) -> None: NeedsInput.fail_if(not cls.is_available(), f'mypy is not installed ({TYPES_EXTRA})', NeededInput.PROOF)
     @classmethod
     def _built(cls, sources: TypeCheckerSources, *, options: Options | None=None, cache_policy: SourceBuildCachePolicy=_DEFAULT_SOURCE_BUILD_POLICY, extra_plugins: Sequence[Plugin]=()) -> TypeErrors:
         cls.require_available()
@@ -2898,7 +2646,6 @@ class TypeErrors:
         return cls(compiler_sources.paths.original_files(cls._parse_error_lines(result.errors)))
     @classmethod
     def build_baseline_cache(cls, base: SourceState, destination_db: Path, *, namespace_scope: str, seed_db: Path | None=None) -> TypeErrors:
-        """Build `base` once with mypy's native fine-grained SQLite cache and publish one immutable DB."""
         cls.require_available()
         destination_db.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='nra-mypy-seed-', dir=str(destination_db.parent)) as staging_dir:
@@ -2920,7 +2667,6 @@ class TypeErrors:
         return errors
     @classmethod
     def _coarse_incremental_from_baseline(cls, head: SourceState, baseline_db: Path, *, cache_policy: IncrementalCacheBuildPolicy, destination_db: Path | None=None) -> TypeErrors:
-        """Build source diagnostics with an isolated writable copy of the cache."""
         staging_parent = baseline_db.parent if destination_db is None else destination_db.parent
         staging_parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='nra-mypy-head-', dir=str(staging_parent)) as head_dir:
@@ -2943,80 +2689,53 @@ class TypeErrors:
                 return cls.of(head)
     @classmethod
     def advance_baseline_from_anchor(cls, base: SourceState, repo_root: Path, anchor: AnchorBaselineMeta, *, max_changed: int=48, destination_db: Path | None=None) -> TypeErrors | None:
-        """Check current source against a private copy of the lineage anchor."""
         cls.require_available()
         changed_paths, removed, mtimes, target_paths = anchor.diff_target(repo_root, base)
         if not changed_paths and (not removed): return cls(anchor.remap_errors_by_file(repo_root, target_paths))
         if len(changed_paths) + len(removed) > max_changed: return None
-        policy = IncrementalCacheBuildPolicy(namespace_scope=anchor.namespace_scope, mtimes=mtimes, absent_paths=frozenset((path for _module, path in removed)))
-        return cls._coarse_incremental_from_baseline(base, Path(anchor.db_path), cache_policy=policy, destination_db=destination_db)
+        return cls._coarse_incremental_from_baseline(base, Path(anchor.db_path), cache_policy=IncrementalCacheBuildPolicy(namespace_scope=anchor.namespace_scope, mtimes=mtimes, absent_paths=frozenset((path for _module, path in removed))), destination_db=destination_db)
     @staticmethod
     def _state_unchanged(head: SourceState, base: SourceState) -> bool: return head.state == base.state
     @classmethod
     def incremental_from_anchor(cls, head: SourceState, base: SourceState, repo_root: Path, anchor: AnchorBaselineMeta, *, base_errors: TypeErrors | None=None, max_changed: int=64) -> TypeErrors:
-        """Check `head` source using the anchor cache without modifying the anchor."""
         cls.require_available()
-        if base_errors is not None and cls._state_unchanged(head, base): return base_errors
-        return cls.of(head) if (result := cls.advance_baseline_from_anchor(head, repo_root, anchor, max_changed=max_changed)) is None else result
+        return base_errors if base_errors is not None and cls._state_unchanged(head, base) else cls.of(head) if (result := cls.advance_baseline_from_anchor(head, repo_root, anchor, max_changed=max_changed)) is None else result
     @classmethod
     def start_child_from_anchor(cls, head: SourceState, base: SourceState, repo_root: Path, anchor: AnchorBaselineMeta, *, base_errors: TypeErrors, max_changed: int=64) -> PendingTypeErrorsChild | TypeErrors:
-        """Launch an anchor-backed incremental head build in an isolated child."""
         cls.require_available()
         return base_errors if cls._state_unchanged(head, base) else PendingTypeErrorsChild(_TYPE_ERRORS_ANCHOR_CHILD, pickle.dumps((head.state, str(repo_root), anchor, max_changed, base.state, dict(base_errors.by_file), PythonModuleInputs.current())), "anchor incremental type-error build's")
     @classmethod
     def in_child_advance_from_anchor(cls, base: SourceState, repo_root: Path, anchor: AnchorBaselineMeta, *, max_changed: int=48, destination_db: Path | None=None) -> TypeErrors | None:
-        """Try advancing baseline errors from `anchor` in an isolated child process."""
         cls.require_available()
         found: dict[str, tuple[str, ...]] | None = pickle.loads(_run_type_errors_child(_TYPE_ERRORS_ANCHOR_ADVANCE_CHILD, pickle.dumps((base.state, str(repo_root), anchor, max_changed, PythonModuleInputs.current(), None if destination_db is None else str(destination_db))), "anchor baseline advance's"))
         return None if found is None else cls(found)
     @classmethod
     def in_child_from_anchor(cls, head: SourceState, base: SourceState, repo_root: Path, anchor: AnchorBaselineMeta, *, base_errors: TypeErrors, max_changed: int=64) -> TypeErrors:
-        """Run an anchor-backed incremental head build in an isolated child."""
         cls.require_available()
         return base_errors if cls._state_unchanged(head, base) else cls(pickle.loads(_run_type_errors_child(_TYPE_ERRORS_ANCHOR_CHILD, pickle.dumps((head.state, str(repo_root), anchor, max_changed, base.state, dict(base_errors.by_file), PythonModuleInputs.current())), "anchor incremental type-error build's")))
     @classmethod
     def incremental_from_baseline(cls, head: SourceState, base: SourceState, baseline_db: Path, *, namespace_scope: str, base_errors: TypeErrors | None=None) -> TypeErrors:
-        """Check current source against a writable copy of the immutable baseline.
-
-            Fine-grained graphs support inference, not diagnostic receipts: cached or
-            partially refreshed bodies can invent or lose errors even in changed files.
-            """
         cls.require_available()
         if base_errors is not None and cls._state_unchanged(head, base): return base_errors
         base_by_path = {path: text for path, _module, text in base.state}
-        head_paths = frozenset((path for path, _module, _text in head.state))
-        return cls._coarse_incremental_from_baseline(head, baseline_db, cache_policy=IncrementalCacheBuildPolicy(namespace_scope=namespace_scope, mtimes=_head_mtimes(head, base_by_path), absent_paths=frozenset(base_by_path) - head_paths))
+        return cls._coarse_incremental_from_baseline(head, baseline_db, cache_policy=IncrementalCacheBuildPolicy(namespace_scope=namespace_scope, mtimes=_head_mtimes(head, base_by_path), absent_paths=frozenset(base_by_path) - frozenset((path for path, _module, _text in head.state))))
     @classmethod
     def in_child_baseline(cls, base: SourceState, destination_db: Path, *, namespace_scope: str, seed_db: Path | None=None) -> TypeErrors:
-        """Build `base` and publish its SQLite cache in an isolated child process."""
         cls.require_available()
         return cls(pickle.loads(_run_type_errors_child(_TYPE_ERRORS_BASELINE_CHILD, pickle.dumps((base.state, str(destination_db), namespace_scope, PythonModuleInputs.current(), None if seed_db is None else str(seed_db))), "baseline type-error build's")))
     @classmethod
     def start_child_incremental(cls, head: SourceState, base: SourceState, baseline_db: Path, *, namespace_scope: str, base_errors: TypeErrors | None=None) -> PendingTypeErrorsChild | TypeErrors:
-        """Launch an incremental head build in an isolated child without blocking."""
         cls.require_available()
         return base_errors if base_errors is not None and head.state == base.state else PendingTypeErrorsChild(_TYPE_ERRORS_INCREMENTAL_CHILD, pickle.dumps((head.state, base.state, str(baseline_db), namespace_scope, None if base_errors is None else dict(base_errors.by_file), PythonModuleInputs.current())), "incremental type-error build's")
     @classmethod
     def in_child_incremental(cls, head: SourceState, base: SourceState, baseline_db: Path, *, namespace_scope: str, base_errors: TypeErrors | None=None) -> TypeErrors:
-        """Run an incremental head build in an isolated child process."""
         cls.require_available()
         return base_errors if base_errors is not None and head.state == base.state else cls(pickle.loads(_run_type_errors_child(_TYPE_ERRORS_INCREMENTAL_CHILD, pickle.dumps((head.state, base.state, str(baseline_db), namespace_scope, None if base_errors is None else dict(base_errors.by_file), PythonModuleInputs.current())), "incremental type-error build's")))
     @classmethod
     def in_child(cls, states: Sequence[SourceState]) -> tuple[TypeErrors, ...]:
-        """Fresh errors for every distinct state, in order, in an isolated child.
-
-            Exact-state memoization is shared within this call, never a mutable native
-            update between different states. The active input authority travels once;
-            source overlays do not replace its retained provider bytes.
-            """
         cls.require_available()
-        found: tuple[dict[str, tuple[str, ...]], ...] = pickle.loads(_run_type_errors_child(_TYPE_ERRORS_CHILD, pickle.dumps((tuple((state.state for state in states)), PythonModuleInputs.current())), "type-error build's"))
-        return tuple((cls(by_file) for by_file in found))
+        return tuple((cls(by_file) for by_file in pickle.loads(_run_type_errors_child(_TYPE_ERRORS_CHILD, pickle.dumps((tuple((state.state for state in states)), PythonModuleInputs.current())), "type-error build's"))))
     def introduced_since(self, before: TypeErrors) -> tuple[CheckerSite, ...]:
-        """Each error this build reports that `before` does not. Errors match by file and message,
-            never by line, so an edit that moves an old error down the file does not report it; the
-            line numbers mypy writes inside a message ("already defined on line 1351") are blanked
-            for the match, since the same edit moves them too."""
         new: list[CheckerSite] = []
         for path, messages in self.by_file.items():
             earlier = Counter((_LINE_IN_MESSAGE.sub('line N', message.partition(': ')[2]) for message in before.by_file.get(path, ())))
@@ -3025,6 +2744,4 @@ class TypeErrors:
                 if earlier[(key := _LINE_IN_MESSAGE.sub('line N', text))]: earlier[key] -= 1
                 else: new.append(CheckerSite(path, int(line), text))
         return tuple(new)
-    def new_since(self, before: TypeErrors) -> tuple[str, ...]:
-        """Each error this build reports that `before` does not, as `path:line: message`."""
-        return tuple((f'{site.path}:{site.line}: {site.message}' for site in self.introduced_since(before)))
+    def new_since(self, before: TypeErrors) -> tuple[str, ...]: return tuple((f'{site.path}:{site.line}: {site.message}' for site in self.introduced_since(before)))

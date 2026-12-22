@@ -11,7 +11,6 @@ from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuth
 _IDENT_RE = re.compile('[A-Za-z_][A-Za-z0-9_]*')
 
 class _RemainingNameReferenceCollector(ast.NodeVisitor):
-    """Collect references to `target_names` outside import statements and removed base nodes."""
     def __init__(self, *, target_names: frozenset[str], excluded_node_ids: frozenset[int], target_attribute: str='') -> None:
         self._target_names = target_names
         self._excluded_node_ids = excluded_node_ids
@@ -35,7 +34,6 @@ class _RemainingNameReferenceCollector(ast.NodeVisitor):
         self.remaining.update(self._target_names.intersection(tokens))
 
 def prune_unused_imports_for_removed_nodes(snapshot: CodemodSourceSnapshot, *, removed_root_names_by_file: Mapping[str, set[str]], removed_node_ids_by_file: Mapping[str, set[int]], rationale_for_name: Callable[[str], str], skip_files: frozenset[str]=frozenset()) -> tuple[NominalSourceEdit, ...]:
-    """Emit `ModuleImportMutation.remove_bound_names` for imported names whose only remaining references lived inside the removed AST subtrees."""
     cleanup_edits: list[NominalSourceEdit] = []
     for file_path in sorted(removed_root_names_by_file):
         if file_path in skip_files: continue
@@ -46,10 +44,8 @@ def prune_unused_imports_for_removed_nodes(snapshot: CodemodSourceSnapshot, *, r
         collector.visit(module)
         public_export = ModulePublicExportSourceAuthority.from_module(module)
         for bound_name in sorted(candidate_names):
-            if bound_name in collector.remaining or bound_name in table.explicit_reexport_bound_names or (public_export is not None and bool(public_export.name_references(bound_name))) or (not (bindings := table.import_bindings_by_name.get(bound_name, ()))):
-                continue
-            for scope in dict.fromkeys((binding.request.scope for binding in bindings)):
-                cleanup_edits.append(ModuleImportMutation.remove_bound_names(file_path=file_path, names=(bound_name,), scope=scope, rationale=rationale_for_name(bound_name)))
+            if not (bound_name in collector.remaining or bound_name in table.explicit_reexport_bound_names or (public_export is not None and bool(public_export.name_references(bound_name))) or (not (bindings := table.import_bindings_by_name.get(bound_name, ())))):
+                cleanup_edits.extend((ModuleImportMutation.remove_bound_names(file_path=file_path, names=(bound_name,), scope=scope, rationale=rationale_for_name(bound_name)) for scope in dict.fromkeys((binding.request.scope for binding in bindings))))
     return tuple(cleanup_edits)
 
 def _loaded_name_collector_fn(_target: ast.AST) -> set[str]:
@@ -64,7 +60,6 @@ def _loaded_name_collector_fn(_target: ast.AST) -> set[str]:
     return names
 
 def prune_imports_for_removed_statements(snapshot: CodemodSourceSnapshot, removed: Iterable[tuple[str, ast.AST]], *, rationale_for_name: Callable[[str], str], skip_files: frozenset[str]=frozenset()) -> tuple[NominalSourceEdit, ...]:
-    """Remove each import whose last reader is among the `removed` statements, given as (file path, AST node) of the snapshot's own parse."""
     names_by_file: dict[str, set[str]] = {}
     node_ids_by_file: dict[str, set[int]] = {}
     for file_path, node in removed:

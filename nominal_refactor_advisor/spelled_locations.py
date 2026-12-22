@@ -1,54 +1,28 @@
-"""Locations and environment keys a diff spells while another site already spells them.
-
-pm-trainer-b-chat 30727, from personal-model's cache incidents on 2026-12-09: a 294 s compile
-because a launcher forgot to export `TORCHINDUCTOR_CACHE_DIR`, and a 53 s sweep rebuild because a
-probe cache lived under the run directory. Each fact was written once per site, so no duplication
-rule saw it, and each site had to remember the others.
-
-- **A location spelled twice.** `Path.home() / ".cache" / "personal-model"` built at
-  `codecs/cpu_kernel_base.py:113`, `kernels/littlebit_cpu.py:36` and
-  `tools/live_training_vm.py:1482`: one directory, and nothing names it. Two path expressions
-  are the same location when they start from the same argument-free call (`Path.home()`,
-  `Path.cwd()`) and their first two string segments agree.
-- **An environment key spelled in several modules.** `TORCHINDUCTOR_CACHE_DIR` set at
-  `runtime/cuda_accel.py:1254-1276` and exported into `/etc/profile.d` at
-  `tools/live_training_vm.py:1670`: the variable is one fact with two writers. A key counts when
-  some module in the scan writes it (`os.environ[K] = …`, `setdefault`, `putenv`, a
-  `{**os.environ, K: …}` child environment, or an `export K=` line).
-- **An environment key read and never written.** `PERSONAL_MODEL_CPU_CACHE` read at
-  `cpu_kernel_base.py:201`: the key is named for the repository, so nothing outside it sets it,
-  and nothing inside does. The override is dead.
-
-A site counts as this diff's when its line's text is absent from the base copy of its file, as
-the string-identity rules count theirs.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import ExpressionReference, FunctionDefVisitorMixin
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
 from nominal_refactor_advisor.string_identity import TextSite, TextSiteFinding
 from nominal_refactor_advisor.semantic_match import is_ast
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 ENVIRONMENT_MAPPINGS = frozenset({'os.environ', 'environ'})
-"""The process environment as a mapping."""
+'The process environment as a mapping.'
 ENVIRONMENT_READS = frozenset({'os.getenv', 'getenv', 'os.environ.get', 'environ.get'})
 ENVIRONMENT_WRITES = frozenset({'os.putenv', 'putenv', 'os.environ.setdefault', 'environ.setdefault', 'os.environ.pop', 'environ.pop'})
 ENVIRONMENT_NAME = re.compile('^[A-Z][A-Z0-9_]*$')
-"""How an environment variable's name is spelled: `TORCHINDUCTOR_CACHE_DIR`."""
+"How an environment variable's name is spelled: `TORCHINDUCTOR_CACHE_DIR`."
 ENVIRONMENT_SCOPE = re.compile('env', re.IGNORECASE)
-"""A function or keyword named for an environment: `runtime_env_exports`, `env=`."""
+'A function or keyword named for an environment: `runtime_env_exports`, `env=`.'
 EXPORT_LINE = re.compile('\\bexport\\s+([A-Z][A-Z0-9_]*)=')
-"""A shell line that sets a variable for every later process: `export K=...`."""
+'A shell line that sets a variable for every later process: `export K=...`.'
 LOCATION_SEGMENTS = 2
-"""How many leading string segments name a location: `~/.cache/personal-model`."""
+'How many leading string segments name a location: `~/.cache/personal-model`.'
 Location = declare_record('Location', [('base', 'str'), ('segments', 'tuple[str, ...]')], namespace={'__str__': lambda self: ' / '.join((f'{self.base}()', *(f'"{segment}"' for segment in self.segments)))})
 
 def _path_chain(node: ast.BinOp) -> Location | None:
@@ -65,13 +39,10 @@ def _path_chain(node: ast.BinOp) -> Location | None:
                 if not node.args and (not node.keywords): base = ExpressionReference.decoded(node.func).qualified_name or ''
     _visit(node)
     leading = tuple(segments[:LOCATION_SEGMENTS])
-    named = len(leading) == LOCATION_SEGMENTS and all(leading)
-    return Location(base, leading) if base and named else None
-
+    return Location(base, leading) if base and (len(leading) == LOCATION_SEGMENTS and all(leading)) else None
 EnvironmentUse = declare_record('EnvironmentUse', [('site', 'TextSite'), ('key', 'str'), ('writes', 'bool')])
 
 class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Path locations and environment keys one module spells."""
     def __init__(self, path: str, module: ParsedModule) -> None:
         self.path = path
         self.lines = module.source.splitlines()
@@ -105,28 +76,20 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._named_scope(node.name, node)
     def visit_keyword(self, node: ast.keyword) -> None: self._named_scope(node.arg or '', node)
     def visit_Dict(self, node: ast.Dict) -> None:
-        """A dict that sets environment keys: `{**os.environ, "K": value}`, or a dict of environment-named keys built for an environment (`def runtime_env_exports`, `env=`)."""
         unpacked = {ExpressionReference.decoded(value).qualified_name or '' for key, value in zip(node.keys, node.values, strict=True) if key is None}
         named = [(key, _constant_str_values(key)) for key in node.keys if key is not None]
-        environment_named = bool(named) and all((ENVIRONMENT_NAME.match(name) for _key, names in named for name in names or ('',)))
-        if unpacked & ENVIRONMENT_MAPPINGS or (self._environment_scope and environment_named):
+        if unpacked & ENVIRONMENT_MAPPINGS or (self._environment_scope and (bool(named) and all((ENVIRONMENT_NAME.match(name) for _key, names in named for name in names or ('',))))):
             for key, names in named: self._use(key, names, writes=True)
         self.generic_visit(node)
     def visit_Expr(self, node: ast.Expr) -> None:
-        """A bare string statement is documentation: its `export K=` lines set nothing."""
         if not _constant_str_values(node.value): self.generic_visit(node)
     def visit_Constant(self, node: ast.Constant) -> None:
         for text in _constant_str_values(node): self._use(node, EXPORT_LINE.findall(text), writes=True)
-
 LocationSpelledTwice = declare_record('LocationSpelledTwice', [('site', 'TextSite'), ('location', 'Location'), ('others', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.LOCATION_SPELLED_TWICE, 'detector_id': 'location_spelled_twice', 'title': 'Diff spells a location another site already spells', 'why': 'One directory built from the same base and segments at several sites has no owner: moving it means finding every spelling, and a missed one silently writes elsewhere (Paper1 Thm 4.7).', 'capability_gap': 'name the location once and have every site ask that owner', 'summary': property(lambda self: f"`{self.site.text}` builds `{self.location}`, which is also built at {', '.join((f'`{other}`' for other in self.others[:3]))}. Name it once.")})
 EnvironmentFactSpelledTwice = declare_record('EnvironmentFactSpelledTwice', [('site', 'TextSite'), ('key', 'str'), ('others', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.ENVIRONMENT_FACT_SPELLED_TWICE, 'detector_id': 'environment_fact_spelled_twice', 'title': 'Diff spells an environment key another module also sets or reads', 'why': 'An environment variable set in one module and read or set in another is one fact with several owners: a launcher that forgets the export runs without it, and nothing fails (Paper1 Thm 4.7).', 'capability_gap': 'own the key in one class that sets and reads it, and export through it', 'summary': property(lambda self: f"`{self.site.text}` spells `{self.key}`, also spelled at {', '.join((f'`{other}`' for other in self.others[:3]))}. Own it in one place.")})
 EnvironmentReadWithoutWriter = declare_record('EnvironmentReadWithoutWriter', [('site', 'TextSite'), ('key', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.ENVIRONMENT_READ_WITHOUT_WRITER, 'detector_id': 'environment_read_without_writer', 'title': "Diff reads a repository's environment key that nothing sets", 'why': 'A key named for this repository is set by nothing outside it, and nothing inside sets it either: the read always takes its default, and the override it promises is dead.', 'capability_gap': 'delete the dead override, or set the key where its owner decides it', 'summary': property(lambda self: f'`{self.site.text}` reads `{self.key}`, which no code in the scan sets. The override is dead: delete it or set it where it is decided.')})
 
 def spelled_locations_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str], repository_name: str, *, base_changed_modules: Iterable[tuple[str, ParsedModule]]=()) -> tuple[DiffGateFinding, ...]:
-    """The three rules over `modules` (repository-relative path, parse); a site counts when its
-    file is in `changed` and its line's text is absent from that file's base copy, excluding
-    locations and environment uses conserved across moved/inlined `base_changed_modules`. Keys
-    named for the repository start with `repository_name` upper-cased, `-` as `_`."""
     if not changed: return ()
     all_modules = list(modules)
     base_lines = {path: frozenset((line.strip() for line in source.splitlines())) for path, source in base_sources.items()}
@@ -198,21 +161,19 @@ def spelled_locations_written(modules: Iterable[tuple[str, ParsedModule]], chang
         set_somewhere = bool(writer_modules)
         is_owned_key = key.startswith(owned_prefix)
         competing_env_fact = set_somewhere and len(modules_spelling) >= 2 if is_owned_key else len(writer_modules) >= 2
-        head_spelled = head_env_use_counts[key] if is_owned_key else head_env_write_counts[key]
-        base_spelled = base_env_use_counts[key] if is_owned_key else base_env_write_counts[key]
-        spelled_budget = max(0, head_spelled - base_spelled) if has_base_conservation else len(uses)
+        spelled_budget = max(0, (head_env_use_counts[key] if is_owned_key else head_env_write_counts[key]) - (base_env_use_counts[key] if is_owned_key else base_env_write_counts[key])) if has_base_conservation else len(uses)
         read_budget = max(0, head_env_read_counts[key] - base_env_read_counts[key]) if has_base_conservation else len(uses)
         spelled_emitted = 0
         read_emitted = 0
         for use in uses:
-            if not written(use.site): continue
-            if competing_env_fact and (is_owned_key or use.writes):
-                if spelled_emitted >= spelled_budget: continue
-                others = tuple((f'{o.site.path}:{o.site.line}' for o in uses if o is not use and (is_owned_key or o.writes)))
-                findings.append(EnvironmentFactSpelledTwice(use.site, key, others))
-                spelled_emitted += 1
-            elif not set_somewhere and is_owned_key:
-                if read_emitted >= read_budget: continue
-                findings.append(EnvironmentReadWithoutWriter(use.site, key))
-                read_emitted += 1
+            if written(use.site):
+                if competing_env_fact and (is_owned_key or use.writes):
+                    if spelled_emitted >= spelled_budget: continue
+                    others = tuple((f'{o.site.path}:{o.site.line}' for o in uses if o is not use and (is_owned_key or o.writes)))
+                    findings.append(EnvironmentFactSpelledTwice(use.site, key, others))
+                    spelled_emitted += 1
+                elif not set_somewhere and is_owned_key:
+                    if read_emitted >= read_budget: continue
+                    findings.append(EnvironmentReadWithoutWriter(use.site, key))
+                    read_emitted += 1
     return tuple(findings)

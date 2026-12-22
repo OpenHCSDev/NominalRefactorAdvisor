@@ -1,10 +1,5 @@
-"""Thin client and admitted-run context for submitting NRA work to `HeavyRunServer`.
-
-Kept separate from `heavy_run_server.py` so client processes (`nra --diff-base`,
-`nra codemod`, `nra operation`, `nra sdk`) connect and submit over ZMQ without
-importing the server's detector registry, zygote, or resident analyzer.
-"""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -40,13 +35,7 @@ from nominal_refactor_advisor.operation_journal import HeavyOutcome, OperationJo
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 class HeavyRun:
-    """This context's already-admitted run, shared by local and server entry points.
-
-    HostMemoryReservations owns capacity and lane/channel isolation. Nested heavy
-    entry points run inline while preserving the outer operation identity.
-    """
     _depth: ClassVar[ContextVar[int]] = ContextVar('nra_heavy_run_depth', default=0)
-    'Heavy runs this thread/process is inside: a heavy entry point called within one runs inline.'
     _operation: ClassVar[ContextVar[OperationIdentity | None]] = ContextVar('nra_heavy_run_operation', default=None)
     @classmethod
     def holding(cls) -> bool: return cls._depth.get() > 0
@@ -55,7 +44,6 @@ class HeavyRun:
     @classmethod
     @contextmanager
     def entered(cls, *, operation: OperationIdentity | None=None) -> Iterator[None]:
-        """Inside an already-admitted local or server run."""
         token = cls._depth.set(cls._depth.get() + 1)
         op_token = cls._operation.set(operation) if operation is not None else None
         try: yield
@@ -63,28 +51,10 @@ class HeavyRun:
             if op_token is not None: cls._operation.reset(op_token)
             cls._depth.reset(token)
 
-@dataclass(frozen=True)
-class HeavyRunConfig(ZMQConfig):
-    """The server's address, one per code/environment and cache home, apart from OpenHCS's.
-
-    Its sockets live in the user's OS runtime directory (`/run/user/<uid>` when writable,
-    else `$XDG_RUNTIME_DIR`, else the temporary directory), in a directory named for the cache
-    home and loaded runtime. Preferring `/run/user/<uid>` prevents ad-hoc `$XDG_RUNTIME_DIR`
-    overrides from spawning duplicate heavy-run servers and zygotes on one host. Not under the
-    cache home: a Unix socket path holds at most 107 bytes, and a cache home a user chooses can
-    be longer, which killed the server at startup (nra-forge, #nra 31189); and the cache sweep
-    evicts directories there, which removed a live server's sockets."""
-    app_name: str = 'nra'
-    code: str = field(default_factory=code_identity)
-    @staticmethod
-    def _runtime_socket_base() -> Path: return uid_runtime if (uid_runtime := Path(f'/run/user/{os.getuid()}')).is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK) else Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir())
-    def socket_root(self) -> Path:
-        digest = hashlib.sha256(f'{str(advisor_cache_layout.persistent_cache_home().resolve())}:{self.code}'.encode()).hexdigest()[:12]
-        return self._runtime_socket_base() / f'nra-heavy-run-{digest}'
+HeavyRunConfig = declare_record('HeavyRunConfig', [('app_name', 'str', 'nra'), ('code', 'str', field(default_factory=code_identity))], _bases=(ZMQConfig,), namespace={'_runtime_socket_base': staticmethod(lambda: uid_runtime if (uid_runtime := Path(f'/run/user/{os.getuid()}')).is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK) else Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir())), 'socket_root': lambda self: self._runtime_socket_base() / f"nra-heavy-run-{hashlib.sha256(f'{str(advisor_cache_layout.persistent_cache_home().resolve())}:{self.code}'.encode()).hexdigest()[:12]}"})
 
 @dataclass(eq=False)
 class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
-    """A heavy run's side: start the host's server when none runs, submit, wait for the answer."""
     request: HeavyRequest
     endpoint_root: Path = field(default_factory=lambda: Path(HeavyRunClient.code_root()))
     connect_seconds: ClassVar[float] = 60.0
@@ -98,19 +68,12 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
             else: resume_active_scan_deadline_from_queue()
             print(f'nra: {progress.phase}: {progress.status}', file=sys.stderr, flush=True)
     @classmethod
-    def for_operation(cls, request: HeavyRequest, *, code_root: Path) -> Self:
-        """Observe its original endpoint; construction neither connects nor submits.
-
-        code_root is the original server launch root, never an archive location.
-        """
-        return cls(request=request, endpoint_root=code_root)
+    def for_operation(cls, request: HeavyRequest, *, code_root: Path) -> Self: return cls(request=request, endpoint_root=code_root)
     def launch(self) -> EndpointLaunch: return EndpointLaunch.by_this_process(str(self.endpoint_root), EndpointAudience.of_persistent(self.persistent))
     def serialize_task(self, task: HeavyRequest, config: None) -> ExecuteRequest: return ExecuteRequest(subject_id=task.operation.hex, pipeline_code=task.source(), config_params={})
-    def send_data(self, data: object) -> None: """Heavy runs travel on the control channel only."""
+    def send_data(self, data: object) -> None: pass
     @staticmethod
-    def log_path() -> Path:
-        """The server's log: a file in the cache home, which the sweep never removes."""
-        return advisor_cache_layout.host_cache_home() / 'heavy-run-server.log'
+    def log_path() -> Path: return advisor_cache_layout.host_cache_home() / 'heavy-run-server.log'
     def _spawn_server_process(self) -> subprocess.Popen[bytes]:
         log_path = self.log_path()
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,10 +81,6 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
             return subprocess.Popen(ChildSearchPath.this_package().isolated_argv('from nominal_refactor_advisor.heavy_run_server import main; main()', '--launch', self.launch().to_argument()), stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, cwd=str(log_path.parent), env=ChildSearchPath.this_package().environment(), start_new_session=True)
     @classmethod
     def outcome(cls, request: HeavyRequest) -> HeavyOutcome:
-        """Use local execution only when connection failed before submission.
-
-            A failed or disconnected admitted execution never becomes a second local run.
-            """
         CoordinatorLifetime.running().refreshed().require_admission()
         journal = OperationJournal.default()
         journal.prepare(request)
@@ -169,14 +128,9 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         try: yield
         finally: signal.signal(signal.SIGTERM, previous)
     def cancel_execution_reply(self, execution_id: str, *, timeout_ms: int) -> CancelResponse:
-        """Send one cancel control request and decode every declared server reply shape."""
-        if (raw := self._send_control_request(CancelRequest(execution_id=execution_id).to_dict(), timeout_ms=timeout_ms)).get(MessageFields.TYPE) == ControlErrorResponse.wire_type:
-            return CancelResponse(status=(error := ControlErrorResponse.from_dict(raw)).status, workers_killed=0, error=error.message)
-        if 'execution_id' in raw and 'workers_killed' not in raw: return CancelResponse(status=(reply := ExecuteResponse.from_dict(raw)).status, workers_killed=0, message=reply.message, error=reply.error)
-        return CancelResponse.from_dict(raw)
+        return CancelResponse(status=(error := ControlErrorResponse.from_dict(raw)).status, workers_killed=0, error=error.message) if (raw := self._send_control_request(CancelRequest(execution_id=execution_id).to_dict(), timeout_ms=timeout_ms)).get(MessageFields.TYPE) == ControlErrorResponse.wire_type else CancelResponse(status=(reply := ExecuteResponse.from_dict(raw)).status, workers_killed=0, message=reply.message, error=reply.error) if 'execution_id' in raw and 'workers_killed' not in raw else CancelResponse.from_dict(raw)
     @classmethod
     def _cancel_on_interrupt(cls, client: HeavyRunClient, execution_id: str, request: HeavyRequest, journal: OperationJournal) -> HeavyOutcome:
-        """Cancel the admitted execution on the server so worker + slot + memory are reaped."""
         on_main = threading.current_thread() is threading.main_thread()
         prev_int = signal.getsignal(signal.SIGINT) if on_main else None
         prev_term = signal.getsignal(signal.SIGTERM) if on_main and hasattr(signal, 'SIGTERM') else None
@@ -195,11 +149,6 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
 
 @dataclass(frozen=True)
 class ExternalCommandBudget(AdmissionBudget):
-    """Caller-enforced aggregate consumer ceiling plus launcher overhead, in KiB.
-
-    The caller establishes and verifies the OS bounds, and reaps its children
-    before releasing admission. These amounts are bounds, not peak forecasts.
-    """
     consumer_limit_kib: int
     launcher_overhead_kib: int
     def __post_init__(self) -> None:
@@ -210,12 +159,6 @@ class ExternalCommandBudget(AdmissionBudget):
 
 @dataclass(frozen=True)
 class HostAdmissionLease:
-    """One host-ledger lease and admitted context for local NRA or external work.
-
-    The ledger owns capacity, process identity and scheduling isolation. The
-    context waits cancellation-aware and releases its lease on every exit path;
-    the caller owns OS enforcement and the lifetime/reaping of any children.
-    """
     reservations: HostMemoryReservations
     execution_id: str
     repository: str
@@ -233,11 +176,6 @@ class HostAdmissionLease:
         return cls(reservations=reservations, execution_id=request.operation.hex, repository=repository, directory=directory, lane=lane, required_kib=(WorkloadMemoryCost.for_workload(repository, memory_identity, lane=lane, module_count=receipt_inputs.module_count) if memory_identity else HeavyJobMemoryCost.at(repository)).forecast_kib(0))
     @classmethod
     def for_external_command(cls, directory: Path, budget: ExternalCommandBudget, *, lane: AdmissionLane) -> Self:
-        """Reserve both enforced bounds in full, independently of lane forecasts.
-
-        ``directory`` identifies the protected repository. This factory does
-        not launch a process, configure its OS limits, or create a run receipt.
-        """
         resource_directory = str(directory.resolve())
         return cls(reservations=HostMemoryReservations.here(), execution_id=OperationIdentity.new().hex, repository=repository_of(resource_directory), directory=resource_directory, lane=lane, required_kib=budget.required_kib, admission_budget=budget)
     @contextmanager
@@ -260,7 +198,6 @@ class HostAdmissionLease:
 
 @dataclass(frozen=True)
 class RunsHere(HeavyOutcome):
-    """No server of this code answered. The run executes in this process, queued behind any other heavy run through the shared host memory reservation ledger, and says so: a server that silently failed would put every concurrent gate back in its own 1-3 GB process."""
     reason: str
     request: HeavyRequest
     def result(self, own: Callable[[], int]) -> int:
@@ -286,7 +223,6 @@ class RunsHere(HeavyOutcome):
             return terminal.answer().replay()
 
 def heavy_run[Invocation: HeavyRequestOwner](run: Callable[[Invocation], int]) -> Callable[[Invocation], int]:
-    """Run an entry point through the host server with its owner's declared input scope."""
     @wraps(run)
     def heavy(invocation: Invocation) -> int: return run(invocation) if HeavyRun.holding() else HeavyRunClient.outcome(invocation.heavy_request).result(lambda: run(invocation))
     return heavy

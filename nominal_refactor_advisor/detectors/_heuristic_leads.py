@@ -1,4 +1,3 @@
-"""High-recall source leads; no inferred owner or executable migration."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -35,7 +34,6 @@ _UNAMBIGUOUS_JIT_KERNEL_DECORATORS = AstNameFamily.from_names(frozenset({'njit',
 _QUALIFIED_JIT_KERNEL_DECORATORS: frozenset[str] = frozenset({'numba.jit', 'numba.njit', 'numba.vectorize', 'numba.guvectorize', 'numba.cfunc', 'numba.stencil', 'numba.cuda.jit', 'triton.jit', 'jax.jit', 'taichi.kernel'})
 
 class _DecoratorTargetProbe(ShallowAstNodeProbe):
-    """Unwrap one `@decorator(...)` call expression to its callable target."""
     def __init__(self) -> None: self._target: ast.expr | None = None
     def visit_Call(self, node: ast.Call) -> None: self._target = node.func
     def unwrap(self, decorator: ast.expr) -> ast.expr:
@@ -52,7 +50,6 @@ def _jit_kernel_function_indices(module: ParsedModule, index: ModuleSyntaxIndex)
     return frozenset((fn_index for fn_index, decorators in decorated if any((True if _UNAMBIGUOUS_JIT_KERNEL_DECORATORS.matches(decorator) else _resolved_decorator_name(decorator, aliases) in _QUALIFIED_JIT_KERNEL_DECORATORS for decorator in decorators))))
 
 class LongConditionFactoringLeadDetector(PerModuleIssueDetector, SourceDesignLeadRecipeSynthesizer):
-    """Expose original decision terms, never classify a long test as debt by length."""
     source_change_reason = 'trace each boolean term to its owner and fold into a named method or rule family while preserving short-circuit order and effects'
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_CONDITION_LEAD, 'Long boolean decision splits an owned predicate across inline terms', "A long decision usually restates an owned state check, probes another object's state, or fuses independent rules into one anonymous boolean. Trace the terms to their owner and replace with a named method or rule family while preserving Python's short-circuit order and effects.", 'collapse into an owned method or rule family once short-circuit order and effects are traced', 'three or more direct boolean terms in one original if/while decision test', (CapabilityTag.PROVENANCE,), (ObservationTag.PARTIAL_VIEW,))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
@@ -70,23 +67,18 @@ class LongConditionFactoringLeadDetector(PerModuleIssueDetector, SourceDesignLea
 RepeatedLiteralRosterMetrics = declare_record('RepeatedLiteralRosterMetrics', [('module_name', 'str'), ('container_kind', 'str'), ('literals', 'tuple[str, ...]')], _bases=(AggregateSiteCountMetrics,), namespace={'aggregate_identity_key': lambda self: f'roster={self.module_name}:{self.container_kind}:{self.literals!r}', 'action_key_child_subject': lambda self: f'{self.container_kind}:{self.literals!r}'})
 
 class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthesizer, PerModuleIssueDetector):
-    """Find exact repeated literal containers without inferring a domain family."""
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_ROSTER_LEAD, 'Repeated literal roster duplicates membership outside its owner', 'Identical local literal containers restate one family, capability, or schema across sites. Derive them from the owning family or hoist them to one declared constant.', 'derive from the owning family or hoist to one shared constant', 'two or more literal string containers of at least three values (at least two distinct) with identical values and container kind within a module', (CapabilityTag.PROVENANCE,), (ObservationTag.PARTIAL_VIEW,))
     @staticmethod
     def _is_declarative_data_document(module: ParsedModule) -> bool:
-        """Whether a module consists solely of imports, an optional docstring, and top-level data assignments."""
         index = module.syntax_index
         assignments: set[ast.AST] = {*(node for _, node in index.indexed_nodes_of_type(ast.Assign)), *(node for _, node in index.indexed_nodes_of_type(ast.AnnAssign))}
         allowed: set[ast.AST] = assignments | {*(node for _, node in index.indexed_nodes_of_type(ast.Import)), *(node for _, node in index.indexed_nodes_of_type(ast.ImportFrom))}
         body = module.module.body[1:] if ast.get_docstring(module.module, clean=False) is not None else module.module.body
         return any((stmt in assignments for stmt in body)) and all((stmt in allowed for stmt in body))
     @staticmethod
-    def _is_single_assignment_data_payload(is_data_doc: bool, entries: list[tuple[SourceLocation, int, bool]]) -> bool:
-        """Whether every repeated site is nested inside the same single top-level data assignment."""
-        return False if not is_data_doc or not all((is_nested for _, _, is_nested in entries)) else len({stmt_idx for _, stmt_idx, _ in entries}) == 1
+    def _is_single_assignment_data_payload(is_data_doc: bool, entries: list[tuple[SourceLocation, int, bool]]) -> bool: return False if not is_data_doc or not all((is_nested for _, _, is_nested in entries)) else len({stmt_idx for _, stmt_idx, _ in entries}) == 1
     @staticmethod
     def _enclosing_top_stmt_index(module: ParsedModule, node: ast.AST, top_stmt_indices: dict[ast.stmt, int]) -> tuple[int, bool]:
-        """Return `(top_stmt_index, is_nested_payload)` for `node` in `module`."""
         parent_by_node = module.syntax_index.parent_by_node
         current: ast.AST = node
         hops = 0
@@ -102,8 +94,8 @@ class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthe
         literal_slices = {sub.slice for _sub_index, sub in index.indexed_nodes_of_type(ast.Subscript) if ExpressionReference.decoded(sub.value).terminal_name == 'Literal'}
         groups: dict[tuple[str, tuple[str, ...]], list[tuple[SourceLocation, int, bool]]] = defaultdict(list)
         for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Set), *index.indexed_nodes_of_type(ast.Tuple), *index.indexed_nodes_of_type(ast.List))):
-            if node in literal_slices or len((values := node.elts)) < 2 or (not all((isinstance(value, ast.Constant) and isinstance(value.value, str) for value in values))): continue
-            if len((distinct := set((literals := tuple((value.value for value in values)))))) < 2: continue
+            if node in literal_slices or len((values := node.elts)) < 2 or (not all((isinstance(value, ast.Constant) and isinstance(value.value, str) for value in values))) or (len((distinct := set((literals := tuple((value.value for value in values)))))) < 2):
+                continue
             if isinstance(node, ast.Set):
                 if len(distinct) != len(literals): continue
                 literals = tuple(sorted(literals))
@@ -120,14 +112,12 @@ class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthe
 _EXPRESSION_KEY_TOKEN_RE = re.compile("(?:attr|id)='([^']+)'")
 
 class RepeatedModuleExpressionLeadDetector(RequireAnyTargetProjectionMixin, RepeatedModuleExpressionFindingRecipeSynthesizer, CompactGroupedShapeIssueDetector[ModuleExpressionShape, str]):
-    """Find one module-attribute expression written out across modules."""
     module_projection_family = ModuleExpressionShapeFamily
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
         if not (target_shapes := tuple((shape for shape in scope_context.target_items_by_family.get(ModuleExpressionShapeFamily, ()) if isinstance(shape, ModuleExpressionShape)))): return {}
-        target_keys = frozenset((shape.expression_key for shape in target_shapes))
-        token_groups = tuple((tuple(dict.fromkeys(_EXPRESSION_KEY_TOKEN_RE.findall(key))) for key in target_keys))
+        token_groups = tuple((tuple(dict.fromkeys(_EXPRESSION_KEY_TOKEN_RE.findall(key))) for key in frozenset((shape.expression_key for shape in target_shapes))))
         req_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():
             if mod_name not in req_mods and any((tokens and all((token in source for token in tokens)) for tokens in token_groups)): req_mods.add(mod_name)
@@ -143,20 +133,10 @@ class RepeatedModuleExpressionLeadDetector(RequireAnyTargetProjectionMixin, Repe
 
 @dataclass(frozen=True)
 class ForeignTypeCohortMetrics(ForeignTypeSwitchMetrics):
-    """Existing foreign-module counts, distinguished by the observed class cohort."""
     type_names: tuple[str, ...]
     def aggregate_identity_key(self) -> str: return f'{super().aggregate_identity_key()};types={self.type_names!r}'
 
 class ForeignTypeSwitchDetector(CompactMultiModuleProjectionDetectorMixin, IssueDetector, SourceDesignLeadRecipeSynthesizer):
-    """Find evidence-connected foreign type tests, retaining unresolved questions.
-
-    A type test is an `isinstance`/`issubclass` call, a class pattern, or
-    `type(x) is C` (`type_test_shapes`); `x is C` and `x in (A, B)` never count
-    here, since a foreign name is never proved a class.
-
-    Every site counts: a module may legitimately hold exactly one decoder for a
-    family, but this detector does not try to recognise decoders.
-    """
     source_change_reason = 'decide whether these foreign type tests form a closed domain family and assign an owner in source'
     module_projection_families = (TypeTestModuleFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
@@ -174,11 +154,11 @@ class ForeignTypeSwitchDetector(CompactMultiModuleProjectionDetectorMixin, Issue
             return not cached
         target_owners: set[str] = set()
         for item in scope_context.target_items_by_family.get(TypeTestModuleFamily, ()):
-            if not isinstance(item, TypeTestModule): continue
-            for shape in item.sites:
-                if len(shape.owners) == 1 and shape.is_foreign_to(scope):
-                    owner, = shape.owners
-                    if _is_external_owner(owner): target_owners.add(owner)
+            if isinstance(item, TypeTestModule):
+                for shape in item.sites:
+                    if len(shape.owners) == 1 and shape.is_foreign_to(scope):
+                        owner, = shape.owners
+                        if _is_external_owner(owner): target_owners.add(owner)
         if not target_owners: return {}
         builtins_owner = builtins.__name__
         needs_builtins = builtins_owner in target_owners
@@ -187,14 +167,12 @@ class ForeignTypeSwitchDetector(CompactMultiModuleProjectionDetectorMixin, Issue
         type_test_tokens = (BuiltinCallName.ISINSTANCE.value, BuiltinCallName.ISSUBCLASS.value, f'{BuiltinCallName.TYPE.value}(', 'match ')
         req_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():
-            if mod_name in req_mods or not any((tok in source for tok in type_test_tokens)) or (not needs_builtins and (owner_pattern is None or owner_pattern.search(source) is None)): continue
-            req_mods.add(mod_name)
+            if not (mod_name in req_mods or not any((tok in source for tok in type_test_tokens)) or (not needs_builtins and (owner_pattern is None or owner_pattern.search(source) is None))): req_mods.add(mod_name)
         return {TypeTestModuleFamily: frozenset(req_mods)}
     finding_spec = finding_spec_template(PatternId.FOREIGN_TYPE_SWITCH_LEAD, 'Foreign type tests raise a family-ownership question', 'Several sites test related foreign classes or have unavailable class-relation evidence. Determine the admitted domain and its boundary owner before treating the tests as one closed family.', 'trace the admitted foreign domain and its owner; closedness and migration remain OPEN', 'foreign type tests connected by a tested class, lexical subject or known non-object ancestor; unavailable declarations remain an OPEN namespace lead', (CapabilityTag.PROVENANCE,), (ObservationTag.PARTIAL_VIEW,))
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         type_test_modules = TypeTestModuleFamily.modules_in(projections_by_family)
-        class_modules = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
-        scope = DeclaredClassScope(tuple((projection.module_name for projection in class_modules)))
+        scope = DeclaredClassScope(tuple((projection.module_name for projection in CompactModuleClassProjectionFamily.modules_in(projections_by_family))))
         repo_roots = {root for projection in type_test_modules for shape in projection.sites[:1] if (root := DeclaredRoot.enclosing_repo_root(Path(shape.file_path))) is not None}
         groups: dict[str, list[TypeTestShape]] = defaultdict(list)
         for projection in type_test_modules:
@@ -205,8 +183,7 @@ class ForeignTypeSwitchDetector(CompactMultiModuleProjectionDetectorMixin, Issue
         findings: list[RefactorFinding] = []
         for owner, shapes in groups.items():
             relations = ForeignClassRelations.from_type_sets((shape.type_names for shape in shapes))
-            for cohort in relations.groups(tuple(shapes)):
-                if (finding := self._finding_from_group(owner, cohort, relations, config)) is not None: findings.append(finding)
+            findings.extend((finding for cohort in relations.groups(tuple(shapes)) if (finding := self._finding_from_group(owner, cohort, relations, config)) is not None))
         return findings
     def _finding_from_group(self, owner: str, shapes: tuple[TypeTestShape, ...], relations: ForeignClassRelations, config: DetectorConfig) -> RefactorFinding | None:
         if len(shapes) < config.min_foreign_type_switch_sites: return None
@@ -221,7 +198,6 @@ class ForeignTypeSwitchDetector(CompactMultiModuleProjectionDetectorMixin, Issue
         return self.build_finding('\n'.join(lines), tuple((SourceLocation(shape.file_path, shape.lineno, shape.symbol) for shape in sites)), metrics=ForeignTypeCohortMetrics(foreign_owner=owner, type_names=tuple(sorted({name for site in sites for name in site.type_names})), site_count=len(sites), module_count=len(modules)))
 
 def _counted_list(entries: Sequence[tuple[T, int]], render: Callable[[T], str], noun: str) -> str:
-    """The most frequent entries with their site counts, then how many were cut."""
     shown = entries[:DIVERGENCE_LISTING_LIMIT]
     text = '; '.join((f'{render(item)} x{count}' for item, count in shown))
     return f'{text}; and {hidden} more {noun}' if (hidden := (len(entries) - len(shown))) else text
@@ -230,13 +206,6 @@ def _type_set_text(type_set: tuple[str, ...]) -> str: return '`' + ' | '.join(ty
 
 @dataclass(frozen=True)
 class ForeignClassRelations:
-    """Observed nominal relations, read only from already-loaded foreign declarations.
-
-    A namespace is provenance, not a family. Known declarations connect through
-    non-object ancestry; source sites also connect by an identical tested class
-    or one lexical tested subject. Unavailable declarations keep the namespace
-    question OPEN rather than certifying that its classes are unrelated.
-    """
     twins_by_name: Mapping[str, frozenset[str]]
     classes_by_name: Mapping[str, type]
     unresolved_names: frozenset[str]
@@ -254,11 +223,6 @@ class ForeignClassRelations:
     @staticmethod
     def _shape(declared: type) -> tuple[object, ...] | None: return None if not (match_fields := vars(declared).get('__match_args__', ())) else (declared.__bases__, match_fields, tuple(((field_name, repr(field_type)) for field_name, field_type in inspect.get_annotations(declared).items())))
     def _nominal_families(self) -> Mapping[int, int]:
-        """Class identity components from direct bases, not expanded MROs.
-
-        The retained class objects keep their ids live for this whole traversal;
-        ids avoid invoking foreign metaclass equality or hashing.
-        """
         classes: list[type] = []
         positions: dict[int, int] = {}
         for declared in self.classes_by_name.values():
@@ -273,10 +237,8 @@ class ForeignClassRelations:
                     positions[id(base)] = len(classes)
                     classes.append(base)
                 edges.add(VertexIndexEdge.from_indices(index, positions[id(base)]))
-        graph = UndirectedGraph(tuple(classes), tuple(edges))
-        return {id(declared): index for index, component in enumerate(graph.connected_components) for declared in component}
+        return {id(declared): index for index, component in enumerate(UndirectedGraph(tuple(classes), tuple(edges)).connected_components) for declared in component}
     def groups(self, sites: tuple[TypeTestShape, ...]) -> tuple[tuple[TypeTestShape, ...], ...]:
-        """Connected evidence cohorts; unreadable relations remain an explicit lead."""
         if self.unresolved_names: return (sites,)
         nominal_families = self._nominal_families()
         first_by_identity: dict[object, int] = {}
@@ -285,9 +247,6 @@ class ForeignClassRelations:
             identities: list[object] = list(site.type_names)
             if site.subject: identities.append((site.file_path, site.symbol, site.subject))
             identities.extend((nominal_families[id(self.classes_by_name[name])] for name in site.type_names))
-            for identity in identities:
-                if (first := first_by_identity.setdefault(identity, index)) != index: edges.add(VertexIndexEdge.from_indices(first, index))
+            edges.update((VertexIndexEdge.from_indices(first, index) for identity in identities if (first := first_by_identity.setdefault(identity, index)) != index))
         return UndirectedGraph(sites, tuple(edges)).connected_components
-    def misses(self, type_sets: Iterable[tuple[str, ...]]) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
-        """Each type set paired with the same-shape twins it omits."""
-        return tuple(((type_set, missing) for type_set in sorted(type_sets) for missing in (sorted_tuple({twin for name in type_set for twin in self.twins_by_name.get(name, ())} - set(type_set)),) if missing))
+    def misses(self, type_sets: Iterable[tuple[str, ...]]) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]: return tuple(((type_set, missing) for type_set in sorted(type_sets) for missing in (sorted_tuple({twin for name in type_set for twin in self.twins_by_name.get(name, ())} - set(type_set)),) if missing))

@@ -1,17 +1,3 @@
-"""`nra query shared-members`: the same declarations written into several classes.
-
-Each class declares members; when two or more classes declare the same two or more members (same
-name, annotation and default for a field; same body for a method; the same base for `--kind
-base`), those members are one fact written once per class. The block is a mixin nobody declared:
-hoist it, and each class inherits it instead of restating it (paper1 Theorem 4.6: copies are
-outside supply). agy-comms, #nra 31255, asked for the step that *finds* it, before
-`nra codemod extract-mixin` (members) or `compose-bases` (base lists) moves it.
-
-The grid of classes × declarations is read as a bipartite relation, and each reported block is a
-maximal rectangle of it: a set of classes together with every declaration they all share
-(a formal concept), keeping those with at least two classes and two declarations. A block is
-ranked by the copies its hoist deletes, `(classes - 1) × declarations`.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
@@ -38,7 +24,7 @@ _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', '
 _TYPED_DICT_BASE_NAMES = frozenset({'TypedDict'})
 _NAMED_TUPLE_BASE_NAMES = frozenset({'NamedTuple'})
 
-class _ClassLayout: """Compatibility partition for classes that can legally share one extracted mixin base."""
+class _ClassLayout: pass
 _AnyLayout = declare_member('_AnyLayout', (_ClassLayout,))
 _TypedDictLayout = declare_member('_TypedDictLayout', (_ClassLayout,))
 _EnumLayout = declare_member('_EnumLayout', (_ClassLayout,))
@@ -58,7 +44,7 @@ def _ancestor_base_short_names(index: RepositoryQueryIndex, record: QueryClassRe
     for ancestor in index.c3_mro(record.fqn):
         names.add(ancestor.rsplit('.', 1)[-1])
         if (anc_record := index.classes_by_fqn.get(ancestor)) is None: continue
-        for base in (*anc_record.resolved_bases, *anc_record.raw_bases): names.add(base.rsplit('.', 1)[-1])
+        names.update((base.rsplit('.', 1)[-1] for base in (*anc_record.resolved_bases, *anc_record.raw_bases)))
     result = frozenset(names)
     per_index[record.fqn] = result
     return result
@@ -79,22 +65,18 @@ def _pascal_token(raw_name: str) -> str:
     return re.sub('[^0-9A-Za-z]', '', joined)
 
 class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
-    """Which declarations of a class `shared-members` compares; `--kind` names one by label."""
     target_suffix: ClassVar[str] = 'Mixin'
     default_min_classes: ClassVar[int] = 2
     header_overhead_loc: ClassVar[int] = 3
     @classmethod
     def existing_pure_owner(cls, index: RepositoryQueryIndex, block: SharedBlock, import_cache: dict[str, frozenset[str]]) -> str | None:
-        """Return a top-level class in `block.classes` declaring ONLY `block.declarations` with no import cycle against the adopting classes (zero-new-class `adopt-mixin`)."""
         if not (decl_names := frozenset((d.name for d in block.declarations))): return None
         candidates: list[tuple[int, int, str]] = [(len(rec.resolved_bases), rec.stop_line - rec.start_line, fqn) for fqn in block.classes if not ((rec := index.classes_by_fqn.get(fqn)) is None or '.' in rec.local_qualname or frozenset((m[0] for m in rec.members if not (m[0].startswith('__') and m[0].endswith('__')))) != decl_names) if not ((other_mods := ({index.classes_by_fqn[other].owner_module for other in block.classes if other != fqn and other in index.classes_by_fqn} - {rec.owner_module})) and SharedDeclarations.transitive_internal_imports_for(index, rec.owner_module, import_cache) & other_mods or any((fqn in index.c3_mro(other) for other in block.classes if other != fqn)))]
         if not candidates: return None
         candidates.sort()
         return candidates[0][2]
     @classmethod
-    def preferred_destination_modules(cls, index: RepositoryQueryIndex, declarations: tuple[Declaration, ...]) -> tuple[str, ...]:
-        """Existing owner modules checked before consumer modules for acyclic placement."""
-        return ()
+    def preferred_destination_modules(cls, index: RepositoryQueryIndex, declarations: tuple[Declaration, ...]) -> tuple[str, ...]: return ()
     @classmethod
     def estimated_net_loc(cls, class_count: int, declarations: tuple[Declaration, ...]) -> int: return cls.header_overhead_loc - (class_count - 1) * sum((item.loc for item in declarations))
     @classmethod
@@ -122,9 +104,7 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
         if partial: step.append('--partial')
         return step
     @classmethod
-    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None:
-        """Compatibility bucket for `record`, or `None` if `record` cannot inherit a mixin for this kind."""
-        return _AnyLayout
+    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None: return _AnyLayout
     @classmethod
     @abstractmethod
     def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]: ...
@@ -132,13 +112,12 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
     def parse(cls, text: str) -> type[SharedKind]: return cast(type[SharedKind], cls.__registry__[text])
 
 class _MemberDeclarations(SharedKind):
-    """Kinds that compare a class's own members: each says which members it reads and how two copies compare."""
     @classmethod
     @abstractmethod
-    def compares(cls, name: str, is_function: bool, abstract: bool) -> bool: """Whether a member of this name, shape and abstractness is a declaration this kind reads."""
+    def compares(cls, name: str, is_function: bool, abstract: bool) -> bool: pass
     @classmethod
     @abstractmethod
-    def text(cls, signature: str, body: str) -> str: """What two copies of the member must agree on."""
+    def text(cls, signature: str, body: str) -> str: pass
     @staticmethod
     def _member_loc_by_line(record: QueryClassRecord) -> dict[tuple[str, int], int]:
         ordered = sorted(record.members, key=lambda member: member[2])
@@ -164,7 +143,6 @@ def _field_layout_bucket(index: RepositoryQueryIndex, record: QueryClassRecord) 
     return None if _is_named_tuple_class(index, record) else _TypedDictLayout if _is_typed_dict_class(index, record) else _EnumLayout if _is_enum_class(index, record) else (_FrozenDataclassLayout if record.is_frozen else _MutableDataclassLayout) if record.is_dataclass_class else _PlainClassLayout
 
 class FieldKind(_MemberDeclarations):
-    """Class attributes, fields and slots: equal when name, annotation and default are equal. Dunder attributes (`__slots__`, registry keys) configure the class itself and are not compared. Enum members are skipped because Python forbids extending non-empty Enums."""
     label = 'field'
     @classmethod
     def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None: return None if (bucket := _field_layout_bucket(index, record)) is _EnumLayout else bucket
@@ -180,7 +158,6 @@ _UNHOISTABLE_DUNDER_METHODS: frozenset[str] = frozenset({'__init__', '__new__', 
 MethodKind = declare_member('MethodKind', (_MemberDeclarations,), label='method', layout_bucket=classmethod(lambda cls, index, record: None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _AnyLayout), compares=classmethod(lambda cls, name, is_function, abstract: is_function and (not abstract) and (name not in _UNHOISTABLE_DUNDER_METHODS)), text=classmethod(lambda cls, signature, body: f'{signature} #{body}'))
 
 class MemberKind(SharedKind):
-    """Fields and methods together: what one mixin would carry."""
     label = 'member'
     @classmethod
     def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None: return _field_layout_bucket(index, record)
@@ -191,7 +168,6 @@ class MemberKind(SharedKind):
 _INTROSPECTED_BASES_CACHE: dict[int, frozenset[str]] = {}
 
 def _direct_base_introspected_fqns(index: RepositoryQueryIndex) -> frozenset[str]:
-    """Bases probed via `B in ...__bases__` or non-recursive `B.__subclasses__()` in `index`."""
     if (cached := _INTROSPECTED_BASES_CACHE.get((index_id := id(index)))) is not None: return cached
     probed: set[str] = set()
     cls_probed_roots: set[str] = set()
@@ -203,21 +179,18 @@ def _direct_base_introspected_fqns(index: RepositoryQueryIndex) -> frozenset[str
             __module_name, import_bindings = (_module_name, _bindings)
             if len(parts) == 1:
                 ident = parts[0]
-                if (local_fqn := f'{__module_name}.{ident}') in index.classes_by_fqn: return local_fqn
-                return index._resolve_class_fqn(imported) or imported if (imported := import_bindings.get(ident)) is not None else index._resolve_class_fqn(ident)
-            if (imported_root := import_bindings.get(parts[0])) is not None: return index._resolve_class_fqn((candidate := '.'.join((imported_root, *parts[1:])))) or candidate
-            return index._resolve_class_fqn('.'.join(parts))
+                return local_fqn if (local_fqn := f'{__module_name}.{ident}') in index.classes_by_fqn else index._resolve_class_fqn(imported) or imported if (imported := import_bindings.get(ident)) is not None else index._resolve_class_fqn(ident)
+            return index._resolve_class_fqn((candidate := '.'.join((imported_root, *parts[1:])))) or candidate if (imported_root := import_bindings.get(parts[0])) is not None else index._resolve_class_fqn('.'.join(parts))
         for site in collect_direct_base_introspection_sites(tree, module_name=module_name): site.record_query_targets(resolve_parts=_resolve_parts, probed=probed, cls_probed_roots=cls_probed_roots)
     for root in cls_probed_roots:
         probed.add(root)
-        for subclass in index.all_subclasses(root): probed.add(subclass.fqn)
+        probed.update((subclass.fqn for subclass in index.all_subclasses(root)))
     result = frozenset(probed)
     _INTROSPECTED_BASES_CACHE[index_id] = result
     finalize(index, _INTROSPECTED_BASES_CACHE.pop, index_id, None)
     return result
 
 class BaseKind(SharedKind):
-    """Direct bases: equal when they resolve to the same class."""
     label = 'base'
     target_suffix = 'Composite'
     default_min_classes = 3
@@ -252,12 +225,10 @@ class BaseKind(SharedKind):
     def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]:
         introspected = _direct_base_introspected_fqns(index)
         for base in record.resolved_bases:
-            if base in cls._UNCOMPOSABLE_BASES or base in introspected: continue
-            yield Declaration(base.rsplit('.', 1)[-1], base, loc=0)
+            if not (base in cls._UNCOMPOSABLE_BASES or base in introspected): yield Declaration(base.rsplit('.', 1)[-1], base, loc=0)
 
 @dataclass(frozen=True)
 class SharedBlock(TextReportRow):
-    """Declarations every class in `classes` writes, and no larger set of classes shares all of."""
     classes: tuple[str, ...]
     declarations: tuple[Declaration, ...]
     already_declared: tuple[str, ...]
@@ -269,9 +240,7 @@ class SharedBlock(TextReportRow):
     @property
     def method_count(self) -> int: return sum((1 for declaration in self.declarations if declaration.is_method))
     @property
-    def weighted_copies(self) -> int:
-        field_count = len(self.declarations) - self.method_count
-        return (len(self.classes) - 1) * (4 * self.method_count + field_count)
+    def weighted_copies(self) -> int: return (len(self.classes) - 1) * (4 * self.method_count + (len(self.declarations) - self.method_count))
     def leverage_sort_key(self) -> tuple[int, int, int, int, tuple[str, ...]]: return (self.kind.non_negative_tier(self.estimated_net_loc), self.estimated_net_loc, -self.weighted_copies, -self.copies, self.classes)
     def to_payload(self) -> dict[str, object]:
         payload = super().to_payload()
@@ -281,9 +250,7 @@ class SharedBlock(TextReportRow):
         return [self.kind.format_block_header(len(self.classes), len(self.declarations), self.copies, self.estimated_net_loc), *(f'    class  {cls}' for cls in self.classes), *(f'    shared {declaration.text}' for declaration in self.declarations), *(f'    already on a common base: {owner}' for owner in self.already_declared), f'    Next: {self.command}']
 
 class SharedDeclarations:
-    """The maximal blocks of one index's class × declaration grid."""
     max_extents: ClassVar[int] = 200000
-    'Closed class sets computed before the search stops and says so.'
     def __init__(self, index: RepositoryQueryIndex, kind: type[SharedKind], classes: list[QueryClassRecord]) -> None:
         self.index = index
         self.kind = kind
@@ -308,14 +275,12 @@ class SharedDeclarations:
         self.truncated = False
         self.suppressed_classitis_blocks = 0
     def extents(self) -> set[frozenset[str]]:
-        """Every layout-compatible set of two or more classes that is exactly the holders of some declarations: the intersections of declaration columns within each layout bucket."""
         all_closed: set[frozenset[str]] = set()
         for bucket_columns in self._bucket_columns.values():
             closed: set[frozenset[str]] = set()
             for column in set(bucket_columns):
                 new = {column}
-                for extent in closed:
-                    if len((overlap := (column & extent))) >= 2: new.add(overlap)
+                new.update((overlap for extent in closed if len((overlap := (column & extent))) >= 2))
                 closed |= new
                 if len(all_closed) + len(closed) > self.max_extents:
                     self.truncated = True
@@ -351,8 +316,7 @@ class SharedDeclarations:
                     seen.add(dep)
                     queue.append(dep)
         while queue:
-            cur = queue.popleft()
-            if (mod := index.modules_by_name.get(cur)) is None: continue
+            if (mod := index.modules_by_name.get(queue.popleft())) is None: continue
             for dep in mod.all_internal_imports:
                 if dep != module_name and dep not in seen:
                     seen.add(dep)
@@ -380,14 +344,10 @@ class SharedDeclarations:
             anchor_set = frozenset(anchor_fqns)
             ordered_fqns = (*anchor_fqns, *(fqn for fqn in classes if fqn not in anchor_set))
             return (Path(index.module_source_path(anchor_mod)), tuple((_sel(fqn) for fqn in ordered_fqns)))
-        parent_dirs = [str(Path(index.module_source_path(m)).parent) for m in src_mods]
-        return (Path(os.path.commonpath(parent_dirs)) / f"{re.sub('(?<!^)(?=[A-Z])', '_', target_name).lower() or 'shared_bases'}.py", tuple((_sel(fqn) for fqn in classes)))
+        return (Path(os.path.commonpath([str(Path(index.module_source_path(m)).parent) for m in src_mods])) / f"{re.sub('(?<!^)(?=[A-Z])', '_', target_name).lower() or 'shared_bases'}.py", tuple((_sel(fqn) for fqn in classes)))
     def chain_step_pairs(self, blocks: Sequence[SharedBlock], *, limit: ResultLimit) -> list[tuple[SharedBlock, list[str]]]:
-        """Emit `(block, step_args)` pairs for top non-overlapping blocks."""
         used_names: set[str] = {record.local_qualname.rsplit('.', 1)[-1] for record in self.index.classes_by_fqn.values()}
-        for mod in self.index.modules:
-            for sym in mod.symbols:
-                if '.' not in sym.local_qualname: used_names.add(sym.local_qualname)
+        for mod in self.index.modules: used_names.update((sym.local_qualname for sym in mod.symbols if '.' not in sym.local_qualname))
         import_cache: dict[str, frozenset[str]] = {}
         claimed_cells: set[tuple[str, Declaration]] = set()
         pairs: list[tuple[SharedBlock, list[str]]] = []
@@ -398,8 +358,7 @@ class SharedDeclarations:
                 pairs.append((block, [AdoptMixinArguments.verb_name, '--base', self._selector(pure_owner), '--targets', *adopters, '--drop-member', ','.join((item.name for item in block.declarations))]))
                 claimed_cells |= cells
                 continue
-            declarations = block.declarations
-            tokens = self.kind.name_tokens(declarations)
+            tokens = self.kind.name_tokens(block.declarations)
             stem_parts: list[str] = []
             total_len = 0
             for tok in tokens:
@@ -415,24 +374,19 @@ class SharedDeclarations:
                 counter += 1
             used_names.add(candidate)
             target_name = candidate
-            preferred_mods = self.kind.preferred_destination_modules(self.index, block.declarations)
-            dest_path, ordered_sources = self.choose_acyclic_destination(self.index, block.classes, target_name, import_cache, preferred_modules=preferred_mods)
+            dest_path, ordered_sources = self.choose_acyclic_destination(self.index, block.classes, target_name, import_cache, preferred_modules=self.kind.preferred_destination_modules(self.index, block.declarations))
             pairs.append((block, self.kind.chain_step_args(block.declarations, ordered_sources, f'{dest_path}:{target_name}', partial=len(block.classes) >= 3)))
             claimed_cells |= cells
         return pairs
-    def chain_steps(self, blocks: Sequence[SharedBlock], *, limit: ResultLimit) -> list[list[str]]:
-        """Emit ready-to-run `nra codemod chain` step arrays for top non-overlapping blocks."""
-        return [step for _block, step in self.chain_step_pairs(blocks, limit=limit)]
+    def chain_steps(self, blocks: Sequence[SharedBlock], *, limit: ResultLimit) -> list[list[str]]: return [step for _block, step in self.chain_step_pairs(blocks, limit=limit)]
     def _location(self, fqn: str) -> str: return SharedMembersQueryVerb.location(self.index, self.index.classes_by_fqn[fqn])
     def _common_owners(self, extent: frozenset[str], shared: tuple[Declaration, ...]) -> tuple[tuple[str, ...], frozenset[str]]:
-        """Ancestors every class in `extent` inherits that already declare a shared name: the copies restate an inherited declaration rather than a missing one."""
         common = set.intersection(*(set(self.index.c3_mro(fqn)[1:]) for fqn in extent))
         names = {declaration.name for declaration in shared}
         owners: list[str] = []
         covered: set[str] = set()
         for ancestor in sorted(common):
-            if (record := self.index.classes_by_fqn.get(ancestor)) is None: continue
-            if (declared := ({member[0] for member in record.members} & names)):
+            if (record := self.index.classes_by_fqn.get(ancestor)) is not None and (declared := ({member[0] for member in record.members} & names)):
                 covered |= declared
                 owners.append(f"{ancestor} ({', '.join(sorted(declared))})")
         return (tuple(owners), frozenset(covered))

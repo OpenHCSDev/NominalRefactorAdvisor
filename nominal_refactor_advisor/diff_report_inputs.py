@@ -1,4 +1,3 @@
-"""Captured diff inputs: source identities and environment metadata, not a replay archive."""
 from __future__ import annotations
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -18,21 +17,14 @@ AnalysisTargetFields = declare_record('AnalysisTargetFields', [('analysis_roots'
 
 @dataclass(frozen=True, kw_only=True)
 class DiffReportContext(SubmittedDiffSelectionFields, _DiscoveredDiffScope, AnalysisTargetFields):
-    """Actual invocation, source/report boundaries and config shared with reuse identity.
-
-    Untracked paths are the captured Git roster; head/base files are submitted report
-    boundaries, distinct from the broader parsed-source and retained reader inputs.
-    """
     environment: ReportEnvironment
     submitted_git_ref: SubmittedGitRef
     @json_report_property()
     def selected_untracked_paths(self) -> tuple[str, ...]:
-        """Captured Git-untracked paths selected for the head report, not reader inputs."""
         selected = frozenset(self.head_files)
         return tuple((path for path in self.untracked_paths if path in selected))
     @json_report_property()
     def excluded_untracked_paths(self) -> tuple[str, ...]:
-        """Captured Git-untracked paths outside the submitted head report boundary."""
         selected = frozenset(self.selected_untracked_paths)
         return tuple((path for path in self.untracked_paths if path not in selected))
 

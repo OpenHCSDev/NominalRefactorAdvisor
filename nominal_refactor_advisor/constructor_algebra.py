@@ -1,26 +1,12 @@
-"""Reusable constructor-variant derivation machinery."""
 from __future__ import annotations
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 ConstructorValueT = TypeVar('ConstructorValueT')
 ConstructedRecordT = TypeVar('ConstructedRecordT')
 
-@dataclass(frozen=True)
-class ConstructorParameterField:
-    field_name: str
-    parameter_name: str | None = None
-    @property
-    def source_name(self) -> str: return self.parameter_name or self.field_name
-    @classmethod
-    def from_assignment(cls, *, field_name: str, parameter_names: Sequence[str], value_references: frozenset[str]) -> ConstructorParameterField | None:
-        if field_name in parameter_names: return cls(field_name)
-        for parameter_name in parameter_names:
-            if parameter_name not in value_references: continue
-            return cls(field_name, parameter_name)
-        return None
+ConstructorParameterField = declare_record('ConstructorParameterField', [('field_name', 'str'), ('parameter_name', 'str | None', None)], namespace={'source_name': property(lambda self: self.parameter_name or self.field_name), 'from_assignment': classmethod(lambda cls, *, field_name, parameter_names, value_references: cls(field_name) if field_name in parameter_names else next((cls(field_name, parameter_name) for parameter_name in parameter_names if parameter_name in value_references), None))})
 ConstructorDerivedField = declare_record('ConstructorDerivedField', [('field_name', 'str'), ('resolver', 'Callable[[Mapping[str, ConstructorValueT]], ConstructorValueT]')], _bases=(Generic[ConstructorValueT],))
 ConstructorConstant = declare_record('ConstructorConstant', [('field_name', 'str'), ('value', 'ConstructorValueT')], _bases=(Generic[ConstructorValueT],))
 
@@ -32,9 +18,7 @@ class ConstructorVariantSpec(Generic[ConstructorValueT]):
     derived_fields: tuple[ConstructorDerivedField[ConstructorValueT], ...] = ()
     constants: tuple[ConstructorConstant[ConstructorValueT], ...] = ()
     @property
-    def projected_parameter_fields(self) -> tuple[ConstructorParameterField, ...]:
-        raw_fields = self.parameter_fields or self.parameters
-        return tuple((ConstructorParameterField(field) if isinstance(field, str) else field for field in raw_fields))
+    def projected_parameter_fields(self) -> tuple[ConstructorParameterField, ...]: return tuple((ConstructorParameterField(field) if isinstance(field, str) else field for field in self.parameter_fields or self.parameters))
     def derived_method(self) -> classmethod:
         def method(cls: type[ConstructedRecordT], *args: ConstructorValueT, **kwargs: ConstructorValueT) -> ConstructedRecordT:
             method_name, parameter_names = (self.method_name, self.parameters)

@@ -1,13 +1,3 @@
-"""Measures of structural debt, each owning how it recognizes its pattern.
-
-Every measure is one class in the Measure family. A measure the census counts declares the
-AST node types it inspects (NodeCount); dispatch is built from those declarations, so adding
-a measure is one class. A measure the gate compares across revisions is Compared (see
-gate.py); a measure that is both is one class with both capabilities. Counts are keyed by
-measure class. Parsing uses the running interpreter: run with the project's Python, because a
-file the parser cannot read is reported as Unparsed and contributes nothing.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -21,34 +11,24 @@ from typing import ClassVar
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.lexical import ModuleScope
 
-class MechanismOwners(ABC):
-    """Capability: which modules own the codec and schema mechanism that measures of their pattern exempt. A measured project names its own; a census of a repository that declares no project answers for itself."""
-    @abstractmethod
-    def owns_mechanism(self, path: str) -> bool: ...
+MechanismOwners = declare_member('MechanismOwners', (ABC,), owns_mechanism=abstractmethod(lambda self, path: None))
 
-class MeasuredRevisions(ABC):
-    """Capability: one file's census at a revision, which a change measures on both sides."""
-    @abstractmethod
-    def measure(self, rev: str, path: str) -> ParseOutcome: ...
+MeasuredRevisions = declare_member('MeasuredRevisions', (ABC,), measure=abstractmethod(lambda self, rev, path: None))
 
 Measure = declare_member('Measure', (Family, ABC), _kwds={'root': True})
 
 class NodeCount(Measure, ABC):
-    """Capability: the census counts this measure per AST node of its declared types."""
     node_types: ClassVar[tuple[type[ast.AST], ...]]
     weight: ClassVar[int] = 0          # contribution to a file's ranking score
     @classmethod
     @abstractmethod
     def occurrences(cls, node: ast.AST) -> int: """This node's contribution, excluding its descendants."""
     @classmethod
-    def admits(cls, repo: MechanismOwners, path: str) -> bool:
-        """Whether the measure reads this file of the repository."""
-        return True
+    def admits(cls, repo: MechanismOwners, path: str) -> bool: return True
 
 Headline = declare_member('Headline', (NodeCount, ABC))
 
 class WholeModule(NodeCount, ABC):
-    """Capability: the census reads this measure once per file, from the whole module."""
     node_types = (ast.Module,)
     @classmethod
     def occurrences(cls, node: ast.AST) -> int:
@@ -60,32 +40,16 @@ class WholeModule(NodeCount, ABC):
     def module_occurrences(cls, module: ast.Module) -> int: """The whole module's count."""
 
 @lru_cache(maxsize=4)
-def parsed(source: bytes, filename: str) -> ast.Module:
-    """A file's syntax, parsed once while every pass counts it."""
-    return ast.parse(source, filename)
+def parsed(source: bytes, filename: str) -> ast.Module: return ast.parse(source, filename)
 
 @lru_cache(maxsize=4)
-def scoped(source: bytes, filename: str) -> ModuleScope:
-    """A file's syntax with its scopes, walked once while every measure reads it."""
-    return ModuleScope(parsed(source, filename), filename)
+def scoped(source: bytes, filename: str) -> ModuleScope: return ModuleScope(parsed(source, filename), filename)
 
-class PatternMeasure(NodeCount):
-    """A measure that counts one per matching node."""
-    @classmethod
-    def occurrences(cls, node: ast.AST) -> int: return int(cls.matches(node))
-    @classmethod
-    @abstractmethod
-    def matches(cls, node: ast.AST) -> bool: ...
+PatternMeasure = declare_member('PatternMeasure', (NodeCount,), occurrences=classmethod(lambda cls, node: int(cls.matches(node))), matches=classmethod(abstractmethod(lambda cls, node: None)))
 
-class ForeignAttributeProbe(NodeCount):
-    @staticmethod
-    @abstractmethod
-    def attribute(node: ast.AST) -> ast.Attribute | None: ...
-    @classmethod
-    def occurrences(cls, node: ast.AST) -> int: return int((attribute := cls.attribute(node)) is not None and (not _is_self(attribute.value)))
+ForeignAttributeProbe = declare_member('ForeignAttributeProbe', (NodeCount,), attribute=staticmethod(abstractmethod(lambda node: None)), occurrences=classmethod(lambda cls, node: int((attribute := cls.attribute(node)) is not None and (not _is_self(attribute.value)))))
 
 class ForeignNegation(ForeignAttributeProbe, Measure):
-    """Unresolved truth-value syntax is a reading lead, not ranked absence debt."""
     node_types = (ast.UnaryOp,)
     @staticmethod
     def attribute(node: ast.AST) -> ast.Attribute | None:
@@ -216,7 +180,6 @@ def code_lines(text: str) -> int: return sum((1 for line in text.splitlines() if
 
 @dataclass(frozen=True)
 class NodeTable:
-    """The census's measures by the node types they inspect, read from the family once per census, so a census counts every measure declared when it starts."""
     measures: tuple[type[NodeCount], ...]
     by_node: dict[type[ast.AST], tuple[type[NodeCount], ...]]
     @classmethod

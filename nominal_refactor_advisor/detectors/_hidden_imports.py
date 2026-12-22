@@ -1,42 +1,37 @@
-"""Imports of scanned modules the load-time graph does not see."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ScanCache
 from nominal_refactor_advisor.detectors._base import CompactContextCandidateDetector, DetectorConfig, finding_spec_template
-from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan, HiddenImportModuleFacts, HiddenImportModuleFamily
+from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan, HiddenImportModuleFacts, HiddenImportModuleFamily, HiddenImportPlan
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.hidden_imports import HiddenImportPlan
-from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.refactors.hidden_imports import PromoteHiddenImportsOperation
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.stage_proof import ImportScopeStages
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
+from typing import ClassVar
 
 class CompactHiddenImportCandidateDetector[HiddenImportCandidateT](CompactContextCandidateDetector[HiddenImportModuleFacts, CompactHiddenImportPlan, HiddenImportCandidateT]):
-    """Candidate detector sharing one compact hidden-import plan across detectors."""
     module_projection_family = HiddenImportModuleFamily
     compact_shared_context_builder = staticmethod(CompactHiddenImportPlan.from_projections)
     @classmethod
     def _compact_context_from_projections(cls, projections: Sequence[HiddenImportModuleFacts], config: DetectorConfig) -> CompactHiddenImportPlan: return CompactHiddenImportPlan.from_projections(projections, config)
     @classmethod
     def _compact_context_from_shared(cls, context: object | None) -> CompactHiddenImportPlan: return CompactHiddenImportPlan.require(context)
-
 HiddenImportCandidate = declare_record('HiddenImportCandidate', [('file_path', 'str'), ('module_name', 'str'), ('line', 'int'), ('accepted', 'int'), ('reaching', 'tuple[str, ...]'), ('unpromotable', 'int')])
 
 @ScanCache.cached
 def _focused_hidden_import_plan(modules: ParsedModuleSet) -> CompactHiddenImportPlan: return CompactHiddenImportPlan.from_projections(tuple((fact for module in modules for fact in module.family_batch(HiddenImportModuleFamily).items)))
 
-class HiddenImportDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept, CompactHiddenImportCandidateDetector[HiddenImportCandidate]):
-    """A module whose guarded or function-local imports close no load-time cycle."""
+class HiddenImportDetector(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept, CompactHiddenImportCandidateDetector[HiddenImportCandidate]):
     stage_proof = ImportScopeStages
     action_key_child_subject = 'hidden_imports'
     candidate_type = HiddenImportCandidate
@@ -45,20 +40,19 @@ class HiddenImportDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesi
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not (target_modules := tuple((m for m in modules if includes_path(m.path)))) or not any((fact.hidden for module in target_modules for fact in module.family_batch(HiddenImportModuleFamily).items)): return []
         target_names = frozenset((m.module_name for m in target_modules))
-        context = _focused_hidden_import_plan(modules)
-        candidates = tuple((HiddenImportCandidate(summary.file_path, summary.module_name, summary.first_accepted_line, summary.accepted_count, summary.cycle_reaching, summary.unpromotable_count) for summary in context.module_summaries if summary.module_name in target_names))
-        return [self._finding_for_candidate(candidate) for candidate in candidates]
+        return [self._finding_for_candidate(candidate) for candidate in tuple((HiddenImportCandidate(summary.file_path, summary.module_name, summary.first_accepted_line, summary.accepted_count, summary.cycle_reaching, summary.unpromotable_count) for summary in _focused_hidden_import_plan(modules).module_summaries if summary.module_name in target_names))]
     def _candidates_from_compact_context(self, context: CompactHiddenImportPlan, config: DetectorConfig) -> tuple[HiddenImportCandidate, ...]:
         return tuple((HiddenImportCandidate(summary.file_path, summary.module_name, summary.first_accepted_line, summary.accepted_count, summary.cycle_reaching, summary.unpromotable_count) for summary in context.module_summaries))
     def _finding_for_candidate(self, candidate: HiddenImportCandidate) -> RefactorFinding:
         return self.build_finding(f"`{candidate.module_name}` hides {candidate.accepted} import(s) that close no cycle{(f'; {len(candidate.reaching)} stay, closing a cycle through ' + ', '.join((f'`{module}`' for module in sorted(set(candidate.reaching)))) if candidate.reaching else '')}{(f'; {candidate.unpromotable} need a source change first' if candidate.unpromotable else '')}.", (SourceLocation(candidate.file_path, candidate.line, candidate.module_name),))
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        evidence = finding.primary_evidence
-        if context is None or evidence is None: return self.rejected_evaluation('promoting hidden imports needs source context and its module', (NeededInput.PROOF,))
+    missing_context_reason: ClassVar[str] = 'promoting hidden imports needs source context and its module'
+    min_evidence_count = 1
+    missing_evidence_reason = 'promoting hidden imports needs source context and its module'
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
+        evidence = finding.evidence[0]
         operation = PromoteHiddenImportsOperation(target=SourceRewriteTarget(file_path=evidence.file_path))
         plan = context.module_set.fact(HiddenImportPlan)
         accepted = plan.accepted_in(evidence.file_path)
         refused = plan.refused_in(evidence.file_path)
         return self.prove_operation_for_finding(finding, context, operation, f'Promote {len(accepted)} accepted hidden import(s); leave {len(refused)} refused import(s) in place.' if refused else 'Each moved import closes no load-time cycle, even with every other accepted one in place.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
-
 __all__ = ('CompactHiddenImportCandidateDetector', 'HiddenImportCandidate', 'HiddenImportDetector')

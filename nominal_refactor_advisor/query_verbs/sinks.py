@@ -1,4 +1,3 @@
-"""Inter-procedural `nra query sinks` verb: disk/cuda/proc/net side-effect sinks reached from an entrypoint."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
@@ -19,7 +18,6 @@ _CUDA_DEVICE_MARKERS: tuple[str, ...] = ('"cuda', "'cuda", '"cpu', "'cpu", 'devi
 _MAX_ABSTRACT_DISPATCH_FANOUT = 8
 
 class _SinkCategory(ABC, metaclass=AutoRegisterMeta):
-    """Nominal family of side-effect sink categories for `nra query sinks`."""
     __registry__: ClassVar[dict[str, type[_SinkCategory]]]
     __registry_key__: ClassVar[str] = 'category_name'
     category_name: ClassVar[str]
@@ -28,15 +26,12 @@ class _SinkCategory(ABC, metaclass=AutoRegisterMeta):
     leaf_names: ClassVar[frozenset[str]] = frozenset()
     @classmethod
     def decode(cls, raw_name: str) -> type[_SinkCategory]:
-        normalized = raw_name.strip().lower() or _DiskSinkCategory.category_name
-        if (chosen := cls.__registry__.get(normalized)) is None:
-            known = ', '.join(sorted(cls.__registry__))
-            raise ValueError(f'Unknown --to sink category {raw_name!r}; expected one of: {known}')
+        if (chosen := cls.__registry__.get(raw_name.strip().lower() or _DiskSinkCategory.category_name)) is None:
+            raise ValueError(f"Unknown --to sink category {raw_name!r}; expected one of: {', '.join(sorted(cls.__registry__))}")
         return chosen
     @classmethod
     def matched_category(cls, callee_leaf: str, callee_dotted: str, call_expr: str) -> str:
-        if callee_dotted in cls.exact_dotted: return cls.category_name
-        if callee_leaf in cls.leaf_names: return cls.category_name
+        if callee_dotted in cls.exact_dotted or callee_leaf in cls.leaf_names: return cls.category_name
         for prefix in cls.dotted_prefixes:
             if callee_dotted.startswith(prefix): return cls.category_name
         return cls._match_contextual(callee_leaf, callee_dotted, call_expr)
@@ -44,7 +39,6 @@ class _SinkCategory(ABC, metaclass=AutoRegisterMeta):
     def _match_contextual(cls, callee_leaf: str, callee_dotted: str, call_expr: str) -> str: return ''
 
 class _DiskContextualRule(ABC, metaclass=AutoRegisterMeta):
-    """Nominal contextual matcher for ambiguous disk-sink leaf names."""
     __registry__: ClassVar[dict[str, type[_DiskContextualRule]]]
     __registry_key__: ClassVar[str] = 'leaf_name'
     leaf_name: ClassVar[str]
@@ -57,12 +51,7 @@ _DumpDiskRule = declare_member('_DumpDiskRule', (_DottedMemberDiskRule,), leaf_n
 _SaveDiskRule = declare_member('_SaveDiskRule', (_DottedMemberDiskRule,), leaf_name='save')
 _CommitDiskRule = declare_member('_CommitDiskRule', (_DottedMemberDiskRule,), leaf_name='commit')
 
-class _PathReplaceDiskRule(_DiskContextualRule):
-    leaf_name = 'replace'
-    @classmethod
-    def matches(cls, callee_dotted: str, call_expr: str) -> bool:
-        if not callee_dotted.endswith('.replace'): return False
-        return (head := callee_dotted.rsplit('.', 1)[0].lower()) == 'os' or any((tok in head for tok in _DISK_RECEIVER_TOKENS))
+_PathReplaceDiskRule = declare_member('_PathReplaceDiskRule', (_DiskContextualRule,), leaf_name='replace', matches=classmethod(lambda cls, callee_dotted, call_expr: False if not callee_dotted.endswith('.replace') else (head := callee_dotted.rsplit('.', 1)[0].lower()) == 'os' or any((tok in head for tok in _DISK_RECEIVER_TOKENS))))
 _DiskSinkCategory = declare_member('_DiskSinkCategory', (_SinkCategory,), category_name='disk', exact_dotted=frozenset({'json.dump', 'np.save', 'np.savetxt', 'np.savez', 'np.savez_compressed', 'numpy.save', 'os.fdatasync', 'os.fsync', 'os.link', 'os.makedirs', 'os.mkdir', 'os.remove', 'os.rename', 'os.replace', 'os.rmdir', 'os.symlink', 'os.unlink', 'pickle.dump', 'safetensors.torch.save_file', 'shutil.copy', 'shutil.copy2', 'shutil.copyfile', 'shutil.copytree', 'shutil.move', 'shutil.rmtree', 'sqlite3.connect', 'torch.save'}), leaf_names=frozenset({'copy2', 'copyfile', 'copytree', 'fdatasync', 'fsync', 'makedirs', 'mkdir', 'rmtree', 'save_checkpoint', 'save_file', 'save_pretrained', 'savetxt', 'savez', 'savez_compressed', 'to_csv', 'to_json', 'to_parquet', 'to_pickle', 'touch', 'unlink', 'write', 'write_bytes', 'write_text', 'writelines'}), _match_contextual=classmethod(lambda cls, callee_leaf, callee_dotted, call_expr: cls.category_name if (rule := _DiskContextualRule.__registry__.get(callee_leaf)) is not None and rule.matches(callee_dotted, call_expr) else ''))
 _CudaSinkCategory = declare_member('_CudaSinkCategory', (_SinkCategory,), category_name='cuda', exact_dotted=frozenset({'torch.cuda.empty_cache', 'torch.cuda.ipc_collect', 'torch.cuda.max_memory_allocated', 'torch.cuda.mem_get_info', 'torch.cuda.memory_allocated', 'torch.cuda.reset_peak_memory_stats', 'torch.cuda.synchronize'}), leaf_names=frozenset({'cpu', 'empty_cache', 'ipc_collect', 'item', 'max_memory_allocated', 'mem_get_info', 'memory_allocated', 'new_tensor', 'numpy', 'record_stream', 'synchronize', 'tolist', 'wait_event', 'wait_stream'}), _match_contextual=classmethod(lambda cls, callee_leaf, callee_dotted, call_expr: cls.category_name if callee_leaf == 'to' and '.' in callee_dotted and any((marker in call_expr for marker in _CUDA_DEVICE_MARKERS)) else ''))
 _ProcSinkCategory = declare_member('_ProcSinkCategory', (_SinkCategory,), category_name='proc', dotted_prefixes=('subprocess.',), exact_dotted=frozenset({'asyncio.create_subprocess_exec', 'asyncio.create_subprocess_shell', 'os.execv', 'os.execve', 'os.execvp', 'os.fork', 'os.kill', 'os.killpg', 'os.spawnv', 'os.system', 'subprocess.Popen', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output', 'subprocess.run'}), leaf_names=frozenset({'Popen', 'check_call', 'check_output', 'create_subprocess_exec', 'create_subprocess_shell', 'killpg'}))
@@ -73,13 +62,11 @@ class _AllSinkCategory(_SinkCategory):
     @classmethod
     def matched_category(cls, callee_leaf: str, callee_dotted: str, call_expr: str) -> str:
         for cat in _SinkCategory.__registry__.values():
-            if cat is cls: continue
-            if (matched := cat.matched_category(callee_leaf, callee_dotted, call_expr)): return matched
+            if cat is not cls and (matched := cat.matched_category(callee_leaf, callee_dotted, call_expr)): return matched
         return ''
 _SinkHitRow = declare_record('_SinkHitRow', [('category', 'str'), ('in_loop', 'bool'), ('callee', 'str'), ('depth', 'int'), ('chain', 'tuple[str, ...]')], _bases=(CallSiteRow,))
 
 class _InterproceduralCallResolver:
-    """Lightweight static call-graph resolver over `RepositoryQueryIndex` shards."""
     def __init__(self, index: RepositoryQueryIndex) -> None:
         self.index = index
         self.calls_by_scope: dict[str, list[tuple[str, CallSiteTuple]]] = defaultdict(list)
@@ -139,7 +126,6 @@ class _InterproceduralCallResolver:
 
 @dataclass(frozen=True)
 class SinkReach:
-    """The side-effect sinks of one category a set of entry scopes reaches through the static call graph, each with its shortest chain and whether a loop encloses it."""
     resolver: _InterproceduralCallResolver
     category: type[_SinkCategory]
     max_depth: int
@@ -170,12 +156,10 @@ class SinkReach:
                     queue.append((callee_scope, next_in_loop, depth + 1, (*chain_prefix, hop_label)))
         return (best_hits, visited_scopes)
     def categories(self, entry_scope: str) -> frozenset[str]:
-        """The sink categories `entry_scope` reaches."""
         hits, _visited = self.walk((entry_scope,))
         return frozenset((row.category for row in hits.values()))
 
 def _resolve_entrypoint_scopes(index: RepositoryQueryIndex, target: str) -> tuple[tuple[tuple[str, str, int], ...], QueryResult | None]:
-    """Resolve `Class.method`, bare method, or function target into `(entries, error_result)`."""
     if '.' in target:
         cls_part, member_name = target.rsplit('.', 1)
         if (cls_hits := index.find_classes(cls_part)):
@@ -190,8 +174,7 @@ def _resolve_entrypoint_scopes(index: RepositoryQueryIndex, target: str) -> tupl
     for cls_rec in index.classes_by_fqn.values():
         for member in cls_rec.members:
             if member[0] == target and member[5]:
-                rel = index.relpath(index.module_source_path(cls_rec.owner_module))
-                method_hits.append((f'{cls_rec.fqn}.{member[0]}', rel, member[2]))
+                method_hits.append((f'{cls_rec.fqn}.{member[0]}', index.relpath(index.module_source_path(cls_rec.owner_module)), member[2]))
                 break
     method_hits.sort()
     return (tuple(method_hits[:8]), None) if method_hits else ((), QueryResult.not_found('callable', target, index.root, suggestions=index.suggest_symbols(target)))
@@ -221,8 +204,7 @@ class SinksQueryVerb(UnscopedQueryVerb):
         best_hits, visited_scopes = SinkReach(_InterproceduralCallResolver(index), category_cls, max_depth).walk(tuple((entry[0] for entry in resolved_entry)))
         in_loop_hits = sorted((row for row in best_hits.values() if row.in_loop), key=lambda row: (row.depth, row.location, row.callee))
         outside_hits = sorted((row for row in best_hits.values() if not row.in_loop), key=lambda row: (row.depth, row.location, row.callee))
-        entry_summary = ', '.join((f'{scope} ({rel}:{line})' for scope, rel, line in resolved_entry))
-        lines = [f'SINKS {args.target} --to {category_cls.category_name} (max_depth={max_depth})', f'  entry: {entry_summary}', f'  summary: in_loop={len(in_loop_hits)} | outside_loop={len(outside_hits)} | visited_scopes={len(visited_scopes)}']
+        lines = [f'SINKS {args.target} --to {category_cls.category_name} (max_depth={max_depth})', f"  entry: {', '.join((f'{scope} ({rel}:{line})' for scope, rel, line in resolved_entry))}", f'  summary: in_loop={len(in_loop_hits)} | outside_loop={len(outside_hits)} | visited_scopes={len(visited_scopes)}']
         def _append_section(title: str, rows: Sequence[_SinkHitRow]) -> None:
             lines.append('')
             lines.append(f'{title} ({len(rows)}):')

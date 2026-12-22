@@ -1,13 +1,3 @@
-"""Drop a base another base of the same class already supplies.
-
-`class N(Mixin, ABC)` where `Mixin` is an `ABC` lists `ABC` twice: once by name
-and once through `Mixin`. When dropping the name leaves the class's C3 order
-exactly as it is (`DeclaredC3.restated_bases`), every lookup is unchanged; what
-can still see the drop is code that reads `__bases__` itself. Class creation
-code is read by `ClassCreationProof`; every other read in the repository must
-either test a named class other than the dropped one, or keep only bases that
-are subclasses of a named class the dropped one is not.
-"""
 from __future__ import annotations
 import ast
 from dataclasses import dataclass
@@ -23,13 +13,10 @@ from nominal_refactor_advisor.refactors.class_overlap import OverlapClass, obsol
 
 @dataclass(frozen=True)
 class RestatedBaseDrop:
-    """One class's restated bases, proved droppable on the current source."""
     overlap: OverlapClass
     dropped: tuple[tuple[ast.expr, str], ...]
-    'Each dropped base expression, with the base that supplies it.'
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, overlap: OverlapClass) -> RestatedBaseDrop:
-        """The class's restated bases, each proved: its order closes statically, its creation and every `__bases__` reader see nothing of the drop."""
         if len((referenced := tuple(referenced_bases((node := overlap.node))))) != len(node.bases): raise NeedsInput(f'`{overlap.qualname}` has a computed base', NeededInput.SOURCE_CHANGE)
         if not (restated := (verdicts := snapshot.class_overlap_verdicts).restated_bases(overlap.symbol, tuple((isinstance(base, (ast.Name, ast.Attribute)) for base, _parts in referenced)))):
             raise NeedsInput(f'`{overlap.qualname}` lists no base another base supplies', NeededInput.SOURCE_CHANGE)
@@ -50,14 +37,13 @@ class RestatedBaseDrop:
 
 @dataclass(frozen=True, kw_only=True)
 class DropRestatedBasesOperation(RepositorySourceReprovedOperation):
-    """Drop every base the target class, and each class beside it in its module, lists that another of its bases already supplies; then drop each import only those bases read, judged once for the whole module."""
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         target = OverlapClass.require(snapshot, self.target)
         drops = [RestatedBaseDrop.proved(snapshot, target)]
         for indexed in snapshot.overlap_class_index.classes_by_symbol.values():
-            if indexed.module_name != target.facts.module_name or indexed.symbol == target.symbol: continue
-            try: drops.append(RestatedBaseDrop.proved(snapshot, OverlapClass.for_symbol(snapshot, indexed.symbol)))
-            except (NeedsInput, ValueError): continue
+            if not (indexed.module_name != target.facts.module_name or indexed.symbol == target.symbol):
+                try: drops.append(RestatedBaseDrop.proved(snapshot, OverlapClass.for_symbol(snapshot, indexed.symbol)))
+                except (NeedsInput, ValueError): continue
         rationale = self.rationale_text(' '.join((drop.rationale() for drop in drops)))
         return (*(edit for drop in drops for edit in drop.header_edits(snapshot, rationale)), *obsolete_import_edits(snapshot, target.file_path, tuple((base for drop in drops for base, _supplier in drop.dropped)), rationale))
 __all__ = ('DropRestatedBasesOperation', 'RestatedBaseDrop', 'RestatedBaseFindingRecipeSynthesizer')

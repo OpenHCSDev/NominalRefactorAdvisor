@@ -26,7 +26,6 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True)
 class EnumStringMemberDeclaration:
-    """One direct enum member with a source-declared string value."""
     name: str
     value: str
     @classmethod
@@ -37,7 +36,6 @@ class EnumStringMemberDeclaration:
 
 @dataclass(frozen=True)
 class EnumStringAuthority:
-    """Exact enum class and its unambiguous string-valued members."""
     target: ResolvedClassTarget
     members: tuple[EnumStringMemberDeclaration, ...]
     @classmethod
@@ -51,7 +49,6 @@ class EnumStringAuthority:
 
 @dataclass(frozen=True)
 class EnumSubsetProjection:
-    """One literal enum-value subset to derive from its enum authority."""
     statement: ast.Assign | ast.AnnAssign
     members: tuple[EnumStringMemberDeclaration, ...]
     @property
@@ -62,12 +59,10 @@ class EnumSubsetProjection:
     def from_statement(cls, statement: ast.stmt, authority: EnumStringAuthority, reference: ClassAuthorityReferenceProof) -> EnumSubsetProjection | None:
         if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is None or pair[0] == '__all__': return None
         _assignment_name, value = pair
-        if (values := cls.frozenset_values(value, reference.unavailable_builtin_names)) is None: return None
-        return None if (members := authority.members_for_values(values)) is None else cls(statement=cast(ast.Assign | ast.AnnAssign, statement), members=members)
+        return None if (values := cls.frozenset_values(value, reference.unavailable_builtin_names)) is None else None if (members := authority.members_for_values(values)) is None else cls(statement=cast(ast.Assign | ast.AnnAssign, statement), members=members)
     @staticmethod
     def frozenset_values(value: ast.AST, unavailable_builtin_names: frozenset[str]) -> frozenset[str] | None:
-        if (elements := ClassFamilyCollectionFactory.FROZENSET.elements(value, unavailable_builtin_names)) is None: return None
-        return None if not (values := frozenset((element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)))) or len(values) != len(elements) else values
+        return None if (elements := ClassFamilyCollectionFactory.FROZENSET.elements(value, unavailable_builtin_names)) is None else None if not (values := frozenset((element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)))) or len(values) != len(elements) else values
     @staticmethod
     def accessor_name_for_assignment(assignment_name: str) -> str:
         identifier = re.sub('[^0-9A-Za-z_]+', '_', assignment_name.strip('_').lower())
@@ -75,7 +70,6 @@ class EnumSubsetProjection:
 
 @dataclass(frozen=True)
 class EnumSubsetDerivation:
-    """Current-source proof for one enum-owned subset projection."""
     authority: EnumStringAuthority
     projection_module: AstTargetDigest
     projection: EnumSubsetProjection
@@ -85,8 +79,7 @@ class EnumSubsetDerivation:
         _authority_id, authority_digest, authority_node = context.target_node_for_rewrite_target(authority_reference)
         if not authority_digest.node_kind.is_class or not isinstance(authority_node, ast.ClassDef): raise ValueError('Enum subset authority must target a class')
         if '.' in authority_digest.qualname: raise ValueError('Enum subset authority must be top level')
-        projection_id = projection_reference.required_target_id(context.source_index)
-        if not (projection_module := context.source_index.target_by_id[projection_id]).node_kind.is_module: raise ValueError('Enum subset projection must target a module')
+        if not (projection_module := context.source_index.target_by_id[projection_reference.required_target_id(context.source_index)]).node_kind.is_module: raise ValueError('Enum subset projection must target a module')
         resolved_authority = ResolvedClassTarget.from_digest(authority_digest, authority_node)
         authority = EnumStringAuthority.from_target(resolved_authority)
         authority_reference_proof = ClassAuthorityReferenceProof.from_context(context, resolved_authority, resolved_authority.file_path)
@@ -104,12 +97,10 @@ class EnumSubsetDerivation:
         value_source = f'{self.authority.target.name}.{projection.accessor_name}()'
         return f'{projection.assignment_name}: {ast.unparse(projection.statement.annotation)} = {value_source}' if isinstance(projection.statement, ast.AnnAssign) else f'{projection.assignment_name} = {value_source}'
     def append_authority_import_edits(self, edits, owner):
-        """Append the enum-subset authority import edits when an import is required."""
         if self.import_source is not None: edits.extend(owner.required_import_mutations(self.projection_path, import_source=self.import_source, default_rationale='Import the enum subset authority.'))
 
 @dataclass(frozen=True, kw_only=True)
 class DeriveEnumSubsetOperation(SourceDerivedAuthorityProjectionOperation):
-    """Move one literal enum-value subset behind its enum authority."""
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         derivation = self.required_derivation(snapshot)
         authority_target = derivation.authority.target
@@ -123,7 +114,6 @@ class DeriveEnumSubsetOperation(SourceDerivedAuthorityProjectionOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class EnumSubsetSemanticMirrorRecipeBuilder(MappingSemanticMirrorRecipeBuilder, DerivedProjectionConcept):
-    """Build a source-derived enum subset recipe."""
     finding: RefactorFinding
     @cached_property
     def targets(self) -> SemanticMirrorOperationTargets | None: return None if (targets := SemanticMirrorOperationTargets.from_finding(self, self.finding)) is None or not ClassDeclarationPromotionClass(targets.authority.node).is_enum_class else targets

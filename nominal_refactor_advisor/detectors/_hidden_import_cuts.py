@@ -1,35 +1,27 @@
-"""Hubs whose declarations sit above the hidden imports that read them."""
 from __future__ import annotations
 from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, suspend_cyclic_gc
 from nominal_refactor_advisor.detectors._base import DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.detectors._hidden_imports import CompactHiddenImportCandidateDetector
 from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan, HiddenImportModuleFamily
-from nominal_refactor_advisor.models import HiddenImportCycleMetrics, RefactorFinding
+from nominal_refactor_advisor.models import HiddenImportCycleMetrics, RefactorFinding, DeclaredBasePickMetrics
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.refactors.type_only_readers import ContractBaseCandidate
-from nominal_refactor_advisor.refactors.type_only_readers import DeclareContractBaseOperation
-from nominal_refactor_advisor.models import DeclaredBasePickMetrics
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.hidden_import_cuts import HiddenImportCuts
-from nominal_refactor_advisor.refactors.hidden_import_cuts import HubCut
-from nominal_refactor_advisor.refactors.hidden_import_cuts import HubRetype
-from nominal_refactor_advisor.refactors.hidden_import_cuts import HubStays
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.type_only_readers import ContractBaseCandidate, DeclareContractBaseOperation
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
-from collections.abc import Sequence
+from nominal_refactor_advisor.refactors.hidden_import_cuts import HiddenImportCuts, HubCut, HubRetype, HubStays
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.type_checker_session import TypeErrors
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
+from typing import ClassVar
 HiddenImportCycleCandidate = declare_record('HiddenImportCycleCandidate', [('hub', 'str'), ('file_path', 'str'), ('readers', 'tuple[str, ...]'), ('reader_locations', 'tuple[SourceLocation, ...]', ()), ('cut_edges', 'tuple[CycleCutEdge, ...]', ())])
 
 @ScanCache.cached
@@ -38,8 +30,7 @@ def _focused_hidden_import_plan(modules: ParsedModuleSet) -> CompactHiddenImport
         CollectedFamilyCacheContext.preload_family_batches(modules.modules, HiddenImportModuleFamily)
         return CompactHiddenImportPlan.from_projections(tuple((fact for module in modules.modules for fact in module.family_batch(HiddenImportModuleFamily).items)))
 
-class HiddenImportCycleDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept, CompactHiddenImportCandidateDetector[HiddenImportCycleCandidate]):
-    """A module other modules can import only by hiding it, because it loads them."""
+class HiddenImportCycleDetector(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept, CompactHiddenImportCandidateDetector[HiddenImportCycleCandidate]):
     action_key_child_subject = 'hidden_import_cycle'
     prefers_parallel_synthesis = True
     candidate_type = HiddenImportCycleCandidate
@@ -53,25 +44,27 @@ class HiddenImportCycleDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSyn
     def _candidates_from_compact_context(self, context: CompactHiddenImportPlan, config: DetectorConfig) -> tuple[HiddenImportCycleCandidate, ...]:
         return tuple((HiddenImportCycleCandidate(hub, context.paths_by_module[hub], readers, tuple((SourceLocation(context.paths_by_module[reader], context.hub_reader_lines.get((hub, reader), 1), reader) for reader in readers if reader in context.paths_by_module)), context.hub_cut_edges.get(hub, ())) for hub, readers in sorted(context.hub_readers.items()) if hub in context.paths_by_module))
     def _finding_for_candidate(self, candidate: HiddenImportCycleCandidate) -> RefactorFinding:
-        cut_prescription = ' Cheapest cut edge(s): ' + '; '.join((edge.format_prescription() for edge in candidate.cut_edges)) + '.' if candidate.cut_edges else ''
-        return self.build_finding(f'`{candidate.hub}` loads {len(candidate.readers)} module(s) that import it only by hiding the import: ' + ', '.join((f'`{reader}`' for reader in candidate.readers)) + f'.{cut_prescription}', (SourceLocation(candidate.file_path, 1, candidate.hub), *candidate.reader_locations), metrics=HiddenImportCycleMetrics(hub=candidate.hub, readers=candidate.readers))
+        return self.build_finding(f'`{candidate.hub}` loads {len(candidate.readers)} module(s) that import it only by hiding the import: ' + ', '.join((f'`{reader}`' for reader in candidate.readers)) + f".{(' Cheapest cut edge(s): ' + '; '.join((edge.format_prescription() for edge in candidate.cut_edges)) + '.' if candidate.cut_edges else '')}", (SourceLocation(candidate.file_path, 1, candidate.hub), *candidate.reader_locations), metrics=HiddenImportCycleMetrics(hub=candidate.hub, readers=candidate.readers))
     @classmethod
     def prewarm_parallel_synthesis(cls, snapshot: CodemodSourceSnapshot, findings: Sequence[RefactorFinding]) -> None:
         cuts = HiddenImportCuts.of(snapshot)
         _ = snapshot.module_import_graph.import_edges_by_module
         has_retype = False
         for finding in findings:
-            if finding.detector_id != cls.effective_detector_id() or (evidence := finding.primary_evidence) is None: continue
-            if (plans := cuts.plans_for_hub(evidence.symbol)) and isinstance(next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]), HubRetype): has_retype = True
-            elif isinstance(finding.metrics, DeclaredBasePickMetrics) and finding.metrics.picked_base is not None: has_retype = True
+            if not (finding.detector_id != cls.effective_detector_id() or (evidence := finding.primary_evidence) is None):
+                if (plans := cuts.plans_for_hub(evidence.symbol)) and isinstance(next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]), HubRetype): has_retype = True
+                elif isinstance(finding.metrics, DeclaredBasePickMetrics) and finding.metrics.picked_base is not None: has_retype = True
         if has_retype and TypeErrors.is_available(): _ = snapshot.type_errors
     @classmethod
     def parallel_synthesis_priority(cls, finding: RefactorFinding, snapshot: CodemodSourceSnapshot | None=None) -> int:
-        if snapshot is None or finding.primary_evidence is None: return 0
-        return 0 if not (plans := HiddenImportCuts.of(snapshot).plans_for_hub(finding.primary_evidence.symbol)) else next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]).synthesis_priority()
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        evidence = finding.primary_evidence
-        if context is None or evidence is None: return self.rejected_evaluation('cutting a hidden cycle needs source context and its hub', (NeededInput.OPERATION,))
+        return 0 if snapshot is None or finding.primary_evidence is None else 0 if not (plans := HiddenImportCuts.of(snapshot).plans_for_hub(finding.primary_evidence.symbol)) else next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]).synthesis_priority()
+    missing_context_reason: ClassVar[str] = 'cutting a hidden cycle needs source context and its hub'
+    missing_context_inputs = (NeededInput.OPERATION,)
+    min_evidence_count = 1
+    missing_evidence_reason = 'cutting a hidden cycle needs source context and its hub'
+    missing_evidence_inputs = (NeededInput.OPERATION,)
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
+        evidence = finding.evidence[0]
         if not (plans := (cuts := HiddenImportCuts.of((snapshot := context.execution_snapshot()))).plans_for_hub(evidence.symbol)):
             return self.rejected_evaluation(f'`{evidence.symbol}` keeps no cycle a hidden import closes', (NeededInput.SOURCE_CHANGE,))
         if isinstance((plan := next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1])), HubStays):
@@ -82,8 +75,7 @@ class HiddenImportCycleDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSyn
                 return self.stopped_evaluation(NeedsInput(f"{', '.join((f'`{r}`' for r in candidate.reader_modules))} read{('s' if len(candidate.reader_modules) == 1 else '')} `{candidate.owner_module}.{candidate.class_name}` only by name: move it below its readers or delete the dependency; a contract with no members would only rename the cycle", NeededInput.SOURCE_CHANGE))
             if candidate is not None:
                 if picked is None:
-                    members_note = f" (contract members: {', '.join((f'`{m}`' for m in candidate.accessed_members))})"
-                    return self.stopped_evaluation(NeedsInput(f"declare a nominal contract base for `{candidate.owner_module}.{candidate.class_name}` {(f'in `{candidate.destination_module}`' if candidate.destination_module is not None else 'in a new module below its readers')} for {', '.join((f'`{r}`' for r in candidate.reader_modules))}{members_note}: pick `owner={plan.hub!r}`, `name`, and `judgement`", NeededInput.OWNER_PICK))
+                    return self.stopped_evaluation(NeedsInput(f"""declare a nominal contract base for `{candidate.owner_module}.{candidate.class_name}` {(f'in `{candidate.destination_module}`' if candidate.destination_module is not None else 'in a new module below its readers')} for {', '.join((f'`{r}`' for r in candidate.reader_modules))}{f" (contract members: {', '.join((f'`{m}`' for m in candidate.accessed_members))})"}: pick `owner={plan.hub!r}`, `name`, and `judgement`""", NeededInput.OWNER_PICK))
                 assert candidate.destination_module is not None
                 operation = DeclareContractBaseOperation(target=SourceRewriteTarget(file_path=candidate.owner_file_path, qualname=candidate.class_name), readers=candidate.readers, hubs=candidate.read_hubs, class_name=candidate.class_name, contract_name=picked.name, docstring=picked.judgement, destination_module=candidate.destination_module)
                 return self.prove_operation_for_finding(finding, context, operation, f'Declaring nominal contract base `{picked.name}` in `{candidate.destination_module}` for `{candidate.class_name}` lets {len(candidate.readers)} guarded import(s) load with no cycle.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')

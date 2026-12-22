@@ -33,7 +33,6 @@ from nominal_refactor_advisor.semantic_match import has_future_annotations as _h
 _BUILTIN_AND_MODULE_NAMES: frozenset[str] = frozenset(builtins.__dict__) | frozenset({'__annotations__', '__builtins__', '__cached__', '__class__', '__doc__', '__file__', '__loader__', '__name__', '__package__', '__spec__'})
 
 class CodemodLexicalScopeError(NeedsInput):
-    """Raised when a simulated codemod introduces a new lexical-scope error."""
     def __init__(self, message: str, *needs: NeededInput, issues: tuple[tuple[str, LexicalScopeIssue], ...]=()) -> None:
         super().__init__(message, *(needs or (NeededInput.OPERATION,)))
         self.issues = issues
@@ -42,7 +41,6 @@ class CodemodLexicalScopeError(NeedsInput):
 LexicalScopeIssue = declare_record('LexicalScopeIssue', [('scope', 'str'), ('kind', 'str'), ('name', 'str'), ('line', 'int')], namespace={'identity': property(lambda self: (self.scope, self.kind, self.name))})
 
 class _RuntimeModuleBindingCollector(ScopeBindingCollector):
-    """Collect module bindings while skipping `if TYPE_CHECKING:` bodies."""
     def __init__(self, references: tuple[TypeCheckingGuardReference, ...]) -> None:
         super().__init__()
         self._references = references
@@ -61,7 +59,6 @@ def _branch_always_exits(stmts: Sequence[ast.stmt]) -> bool:
     return False
 
 def _scope_qualname(parents: AstParentIndex, node: ast.AST) -> str:
-    """Qualified enclosing class/function scope name for `node`, or `<module>`."""
     parts: list[str] = []
     current: ast.AST | None = node
     while current is not None:
@@ -71,7 +68,6 @@ def _scope_qualname(parents: AstParentIndex, node: ast.AST) -> str:
     return '<module>' if not parts else '.'.join(reversed(parts))
 
 def _is_deferred_annotation_surface(surface: ModuleNameReferenceSurface, parents: AstParentIndex, *, future_annotations: bool) -> bool:
-    """Whether a direct-source annotation surface is evaluated lazily."""
     if not surface.use.is_direct_annotation: return False
     if future_annotations: return True
     current: ast.AST | None = parents.get(surface.reference)
@@ -86,11 +82,6 @@ def _is_deferred_annotation_surface(surface: ModuleNameReferenceSurface, parents
     return False
 
 class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVisitor):
-    """Intraprocedural definite-assignment and read-after-delete checker for one function.
-
-    All scope membership (`local_vars`, `binder_of`, parameter names, nested
-    bindings) is queried from `ModuleNodeIndex` and `LEXICAL_SCOPE_BINDING_AUTHORITY`.
-    """
     def __init__(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, *, scope_name: str, node_index: ModuleNodeIndex, type_checking_guards: frozenset[ast.If], future_annotations: bool, issues: list[LexicalScopeIssue]) -> None:
         self._fn = fn
         self._scope_name = scope_name
@@ -212,8 +203,7 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
         self._loop_break_assigned.append(set())
         self._mark_assigned(target_names)
         self._visit_block(body)
-        break_assigned = self._loop_break_assigned.pop()
-        self._assigned = saved_assigned | self._assigned | break_assigned
+        self._assigned = saved_assigned | self._assigned | self._loop_break_assigned.pop()
         self._deleted = saved_deleted & self._deleted
         if orelse:
             self._visit_block(orelse)
@@ -277,11 +267,6 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
 
 @dataclass(frozen=True)
 class _ModuleScopeContext:
-    """What one top-level statement's lexical-scope issues depend on outside its own
-    text: the module's bindings, its `__future__` annotations and its
-    `TYPE_CHECKING` spellings. Every module-scope read resolves EXTERNAL whichever
-    statement binds it, so a statement analysed alone, against this context, reports
-    exactly what it reports inside its module."""
     runtime_globals: frozenset[str]
     annotation_globals: frozenset[str]
     names_checked: bool
@@ -297,25 +282,20 @@ class _ModuleScopeContext:
     @cached_property
     def type_checking_references(self) -> tuple[TypeCheckingGuardReference, ...]: return tuple((TypeCheckingGuardReference(ast.parse(source, mode='eval').body) for source in sorted(self.type_checking_guard_sources)))
     def issues_in(self, parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:
-        """Undefined-name, unbound-local and read-after-del issues in `parsed`'s statements, judged against this module context."""
         tree = parsed.module
         node_index = parsed.fact(ModuleNodeIndex)
         tc_guards = _type_checking_guards(parsed, self.type_checking_references)
         skipped_node_ids = frozenset((id(descendant) for guard in tc_guards for stmt in guard.body for descendant in ast.walk(stmt)))
         issues: list[LexicalScopeIssue] = []
         if self.names_checked:
-            for surface in ModuleLexicalDependencyProjection.from_module(tree).direct_external_bindings:
-                if id(surface.reference) in skipped_node_ids: continue
-                if surface.reference.id not in (self.annotation_globals | frozenset((owner.name for owner in surface.owner_classes)) if _is_deferred_annotation_surface(surface, node_index.parents, future_annotations=self.future_annotations) else self.runtime_globals):
-                    issues.append(LexicalScopeIssue(scope=_scope_qualname(node_index.parents, surface.reference), kind='undefined_name', name=surface.reference.id, line=surface.reference.lineno))
+            issues.extend((LexicalScopeIssue(scope=_scope_qualname(node_index.parents, surface.reference), kind='undefined_name', name=surface.reference.id, line=surface.reference.lineno) for surface in ModuleLexicalDependencyProjection.from_module(tree).direct_external_bindings if id(surface.reference) not in skipped_node_ids if surface.reference.id not in (self.annotation_globals | frozenset((owner.name for owner in surface.owner_classes)) if _is_deferred_annotation_surface(surface, node_index.parents, future_annotations=self.future_annotations) else self.runtime_globals)))
         for _, fn in (*parsed.syntax_index.indexed_nodes_of_type(ast.FunctionDef), *parsed.syntax_index.indexed_nodes_of_type(ast.AsyncFunctionDef)):
-            if id(fn) in skipped_node_ids: continue
-            _FunctionLocalFlowChecker(fn, scope_name=_scope_qualname(node_index.parents, fn), node_index=node_index, type_checking_guards=tc_guards, future_annotations=self.future_annotations, issues=issues).check()
+            if id(fn) not in skipped_node_ids:
+                _FunctionLocalFlowChecker(fn, scope_name=_scope_qualname(node_index.parents, fn), node_index=node_index, type_checking_guards=tc_guards, future_annotations=self.future_annotations, issues=issues).check()
         return tuple(issues)
 
 @dataclass(frozen=True)
 class _StatementRun:
-    """A maximal run of top-level statements sharing no line with a statement outside it, decorators included. Equal text means equal issues at the same offsets, so the text alone is the run's identity in `_RUN_ISSUES`."""
     text: str
     first_line: int
     last_line: int
@@ -334,9 +314,7 @@ class _StatementRun:
             run.append(stmt)
             run_end = max(run_end, stmt.end_lineno or stmt.lineno)
         if run: yield cls(''.join(lines[run_start - 1:run_end]), run_start, run_end, tuple(run))
-    def own(self, issues: Iterable[LexicalScopeIssue]) -> tuple[LexicalScopeIssue, ...]:
-        """The issues on this run's lines, counted from its first line."""
-        return tuple((replace(issue, line=issue.line - self.first_line + 1) for issue in issues if self.first_line <= issue.line <= self.last_line))
+    def own(self, issues: Iterable[LexicalScopeIssue]) -> tuple[LexicalScopeIssue, ...]: return tuple((replace(issue, line=issue.line - self.first_line + 1) for issue in issues if self.first_line <= issue.line <= self.last_line))
 _RUN_ISSUES: dict[tuple[_ModuleScopeContext, str], tuple[LexicalScopeIssue, ...]] = {}
 'Issues of each statement run already analysed, by module context and run text,\noldest first; a rewrite leaves most runs unchanged, so each is analysed once.'
 _RUN_ISSUES_LIMIT = 16384
@@ -360,13 +338,6 @@ def _before_lexical_scope_issues(before_source: str, file_path: str) -> tuple[Le
     except SyntaxError: return ()
 
 def validate_rewritten_lexical_scopes_batch(file_pairs: Sequence[tuple[str, str, str]]) -> None:
-    """Refuse any rewrite batch that introduces new lexical-scope errors.
-
-    Issues whose `(scope, kind, name)` identity was retired from another file
-    in the same rewrite batch (e.g. a class with a pre-existing deferred
-    annotation moved into a newly created module) are accounted for 1-for-1
-    instead of reported as newly introduced.
-    """
     after_by_path: list[tuple[str, str, tuple[LexicalScopeIssue, ...]]] = []
     any_after_issues = False
     for file_path, before_source, after_source in file_pairs:
@@ -401,10 +372,6 @@ def validate_rewritten_lexical_scopes_batch(file_pairs: Sequence[tuple[str, str,
             continue
         new_entries.append((file_path, issue))
     if not new_entries: return
-    details = '; '.join((f'{file_path}:{issue.line} in `{issue.scope}`: {issue.kind} `{issue.name}`' for file_path, issue in new_entries[:6]))
-    extra = f' (+{len(new_entries) - 6} more)' if len(new_entries) > 6 else ''
-    raise CodemodLexicalScopeError(f'rewritten module introduces {len(new_entries)} lexical-scope error(s): {details}{extra}', issues=tuple(new_entries))
+    raise CodemodLexicalScopeError(f"rewritten module introduces {len(new_entries)} lexical-scope error(s): {'; '.join((f'{file_path}:{issue.line} in `{issue.scope}`: {issue.kind} `{issue.name}`' for file_path, issue in new_entries[:6]))}{(f' (+{len(new_entries) - 6} more)' if len(new_entries) > 6 else '')}", issues=tuple(new_entries))
 
-def validate_rewritten_lexical_scopes(before_source: str, after_source: str, file_path: str) -> None:
-    """Refuse any rewrite that introduces new undefined/unbound-local/read-after-del names."""
-    validate_rewritten_lexical_scopes_batch(((file_path, before_source, after_source),))
+def validate_rewritten_lexical_scopes(before_source: str, after_source: str, file_path: str) -> None: validate_rewritten_lexical_scopes_batch(((file_path, before_source, after_source),))

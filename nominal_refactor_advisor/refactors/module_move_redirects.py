@@ -11,7 +11,7 @@ from itertools import product
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, cast
 from nominal_refactor_advisor.ast_field_decoders import alias_names
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe, visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_creation_store import FunctionNode
 from nominal_refactor_advisor.class_index import module_import_aliases, nominal_reference_root
@@ -31,47 +31,22 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from nominal_refactor_advisor.value_expression import LexicalValueReference
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 @dataclass(frozen=True)
 class FilesReachingModule:
-    """The parsed files that can reach one module, for every pass over its consumers.
-
-    A file that imports, binds, reads or names `pkg.source` (its dotted name, its file
-    name, an import written in a string) spells `source` in its text. Inside a package
-    whose `__init__.py` is the module, `from . import name` reaches it without spelling
-    it, so those files count too. Every other file is skipped unread: on agent-comms with
-    its tests, a dissolve otherwise walked about 1,100 modules to find the few dozen that
-    name it. Each file comes with its parse, whose `ModuleNodeIndex` fact every pass shares."""
     context: CodemodSelectorContext
     module_name: str
     def __iter__(self) -> Iterator[tuple[SourceFileDigest, ParsedModule]]: yield from ModuleConsumerFiles.in_context(self.context).matching_files(self.module_name)
 
 @dataclass(frozen=True)
 class ModuleNameRedirect:
-    """Every importer of names leaving one module, redirected to each name's new
-    owner, so each importer keeps working:
-
-    - `from source import Name` imports the name from its owner;
-    - `from source import *` gains each moved name the source's export contract
-      proves public, as `from owner import Name as Name`, so it stays exposed
-      through the star;
-    - a `<module>.Name` read through a binding of the source module object reads
-      `Name`, imported from its owner.
-
-    A reader it cannot rewrite is refused (`_SourceModuleObjectReads`,
-    `_StarExportedNames`)."""
     source_path: str
     destinations: Mapping[str, str]
     destination_names: Mapping[str, str] = field(default_factory=dict, kw_only=True)
     allowed_source_module_observers: tuple[str, ...] = field(default=(), kw_only=True)
-    def _remapped_alias(self, alias: ast.alias) -> ast.alias:
-        if (target_name := self.destination_names.get(alias.name, alias.name)) == alias.name: return alias
-        return ast.alias(name=target_name, asname=None if (bound_name := (alias.asname or alias.name)) == target_name else bound_name)
-    @property
-    def whole_module_home(self) -> str | None:
-        """The module the source becomes, whole, when this redirect's move takes all of it; a dissolve or a partial move leaves none."""
-        return None
+    def _remapped_alias(self, alias: ast.alias) -> ast.alias: return alias if (target_name := self.destination_names.get(alias.name, alias.name)) == alias.name else ast.alias(name=target_name, asname=None if (bound_name := (alias.asname or alias.name)) == target_name else bound_name)
+    whole_module_home = ConstantProperty(None)
     def _validate_consumer_edits(self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]) -> None:
         if self.whole_module_home is not None and self.allowed_source_module_observers: raise ValueError('allow_source_module_observers cannot be used when the source module is removed whole')
     def consumer_edits(self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]) -> tuple[NominalSourceEdit, ...]:
@@ -120,50 +95,26 @@ class ModuleNameRedirect:
                 geometry = SourceTextGeometry(context.sources_by_file_path[consumer_path])
                 edits.append(geometry.nominal_edit(file_path=consumer_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement) for statement, replacement in local_imports for start, end in (geometry.required_node_offsets(statement),)))))
         return tuple(edits)
-    def run_import_edits(self, import_graph: SourceModuleImportGraph, run_only: _RunOnlyImports, source_module_name: str, source: str) -> tuple[NominalSourceEdit, ...]:
-        """How an import taken only to run the source follows the names leaving it. Into their owners, nothing here: a dissolve replaces such an import with what the dissolved module still runs (`DissolveModuleOperation`)."""
-        return ()
-    def _intact_import_destination(self, statement: ast.ImportFrom) -> str | None:
-        """The one new owner when only the module reference needs to change."""
-        return None if len((destinations := {self.destinations.get(alias.name) for alias in statement.names})) != 1 or any((self._remapped_alias(alias) is not alias for alias in statement.names)) else next(iter(destinations))
+    def run_import_edits(self, import_graph: SourceModuleImportGraph, run_only: _RunOnlyImports, source_module_name: str, source: str) -> tuple[NominalSourceEdit, ...]: return ()
+    def _intact_import_destination(self, statement: ast.ImportFrom) -> str | None: return None if len((destinations := {self.destinations.get(alias.name) for alias in statement.names})) != 1 or any((self._remapped_alias(alias) is not alias for alias in statement.names)) else next(iter(destinations))
     def _sorted_block_import_ids(self, source: str, file_path: str, parsed: ParsedModule) -> frozenset[tuple[int, int]]:
-        """Imports needing reconstruction rather than an exact module retarget.
-
-        Keeping an intact statement at its original execution point preserves
-        eager readers, bootstrap boundaries and all authored import comments.
-        Header line and column survive AST cache eviction; node IDs do not.
-        """
         intact_imports = frozenset(((statement.lineno, statement.col_offset) for statement in parsed.fact(ModuleImportStatements).import_froms if self._intact_import_destination(statement) is not None))
         return frozenset(((statement.lineno, statement.col_offset) for statement in (*ModuleImportInsertionPoint(source, file_path, module_node=parsed.module).leading_import_statements, *(statement for scope in ModuleImportScope if scope.is_guarded for statement in scope.import_statements(parsed.module))))) - intact_imports
     @staticmethod
     def _prunable_unused_consumer_names(context: CodemodSelectorContext, parsed: ParsedModule, consumer_path: str, moved_bound_names: frozenset[str]) -> frozenset[str]:
-        """Unused top-level consumer bindings of moved symbols safe to prune instead of migrating: excludes `__init__.py`, explicit re-exports, `__all__`, `# noqa: F401`, externally imported names, re-declared names, multi-bound names, and side-effect imports."""
-        if not moved_bound_names or PurePosixPath(consumer_path).name == PACKAGE_INIT_FILE_NAME: return frozenset()
-        if (consumer_module_name := (import_graph := context.module_import_graph).module_name_for_file_path(consumer_path)) is None: return frozenset()
+        if not moved_bound_names or PurePosixPath(consumer_path).name == PACKAGE_INIT_FILE_NAME or (consumer_module_name := (import_graph := context.module_import_graph).module_name_for_file_path(consumer_path)) is None:
+            return frozenset()
         consumer_table = ModuleSymbolTable(file_path=consumer_path, source=parsed.source, module=parsed.module)
-        external_imported_names = frozenset(context.execution_snapshot().names_imported_from_module(consumer_path, consumer_module_name))
-        if not (candidate_names := (moved_bound_names - (consumer_table.explicit_reexport_bound_names | consumer_table.declared_names | external_imported_names | _noqa_f401_bound_names(consumer_table)))):
+        if not (candidate_names := (moved_bound_names - (consumer_table.explicit_reexport_bound_names | consumer_table.declared_names | frozenset(context.execution_snapshot().names_imported_from_module(consumer_path, consumer_module_name)) | _noqa_f401_bound_names(consumer_table)))):
             return frozenset()
         referenced_names = consumer_table.referenced_names_excluding((), candidate_names)
-        prunable: set[str] = set()
-        for name in candidate_names - referenced_names:
-            if len((bindings := consumer_table.import_bindings_by_name.get(name, ()))) == 1 and bindings[0].can_prune_unused_binding(import_graph, file_path=consumer_path, bound_name=name, binding_count=1):
-                prunable.add(name)
+        prunable: set[str] = {name for name in candidate_names - referenced_names if len((bindings := consumer_table.import_bindings_by_name.get(name, ()))) == 1 and bindings[0].can_prune_unused_binding(import_graph, file_path=consumer_path, bound_name=name, binding_count=1)}
         return frozenset(prunable)
     def _sorted_owner_imports(self, import_graph: SourceModuleImportGraph, consumer_path: str, scope: ModuleImportScope, statement: ast.ImportFrom, *, prunable_bound_names: frozenset[str]=frozenset()) -> tuple[ModuleImportMutation, ...]:
-        """A module-level or `TYPE_CHECKING` `from source import ...` naming moved
-            names: the moved names leave it, and each still-used owner's import is inserted
-            where the block's order puts its module, in the statement's own layout.
-            Rewriting it where it stood would keep the old module's sort position."""
         if not (moved := tuple((alias for alias in statement.names if alias.name != '*' and alias.name in self.destinations))): return ()
         kept_moved = tuple((alias for alias in moved if (alias.asname or alias.name) not in prunable_bound_names))
         return (ModuleImportMutation.remove_names(file_path=consumer_path, module_name=ImportFromModuleName.from_node(statement).source, names=(alias.name for alias in moved), scope=scope), *(self._owner_imports(import_graph, consumer_path, scope, kept_moved, layout=ImportLayout.of(statement, consumer_path)) if kept_moved else ()))
     def _in_place_import_replacements(self, import_graph: SourceModuleImportGraph, parsed: ParsedModule, identity: PythonModulePathIdentity, consumer_path: str, source_module_name: str, sorted_block: frozenset[tuple[int, int]]) -> tuple[tuple[ast.ImportFrom, str], ...]:
-        """Keep intact imports at their exact execution point and retain their text.
-
-                    Imports needing several owners outside a sorted block are rebuilt in
-                    place; those inside a sorted block belong to `_sorted_owner_imports`.
-                    """
         scope_by_statement = {id(statement): scope for scope in ModuleImportScope for statement in scope.import_statements(parsed.module)}
         replacements: list[tuple[ast.ImportFrom, str]] = []
         geometry = SourceTextGeometry(parsed.source)
@@ -186,13 +137,6 @@ class ModuleNameRedirect:
             replacements.append((statement, '\n'.join(lines).replace('\n', '\n' + ' ' * statement.col_offset)))
         return tuple(replacements)
     def _import_string_replacements(self, import_graph: SourceModuleImportGraph, parsed: ParsedModule, source_module_name: str) -> tuple[SourceTextSpanReplacement, ...]:
-        """An import of moved names written as text is a reader: a string that
-                        is exactly one `from <source> import ...` statement (a plan's
-                        `import_source`, say) names each owner instead, and so does such a
-                        statement inside a longer string (a program a test hands a subprocess),
-                        one `from` per owner joined by `; ` so the text keeps its lines. Names
-                        that did not move stay on the source. A string that only mentions the
-                        module is prose, and a dissolve's mention rule owns it."""
         if source_module_name not in (source := parsed.source) or not (matches := tuple(re.compile(f'\\bfrom\\s+{re.escape(source_module_name)}\\s+import\\b').finditer(source))): return ()
         if (real_import_starts := {(statement.lineno, statement.col_offset) for statement in parsed.fact(ModuleImportStatements).import_froms if statement.level == 0 and statement.module == source_module_name}):
             line_offsets = [0]
@@ -219,19 +163,15 @@ class ModuleNameRedirect:
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=repr(text) if quote not in '"\'' or quote in text or '\n' in text else f'{quote}{text}{quote}'))
         return tuple(replacements)
     def source_module_name(self, import_graph: SourceModuleImportGraph) -> str:
-        """The dotted name every rewrite of the source's readers matches. A move plan has resolved it before any reader is read, so a source without one is refused, never read as naming nothing."""
         if (source_module_name := import_graph.module_name_for_file_path(self.source_path)) is None: raise ValueError(f'Source module identity is unavailable for {self.source_path!r}')
         return source_module_name
     def import_string_edits(self, context: CodemodSelectorContext, file_path: str) -> tuple[NominalSourceEdit, ...]:
-        """The edit that points one file's import strings at each moved name's owner."""
         import_graph = context.module_import_graph
         replacements = self._import_string_replacements(import_graph, context.parsed_module_for_source_path(file_path), self.source_module_name(import_graph))
         return () if not replacements else (SourceTextGeometry(context.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=replacements),)
     def moved_text(self, import_graph: SourceModuleImportGraph, text: str) -> str:
-        """Code leaving the source reads the source's names as text too: an import string in the moved code follows each moved name to its owner, the way a consumer's does, so the moved text never names a module that no longer binds them."""
         source_module_name = self.source_module_name(import_graph)
-        parsed = ParsedModule(path=Path(self.source_path), module_name=source_module_name, module=ast.parse(text), source=text)
-        return TextFileEdit.applied(text, sorted(((replacement.start_offset, replacement.end_offset, replacement.replacement_source) for replacement in self._import_string_replacements(import_graph, parsed, source_module_name))))
+        return TextFileEdit.applied(text, sorted(((replacement.start_offset, replacement.end_offset, replacement.replacement_source) for replacement in self._import_string_replacements(import_graph, ParsedModule(path=Path(self.source_path), module_name=source_module_name, module=ast.parse(text), source=text), source_module_name))))
     def _embedded_import_replacements(self, import_graph: SourceModuleImportGraph, geometry: SourceTextGeometry, node: ast.Constant, embedded: _EmbeddedImportFrom) -> tuple[SourceTextSpanReplacement, ...]:
         if (offsets := geometry.node_offsets(node)) is None: return ()
         start, end = offsets
@@ -240,24 +180,16 @@ class ModuleNameRedirect:
             names = embedded.names(match)
             if not any((name in self.destinations for name in names)): continue
             by_owner: dict[str, list[str]] = {}
-            for name in names:
-                owner = import_graph.required_module_name_for_file_path(self.destinations[name]) if name in self.destinations else embedded.module_name
-                by_owner.setdefault(owner, []).append(name)
+            for name in names: by_owner.setdefault(import_graph.required_module_name_for_file_path(self.destinations[name]) if name in self.destinations else embedded.module_name, []).append(name)
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start + match.start(), end_offset=start + match.end(), replacement_source='; '.join((f"from {owner} import {', '.join(owned)}" for owner, owned in by_owner.items()))))
         return tuple(replacements)
-    def name_reader_paths(self, name: str) -> frozenset[str]:
-        """The modules whose code reads `name` once it leaves the source. These owners spread the readers, so no module is known to be one."""
-        return frozenset()
-    def binding_reader_paths(self, name: str) -> frozenset[str]:
-        """The modules that bind `name` once the move lands besides the name's own owner: an import the moved code carries, or a module-context name (`__name__`, say) that follows the code. These owners create no module, so there is none."""
-        return frozenset()
+    def name_reader_paths(self, name: str) -> frozenset[str]: return frozenset()
+    def binding_reader_paths(self, name: str) -> frozenset[str]: return frozenset()
     def patched_reader_path(self, name: str, file_path: str) -> str:
-        """The module a patch of `source.name` must target instead: its one reader."""
         match tuple(self.name_reader_paths(name)):
             case [reader_path]: return reader_path
             case _: raise ValueError(f'{file_path!r} patches {name!r} on the source module, whose readers the move spreads across owners')
     def _owner_imports(self, import_graph: SourceModuleImportGraph, consumer_path: str, scope: ModuleImportScope, aliases: tuple[ast.alias, ...], layout: ImportLayout | None=None) -> Iterator[ModuleImportMutation]:
-        """One import per owner, of the aliases that owner now declares, in `layout` (a rewritten import's own), or fitted to the file when new."""
         for destination_path in sorted({self.destinations[alias.name] for alias in aliases}):
             owned = tuple((self._remapped_alias(alias) for alias in aliases if self.destinations[alias.name] == destination_path))
             yield ModuleImportMutation.from_source(file_path=consumer_path, import_source=ImportFromSource(module_name=scope.required_module_reference(import_graph, importing_file_path=consumer_path, imported_file_path=destination_path, imported_name=owned[0].name), aliases=owned, layout=layout or ImportLayout.fitted(consumer_path)).source, scope=scope)
@@ -265,36 +197,28 @@ _WHOLE_MODULE_OBJECT_DUNDERS: frozenset[str] = frozenset(('__name__', '__doc__',
 
 @dataclass(frozen=True)
 class RelocationNameRedirect(ModuleNameRedirect):
-    """The redirect of one relocation: every moved declaration, and so every reader of a removed source import, lands in `reader_path`."""
     reader_path: str
     reader_bindings: frozenset[str] = frozenset()
-    'The names `reader_path` binds once the move lands besides the moved\n    declarations: the imports the moved code carries, and the module-context\n    names that follow the code when every name the source declares moves into\n    the module this relocation creates.'
     home: str | None = None
-    'The module the source becomes, whole, as the operation answers it\n    (`ModuleSymbolMoveOperation.whole_module_home`).'
     whole_module_home = AliasProperty[str | None]('home')
     def name_reader_paths(self, name: str) -> frozenset[str]: return frozenset((self.reader_path,))
     def binding_reader_paths(self, name: str) -> frozenset[str]: return frozenset((self.reader_path,)) if name in self.reader_bindings or (self.home is not None and name in _WHOLE_MODULE_OBJECT_DUNDERS) else frozenset()
     def run_import_edits(self, import_graph: SourceModuleImportGraph, run_only: _RunOnlyImports, source_module_name: str, source: str) -> tuple[NominalSourceEdit, ...]:
-        """The moved declarations run in `reader_path` now, so an import taken only to run the source also runs it, right after the source."""
         if (reader := import_graph.module_name_for_file_path(self.reader_path)) is None: raise ValueError(f'Destination module identity is unavailable for {self.reader_path!r}')
         runs = self.run_module_names(source_module_name, reader)
         if not run_only.package_head_change_safe(source_module_name.partition('.')[0], reader.partition('.')[0], keeps_source_head=source_module_name in runs):
             raise ValueError(f'{run_only.file_path!r}:{run_only.statements[0].lineno} imports {source_module_name!r} to run it, and {reader!r} binds another package head')
         return (run_only.edit(source, source_module_name, runs),)
-    def run_module_names(self, source_module: str, reader: str) -> tuple[str, ...]:
-        """A partial relocation keeps the old module's initialization too."""
-        return (source_module, reader)
+    def run_module_names(self, source_module: str, reader: str) -> tuple[str, ...]: return (source_module, reader)
 InertRelocationNameRedirect = declare_record('InertRelocationNameRedirect', _bases=(RelocationNameRedirect,), namespace={'run_import_edits': lambda self, import_graph, run_only, source_module_name, source: ()})
 WholeModuleNameRedirect = declare_record('WholeModuleNameRedirect', _bases=(RelocationNameRedirect,), namespace={'run_module_names': lambda self, source_module, reader: (reader,)})
 
 @ScanCache.cached
 def _reads_dotted_path(module: ast.Module, module_name: str) -> bool:
-    """Whether `module` reads through the dotted path `module_name` (`pkg.mod.x`). One walk per module and name in a scan: every stage of a move asks it of the same unchanged modules."""
     parts = tuple(module_name.split('.'))
     return any(((reference := LexicalValueReference.from_expression(node)) is not None and reference.parts == parts for node in ast.walk(module) if isinstance(node, ast.Attribute)))
 
 class _LoadContextProbe(ShallowAstNodeProbe):
-    """Whether an `ast.expr_context` node is `ast.Load`."""
     is_load: bool = False
     def visit_Load(self, node: ast.Load) -> None: self.is_load = True
     @classmethod
@@ -308,9 +232,7 @@ def _package_head_conflict_probe(_root: ast.AST, old_head: str, new_head: str, *
     def _visit_named_declaration(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         nonlocal has_conflict
         if node.name == new_head: has_conflict = True
-        _visit_children(node)
-    def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
+        visit_children(node, _visit)
     def _visit(_node: ast.AST) -> None:
         nonlocal has_conflict
         match _node:
@@ -321,48 +243,37 @@ def _package_head_conflict_probe(_root: ast.AST, old_head: str, new_head: str, *
                 if not keeps_source_head and _node.id == old_head and _LoadContextProbe.matches(_node.ctx): has_conflict = True
             case ast.arg():
                 if _node.arg == new_head: has_conflict = True
-                _visit_children(_node)
+                visit_children(_node, _visit)
             case ast.ExceptHandler():
                 if _node.name == new_head: has_conflict = True
-                _visit_children(_node)
+                visit_children(_node, _visit)
             case ast.ImportFrom():
                 if any(((alias.asname or alias.name) == new_head for alias in _node.names)): has_conflict = True
             case ast.Import():
                 for alias in _node.names:
                     if alias.asname == new_head and alias.name != new_head: has_conflict = True
             case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef(): _visit_named_declaration(_node)
-            case _: _visit_children(_node)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return has_conflict
 
 def _noqa_only_suffix(trailing: str) -> str:
-    """Keep only a `# noqa...` directive when splitting a run-only import line."""
     if not (stripped := trailing.lstrip()).startswith('#'): return ''
     if not (body := stripped[1:].lstrip()).lower().startswith('noqa'): return ''
-    leading_ws = trailing[:len(trailing) - len(stripped)]
     next_hash = body.find('#')
-    return f'{leading_ws}# {(body if next_hash == -1 else body[:next_hash].rstrip())}'
+    return f'{trailing[:len(trailing) - len(stripped)]}# {(body if next_hash == -1 else body[:next_hash].rstrip())}'
 
 @dataclass(frozen=True)
 class _RunOnlyImports:
-    """The bare `import pkg.module` statements of one file taken only to run the module: nothing in the file reads through the dotted path, so what the import does is run the module, and the import follows whatever runs it now."""
     file_path: str
     statements: tuple[ast.Import, ...]
     module: ast.Module
     @classmethod
     def of(cls, parsed: ParsedModule, file_path: str, module_name: str, *, retargeted_aliases: frozenset[tuple[int, int]]=frozenset()) -> _RunOnlyImports:
-        """Run-only imports remaining after any proved alias retargets.
-
-            Original alias positions preserve scope identity across AST cache loads;
-            another import using the same bound name is not the same alias.
-            """
         statements = tuple((statement for statement in parsed.fact(ModuleImportStatements).plain_imports if any((not alias_names(alias) and alias.name == module_name and ((alias.lineno, alias.col_offset) not in retargeted_aliases) for alias in statement.names))))
         return cls(file_path, (), parsed.module) if not statements or _reads_dotted_path(parsed.module, module_name) else cls(file_path, statements, parsed.module)
-    def package_head_change_safe(self, old_head: str, new_head: str, *, keeps_source_head: bool) -> bool:
-        """Whether replacing `import old_head...` with `import new_head...` preserves every lexical binding: `old_head` is unused when dropped, and `new_head` neither reads nor shadows any non-package binding in the module."""
-        return True if old_head == new_head else not _package_head_conflict_probe(self.module, old_head, new_head, keeps_source_head=keeps_source_head)
+    def package_head_change_safe(self, old_head: str, new_head: str, *, keeps_source_head: bool) -> bool: return True if old_head == new_head else not _package_head_conflict_probe(self.module, old_head, new_head, keeps_source_head=keeps_source_head)
     def edit(self, source: str, module_name: str, runs: tuple[str, ...]) -> NominalSourceEdit:
-        """Each statement imports `runs`, in order, where it imported `module_name`."""
         geometry = SourceTextGeometry(source)
         replacements: list[SourceTextSpanReplacement] = []
         for statement in self.statements:
@@ -381,7 +292,6 @@ class _RunOnlyImports:
 
 @dataclass(frozen=True)
 class _StarExportedNames:
-    """The moved names a star import of the source module carries, from the source's export contract; a name the contract cannot decide is refused."""
     names: tuple[str, ...]
     unresolved: tuple[str, ...]
     @classmethod
@@ -401,7 +311,6 @@ def single_import_from_text_of(text: str) -> ast.ImportFrom | None:
 
 @dataclass(frozen=True)
 class _NamedModuleMemberAccess:
-    """`getattr(m, "Name")`-shaped access: the module object is the first argument of a by-name accessor and the member is a string literal, so the name it reaches is as static as `m.Name`. Each member says which module the access targets once the name leaves the source."""
     accessor: str
     member_name: str
     ACCESSORS: ClassVar[frozenset[str]] = frozenset()
@@ -412,36 +321,25 @@ class _NamedModuleMemberAccess:
         accessor = ast.unparse(call.func)
         return next((member_type(accessor=accessor, member_name=member.value) for member_type in cls.__subclasses__() if accessor in member_type.ACCESSORS), None)
     def target_path(self, redirect: ModuleNameRedirect, file_path: str) -> str: raise NotImplementedError
-    def reached_paths(self, redirect: ModuleNameRedirect) -> frozenset[str]:
-        """The modules this access may reach once its name leaves the source."""
-        raise NotImplementedError
+    def reached_paths(self, redirect: ModuleNameRedirect) -> frozenset[str]: raise NotImplementedError
 _NamedModuleMemberRead = declare_record('_NamedModuleMemberRead', [('ACCESSORS', 'ClassVar[frozenset[str]]', frozenset((accessor.__name__ for accessor in (getattr, hasattr))))], _bases=(_NamedModuleMemberAccess,), namespace={'target_path': lambda self, redirect, file_path: redirect.destinations[self.member_name], 'reached_paths': lambda self, redirect: frozenset((redirect.destinations[self.member_name],))})
 _NamedModuleMemberPatch = declare_record('_NamedModuleMemberPatch', [('ACCESSORS', 'ClassVar[frozenset[str]]', frozenset((f'{fixture}{accessor.__name__}' for fixture, accessor in product(('', 'monkeypatch.'), (setattr, delattr)))))], _bases=(_NamedModuleMemberAccess,), namespace={'target_path': lambda self, redirect, file_path: redirect.patched_reader_path(self.member_name, file_path), 'reached_paths': lambda self, redirect: redirect.name_reader_paths(self.member_name)})
 
 class _AliasOwners(ABC):
-    """Which modules a use of a source-module alias reaches once the moved names leave the source: an attribute read `s.Name`, or a by-name access `getattr(s, "Name")`. A use reaching anything but one module keeps the alias."""
     @abstractmethod
     def attribute_owners(self, name: str) -> frozenset[str]: raise NotImplementedError
     @abstractmethod
     def access_owners(self, access: _NamedModuleMemberAccess) -> frozenset[str]: raise NotImplementedError
     def access_readers(self, access: _NamedModuleMemberAccess) -> frozenset[str]: return self.access_owners(access)
-    @property
-    def whole_module_home(self) -> str | None:
-        """The module the source becomes, whole, if any: only a binding of the module object (`from package import source`) reaching it there is retargeted."""
-        return None
-    def whole_module_readers(self) -> frozenset[str]:
-        """The single module a bare module-object use reaches when the source moves whole."""
-        return frozenset() if (home := self.whole_module_home) is None else frozenset((home,))
-    def attribute_readers(self, name: str) -> frozenset[str]:
-        """Every module `s.name` can be read from once the move lands; a use whose owners name no one module for the alias can still share one of these."""
-        return self.attribute_owners(name)
+    whole_module_home = ConstantProperty(None)
+    def whole_module_readers(self) -> frozenset[str]: return frozenset() if (home := self.whole_module_home) is None else frozenset((home,))
+    def attribute_readers(self, name: str) -> frozenset[str]: return self.attribute_owners(name)
 _RedirectOwners = declare_record('_RedirectOwners', [('redirect', 'ModuleNameRedirect'), ('import_graph', 'SourceModuleImportGraph')], _bases=(_AliasOwners,), namespace={'attribute_owners': lambda self, name: frozenset() if name not in self.redirect.destinations else self._modules((self.redirect.destinations[name],)), 'whole_module_home': AliasProperty[str | None]('redirect.whole_module_home'), 'attribute_readers': lambda self, name: self.attribute_owners(name) | self._modules(self.redirect.binding_reader_paths(name)), 'access_owners': lambda self, access: frozenset() if access.member_name not in self.redirect.destinations else self._modules(access.reached_paths(self.redirect)), 'access_readers': lambda self, access: owners if (owners := self.access_owners(access)) else self._modules(self.redirect.binding_reader_paths(access.member_name)) if self.redirect.whole_module_home is not None and access.member_name in _WHOLE_MODULE_OBJECT_DUNDERS else frozenset(), '_modules': lambda self, paths: frozenset() if None in (modules := frozenset((self.import_graph.module_name_for_file_path(path) for path in paths))) else cast(frozenset[str], modules)})
 _DestinationOwners = declare_record('_DestinationOwners', [('module_name', 'str'), ('names', 'frozenset[str]')], _bases=(_AliasOwners,), namespace={'attribute_owners': lambda self, name: frozenset((self.module_name,)) if name in self.names else frozenset(), 'access_owners': lambda self, access: frozenset()})
 _ModuleObjectBinding = declare_record('_ModuleObjectBinding', [('alias', 'ast.alias')], _bases=(ABC,), namespace={'binding': property(lambda self: self.alias.asname or self.alias.name), 'follows': lambda self, owner, owners: True, 'replacements': lambda self, geometry, owner: (), 'mutations': lambda self, file_path, owner: ()})
 
 @dataclass(frozen=True)
 class _ImportedModuleAlias(_ModuleObjectBinding):
-    """`import source [as s]`: preserve its module-object bound name."""
     @classmethod
     def for_source(cls, alias: ast.alias, source_module_name: str) -> _ImportedModuleAlias | None: return None if alias.name != source_module_name or (not alias_names(alias) and '.' in alias.name) else cls(alias)
     def replacements(self, geometry: SourceTextGeometry, owner: str) -> tuple[SourceTextSpanReplacement, ...]:
@@ -450,23 +348,18 @@ class _ImportedModuleAlias(_ModuleObjectBinding):
 
 @dataclass(frozen=True)
 class _FromImportedModule(_ModuleObjectBinding):
-    """`from package import source [as s]`, its statement's only name: the statement imports the owner from the owner's package, under the same name."""
     statement: ast.ImportFrom
-    def follows(self, owner: str, owners: _AliasOwners) -> bool:
-        """Only to the module the source becomes whole: a name the move takes from a source that stays reads better as that name's import."""
-        return owner == owners.whole_module_home
+    def follows(self, owner: str, owners: _AliasOwners) -> bool: return owner == owners.whole_module_home
     def replacements(self, geometry: SourceTextGeometry, owner: str) -> tuple[SourceTextSpanReplacement, ...]:
         start, end = geometry.required_node_offsets(self.statement)
         return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=_from_import(owner, self.binding)),)
 _FromImportedModuleAmong = declare_record('_FromImportedModuleAmong', [('scope', 'ModuleImportScope')], _bases=(_FromImportedModule,), namespace={'replacements': lambda self, geometry, owner: (), 'mutations': lambda self, file_path, owner: (ModuleImportMutation.remove_names(file_path=file_path, module_name=self.statement.module or '', names=(self.alias.name,), scope=self.scope, rationale='The module it names moved.'), ModuleImportMutation.from_source(file_path=file_path, import_source=_from_import(owner, self.binding) + '\n', scope=self.scope, rationale='The module moved here whole.'))})
 
 def _from_import(owner: str, binding: str) -> str:
-    """`from <owner's package> import <owner's leaf>`, bound as `binding`."""
     package, _, leaf = owner.rpartition('.')
     return f"from {package} import {(leaf if leaf == binding else f'{leaf} as {binding}')}"
 
 def _module_import_scope(index: ModuleNodeIndex, statement: ast.ImportFrom) -> ModuleImportScope | None:
-    """The scope a module-level or `TYPE_CHECKING` import sits in; none inside a body."""
     root: ast.AST = statement
     while (parent := index.parents.get(root)) is not None:
         root = parent
@@ -474,36 +367,21 @@ def _module_import_scope(index: ModuleNodeIndex, statement: ast.ImportFrom) -> M
 
 @dataclass(frozen=True)
 class _SourceModuleAliasRetargets:
-    """`import source [as s]` whose bound name reaches one module on every load
-    binds that module where it stands: the same scope, the same alias, the uses
-    as written. A load reaches its name's owner by `s.Name`, and the module a
-    by-name access targets by `getattr(s, "Name")` or `monkeypatch.setattr(s,
-    "Name", ...)` (the reader of the name, for a patch). A function that imports
-    the module to keep it off the import path at load time keeps doing so. An
-    alias that also reads a name staying behind, reaches several modules, or is
-    used any other way stays with `_SourceModuleObjectReads`. The module object
-    bound by `from package import source as s` (its statement's only name) is
-    retargeted the same way: its `s.Name` reads stay, so two moved classes sharing
-    a name never meet in one import."""
     aliases: tuple[tuple[_ModuleObjectBinding, str], ...]
     @property
     def bindings(self) -> frozenset[str]: return frozenset((binding.binding for binding, _owner in self.aliases))
     @property
-    def alias_positions(self) -> frozenset[tuple[int, int]]:
-        """The original aliases this plan rewrites, independent of bound spelling."""
-        return frozenset(((binding.alias.lineno, binding.alias.col_offset) for binding, _owner in self.aliases))
+    def alias_positions(self) -> frozenset[tuple[int, int]]: return frozenset(((binding.alias.lineno, binding.alias.col_offset) for binding, _owner in self.aliases))
     @classmethod
     def of(cls, parsed: ParsedModule, *, source_module_name: str, owners: _AliasOwners) -> _SourceModuleAliasRetargets:
         package, _, leaf = source_module_name.rpartition('.')
-        module_imports = parsed.fact(ModuleImportStatements).imports
-        if not any((isinstance(node, ast.Import) and any((_ImportedModuleAlias.for_source(alias, source_module_name) is not None for alias in node.names)) or (isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and any((alias.name == leaf for alias in node.names))) for node in module_imports)):
+        if not any((isinstance(node, ast.Import) and any((_ImportedModuleAlias.for_source(alias, source_module_name) is not None for alias in node.names)) or (isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and any((alias.name == leaf for alias in node.names))) for node in parsed.fact(ModuleImportStatements).imports)):
             return cls(())
         index = parsed.fact(ModuleNodeIndex)
         candidates: tuple[_ModuleObjectBinding, ...] = (*(binding for node in index.imports if isinstance(node, ast.Import) for alias in node.names if (binding := _ImportedModuleAlias.for_source(alias, source_module_name)) is not None), *(_FromImportedModule(node.names[0], node) for node in index.imports if isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and (len(node.names) == 1) and (node.names[0].name == leaf)), *(_FromImportedModuleAmong(alias, node, scope) for node in index.imports if isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and (len(node.names) > 1) and ((scope := _module_import_scope(index, node)) is not None) for alias in node.names if alias.name == leaf))
         return cls(()) if not candidates else cls(tuple(((candidate, owner) for candidate in candidates if index.bindings_in(candidate.binding, (binding_scope := index.scope_of(candidate.alias))) == 1 for owner in cls._sole_owner(index, candidate.binding, binding_scope, owners) if candidate.follows(owner, owners))))
     @staticmethod
     def _sole_owner(index: ModuleNodeIndex, binding: str, scope: ast.AST | None, owners: _AliasOwners) -> tuple[str, ...]:
-        """The one module every use of the alias's variable in `scope` reaches: the one owner all its names share, else the one module all of them can be read from once the move lands (a whole moved module, whose imports travel with its code), or none."""
         owned: list[frozenset[str]] = []
         readable: list[frozenset[str]] = []
         if not (uses := tuple(index.uses_of(binding, scope))): return () if (home := owners.whole_module_home) is None else (home,)
@@ -520,7 +398,6 @@ class _SourceModuleAliasRetargets:
             if len((common := (frozenset.intersection(*reached) if reached else frozenset()))) == 1: return tuple(common)
         return ()
     def localized_edits(self, parsed: ParsedModule, *, file_path: str, source: str, reader_module: str) -> tuple[NominalSourceEdit, ...]:
-        """A module-level alias whose sole owner is the reading module itself reads names the reader now declares: each `alias.Name` becomes `Name` and the alias import goes, instead of the reader importing a module that is about to stop existing or importing itself."""
         if not self.aliases: return ()
         index = parsed.fact(ModuleNodeIndex)
         if not (local := tuple((binding for binding, owner in self.aliases if owner == reader_module and index.scope_of(binding.alias) is None))): return ()
@@ -536,19 +413,15 @@ CALLEES: frozenset[str] = frozenset(('inspect.getfile', 'inspect.getsourcefile',
 def _module_identity_reads_index(parsed: ParsedModule) -> ModuleNodeIndex: return parsed.fact(ModuleNodeIndex)
 
 def _module_identity_reads_only_identity(parsed: ParsedModule, value: ast.expr, iterated: frozenset[ast.AST]=frozenset()) -> bool:
-    """Whether `value`, which evaluates to the module object, is read only for which module it is; `iterated` holds the literals already followed into their loop variable."""
     holder = _module_identity_reads_index(parsed).parents.get(value)
     if any((access.attr in ATTRIBUTES for access in AttributeAccess.within((holder,)))): return True
     call = ExpressionReference.decoded(holder)
     return _module_identity_reads_resolved_callee(parsed, call.callee.referenced) in CALLEES if any((argument is value for argument in call.arguments)) else False if holder is None or holder in iterated else LiteralSequence.decoded(holder).holds(value) and _module_identity_reads_iterated_only_for_identity(parsed, holder, iterated | {holder})
 
 def _module_identity_reads_iterated_only_for_identity(parsed: ParsedModule, literal: ast.AST, iterated: frozenset[ast.AST]) -> bool:
-    if (loop := LoopIteration.decoded((index := _module_identity_reads_index(parsed)).parents.get(literal))) is None or loop.iterable is not literal or (name := ExpressionReference.decoded(loop.target).identifier) is None:
-        return False
-    return index.bindings_in(name, (scope := index.binding_scope(loop.target, name))) == 1 and all((use is loop.target or _module_identity_reads_only_identity(parsed, use, iterated) for use in index.uses_of(name, scope)))
+    return False if (loop := LoopIteration.decoded((index := _module_identity_reads_index(parsed)).parents.get(literal))) is None or loop.iterable is not literal or (name := ExpressionReference.decoded(loop.target).identifier) is None else index.bindings_in(name, (scope := index.binding_scope(loop.target, name))) == 1 and all((use is loop.target or _module_identity_reads_only_identity(parsed, use, iterated) for use in index.uses_of(name, scope)))
 
 def _module_identity_reads_resolved_callee(parsed: ParsedModule, callee: ast.expr) -> str | None:
-    """The dotted name `callee` reaches through the import its root name's variable reads (`ModuleImportBindings` for the module's own, `ScopedImportBindings` for an inner scope's); none when that variable is bound any other way."""
     root = nominal_reference_root(callee)
     chain = ExpressionReference.decoded(callee).attribute_chain
     if root is None or chain is None: return None
@@ -557,16 +430,6 @@ def _module_identity_reads_resolved_callee(parsed: ParsedModule, callee: ast.exp
 
 @dataclass(frozen=True)
 class _SourceModuleObjectReads:
-    """A consumer's `module.Name` reads of moved names through its bindings of the
-    source module object, and its by-name accesses (`getattr(module, "Name")`,
-    `monkeypatch.setattr(module, "Name", ...)`) of them. The move refuses when
-    such a binding is used any other way, is rebound in the module's own scope,
-    or when a name it would bind is already bound there to anything but that
-    same moved declaration. A function, lambda or comprehension with its own
-    variable of the binding's name shadows it only for its own uses
-    (`ModuleNodeIndex.module_scope_names`). A module-level import that reaches
-    the source module and is used only by the reads and accesses rewritten here
-    has no reader left, and goes with them (`unread_bindings`)."""
     file_path: str
     reads: tuple[tuple[ast.expr, str], ...]
     accesses: tuple[tuple[ast.expr, _NamedModuleMemberAccess], ...]
@@ -574,12 +437,9 @@ class _SourceModuleObjectReads:
     unread_bindings: tuple[tuple[str, ModuleImportScope], ...]
     imported_names: frozenset[str] = frozenset()
     @property
-    def names(self) -> tuple[str, ...]:
-        """The read names the consumer must now import: a name its top-level `from <source> import Name` already binds is rewritten with that import."""
-        return tuple(sorted({name for _node, name in self.reads if name not in self.imported_names}))
+    def names(self) -> tuple[str, ...]: return tuple(sorted({name for _node, name in self.reads if name not in self.imported_names}))
     @classmethod
     def _stored_only_for_module_metadata(cls, outermost: ast.expr, parents: Mapping[ast.AST, ast.AST], selector_context: CodemodSelectorContext) -> bool:
-        """Whether `outermost` is stored only in a class attribute whose every read across the repository accesses module metadata (`__name__`, `__file__`, ...), never a moved symbol."""
         stmt = parents.get(outermost)
         attr_name: str | None = None
         match stmt:
@@ -594,10 +454,10 @@ class _SourceModuleObjectReads:
                 match call:
                     case ast.Call(func=ast.Name(id='getattr'), args=[_, ast.Constant(value=str() as accessed), *_]) if accessed == attr_name: return False
             for _idx, attr_node in scanned.syntax_index.indexed_nodes_of_type(ast.Attribute):
-                if attr_node.attr != attr_name or not isinstance(attr_node.ctx, ast.Load): continue
-                match scanned_parents.get(attr_node):
-                    case ast.Attribute(value=target, attr=meta_attr, ctx=ast.Load()) if target is attr_node and meta_attr in ATTRIBUTES: continue
-                    case _: return False
+                if not (attr_node.attr != attr_name or not isinstance(attr_node.ctx, ast.Load)):
+                    match scanned_parents.get(attr_node):
+                        case ast.Attribute(value=target, attr=meta_attr, ctx=ast.Load()) if target is attr_node and meta_attr in ATTRIBUTES: continue
+                        case _: return False
         return True
     @classmethod
     def of(cls, parsed: ParsedModule, identity: PythonModulePathIdentity, *, source_module_name: str, moved_names: frozenset[str], file_path: str, retargeted: frozenset[str]=frozenset(), source_removed: bool=False, selector_context: CodemodSelectorContext, allowed_source_module_observers: tuple[str, ...]=()) -> _SourceModuleObjectReads:
@@ -605,8 +465,7 @@ class _SourceModuleObjectReads:
         if not any((True for node in parsed.fact(ModuleImportStatements).imports for _chain in cls._chains_of(node, identity, source_parts))): return cls(file_path, (), (), frozenset(), ())
         index = parsed.fact(ModuleNodeIndex)
         cls._refuse_function_reads(index, identity, source_parts, moved_names, file_path, retargeted)
-        bound_chains = frozenset((chain for chain in cls._bound_chains(index, identity, source_parts) if chain[0] not in retargeted))
-        chains, aliasing = cls._aliased_chains(parsed.module, bound_chains)
+        chains, aliasing = cls._aliased_chains(parsed.module, frozenset((chain for chain in cls._bound_chains(index, identity, source_parts) if chain[0] not in retargeted)))
         if not chains: return cls(file_path, (), (), frozenset(), ())
         bindings = index.bound_name_counts
         parents = index.parents
@@ -639,12 +498,9 @@ class _SourceModuleObjectReads:
         return cls(file_path, tuple(reads), tuple(accesses), frozenset((name for name, count in bindings.items() if count)), cls._unread_bindings(parsed, chains, rewritten_loads), imported)
     @staticmethod
     def _matches_observer_spec(normalized_path: str, consumer_module_name: str, target_spec: str) -> bool:
-        if target_spec == consumer_module_name or normalized_path == (normalized_spec := target_spec.replace('\\', '/')): return True
-        if normalized_spec.startswith('/'): return False
-        return False if not (relative_spec := normalized_spec.lstrip('./')) else normalized_path == relative_spec or normalized_path.endswith(f'/{relative_spec}')
+        return True if target_spec == consumer_module_name or normalized_path == (normalized_spec := target_spec.replace('\\', '/')) else False if normalized_spec.startswith('/') else False if not (relative_spec := normalized_spec.lstrip('./')) else normalized_path == relative_spec or normalized_path.endswith(f'/{relative_spec}')
     @classmethod
     def _is_admitted_observer(cls, file_path: str, lineno: int, consumer_module_name: str, allowed_observers: tuple[str, ...]) -> bool:
-        """Whether `(file_path, lineno, consumer_module_name)` matches an explicit observer admission entry (`path`, `path:line`, `module.name`, or `module.name:line`)."""
         if not allowed_observers: return False
         normalized_path = file_path.replace('\\', '/')
         for raw_entry in allowed_observers:
@@ -661,12 +517,10 @@ class _SourceModuleObjectReads:
         return False
     @staticmethod
     def _imports_source_name(parsed: ParsedModule, identity: PythonModulePathIdentity, source_module_name: str, name: str) -> bool:
-        """Whether every binding of `name` is a top-level, runtime `from <source> import name`: the move rewrites that import to the name's owner, so `module.name` and `name` stay one object."""
         sites = parsed.fact(ModuleNodeIndex).binding_sites.get(name, ())
         return bool(sites) and all((isinstance(site, ast.ImportFrom) and site in parsed.module.body and (identity.resolve_import_from_module(imported_module=site.module, level=site.level) == source_module_name) and any((alias.name == name and alias.asname in (None, name) for alias in site.names)) for site in sites))
     @staticmethod
     def _unread_bindings(parsed: ParsedModule, chains: frozenset[tuple[str, ...]], rewritten_loads: Counter[str]) -> tuple[tuple[str, ModuleImportScope], ...]:
-        """The module-level bindings that reach the source module and whose every load is a rewritten read or access, each with the import scope that binds it. A name several aliases bind (`import pkg.a, pkg.b`) stays: removing it would take the other modules' imports with it."""
         index = parsed.fact(ModuleNodeIndex)
         bound_by_alias = tuple(((name, scope) for scope in ModuleImportScope for name in scope.bindings(parsed.module)))
         alias_counts = Counter((name for name, _scope in bound_by_alias))
@@ -674,30 +528,23 @@ class _SourceModuleObjectReads:
         return tuple(sorted(((binding, scope_by_bound_name[binding]) for binding in {chain[0] for chain in chains} if binding in scope_by_bound_name and rewritten_loads[binding] and (rewritten_loads[binding] == index.module_scope_loads(binding)))))
     @staticmethod
     def _bound_chains(index: ModuleNodeIndex, identity: PythonModulePathIdentity, source_parts: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
-        """The attribute chain that reaches the source module from each binding."""
         for node in index.imports: yield from _SourceModuleObjectReads._chains_of(node, identity, source_parts)
     @classmethod
     def _refuse_function_reads(cls, index: ModuleNodeIndex, identity: PythonModulePathIdentity, source_parts: tuple[str, ...], moved_names: frozenset[str], file_path: str, retargeted: frozenset[str]) -> None:
-        """A function binding the source module by its own import shadows the
-            module-level name, so its `module.Name` reads are not this class's to
-            rewrite; reading a moved name there would break once it leaves, so the
-            move refuses, naming the function. A binding `_SourceModuleAliasRetargets`
-            points at the names' one owner is already rewritten."""
         for node in index.imports:
             function = index.parents.get(node)
             while function is not None and (not isinstance(function, FunctionNode)):
                 function = index.parents.get(function)
             if function is None: continue
             for chain in cls._chains_of(node, identity, source_parts):
-                if chain[0] in retargeted: continue
-                for name in ast.walk(function):
-                    if not (isinstance(name, ast.Name) and name.id == chain[0]): continue
-                    _outermost, parts = cls._read_chain(name, index.parents, len(chain) + 1)
-                    if parts[:len(chain)] == chain and len(parts) > len(chain) and (parts[-1] in moved_names):
-                        raise ValueError(f"{file_path!r} imports the source module {'.'.join(source_parts)!r} inside {function.name!r} and reads {parts[-1]!r} off it there, which this move does not rewrite")
+                if chain[0] not in retargeted:
+                    for name in ast.walk(function):
+                        if not (isinstance(name, ast.Name) and name.id == chain[0]): continue
+                        _outermost, parts = cls._read_chain(name, index.parents, len(chain) + 1)
+                        if parts[:len(chain)] == chain and len(parts) > len(chain) and (parts[-1] in moved_names):
+                            raise ValueError(f"{file_path!r} imports the source module {'.'.join(source_parts)!r} inside {function.name!r} and reads {parts[-1]!r} off it there, which this move does not rewrite")
     @staticmethod
     def _chains_of(node: ast.Import | ast.ImportFrom, identity: PythonModulePathIdentity, source_parts: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
-        """The attribute chain that reaches the source module from one import's bindings."""
         if isinstance(node, ast.Import):
             for alias in node.names:
                 alias_parts = tuple(alias.name.split('.'))
@@ -712,11 +559,6 @@ class _SourceModuleObjectReads:
                 if package and source_parts[:len(alias_parts)] == alias_parts: yield (ImportBoundNameProjection(node).alias_bound_name(alias), *source_parts[len(alias_parts):])
     @classmethod
     def _aliased_chains(cls, module: ast.Module, imported: frozenset[tuple[str, ...]]) -> tuple[frozenset[tuple[str, ...]], frozenset[ast.expr]]:
-        """The bindings of the source module object: its imports, and each
-        module-level `alias = <binding>` of one, transitively. An alias is one
-        more binding whose reads are rewritten like the import's (rebinding it
-        refuses as for any binding); the assignment's own spellings, the alias
-        and the binding it copies, are not uses of the module object."""
         chains = set(imported)
         aliasing: set[ast.expr] = set()
         grew = True
@@ -746,21 +588,16 @@ class _SourceModuleObjectReads:
             parts.append(parent.attr)
         return (outermost, tuple(parts))
     def rewrite(self, source: str, module_objects: tuple[tuple[ast.expr, str], ...]) -> NominalSourceEdit:
-        """Each read becomes its bare name; each by-name access's module object becomes the binding of the module it now targets."""
         geometry = SourceTextGeometry(source)
         return geometry.nominal_edit(file_path=self.file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement) for node, replacement in (*self.reads, *module_objects) for start, end in (geometry.required_node_offsets(node),))))
 _NOQA_F401_RE = re.compile('#\\s*noqa\\b(?:\\s*:\\s*[^#\\n]*\\bF401\\b|\\s*(?:$|\\())', re.IGNORECASE)
 
 def _noqa_f401_bound_names(source_table: ModuleSymbolTable) -> frozenset[str]:
-    """Bound names on import statements carrying `# noqa: F401` or bare `# noqa`."""
     source_lines = source_table.source.splitlines()
     protected: set[str] = set()
     for scope in ModuleImportScope:
         for statement in scope.import_statements(source_table.module):
-            start = max(0, statement.lineno - 1)
-            end = min(len(source_lines), statement.end_lineno or statement.lineno)
-            if not any((_NOQA_F401_RE.search(line) for line in source_lines[start:end])): continue
+            if not any((_NOQA_F401_RE.search(line) for line in source_lines[max(0, statement.lineno - 1):min(len(source_lines), statement.end_lineno or statement.lineno)])): continue
             projection = ImportBoundNameProjection(statement)
-            for alias in statement.names:
-                if (bound_name := projection.alias_bound_name(alias)): protected.add(bound_name)
+            protected.update((bound_name for alias in statement.names if (bound_name := projection.alias_bound_name(alias))))
     return frozenset(protected)

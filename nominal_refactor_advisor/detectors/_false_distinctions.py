@@ -1,29 +1,19 @@
-"""False distinctions: tests, classes and members that distinguish in name only.
-
-Each detector here names code that tells cases apart and then treats them the
-same, the fact that distinction restates, and the factoring that removes it.
-"""
-
 from __future__ import annotations
 from collections.abc import Sequence
 from nominal_refactor_advisor.ast_tools import CollectedFamily
 from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily, ModuleClassTypingProjection
 from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
-from nominal_refactor_advisor.refactors.false_distinctions import CollapseIdenticalArmsOperation, FoldEnumMembersOperation, RedirectEmptySubclassOperation, MergeTypeTestArmsOperation
+from nominal_refactor_advisor.refactors.false_distinctions import CollapseIdenticalArmsOperation, FoldEnumMembersOperation, RedirectEmptySubclassOperation, MergeTypeTestArmsOperation, ClassTargetFindingRecipeSynthesizer, EnumFoldProof, ScopeBranchFindingRecipeSynthesizer
 from nominal_refactor_advisor.false_distinction_observations import EmptySubclassIndex, EnumMemberIndex, EnumUseSiteFamily, EmptySubclassSiteFamily, IdenticalArmsSiteFamily, UndistinguishedTypeArmsSiteFamily
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.taxonomy import ObservationTag
 from nominal_refactor_advisor.detectors._restated_facts import JoinedRestatedFactDetector, RestatedFact, SingleFamilyRestatedFactDetector, _listed
-from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.false_distinctions import EnumFoldProof
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.refactors.false_distinctions import ScopeBranchFindingRecipeSynthesizer
 
 class IdenticalArmsDetector(SingleFamilyRestatedFactDetector, ScopeBranchFindingRecipeSynthesizer):
-    """A branch whose every arm is the same code."""
     operation_type = CollapseIdenticalArmsOperation
     recipe_reason = 'Every arm runs the same code; the branch becomes that code.'
     module_projection_family = IdenticalArmsSiteFamily
@@ -32,7 +22,6 @@ class IdenticalArmsDetector(SingleFamilyRestatedFactDetector, ScopeBranchFinding
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str: return f"""`{sites[0].symbol}` branches with identical arms: {_listed((f"line {site.lineno} on {' / '.join((f'`{test}`' for test in site.detail))}" for site in sites))}."""
 
 class UndistinguishedTypeTestDetector(SingleFamilyRestatedFactDetector, ScopeBranchFindingRecipeSynthesizer):
-    """`isinstance` rungs that run the same code as their neighbour or as the else."""
     operation_type = MergeTypeTestArmsOperation
     recipe_reason = 'Type tests whose arms run the same code become one test; rungs that run the else body are deleted.'
     module_projection_family = UndistinguishedTypeArmsSiteFamily
@@ -41,7 +30,6 @@ class UndistinguishedTypeTestDetector(SingleFamilyRestatedFactDetector, ScopeBra
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str: return f"""`{sites[0].symbol}` tests classes whose arms run the same code: {_listed((f"line {site.lineno} on {', '.join((f'`{name}`' for name in site.detail))}" for site in sites))}."""
 
 class _FocusedNamedSiteDetectorMixin:
-    """Focus whole-repo site scans onto modules mentioning locally declared targets."""
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(
@@ -65,7 +53,6 @@ class _FocusedNamedSiteDetectorMixin:
         return {site_family: matched}
 
 class NameOnlySubclassDetector(_FocusedNamedSiteDetectorMixin, JoinedRestatedFactDetector[EmptySubclassIndex, RestatingSite], ClassTargetFindingRecipeSynthesizer):
-    """An empty subclass that every spelling only constructs or raises."""
     recipe_reason = 'The subclass differs from its base only by name; its consumers use the base.'
     module_projection_families = (EmptySubclassSiteFamily, CompactModuleClassProjectionFamily)
     compact_class_projection_fact = ModuleClassTypingProjection
@@ -81,7 +68,6 @@ class NameOnlySubclassDetector(_FocusedNamedSiteDetectorMixin, JoinedRestatedFac
     def operation_for(self, target: SourceRewriteTarget, context: CodemodSelectorContext) -> RefactorRecipeOperation: return RedirectEmptySubclassOperation(target=target)
 
 class UndistinguishedEnumMembersDetector(_FocusedNamedSiteDetectorMixin, JoinedRestatedFactDetector[EnumMemberIndex, RestatingSite], ClassTargetFindingRecipeSynthesizer):
-    """Plain-Enum members that every spelling names together."""
     recipe_reason = 'The members are only ever named together; one member is all the code distinguishes.'
     module_projection_families = (EnumUseSiteFamily, CompactModuleClassProjectionFamily)
     compact_class_projection_fact = ModuleClassTypingProjection

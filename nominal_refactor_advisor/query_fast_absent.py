@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 import re
 import unicodedata
 from abc import ABC, abstractmethod
@@ -49,7 +50,7 @@ def _extract_class_base_identifiers(raw: bytes) -> set[str]:
             depth += (ch == b'(') - (ch == b')')
             pos += 1
         if depth != 0: continue
-        for ident in _IDENT_RE.findall(raw[start:pos - 1]): base_idents.add(ident.decode('ascii'))
+        base_idents.update((ident.decode('ascii') for ident in _IDENT_RE.findall(raw[start:pos - 1])))
     return base_idents
 
 @dataclass(frozen=True)
@@ -68,16 +69,7 @@ class _ImportResolutionContext:
         return '.'.join((*prefix, remainder)) if remainder else '.'.join(prefix)
 _REPO_IMPORT_CONTEXT = _ImportResolutionContext(module_name='', is_package_init=False)
 
-class _ImportFilter(ABC):
-    """Filter for selecting external imports relevant to subclassing or re-exports."""
-    @abstractmethod
-    def match_from_import(self, names_blob: str) -> tuple[bool, _ImportFilter]: ...
-    @abstractmethod
-    def allows_plain_import(self, root_mod: str, alias: str) -> bool: ...
-    @abstractmethod
-    def with_base_identifiers(self, base_idents: set[str]) -> _ImportFilter: ...
-    @abstractmethod
-    def mark_visited(self, mod_name: str, visited_all: set[str], visited_names: dict[str, set[str]]) -> bool: ...
+_ImportFilter = declare_member('_ImportFilter', (ABC,), match_from_import=abstractmethod(lambda self, names_blob: None), allows_plain_import=abstractmethod(lambda self, root_mod, alias: None), with_base_identifiers=abstractmethod(lambda self, base_idents: None), mark_visited=abstractmethod(lambda self, mod_name, visited_all, visited_names: None))
 
 class _AllImportsFilter(_ImportFilter):
     def match_from_import(self, names_blob: str) -> tuple[bool, _ImportFilter]: return (True, self)
@@ -119,14 +111,11 @@ def _extract_relevant_imports(raw: bytes, active_filter: _ImportFilter, context:
         matched, next_filter = effective_filter.match_from_import(match.group(2).decode('ascii', errors='ignore'))
         if matched: results.append((resolved, next_filter))
     for match in _PLAIN_IMPORT_RE.finditer(raw):
-        for part in match.group(1).decode('ascii', errors='ignore').split(','):
-            if not (tokens := part.strip().split()): continue
-            if effective_filter.allows_plain_import((root_mod := (mod_name := tokens[0]).split('.', 1)[0]), tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else root_mod): results.append((mod_name, _ALL_IMPORTS))
+        results.extend(((mod_name, _ALL_IMPORTS) for part in match.group(1).decode('ascii', errors='ignore').split(',') if (tokens := part.strip().split()) if effective_filter.allows_plain_import((root_mod := (mod_name := tokens[0]).split('.', 1)[0]), tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else root_mod)))
     return results
 
 @dataclass(frozen=True)
 class FastAbsentScope:
-    """Discovered source files and vendored roots for a raw-source absence check."""
     resolved_root: Path
     vendored_bases: tuple[Path, ...]
     paths: tuple[Path, ...]
@@ -176,13 +165,9 @@ class FastAbsentScope:
                 queue.extend(_extract_relevant_imports(ext_raw, active_filter, _ImportResolutionContext(module_name=mod_name, is_package_init=resolved_src.name == '__init__.py')))
         return False
 
-class FastAbsentPrecheck(ABC):
-    """Nominal policy family for proving query targets absent without compiling modules."""
-    @abstractmethod
-    def check(self, scope: FastAbsentScope, targets: Sequence[str]) -> QueryResult | None: ...
+FastAbsentPrecheck = declare_member('FastAbsentPrecheck', (ABC,), check=abstractmethod(lambda self, scope, targets: None))
 
 class AbsentClassPrecheck(FastAbsentPrecheck):
-    """Proves class targets absent across all discovered Python sources."""
     def check(self, scope: FastAbsentScope, targets: Sequence[str]) -> QueryResult | None:
         if not targets: return None
         needles = _normalize_needles([target.rsplit('.', 1)[-1] for target in targets])
@@ -191,11 +176,10 @@ class AbsentClassPrecheck(FastAbsentPrecheck):
             try: raw = path.read_bytes()
             except OSError: return None
             if needles and _contains_any_token(raw, needles): return None
-            for name_bytes in _CLASS_DEF_RE.findall(raw): candidates.add(name_bytes.decode('ascii'))
+            candidates.update((name_bytes.decode('ascii') for name_bytes in _CLASS_DEF_RE.findall(raw)))
         return scope.build_not_found_batch('class', targets, candidates)
 
 class AbsentSymbolPrecheck(FastAbsentPrecheck):
-    """Proves symbol targets absent across repo sources and transitively inherited external bases."""
     def check(self, scope: FastAbsentScope, targets: Sequence[str]) -> QueryResult | None:
         if not targets: return None
         token_parts: list[str] = []
@@ -212,14 +196,12 @@ class AbsentSymbolPrecheck(FastAbsentPrecheck):
             try: raw = path.read_bytes()
             except OSError: return None
             if needles and _contains_any_token(raw, needles): return None
-            for name_bytes in _SYMBOL_DEF_RE.findall(raw): candidates.add(name_bytes.decode('ascii'))
-            for name_bytes in _TOP_ASSIGN_RE.findall(raw): candidates.add(name_bytes.decode('ascii'))
+            candidates.update((name_bytes.decode('ascii') for name_bytes in _SYMBOL_DEF_RE.findall(raw)))
+            candidates.update((name_bytes.decode('ascii') for name_bytes in _TOP_ASSIGN_RE.findall(raw)))
             if needles: external_seeds.extend(_extract_relevant_imports(raw, _EMPTY_NAMED_IMPORTS, _REPO_IMPORT_CONTEXT))
         return None if needles and scope.external_modules_may_contain(external_seeds, needles) else scope.build_not_found_batch('symbol', targets, candidates)
 ABSENT_CLASS_PRECHECK = AbsentClassPrecheck()
 ABSENT_SYMBOL_PRECHECK = AbsentSymbolPrecheck()
 
 def run_fast_absent_precheck(precheck: FastAbsentPrecheck, root_path: Path, targets: Sequence[str], *, subtrees: Sequence[str]=(), include_tests: bool=False, min_files: int=_MIN_FILES_FOR_FAST_ABSENT) -> tuple[QueryResult, str] | None:
-    """Run `precheck` on `root_path` and return `(result, coverage)` when proven absent."""
-    if (scope := FastAbsentScope.discover(root_path, include_tests=include_tests, subtrees=subtrees, min_files=min_files)) is None: return None
-    return None if (result := precheck.check(scope, targets)) is None else (result, scope.coverage())
+    return None if (scope := FastAbsentScope.discover(root_path, include_tests=include_tests, subtrees=subtrees, min_files=min_files)) is None else None if (result := precheck.check(scope, targets)) is None else (result, scope.coverage())

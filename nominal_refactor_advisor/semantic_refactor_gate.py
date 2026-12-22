@@ -1,4 +1,3 @@
-"""Authority-boundary proof gate for semantic refactor scans."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import hashlib
@@ -16,13 +15,10 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CertificationLevel, ConfidenceLevel
 UNRESOLVED_AUTHORITY_CLAIM_DETECTOR_ID = 'unresolved_authority_claim'
 
-def ssot_authority_findings(findings: tuple[RefactorFinding, ...]) -> tuple[RefactorFinding, ...]:
-    """Findings that create authority-boundary proof obligations."""
-    return tuple((finding for finding in findings if finding.detector_id in IssueDetector.ssot_authority_detector_ids()))
+def ssot_authority_findings(findings: tuple[RefactorFinding, ...]) -> tuple[RefactorFinding, ...]: return tuple((finding for finding in findings if finding.detector_id in IssueDetector.ssot_authority_detector_ids()))
 
 @dataclass(frozen=True)
 class DescentCertificateFindingAuthority(FindingDescentCertificateAuthority):
-    """Add semantic-boundary grouping to exact certificate selection."""
     def group_key_for_finding(self, finding: RefactorFinding) -> SemanticRefactorFindingGroupKey: return self.group_key_for_certificate(self.resolved_certificate_for_finding(finding))
     @staticmethod
     def group_key_for_certificate(resolved: ResolvedDescentCertificate) -> SemanticRefactorFindingGroupKey: return SemanticRefactorFindingGroupKey(authority_label=resolved.authority.name, descent_path=resolved.certificate.missing_derivation_path)
@@ -30,14 +26,12 @@ class DescentCertificateFindingAuthority(FindingDescentCertificateAuthority):
         groups: dict[SemanticRefactorFindingGroupKey, list[RefactorFinding]] = defaultdict(list)
         for finding in findings: groups[self.group_key_for_finding(finding)].append(finding)
         return tuple((tuple(group) for group in groups.values()))
-
 RepositoryBackedDescentAuthority = declare_record('RepositoryBackedDescentAuthority', [('repository_graph', 'SemanticDescentGraph')], _bases=(DescentCertificateFindingAuthority,), namespace={'_selection': lambda self, certificates: RepositoryBackedDescentCertificateSelection(graph=self.graph, certificates=certificates, repository_graph=self.repository_graph)})
 FindingCoverage = declare_record('FindingCoverage', [('target_count', 'int'), ('finding_count', 'int', json_report_field(field_name='covered_finding_count'))], _bases=(DataclassJsonReport,))
 SemanticRefactorFindingGroupKey = declare_record('SemanticRefactorFindingGroupKey', [('authority_label', 'str'), ('descent_path', 'str')])
 
 @dataclass(frozen=True)
 class SemanticRefactorBoundaryEvidence(SemanticRecord):
-    """One graph-backed authority-boundary evidence group."""
     group_key: SemanticRefactorFindingGroupKey = json_report_field(included=False)
     label: str
     authority_candidates: tuple[str, ...]
@@ -55,14 +49,13 @@ class SemanticRefactorBoundaryEvidence(SemanticRecord):
     def from_ssot_finding(cls, finding: RefactorFinding) -> SemanticRefactorBoundaryEvidence: return cls.from_ssot_finding_group((finding,), certificate_authority=DescentCertificateFindingAuthority(build_finding_backed_semantic_descent_graph((finding,))))
     @classmethod
     def from_ssot_finding_group(cls, findings: tuple[RefactorFinding, ...], *, certificate_authority: DescentCertificateFindingAuthority) -> SemanticRefactorBoundaryEvidence:
-        first_finding = findings[0]
         certificate_selection = certificate_authority.resolved_selection_for_findings(findings)
         authority_candidates = certificate_selection.authority_names
         evidence_symbols = _unique_strings((location.symbol for finding in findings for location in finding.evidence))
         evidence_locations = tuple(dict.fromkeys((location for finding in findings for location in finding.evidence)))
         detector_ids = _unique_strings((finding.detector_id for finding in findings))
         group_key = certificate_authority.group_key_for_certificate(certificate_selection.certificates[0])
-        label = first_finding.title
+        label = findings[0].title
         if len(findings) > 1: label = f'{label} ({len(findings)} raw signals)'
         if len(authority_candidates) == 1: label = f'{authority_candidates[0]} semantic descent boundary'
         return cls(group_key=group_key, label=label, authority_candidates=authority_candidates, detector_ids=detector_ids, finding_ids=tuple((finding.stable_id for finding in findings)), finding_coverage=FindingCoverage(target_count=max(1, len(evidence_symbols)), finding_count=len(findings)), certificate_count=len(certificate_selection.certificates), matched_fact_count=certificate_selection.matched_fact_count, authority_kinds=certificate_selection.authority_kinds, projection_kinds=certificate_selection.projection_kinds, authority_claims=certificate_selection.authority_claims, evidence_symbols=evidence_symbols, evidence_locations=evidence_locations)
@@ -82,7 +75,6 @@ class SemanticRefactorBoundaryEvidence(SemanticRecord):
     def authority_candidate(self) -> str: return self.group_key.authority_label
     @json_report_property(field_name='authority_discovery_required')
     def discovery_required(self) -> bool: return any((not claim.is_actionable for claim in self.authority_claims))
-
 synthetic_file_path: str = '<semantic-refactor-gate>'
 
 def findings_for_boundary_evidence(boundary_evidence: tuple[SemanticRefactorBoundaryEvidence, ...]) -> tuple[RefactorFinding, ...]: return tuple((finding_for_resolution(item, resolution) for item in boundary_evidence for resolution in item.authority_claims if not resolution.is_actionable))
@@ -101,7 +93,6 @@ def evidence_for_resolution(item: SemanticRefactorBoundaryEvidence, resolution: 
 
 @dataclass(frozen=True)
 class SemanticRefactorGateReport(SemanticRecord):
-    """Authority-boundary proof report for semantic refactor scans."""
     policy: ClassVar[str] = 'authority_boundary_proof'
     raw_findings_default: ClassVar[str] = 'suppressed_when_active'
     boundary_evidence: tuple[SemanticRefactorBoundaryEvidence, ...]
@@ -126,9 +117,7 @@ class SemanticRefactorGateReport(SemanticRecord):
     def _boundary_evidence(ssot_findings: tuple[RefactorFinding, ...], certificate_authority: DescentCertificateFindingAuthority) -> tuple[SemanticRefactorBoundaryEvidence, ...]:
         return tuple(sorted(tuple((SemanticRefactorBoundaryEvidence.from_ssot_finding_group(group, certificate_authority=certificate_authority) for group in certificate_authority.finding_groups(ssot_findings))), key=lambda item: (item.group_key.authority_label, item.group_key.descent_path, item.finding_ids)))
     @property
-    def finding_reports(self) -> tuple[JsonReport, ...]:
-        """Return the typed findings presented when the gate is active."""
-        return (*self.boundary_evidence, *self.authority_discovery_findings)
+    def finding_reports(self) -> tuple[JsonReport, ...]: return (*self.boundary_evidence, *self.authority_discovery_findings)
     @property
     def count_line(self) -> str: return f'   - Gate counts: {len(self.boundary_evidence)} graph-backed boundary group(s); {len(self.authority_discovery_findings)} requiring authority discovery.'
     def markdown(self) -> str: return '\n'.join(self.markdown_lines())
@@ -151,7 +140,7 @@ class SemanticRefactorGateReport(SemanticRecord):
     def _authority_discovery_lines(self) -> tuple[str, ...]:
         if not self.authority_discovery_findings: return ()
         lines = ['   - Authority discovery required:']
-        for index, finding in enumerate(self.authority_discovery_findings[:5], start=1): lines.append(f'     {index}. {finding.summary}')
+        lines.extend((f'     {index}. {finding.summary}' for index, finding in enumerate(self.authority_discovery_findings[:5], start=1)))
         return tuple(lines)
 
 def _unique_strings(values: Iterable[str]) -> tuple[str, ...]: return tuple(dict.fromkeys(values))

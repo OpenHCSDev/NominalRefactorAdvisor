@@ -1,4 +1,3 @@
-"""Detect capability mixins repeated across leaf subclasses of a shared base."""
 from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
@@ -8,22 +7,17 @@ from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, C
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.forgotten_capability import ForgottenCapabilityCandidate
-from nominal_refactor_advisor.refactors.repeated_leaf_mixin import RepeatedLeafMixinCandidate, _identity_discriminated_names, identity_discriminated_predicate, repeated_leaf_mixin_candidates
+from nominal_refactor_advisor.refactors.repeated_leaf_mixin import RepeatedLeafMixinCandidate, _identity_discriminated_names, identity_discriminated_predicate, repeated_leaf_mixin_candidates, HoistRepeatedLeafMixinOperation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.repeated_leaf_mixin import HoistRepeatedLeafMixinOperation
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.needed_input import NeedsInput
-from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 class RepeatedLeafMixinDetector(CompactClassRepositoryCandidateDetector[RepeatedLeafMixinCandidate], PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
-    """A capability mixin manually repeated on sibling leaf subclasses instead of their shared base."""
     finding_spec = finding_spec_template(PatternId.REPEATED_LEAF_MIXIN, 'Leaf subclasses repeat a capability mixin that belongs on their shared base', 'Subclasses of a shared base manually repeat the same non-conflicting mixin parent in their base lists instead of inheriting it once on the owning base (Proposition 4.2, Theorem 4.14).', 'the shared owning base inheriting the mixin once, with redundant leaf base entries removed', 'resolved class-hierarchy graph where sibling leaves under a shared base repeat a non-conflicting mixin (either 100% leaf coverage or a non-discriminating read-only capability mixin)', (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
     supports_focused_report_scope = True
     finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.summary(), evidence=lambda candidate: candidate.evidence, metrics=lambda candidate: candidate.metrics())
@@ -32,8 +26,7 @@ class RepeatedLeafMixinDetector(CompactClassRepositoryCandidateDetector[Repeated
         target_paths = frozenset((m.file_path for m in target_modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         is_discriminated = identity_discriminated_predicate(modules)
-        candidates = tuple((candidate for candidate in repeated_leaf_mixin_candidates(class_index, target_paths=target_paths, is_discriminated=is_discriminated) if ForgottenCapabilityCandidate.for_pair(class_index, candidate.mixin.symbol, candidate.base.symbol, is_discriminated=is_discriminated) is None))
-        return [self._finding_for_candidate(candidate) for candidate in candidates]
+        return [self._finding_for_candidate(candidate) for candidate in tuple((candidate for candidate in repeated_leaf_mixin_candidates(class_index, target_paths=target_paths, is_discriminated=is_discriminated) if ForgottenCapabilityCandidate.for_pair(class_index, candidate.mixin.symbol, candidate.base.symbol, is_discriminated=is_discriminated) is None))]
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[RepeatedLeafMixinCandidate, ...]:
         discriminated_names = _identity_discriminated_names(context.projections)
         return tuple((candidate for candidate in repeated_leaf_mixin_candidates(context.class_index, context.projections) if ForgottenCapabilityCandidate.for_pair(context.class_index, candidate.mixin.symbol, candidate.base.symbol, is_discriminated=discriminated_names.__contains__) is None))
@@ -55,5 +48,4 @@ class RepeatedLeafMixinDetector(CompactClassRepositoryCandidateDetector[Repeated
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves inherit it once from their shared base.').with_proved_operation(operation, context)
         except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
 __all__ = ('RepeatedLeafMixinDetector',)

@@ -1,4 +1,3 @@
-"""Capture project imports without importing that project's copy of NRA."""
 from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,13 +10,10 @@ import subprocess
 import sys
 ACTIVE_VIRTUAL_ENV: ContextVar[str | None] = ContextVar('installed_module_virtual_env', default=None)
 
-def current_virtual_env() -> str | None:
-    """Return the active virtual environment override or `VIRTUAL_ENV` from the environment."""
-    return ACTIVE_VIRTUAL_ENV.get() or os.environ.get('VIRTUAL_ENV')
+def current_virtual_env() -> str | None: return ACTIVE_VIRTUAL_ENV.get() or os.environ.get('VIRTUAL_ENV')
 
 @contextmanager
 def with_virtual_env(virtual_env: str | None) -> Iterator[None]:
-    """Use `virtual_env`'s site-packages for external module lookup within this scope."""
     token = ACTIVE_VIRTUAL_ENV.set(virtual_env)
     try: yield
     finally: ACTIVE_VIRTUAL_ENV.reset(token)

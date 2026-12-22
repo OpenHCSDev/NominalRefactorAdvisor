@@ -1,4 +1,3 @@
-"""Nominal role-token authorities shared by semantic graph analyses."""
 from __future__ import annotations
 import re
 from enum import StrEnum
@@ -9,7 +8,6 @@ _SEMANTIC_IDENTIFIER_TOKEN_PATTERN = re.compile('[A-Z]+(?=[A-Z][a-z]|[0-9]|$)|[A
 def semantic_identifier_token_projection_project(text: str) -> tuple[str, ...]: return tuple((token.lower() for segment in re.split('[^0-9A-Za-z]+', text) if segment for token in _SEMANTIC_IDENTIFIER_TOKEN_PATTERN.findall(segment)))
 
 class SemanticRoleIdentityToken(StrEnum):
-    """Role tokens that identify semantic variants, keys, or family members."""
     FAMILY_TOKEN = 'family'
     FORMAT_TOKEN = 'format'
     ID_TOKEN = 'id'

@@ -1,4 +1,3 @@
-"""A nominal family kept by hand: one string key selecting behaviour at several sites."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.ast_tools import CollectedFamily
@@ -20,15 +19,6 @@ class StringKeyedFamilyDetector(
     IssueDetector,
     SourceDesignLeadRecipeSynthesizer,
 ):
-    """One key compared with overlapping string literals in two or more functions.
-
-    A string stands in for a nominal identity in one of two ways, and each has one
-    owner. When the scan declares a family whose `key` attribute spells every literal,
-    the strings are second copies of declared members: `RestatedIdentityDetector`
-    owns them and the repair references the members. Otherwise the family is kept
-    only by hand, and this detector recovers it; literals a declared family already
-    spells name the family to extend (paper1 Prop 3.1, Thm 3.2).
-    """
     source_change_reason = 'declare the cross-module nominal class family for this string axis and migrate callers in source'
     module_projection_families = (StringKeySiteFamily, DeclaredIdentityFamily)
     supports_focused_report_scope = True
@@ -67,12 +57,7 @@ class StringKeyedFamilyDetector(
             if self.admits(family) and (not set(family.literals) <= spelled): found.append(self._finding(family, extended, spelled))
         return found
     @staticmethod
-    def admits(family: StringFamily) -> bool:
-        """Two literals or more across two functions or more, and not every site a
-            decoder: one function is StringKindDispatchDetector's, one literal is a guard,
-            and a decoder is where strings belong. A family split one test per function is
-            still one family (paper1 Thm 3.2 counts members, not where their arms sit)."""
-        return len(family.literals) >= 2 and len({site.symbol for site in family.sites}) >= 2 and (family.boundary_share < 1.0)
+    def admits(family: StringFamily) -> bool: return len(family.literals) >= 2 and len({site.symbol for site in family.sites}) >= 2 and (family.boundary_share < 1.0)
     def _finding(self, family: StringFamily, extended: tuple[tuple[str, tuple[tuple[str, SourceLocation], ...]], ...], spelled: set[str]) -> RefactorFinding:
         members = family.members
         listed = ', '.join(('{' + ', '.join((repr(literal) for literal in member)) + '}' if len(member) > 1 else repr(member[0]) for member in members[:LISTED]))

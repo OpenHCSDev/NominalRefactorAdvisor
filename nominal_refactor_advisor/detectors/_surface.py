@@ -1,9 +1,3 @@
-"""Surface and refinement detector implementations.
-
-This module holds the later detector classes plus the public detector factory
-surface.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -15,8 +9,7 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.models import FindingBuildContext, MappingMetrics, RefactorFinding, RepeatedMethodMetrics
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.detectors._base import CandidateFindingDetector, declare_candidate_rule_detector, DerivedQueryIndexCandidate, DetectorConfig, FragmentedFamilyAuthorityCandidate, high_confidence_spec, IssueDetector, ModuleCollectorCandidateDetector, PerModuleIssueDetector, StructuralObservationPropertyCandidate
-from nominal_refactor_advisor.detectors._helpers import _finding_assembly_pipeline_candidates, _fragmented_family_authority_candidates, _guarded_delegator_candidates, _projection_builder_groups, _structural_observation_property_candidates
-from nominal_refactor_advisor.detectors._helpers import _derived_query_index_candidates
+from nominal_refactor_advisor.detectors._helpers import _finding_assembly_pipeline_candidates, _fragmented_family_authority_candidates, _guarded_delegator_candidates, _projection_builder_groups, _structural_observation_property_candidates, _derived_query_index_candidates
 
 class FragmentedFamilyAuthorityDetector(ModuleCollectorCandidateDetector[FragmentedFamilyAuthorityCandidate]):
     candidate_collector = staticmethod(_fragmented_family_authority_candidates)
@@ -24,16 +17,13 @@ class FragmentedFamilyAuthorityDetector(ModuleCollectorCandidateDetector[Fragmen
     def _finding_for_candidate(self, authority_candidate: FragmentedFamilyAuthorityCandidate) -> RefactorFinding:
         evidence = tuple((SourceLocation(authority_candidate.file_path, line, name) for name, line in zip(authority_candidate.mapping_names, authority_candidate.line_numbers, strict=True)))
         return self.build_finding(f"Tables {', '.join(authority_candidate.mapping_names)} split one `{authority_candidate.key_family_name}` metadata family across {len(authority_candidate.mapping_names)} authorities.", evidence[:6], metrics=MappingMetrics.from_field_names(mapping_site_count=len(authority_candidate.mapping_names), mapping_name=f'{authority_candidate.key_family_name} spec', field_names=authority_candidate.shared_keys))
-
 declare_candidate_rule_detector(DerivedQueryIndexCandidate, high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Repeated linear query helpers should derive keyed indexes from the immutable authority', 'Several lookup helpers linearly rescan the same immutable authority to answer different key queries. The docs treat those repeated scans as a derived-index surface that should be materialized once.', 'one authoritative immutable family plus derived keyed indexes', 'same immutable authority is rescanned by multiple query helpers with different key selectors', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY)), summary=lambda query_candidate: f"Helpers {', '.join(query_candidate.function_names[:5])} repeatedly rescan `{query_candidate.source_expression}` for keys {query_candidate.query_key_names}.", evidence=lambda query_candidate: query_candidate.evidence_locations, metrics=lambda query_candidate: MappingMetrics(mapping_site_count=len(query_candidate.function_names), field_count=max(len(query_candidate.query_key_names), 1), mapping_name=query_candidate.function_names[0], field_names=query_candidate.query_key_names, source_name=query_candidate.source_expression, identity_field_names=query_candidate.query_key_names), detector_name='DerivedQueryIndexSurfaceDetector', candidate_collector=_derived_query_index_candidates)
 
 class FindingAssemblyPipelineDetector(PerModuleIssueDetector):
     finding_spec = high_confidence_spec(PatternId.SHARED_ALGORITHM_AUTHORITY, 'Repeated finding-assembly pipeline should move into a detector base', 'Several detectors repeat the same candidate-to-finding pipeline with only orthogonal hooks varying. The docs prefer one template-method substrate plus mixins for residue.', 'candidate-driven detector template with abstract hooks and mixins', 'same finding assembly stages repeat across sibling detector classes', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.MRO_ORDERING))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if len((candidates := _finding_assembly_pipeline_candidates(module))) < 3: return []
-        evidence = tuple((SourceLocation(candidate.file_path, candidate.line, f'{candidate.class_name}.{candidate.method_name}') for candidate in candidates[:6]))
-        collector_names = sorted_tuple({candidate.candidate_source_name for candidate in candidates})
-        return [self.build_finding(f"Detectors {', '.join((candidate.class_name for candidate in candidates[:5]))} repeat the same candidate-to-finding pipeline over collectors {', '.join(collector_names[:4])}.", evidence, FindingBuildContext(metrics=RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(candidates), statement_count=3, class_count=len(candidates), method_symbols=tuple((f'{candidate.class_name}.{candidate.method_name}' for candidate in candidates)))))]
+        return [self.build_finding(f"Detectors {', '.join((candidate.class_name for candidate in candidates[:5]))} repeat the same candidate-to-finding pipeline over collectors {', '.join(sorted_tuple({candidate.candidate_source_name for candidate in candidates})[:4])}.", tuple((SourceLocation(candidate.file_path, candidate.line, f'{candidate.class_name}.{candidate.method_name}') for candidate in candidates[:6])), FindingBuildContext(metrics=RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(candidates), statement_count=3, class_count=len(candidates), method_symbols=tuple((f'{candidate.class_name}.{candidate.method_name}' for candidate in candidates)))))]
 
 class ProjectionBuilderAuthorityDetector(PerModuleIssueDetector):
     finding_spec = high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Projection-style record rebuild should collapse into one authoritative builder', 'Several call sites rebuild the same nominal record by projecting overlapping source authorities field-by-field, often with guard/default residue mixed into the call. The docs treat that as fragmented builder authority: the projection belongs in one authoritative constructor, classmethod, or helper.', 'one authoritative projection builder for a repeated record family', 'same nominal record is re-projected from overlapping sources at several call sites', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.UNIT_RATE_COHERENCE), (ObservationTag.KEYWORD_MAPPING, ObservationTag.BUILDER_CALL, ObservationTag.NORMALIZED_AST))
@@ -50,10 +40,7 @@ class GuardedDelegatorSpecDetector(PerModuleIssueDetector):
     finding_spec = high_confidence_spec(PatternId.SHARED_ALGORITHM_AUTHORITY, 'Repeated guarded spec wrappers should collapse into mixins', 'Several observation-spec methods differ only by a scope guard and one delegate helper call. The docs prefer one shared wrapper substrate with orthogonal scope mixins.', 'shared wrapper substrate with orthogonal scope mixins', 'guard-and-delegate wrapper logic repeats across sibling observation specs', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.MRO_ORDERING))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if len((candidates := _guarded_delegator_candidates(module))) < 2: return []
-        evidence = tuple((SourceLocation(candidate.file_path, candidate.line, f'{candidate.class_name}.{candidate.method_name}') for candidate in candidates[:6]))
-        scope_roles = sorted_tuple({candidate.scope_role for candidate in candidates})
-        return [self.build_finding(f"Observation specs {', '.join((candidate.class_name for candidate in candidates[:5]))} repeat guarded delegation over scope roles {', '.join(scope_roles)}.", evidence, FindingBuildContext(metrics=RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(candidates), statement_count=2, class_count=len({candidate.class_name for candidate in candidates}), method_symbols=tuple((f'{candidate.class_name}.{candidate.method_name}' for candidate in candidates)))))]
-
+        return [self.build_finding(f"Observation specs {', '.join((candidate.class_name for candidate in candidates[:5]))} repeat guarded delegation over scope roles {', '.join(sorted_tuple({candidate.scope_role for candidate in candidates}))}.", tuple((SourceLocation(candidate.file_path, candidate.line, f'{candidate.class_name}.{candidate.method_name}') for candidate in candidates[:6])), FindingBuildContext(metrics=RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(candidates), statement_count=2, class_count=len({candidate.class_name for candidate in candidates}), method_symbols=tuple((f'{candidate.class_name}.{candidate.method_name}' for candidate in candidates)))))]
 StructuralObservationProjectionGroup = declare_record('StructuralObservationProjectionGroup', [('property_name', 'str'), ('constructor_name', 'str'), ('keyword_names', 'tuple[str, ...]'), ('candidates', 'tuple[StructuralObservationPropertyCandidate, ...]')])
 
 class StructuralObservationProjectionDetector(CandidateFindingDetector[StructuralObservationProjectionGroup]):
@@ -64,11 +51,7 @@ class StructuralObservationProjectionDetector(CandidateFindingDetector[Structura
         return tuple((StructuralObservationProjectionGroup(property_name=group_key[0], constructor_name=group_key[1], keyword_names=group_key[2], candidates=tuple(candidates)) for group_key, candidates in grouped.items() if len(candidates) >= 3))
     def _finding_for_candidate(self, candidate: StructuralObservationProjectionGroup) -> RefactorFinding:
         grouped_candidates = candidate.candidates
-        evidence = tuple((SourceLocation(item.file_path, item.line, item.class_name) for item in grouped_candidates[:6]))
-        return self.build_finding(f"Classes {', '.join((item.class_name for item in grouped_candidates[:5]))} rebuild property `{candidate.property_name}` with the same `{candidate.constructor_name}` schema over roles {candidate.keyword_names}.", evidence, metrics=MappingMetrics.from_field_names(mapping_site_count=len(grouped_candidates), mapping_name=candidate.constructor_name, field_names=candidate.keyword_names))
+        return self.build_finding(f"Classes {', '.join((item.class_name for item in grouped_candidates[:5]))} rebuild property `{candidate.property_name}` with the same `{candidate.constructor_name}` schema over roles {candidate.keyword_names}.", tuple((SourceLocation(item.file_path, item.line, item.class_name) for item in grouped_candidates[:6])), metrics=MappingMetrics.from_field_names(mapping_site_count=len(grouped_candidates), mapping_name=candidate.constructor_name, field_names=candidate.keyword_names))
 
-def default_detectors() -> tuple[IssueDetector, ...]:
-    """Instantiate all registered detectors in stable declaration order."""
-    return tuple((detector_type() for detector_type in IssueDetector.registered_detector_types()))
-
+def default_detectors() -> tuple[IssueDetector, ...]: return tuple((detector_type() for detector_type in IssueDetector.registered_detector_types()))
 __all__ = tuple((name for name in globals() if not name.startswith('_')))

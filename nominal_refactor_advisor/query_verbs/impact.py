@@ -1,4 +1,3 @@
-"""Pre-flight override + typed-caller signature matrix for `nra impact <Class.method>`."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -9,6 +8,7 @@ from nominal_refactor_advisor.query_records import ClassMemberTuple, QueryClassR
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 _ImpactMethodRow = declare_record('_ImpactMethodRow', [('role', 'str'), ('class_fqn', 'str'), ('class_short', 'str'), ('file', 'str'), ('line', 'int'), ('signature', 'str'), ('is_abstract', 'bool')], namespace={'format_lines': lambda self: (f"  [{self.role:<8s}] {self.class_short}  ({self.file}:{self.line}){(' [abstract]' if self.is_abstract else '')}", f'             {self.signature}')})
 _ImpactCallerRow = declare_record('_ImpactCallerRow', [('file', 'str'), ('line', 'int'), ('scope', 'str'), ('receiver_type', 'str'), ('receiver_short', 'str'), ('expr', 'str')], namespace={'format_line': lambda self: f'  {self.file}:{self.line}  in {self.scope}  [{self.receiver_short}]  :: {self.expr}'})
+
 def _find_declared_member(cls_rec: QueryClassRecord, member_name: str) -> ClassMemberTuple | None: return next((member for member in cls_rec.members if member[0] == member_name), None)
 
 def _member_row(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, member: ClassMemberTuple, role: str) -> _ImpactMethodRow:
@@ -39,7 +39,6 @@ def _collect_typed_callers(index: RepositoryQueryIndex, target_cls: QueryClassRe
     return (callers, unresolved)
 
 class ImpactQueryVerb(SubtreeScoped):
-    """Pre-flight override and typed-caller signature matrix for `<Class.method>`."""
     verb_name = 'impact'
     help_text = 'Pre-flight signature matrix: base + every subclass override and typed caller for Class.method'
     @classmethod
@@ -72,8 +71,7 @@ class ImpactQueryVerb(SubtreeScoped):
         callers, unresolved = _collect_typed_callers(index, target_cls, member_name, subtrees)
         affected_files = sorted({row.file for row in method_rows} | {row.file for row in callers})
         override_files = sorted({row.file for row in override_rows})
-        scope_note = f" in {','.join(subtrees)}" if subtrees else ''
-        lines: list[str] = [f'IMPACT {target_cls.fqn}.{member_name}{scope_note} ({len(ancestor_rows)} ancestor, {len(base_rows)} base, {len(override_rows)} overrides across {len(override_files)} file(s), {len(callers)} typed callers, {inheriting_subclasses} inheriting subclasses)']
+        lines: list[str] = [f"""IMPACT {target_cls.fqn}.{member_name}{(f" in {','.join(subtrees)}" if subtrees else '')} ({len(ancestor_rows)} ancestor, {len(base_rows)} base, {len(override_rows)} overrides across {len(override_files)} file(s), {len(callers)} typed callers, {inheriting_subclasses} inheriting subclasses)"""]
         lines.append(f'DECLARATIONS & OVERRIDES ({len(method_rows)}):')
         if method_rows:
             for row in method_rows: lines.extend(row.format_lines())
@@ -81,7 +79,7 @@ class ImpactQueryVerb(SubtreeScoped):
         limit: ResultLimit = args.limit
         shown_callers = limit.take(callers)
         lines.append(f'TYPED CALLERS ({len(callers)}):')
-        for caller in shown_callers: lines.append(caller.format_line())
+        lines.extend((caller.format_line() for caller in shown_callers))
         lines.extend(limit.more(len(callers), '  '))
         if unresolved: lines.append(f'  unresolved untyped receivers: {unresolved} `x.{member_name}` reads not attributed to any class')
         files_preview = ', '.join(affected_files) if affected_files else '(none)'

@@ -1,10 +1,3 @@
-"""Symbol-level dependency graph, co-location vs semantic cycle classifier,
-stratum lattice solver, and global min-cut boundary planner.
-
-Single owner for symbol-level graph reasoning across fast queries (`nra boundary`,
-`nra query boundary`, `nra query graph`), detectors (`stratum_boundary_violation`),
-and diff-base cycle diagnostics (`top_level_import_cycle`).
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -24,15 +17,13 @@ SymbolEdge = declare_record('SymbolEdge', [('source', 'str'), ('target', 'str'),
 
 @dataclass(frozen=True)
 class CycleClassification:
-    """Symbol-level classification of a file-level import cycle SCC."""
     file_scc: tuple[str, ...]
     is_colocation_only: bool
     semantic_symbol_sccs: tuple[tuple[str, ...], ...]
     cross_module_symbol_edges: tuple[SymbolEdge, ...]
     def summary_line(self) -> str:
         if self.is_colocation_only: return f'co-location cycle ONLY (symbol graph across {len(self.file_scc)} files is a DAG — split unrelated strata sharing a file or __init__.py)'
-        scc_preview = '; '.join((' <-> '.join(scc[:4]) + (f' (+{len(scc) - 4})' if len(scc) > 4 else '') for scc in self.semantic_symbol_sccs[:3]))
-        return f'TRUE semantic symbol cycle ({len(self.semantic_symbol_sccs)} symbol SCC(s): {scc_preview})'
+        return f"TRUE semantic symbol cycle ({len(self.semantic_symbol_sccs)} symbol SCC(s): {'; '.join((' <-> '.join(scc[:4]) + (f' (+{len(scc) - 4})' if len(scc) > 4 else '') for scc in self.semantic_symbol_sccs[:3]))})"
 ModuleBridgeSummary = declare_record('ModuleBridgeSummary', [('module_name', 'str'), ('file_path', 'str'), ('clean_symbols', 'tuple[str, ...]'), ('bridge_symbols', 'tuple[str, ...]'), ('bridge_reasons', 'Mapping[str, tuple[str, ...]]')], namespace={'total_symbols': property(lambda self: len(self.clean_symbols) + len(self.bridge_symbols))})
 SymbolStratumBounds = declare_record('SymbolStratumBounds', [('symbol', 'SymbolNode'), ('declared_stratum', 'str | None'), ('min_legal_strata', 'tuple[str, ...]'), ('max_caller_strata', 'tuple[str, ...]'), ('feasible_strata', 'tuple[str, ...]'), ('transitive_dep_strata', 'frozenset[str]'), ('transitive_caller_strata', 'frozenset[str]'), ('transitive_external_roots', 'frozenset[str]'), ('is_inverted', 'bool'), ('is_misplaced', 'bool')])
 InversionSeam = declare_record('InversionSeam', [('symbol', 'SymbolNode'), ('crossing_targets', 'tuple[str, ...]'), ('forbidden_externals', 'tuple[str, ...]'), ('lower_callers', 'tuple[str, ...]')])
@@ -40,7 +31,6 @@ BoundaryPlan = declare_record('BoundaryPlan', [('lower_label', 'str'), ('upper_l
 _ModuleGraphInput = declare_record('_ModuleGraphInput', [('import_name', 'str'), ('file_path', 'str'), ('import_edges', 'tuple[ImportEdgeTuple, ...]'), ('top_import_bindings', 'tuple[tuple[str, str], ...]'), ('type_checking_imports', 'tuple[str, ...]'), ('symbol_local_imports', 'tuple[tuple[str, str], ...]'), ('symbols', 'tuple[tuple[str, int, str, tuple[str, ...]], ...]')], slots=True)
 
 class SymbolDependencyGraph:
-    """Repository-wide symbol-level dependency graph with transitive external & stratum reasoning."""
     def __init__(self, nodes: Mapping[str, SymbolNode], symbols_by_module: Mapping[str, tuple[str, ...]], module_paths: Mapping[str, str], outgoing_edges: Mapping[str, tuple[SymbolEdge, ...]], incoming_edges: Mapping[str, tuple[SymbolEdge, ...]], module_deps_by_symbol: Mapping[str, tuple[tuple[str, str], ...]], direct_external_roots: Mapping[str, frozenset[str]], module_import_edges: Mapping[str, tuple[ImportEdgeTuple, ...]], module_type_checking_imports: Mapping[str, frozenset[str]]) -> None:
         self.nodes = nodes
         self.symbols_by_module = symbols_by_module
@@ -56,7 +46,6 @@ class SymbolDependencyGraph:
         self._transitive_callers_cache: dict[str, frozenset[str]] | None = None
     @classmethod
     def from_query_index(cls, index: RepositoryQueryIndex) -> SymbolDependencyGraph:
-        """Build the symbol-level dependency graph directly from a cached `RepositoryQueryIndex`."""
         inputs: list[_ModuleGraphInput] = []
         for mod in index.modules:
             top_syms: list[tuple[str, int, str, tuple[str, ...]]] = []
@@ -74,7 +63,6 @@ class SymbolDependencyGraph:
         return cls._build_from_inputs(inputs, frozenset((m.import_name.split('.', 1)[0] for m in inputs if m.import_name)))
     @classmethod
     def from_parsed_modules(cls, modules: Sequence[ParsedModule]) -> SymbolDependencyGraph:
-        """Build the exact same symbol-level dependency graph from a `ParsedModuleSet`."""
         inputs: list[_ModuleGraphInput] = []
         for parsed in modules:
             edges, top_bindings, tc_imports, local_imports = _collect_imports(parsed.module, parsed.module_path_identity)
@@ -201,7 +189,6 @@ class SymbolDependencyGraph:
         assert self._transitive_callers_cache is not None
         return self._transitive_callers_cache.get(symbol_fqn, frozenset())
     def classify_file_scc(self, file_scc: Sequence[str]) -> CycleClassification:
-        """Separate a file-level import SCC into co-location-only vs true semantic symbol cycles."""
         scc_mods = frozenset(file_scc)
         sub_syms = sorted((sym for mod in scc_mods for sym in self.symbols_by_module.get(mod, ())))
         sub_set = frozenset(sub_syms)
@@ -218,7 +205,6 @@ class SymbolDependencyGraph:
         sym_sccs = tuple((scc for scc in _tarjan_sccs(sub_syms, sub_adj) if len(scc) > 1))
         return CycleClassification(file_scc=tuple(sorted(scc_mods)), is_colocation_only=not sym_sccs, semantic_symbol_sccs=sym_sccs, cross_module_symbol_edges=tuple(sorted(cross_edges, key=lambda e: (e.source, e.target))))
     def module_bridge_summary(self, module_name: str, *, is_upper_symbol: Callable[[str], bool], is_upper_module: Callable[[str], bool], forbid_externals: frozenset[str]=frozenset()) -> ModuleBridgeSummary:
-        """Partition one module's top-level symbols into clean vs bridge symbols."""
         clean: list[str] = []
         bridges: list[str] = []
         reasons: dict[str, tuple[str, ...]] = {}
@@ -226,25 +212,20 @@ class SymbolDependencyGraph:
             sym_reasons: list[str] = []
             if (ext_hits := sorted(self.transitive_external_roots(sym) & forbid_externals)): sym_reasons.extend((f'external:{ext}' for ext in ext_hits))
             if (upper_deps := sorted((dep for dep in self.transitive_dependencies(sym) if is_upper_symbol(dep) and self.nodes[dep].module_name != module_name))): sym_reasons.extend(upper_deps[:4])
-            for dep_mod, _kind in self.module_deps_by_symbol.get(sym, ()):
-                if is_upper_module(dep_mod) and dep_mod != module_name: sym_reasons.append(f'module:{dep_mod}')
+            sym_reasons.extend((f'module:{dep_mod}' for dep_mod, _kind in self.module_deps_by_symbol.get(sym, ()) if is_upper_module(dep_mod) and dep_mod != module_name))
             if sym_reasons:
                 bridges.append(sym)
                 reasons[sym] = tuple(dict.fromkeys(sym_reasons))
             else: clean.append(sym)
         return ModuleBridgeSummary(module_name=module_name, file_path=self.module_paths.get(module_name, ''), clean_symbols=tuple(clean), bridge_symbols=tuple(bridges), bridge_reasons=reasons)
     def evaluate_strata(self, stratum_graph: StratumGraph) -> dict[str, SymbolStratumBounds]:
-        """Compute `min_legal_strata`, `max_caller_strata`, and `feasible_strata` for every symbol."""
         if not stratum_graph.has_strata: return {}
         self._compute_transitive_closures()
         results: dict[str, SymbolStratumBounds] = {}
         for fqn, node in self.nodes.items():
             declared = stratum_graph.stratum_for_module(node.module_name)
-            dep_strata: set[str] = set()
-            for dep in self.transitive_dependencies(fqn):
-                if (dep_s := stratum_graph.stratum_for_module(self.nodes[dep].module_name)) is not None: dep_strata.add(dep_s)
-            for dep_mod, _kind in self.module_deps_by_symbol.get(fqn, ()):
-                if (dep_s := stratum_graph.stratum_for_module(dep_mod)) is not None: dep_strata.add(dep_s)
+            dep_strata: set[str] = {dep_s for dep in self.transitive_dependencies(fqn) if (dep_s := stratum_graph.stratum_for_module(self.nodes[dep].module_name)) is not None}
+            dep_strata.update((dep_s for dep_mod, _kind in self.module_deps_by_symbol.get(fqn, ()) if (dep_s := stratum_graph.stratum_for_module(dep_mod)) is not None))
             caller_strata: set[str] = {caller_s for caller in self.transitive_callers(fqn) if (caller_s := stratum_graph.stratum_for_module(self.nodes[caller].module_name)) is not None}
             ext_roots = self.transitive_external_roots(fqn)
             dep_frozen = frozenset(dep_strata)
@@ -255,7 +236,6 @@ class SymbolDependencyGraph:
             results[fqn] = SymbolStratumBounds(symbol=node, declared_stratum=declared, min_legal_strata=stratum_graph.min_legal_strata(dep_frozen, ext_roots), max_caller_strata=stratum_graph.max_caller_strata(caller_frozen), feasible_strata=feasible, transitive_dep_strata=dep_frozen, transitive_caller_strata=caller_frozen, transitive_external_roots=ext_roots, is_inverted=inverted, is_misplaced=misplaced)
         return results
     def plan_boundary(self, *, lower_prefixes: Sequence[str], upper_prefixes: Sequence[str], forbid_externals: frozenset[str]=frozenset(), lower_label: str='lower', upper_label: str='upper') -> BoundaryPlan:
-        """Partition a lower/upper boundary into pure hoists, mixed-file splits, and min-cut seams."""
         lower_mods = frozenset((mod for mod in self.module_paths if any((module_matches_prefix(mod, p) for p in lower_prefixes))))
         upper_mods = frozenset((mod for mod in self.module_paths if mod not in lower_mods and any((module_matches_prefix(mod, p) for p in upper_prefixes))))
         def _is_forbidden_tainted(sym: str) -> bool: return bool(self.transitive_external_roots(sym) & forbid_externals)
@@ -274,18 +254,15 @@ class SymbolDependencyGraph:
         bridge_in_lower: list[ModuleBridgeSummary] = []
         lower_touched_upper_mods: set[str] = set()
         for sym in lower_syms_all:
-            for dep in self.transitive_dependencies(sym):
-                if (dep_mod := self.nodes[dep].module_name) in upper_mods: lower_touched_upper_mods.add(dep_mod)
-            for dep_mod, _kind in self.module_deps_by_symbol.get(sym, ()):
-                if dep_mod in upper_mods: lower_touched_upper_mods.add(dep_mod)
+            lower_touched_upper_mods.update((dep_mod for dep in self.transitive_dependencies(sym) if (dep_mod := self.nodes[dep].module_name) in upper_mods))
+            lower_touched_upper_mods.update((dep_mod for dep_mod, _kind in self.module_deps_by_symbol.get(sym, ()) if dep_mod in upper_mods))
         for mod in sorted(upper_mods):
-            if not (syms := self.symbols_by_module.get(mod, ())): continue
-            if not (summary := self.module_bridge_summary(mod, is_upper_symbol=lambda s: s in upper_bound_syms, is_upper_module=lambda m: m in upper_mods if not forbid_externals else False, forbid_externals=forbid_externals)).bridge_symbols:
-                pure_hoists.append(summary)
-            elif summary.clean_symbols: mixed_splits.append(summary)
+            if (syms := self.symbols_by_module.get(mod, ())):
+                if not (summary := self.module_bridge_summary(mod, is_upper_symbol=lambda s: s in upper_bound_syms, is_upper_module=lambda m: m in upper_mods if not forbid_externals else False, forbid_externals=forbid_externals)).bridge_symbols:
+                    pure_hoists.append(summary)
+                elif summary.clean_symbols: mixed_splits.append(summary)
         for mod in sorted(lower_mods):
-            if not (syms := self.symbols_by_module.get(mod, ())): continue
-            if (summary := self.module_bridge_summary(mod, is_upper_symbol=lambda s: s in upper_syms_all or s in upper_bound_syms, is_upper_module=lambda m: m in upper_mods, forbid_externals=forbid_externals)).bridge_symbols:
+            if (syms := self.symbols_by_module.get(mod, ())) and (summary := self.module_bridge_summary(mod, is_upper_symbol=lambda s: s in upper_syms_all or s in upper_bound_syms, is_upper_module=lambda m: m in upper_mods, forbid_externals=forbid_externals)).bridge_symbols:
                 bridge_in_lower.append(summary)
                 if summary.clean_symbols: mixed_splits.append(summary)
         def _is_direct_sink(sym: str) -> bool: return True if sym in upper_syms_all or self.direct_external_roots.get(sym, frozenset()) & forbid_externals else True if any((e.target in upper_syms_all for e in self.outgoing_edges.get(sym, ()))) else any((dep_mod in upper_mods for dep_mod, _k in self.module_deps_by_symbol.get(sym, ())))
@@ -299,15 +276,14 @@ class SymbolDependencyGraph:
         coloc: list[CycleClassification] = []
         semantic: list[CycleClassification] = []
         for scc in file_sccs:
-            if len(scc) <= 1 or (scc_set := frozenset(scc)).isdisjoint(lower_mods) or scc_set.isdisjoint(upper_mods): continue
-            if (classified := self.classify_file_scc(scc)).is_colocation_only: coloc.append(classified)
-            else: semantic.append(classified)
+            if not (len(scc) <= 1 or (scc_set := frozenset(scc)).isdisjoint(lower_mods) or scc_set.isdisjoint(upper_mods)):
+                if (classified := self.classify_file_scc(scc)).is_colocation_only: coloc.append(classified)
+                else: semantic.append(classified)
         pure_hoists.sort(key=lambda m: (m.module_name not in lower_touched_upper_mods, -m.total_symbols, m.module_name))
         mixed_splits.sort(key=lambda m: (-len(m.clean_symbols), m.module_name))
         bridge_in_lower.sort(key=lambda m: (len(m.bridge_symbols), m.module_name))
         return BoundaryPlan(lower_label=lower_label, upper_label=upper_label, forbid_externals=tuple(sorted(forbid_externals)), pure_hoists=tuple(pure_hoists), mixed_file_splits=tuple(mixed_splits), inversion_seams=tuple(seams), bridge_modules_in_lower=tuple(bridge_in_lower), colocation_cycles=tuple(coloc), semantic_cycles=tuple(semantic))
     def _min_vertex_cut_seams(self, *, lower_sources: frozenset[str], upper_sinks: frozenset[str], upper_mods: frozenset[str], forbid_externals: frozenset[str]) -> list[InversionSeam]:
-        """Compute the globally minimum set of seam symbols separating lower_sources from upper_sinks."""
         if not (active_sources := sorted((s for s in lower_sources if self.transitive_dependencies(s) & upper_sinks or self.direct_external_roots.get(s, frozenset()) & forbid_externals or any((dep_mod in upper_mods for dep_mod, _k in self.module_deps_by_symbol.get(s, ())))))):
             return []
         fwd_reach: set[str] = set()
@@ -315,8 +291,7 @@ class SymbolDependencyGraph:
         while queue:
             if (cur := queue.popleft()) in fwd_reach: continue
             fwd_reach.add(cur)
-            for edge in self.outgoing_edges.get(cur, ()):
-                if edge.target not in fwd_reach: queue.append(edge.target)
+            queue.extend((edge.target for edge in self.outgoing_edges.get(cur, ()) if edge.target not in fwd_reach))
         if not (active_sinks := {s for s in fwd_reach if s in upper_sinks or self.direct_external_roots.get(s, frozenset()) & forbid_externals or any((dep_mod in upper_mods for dep_mod, _k in self.module_deps_by_symbol.get(s, ())))}):
             return []
         sub_nodes_set: set[str] = set()
@@ -324,15 +299,13 @@ class SymbolDependencyGraph:
         while bqueue:
             if (cur := bqueue.popleft()) in sub_nodes_set: continue
             sub_nodes_set.add(cur)
-            for edge in self.incoming_edges.get(cur, ()):
-                if edge.source in fwd_reach and edge.source not in sub_nodes_set: bqueue.append(edge.source)
+            bqueue.extend((edge.source for edge in self.incoming_edges.get(cur, ()) if edge.source in fwd_reach and edge.source not in sub_nodes_set))
         sub_nodes = sorted(sub_nodes_set)
         idx_of = {s: i for i, s in enumerate(sub_nodes)}
         n = len(sub_nodes)
         src_id = 2 * n
         snk_id = 2 * n + 1
         inf = n + 5
-        _dinic__n = 2 * n + 2
         _dinic__adj: list[list[list[int]]] = [[] for _ in range(2 * n + 2)]
         for i, sym in enumerate(sub_nodes):
             v_in = 2 * i
@@ -342,7 +315,7 @@ class SymbolDependencyGraph:
             if sym in active_sinks: _dinic_add_edge(_dinic__adj, v_out, snk_id, inf)
             for edge in self.outgoing_edges.get(sym, ()):
                 if (j := idx_of.get(edge.target)) is not None: _dinic_add_edge(_dinic__adj, v_out, 2 * j, inf)
-        _dinic_max_flow(_dinic__n, _dinic__adj, src_id, snk_id)
+        _dinic_max_flow(2 * n + 2, _dinic__adj, src_id, snk_id)
         _adj, src = (_dinic__adj, src_id)
         seen: set[int] = {src}
         q: deque[int] = deque([src])
@@ -356,16 +329,13 @@ class SymbolDependencyGraph:
         for i, sym in enumerate(sub_nodes):
             if 2 * i in reachable and 2 * i + 1 not in reachable:
                 crossing = tuple(sorted((e.target for e in self.outgoing_edges.get(sym, ()) if e.target in upper_sinks or e.target in sub_nodes_set)))
-                ext_hits = tuple(sorted(self.transitive_external_roots(sym) & forbid_externals))
-                callers = tuple(sorted((c for c in self.transitive_callers(sym) | ({sym} if sym in lower_sources else set()) if c in lower_sources)))
-                seams.append(InversionSeam(symbol=self.nodes[sym], crossing_targets=crossing[:8], forbidden_externals=ext_hits, lower_callers=callers[:8]))
+                seams.append(InversionSeam(symbol=self.nodes[sym], crossing_targets=crossing[:8], forbidden_externals=tuple(sorted(self.transitive_external_roots(sym) & forbid_externals)), lower_callers=tuple(sorted((c for c in self.transitive_callers(sym) | ({sym} if sym in lower_sources else set()) if c in lower_sources)))[:8]))
         seams.sort(key=lambda s: (s.symbol.file_path, s.symbol.line, s.symbol.fqn))
         return seams
 
 def _dinic_add_edge(_adj: list[list[list[int]]], u: int, v: int, cap: int) -> None:
-    fwd = [v, cap, len(_adj[v])]
     rev = [u, 0, len(_adj[u])]
-    _adj[u].append(fwd)
+    _adj[u].append([v, cap, len(_adj[v])])
     _adj[v].append(rev)
 
 def _dinic_bfs(_n: int, _adj: list[list[list[int]]], src: int, snk: int) -> list[int]:
@@ -407,7 +377,6 @@ _EDGE_PRIORITY: dict[str, int] = {'same_module': 0, 'runtime': 1, 'local': 2, 't
 def _edge_priority(kind: str) -> int: return _EDGE_PRIORITY.get(kind, 3)
 
 def _top_level_stmt_symbols(stmt: ast.stmt) -> tuple[tuple[str, int, str], ...]:
-    """Extract top-level declared symbol `(name, line, decl_kind)` without isinstance chains."""
     class _Probe(FunctionDefVisitorMixin, ast.NodeVisitor):
         def __init__(self) -> None: self.found: list[tuple[str, int, str]] = []
         def visit_ClassDef(self, node: ast.ClassDef) -> None: self.found.append((node.name, node.lineno, 'class'))

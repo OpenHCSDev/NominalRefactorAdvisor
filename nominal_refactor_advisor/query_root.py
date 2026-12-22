@@ -1,4 +1,3 @@
-"""One repository-root argument contract for every query parser."""
 from __future__ import annotations
 import argparse
 from pathlib import Path

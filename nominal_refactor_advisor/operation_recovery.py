@@ -20,7 +20,6 @@ from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import RetainedPreviewPatch, OriginalCapacity, ReceiptJournal, RunReceipt
 
 class OriginalOperationClient(HeavyRunClient):
-    """Observe an existing execution; even SDK reconnects may never start a server."""
     def connect(self, timeout: float=HeavyRunClient.connect_seconds, *, operation_deadline: OperationDeadline | None=None) -> bool:
         if operation_deadline is not None: timeout = operation_deadline.cap_seconds(timeout)
         return self.connect_existing(timeout=timeout)
@@ -71,9 +70,7 @@ class OriginalOperationClient(HeavyRunClient):
             retained.require_reaped()
             return retained
     @classmethod
-    def cancel_local(cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float) -> RunReceipt:
-        acknowledged = LocalOperationCancellation(request.operation).request(seconds)
-        return journal.read(request.operation).after_local_cancellation(acknowledged)
+    def cancel_local(cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float) -> RunReceipt: return journal.read(request.operation).after_local_cancellation(LocalOperationCancellation(request.operation).request(seconds))
 
 def _wait_seconds(value: str) -> float:
     if not math.isfinite((seconds := float(value))) or seconds <= 0: raise argparse.ArgumentTypeError('wait seconds must be finite and positive')

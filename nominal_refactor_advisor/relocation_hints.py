@@ -1,4 +1,3 @@
-"""Cross-package reader index for relocation-aware rejection prescriptions."""
 from __future__ import annotations
 import ast
 from collections import defaultdict
@@ -7,17 +6,12 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import ParsedModule
 
 def package_of_module(module_name: str) -> str:
-    """Return the enclosing package name for a dotted module name."""
     pkg, sep, _ = module_name.rpartition('.')
     return pkg if sep else ''
 
-def _is_test_module(module: ParsedModule) -> bool:
-    parts = module.path.parts
-    if any((part in ('tests', 'test') for part in parts)): return True
-    return (name := module.path.name).startswith('test_') or name.endswith('_test.py')
+def _is_test_module(module: ParsedModule) -> bool: return True if any((part in ('tests', 'test') for part in module.path.parts)) else (name := module.path.name).startswith('test_') or name.endswith('_test.py')
 
 class _ModuleAttrReadCollector(ast.NodeVisitor):
-    """Collect attribute load names read inside one production module."""
     def __init__(self) -> None:
         self.attr_reads: set[str] = set()
         self._pending_attr: str = ''
@@ -36,7 +30,6 @@ def _module_attr_reads(mod: ParsedModule) -> set[str]:
 
 @dataclass(frozen=True)
 class MemberReaderIndex:
-    """Maps attribute/method names to the production modules that read them."""
     readers_by_member: dict[str, tuple[str, ...]]
     @classmethod
     def _build_index(cls, module_reads: Iterable[tuple[str, Iterable[str]]]) -> MemberReaderIndex:
@@ -49,11 +42,8 @@ class MemberReaderIndex:
     @classmethod
     def from_modules_for_names(cls, modules: Sequence[ParsedModule], wanted_names: frozenset[str]) -> MemberReaderIndex:
         return cls(readers_by_member={}) if not wanted_names else cls._build_index(((mod.module_name, _module_attr_reads(mod) & wanted_names) for mod in modules if not _is_test_module(mod) and any((name in mod.source for name in wanted_names))))
-    def external_reader_modules(self, member_names: Sequence[str], owner_module: str) -> tuple[str, ...]:
-        """Return sorted production modules outside `owner_module` reading any member."""
-        return tuple(sorted({mod_name for name in member_names for mod_name in self.readers_by_member.get(name, ()) if mod_name != owner_module}))
+    def external_reader_modules(self, member_names: Sequence[str], owner_module: str) -> tuple[str, ...]: return tuple(sorted({mod_name for name in member_names for mod_name in self.readers_by_member.get(name, ()) if mod_name != owner_module}))
     def relocation_hint_for_members(self, member_names: Sequence[str], owner_module: str, *, local_fix_label: str) -> str:
-        """Return a relocation prescription when all external readers live outside owner's package."""
         if not (cleaned := tuple(dict.fromkeys((n for n in member_names if n and (not n.startswith('_')))))) or not (external_mods := self.external_reader_modules(cleaned, owner_module)): return ''
         owner_pkg = package_of_module(owner_module)
         reader_pkgs: set[str] = set()
@@ -70,5 +60,4 @@ class MemberReaderIndex:
         return f'All {len(external_mods)} external caller module(s) of {names_preview} live in {pkgs_preview} (outside `{owner_pkg or owner_module}`) — relocate the field/method there rather than {local_fix_label}.'
 
 def format_member_relocation_hint(member_names: Sequence[str], owner_module: str, modules: Sequence[ParsedModule], *, local_fix_label: str) -> str:
-    """Convenience wrapper building a `MemberReaderIndex` for a one-shot relocation hint."""
     return MemberReaderIndex.from_modules_for_names(modules, frozenset((name for name in member_names if name and (not name.startswith('_'))))).relocation_hint_for_members(member_names, owner_module, local_fix_label=local_fix_label)

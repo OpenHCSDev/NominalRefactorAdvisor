@@ -1,4 +1,3 @@
-"""Proof objects for query facades displaced from their nominal enum keys."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -20,21 +19,16 @@ EnumKeyedDerivedMapFacadeModuleProjection = declare_record('EnumKeyedDerivedMapF
 
 @dataclass(frozen=True)
 class EnumKeyedDerivedMapFacadeComponentBuilder:
-    """Recover enum-facing queries from one module without inventing an owner."""
     module: ParsedModule
     repository_modules: tuple[ParsedModule, ...] = ()
     def proven_components(self) -> tuple[EnumKeyedDerivedMapFacadeComponent, ...]: return self._proven_components(build_class_family_index((self.module,)), RepositoryModuleBindingProof(self.repository_modules or (self.module,)))
-    def projected_components(self) -> tuple[EnumKeyedDerivedMapFacadeComponent, ...]:
-        """Project local shapes while preserving star-import proof obligations."""
-        return () if not self.can_contain_facade(self.module) else self._proven_components(build_class_family_index((self.module,)), NamedImportModuleBindingProjection())
+    def projected_components(self) -> tuple[EnumKeyedDerivedMapFacadeComponent, ...]: return () if not self.can_contain_facade(self.module) else self._proven_components(build_class_family_index((self.module,)), NamedImportModuleBindingProjection())
     @classmethod
     def collect_modules(cls, modules: tuple[ParsedModule, ...]) -> tuple[EnumKeyedDerivedMapFacadeComponent, ...]:
-        """Recover all facades while sharing repository proof indexes once."""
         binding_proof = RepositoryModuleBindingProof(modules)
         return sorted_tuple((component for module in modules if cls.can_contain_facade(module) for component in cls(module, modules)._proven_components(build_class_family_index((module,)), binding_proof)), key=lambda component: (component.file_path, component.enum_symbol, component.map_owner_symbol, component.map_method_name))
     @staticmethod
     def can_contain_facade(module: ParsedModule) -> bool:
-        """Return whether one AST can contain the complete facade relation."""
         if 'dict[' not in (source := module.source) or '.items(' not in source or 'classmethod' not in source: return False
         index = module.syntax_index
         possible_map_method_names = frozenset((node.name for _i, node in index.indexed_nodes_of_type(ast.FunctionDef) if isinstance(node.returns, ast.Subscript) and isinstance(node.returns.value, ast.Name) and (node.returns.value.id == 'dict')))

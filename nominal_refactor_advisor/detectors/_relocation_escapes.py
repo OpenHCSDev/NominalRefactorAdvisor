@@ -1,11 +1,3 @@
-"""Escapes: a finding closed by respelling the fact where it stood.
-
-Each detector names one such spelling, observed on repositories whose finding
-counts fell while the restated facts stayed: definitions numbered beside the
-one whose name they wanted, class families built and asked at one site, and
-methods that rename an attribute of their receiver. No codemod performs these
-factorings; each finding carries the prescription.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import os
@@ -28,29 +20,18 @@ from nominal_refactor_advisor.refactors.restated_fact_recipes import AttributeAl
 from nominal_refactor_advisor.relocation_escape_observations import AttributeAliasSiteFamily, ClassMethods, DefinitionNames, ModuleDefinitionNames, NumberedDefinitionSite, NumberedDefinitionSiteFamily, ScanFactsT, ScanModule, ScanSiteFamily, ScanSiteT, SingleSiteFamilySite, SingleSiteFamilySiteFamily, SingleSiteModuleUses
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
-class ScanJoinedEscapeDetector(CompactModuleProjectionDetectorMixin[ScanModule[ScanSiteT, ScanFactsT]], RestatedFactDetector[ContextT, ScanSiteT], Generic[ScanSiteT, ScanFactsT, ContextT]):
-    """An escape whose sites come from one family and whose join is what that family's module records say across the whole scan."""
-    module_projection_family: ClassVar[type[ScanSiteFamily]]
-    @classmethod
-    def has_required_target_projections(cls, families: tuple[type[CollectedFamily], ...], target_projections_by_family: CompactProjectionGroups) -> bool:
-        """Every evidence location belongs to a recorded site's declaring file."""
-        return any((module.sites for module in cls.module_projection_family.modules_in(target_projections_by_family)))
-    @abstractmethod
-    def joined(self, modules: Sequence[ScanModule[ScanSiteT, ScanFactsT]]) -> ContextT: """What the scan's module records add to each module's sites."""
-    def _findings_from_compact_projections(self, projections: Sequence[ScanModule[ScanSiteT, ScanFactsT]], config: DetectorConfig) -> list[RefactorFinding]: return self.findings_from_sites((site for module in projections for site in module.sites), self.joined(projections))
+ScanJoinedEscapeDetector = declare_member('ScanJoinedEscapeDetector', (CompactModuleProjectionDetectorMixin[ScanModule[ScanSiteT, ScanFactsT]], RestatedFactDetector[ContextT, ScanSiteT], Generic[ScanSiteT, ScanFactsT, ContextT]), _annotations={'module_projection_family': 'ClassVar[type[ScanSiteFamily]]'}, has_required_target_projections=classmethod(lambda cls, families, target_projections_by_family: any((module.sites for module in cls.module_projection_family.modules_in(target_projections_by_family)))), joined=abstractmethod(lambda self, modules: None), _findings_from_compact_projections=lambda self, projections, config: self.findings_from_sites((site for module in projections for site in module.sites), self.joined(projections)))
 FileScopedEscapeDetector = declare_member('FileScopedEscapeDetector', (ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT],), restater_of=lambda self, site, context: (site.file_path, '', ''))
 GroupMembershipEscapeDetector = declare_member('GroupMembershipEscapeDetector', (FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]],), restates=lambda self, site, context: site.group in context)
 
 @sheddable_lru_cache(maxsize=16384)
 def is_test_module_path(file_path: str | PurePath) -> bool:
-    """True when `file_path` belongs to a test module or `tests/` subtree."""
     text = os.fspath(file_path)
     normalized = text.replace('\\', '/') if '\\' in text else text
     trimmed = normalized.rstrip('/') if normalized.endswith('/') else normalized
     return True if (trimmed[slash + 1:] if (slash := trimmed.rfind('/')) != -1 else trimmed).startswith('test_') else False if 'test' not in trimmed else any((part in ('tests', 'test') for part in trimmed.split('/')))
 
 class NumberedSiblingDetector(ScanJoinedEscapeDetector[NumberedDefinitionSite, ModuleDefinitionNames, DefinitionNames]):
-    """A definition named as an existing one plus a counter, and not its member."""
     module_projection_family = NumberedDefinitionSiteFamily
     supports_focused_report_scope = True
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
@@ -63,30 +44,25 @@ class NumberedSiblingDetector(ScanJoinedEscapeDetector[NumberedDefinitionSite, M
         if target_class_stems:
             target_paths = frozenset((module.path for module in target_modules))
             for module in modules:
-                if 'class ' not in module.source or not any((stem in module.source for stem in target_class_stems)): continue
-                if (batch := module.in_memory_family_batch(NumberedDefinitionSiteFamily)) is not None and batch.items:
-                    mod_rec = batch.items[0]
-                    class_names.update((name for name in mod_rec.facts.class_names if name in target_class_stems))
-                    if module.path not in target_paths: all_sites.extend((site for site in mod_rec.sites if site.is_class_site and site.group in target_class_stems))
-                else:
-                    facts = NumberedDefinitionSiteFamily.facts(module)
-                    class_names.update((name for name in facts.class_names if name in target_class_stems))
-                    if module.path not in target_paths: all_sites.extend((site for site in NumberedDefinitionSiteFamily.sites(module) if site.is_class_site and site.group in target_class_stems))
-        context = DefinitionNames(class_names=frozenset(class_names), function_names_by_module=function_names_by_module)
-        return [finding for finding in self.findings_from_sites(all_sites, context) if any((includes_path(Path(loc.file_path)) for loc in finding.evidence))]
+                if not ('class ' not in module.source or not any((stem in module.source for stem in target_class_stems))):
+                    if (batch := module.in_memory_family_batch(NumberedDefinitionSiteFamily)) is not None and batch.items:
+                        mod_rec = batch.items[0]
+                        class_names.update((name for name in mod_rec.facts.class_names if name in target_class_stems))
+                        if module.path not in target_paths: all_sites.extend((site for site in mod_rec.sites if site.is_class_site and site.group in target_class_stems))
+                    else:
+                        class_names.update((name for name in NumberedDefinitionSiteFamily.facts(module).class_names if name in target_class_stems))
+                        if module.path not in target_paths: all_sites.extend((site for site in NumberedDefinitionSiteFamily.sites(module) if site.is_class_site and site.group in target_class_stems))
+        return [finding for finding in self.findings_from_sites(all_sites, DefinitionNames(class_names=frozenset(class_names), function_names_by_module=function_names_by_module)) if any((includes_path(Path(loc.file_path)) for loc in finding.evidence))]
     def joined(self, modules: Sequence[ScanModule[NumberedDefinitionSite, ModuleDefinitionNames]]) -> DefinitionNames: return DefinitionNames(class_names=frozenset((name for module in modules for name in module.facts.class_names)), function_names_by_module={module.module_name: frozenset(module.facts.function_names) for module in modules})
     restated = RestatedFact(fact='The counter says the name was already taken: a second declaration stands beside the first under the same words, so the name no longer tells a reader or a consumer which one answers, and whatever the two share is declared twice.', owner='The owner is the existing declaration. The numbered one is the same thing (use the first), a member of its family (derive from it, named for what differs), or a different thing (named for what it is).', factoring='Compare each numbered definition with the one it numbers. Identical bodies fold into the first. Bodies that differ in one value become one definition with that value declared per member. A generator that would emit a taken name asks for an owner instead of counting.')
     finding_spec = restated.spec(PatternId.NUMBERED_SIBLING, 'Definition numbered beside an existing one', 'one declaration per name: the numbered definition folded into, derived from, or named apart from the one it numbers', 'a class named as a class the scan declares plus a counter of two or more that does not derive from it, or a function so named in the module that declares the unnumbered one', (CapabilityTag.NOMINAL_IDENTITY,), (ObservationTag.CLASS_FAMILY,))
     def restates(self, site: NumberedDefinitionSite, context: DefinitionNames) -> bool: return site.numbers_existing(context)
     def restater_of(self, site: NumberedDefinitionSite, context: DefinitionNames) -> tuple[str, str, str]: return site.restater()
-    def describe(self, sites: Sequence[NumberedDefinitionSite], context: DefinitionNames) -> str:
-        files = len({site.file_path for site in sites})
-        return f"`{sites[0].group}` is declared, and {len(sites)} more definition(s) in {files} file(s) take its name with a counter: {_listed((f'`{site.detail[0]}`' for site in sites))}."
+    def describe(self, sites: Sequence[NumberedDefinitionSite], context: DefinitionNames) -> str: return f"`{sites[0].group}` is declared, and {len(sites)} more definition(s) in {len({site.file_path for site in sites})} file(s) take its name with a counter: {_listed((f'`{site.detail[0]}`' for site in sites))}."
 NamedElsewhere = declare_record('NamedElsewhere', [('modules_by_name', 'dict[str, frozenset[str]]'), ('attr_reads_by_name', 'dict[str, int]')], namespace={'admits': lambda self, site: site.admitted_by(self.modules_by_name, self.attr_reads_by_name)})
 _CallableFamilyOwner = declare_member('_CallableFamilyOwner', (DefinedOrAbsent[str],), defined=lambda self, owner, declaration: (owner.symbol,))
 
 class SingleSiteFamilyDetector(CompactClassIndexMultiProjectionDetector, RestatedFactDetector[NamedElsewhere, SingleSiteFamilySite]):
-    """A class family built and queried at 1–2 sites (direct, registry-backed, or `from_optional` wrapper)."""
     module_projection_family = SingleSiteFamilySiteFamily
     module_projection_families = (SingleSiteFamilySiteFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
@@ -112,8 +88,7 @@ class SingleSiteFamilyDetector(CompactClassIndexMultiProjectionDetector, Restate
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         return self.findings_from_sites(self._projected_sites((modules := SingleSiteFamilySiteFamily.modules_in(projections_by_family)), CompactClassFamilyIndex.require(context)), self.joined(modules))
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        if not (target_sites := self._projected_sites(tuple((SingleSiteFamilySiteFamily.item_type(module_name=module.module_name, sites=tuple(SingleSiteFamilySiteFamily.sites(module)), facts=SingleSiteFamilySiteFamily.facts(module)) for module in modules if includes_path(module.path) and 'class ' in module.source)), class_index)):
+        if not (target_sites := self._projected_sites(tuple((SingleSiteFamilySiteFamily.item_type(module_name=module.module_name, sites=tuple(SingleSiteFamilySiteFamily.sites(module)), facts=SingleSiteFamilySiteFamily.facts(module)) for module in modules if includes_path(module.path) and 'class ' in module.source)), CompactClassFamilyIndex.from_modules(modules.modules))):
             return []
         needed_confined: set[str] = set()
         needed_attr_counts: set[str] = set()
@@ -147,7 +122,6 @@ class SingleSiteFamilyDetector(CompactClassIndexMultiProjectionDetector, Restate
 
 @dataclass(frozen=True)
 class MethodDeclarations:
-    """The scan's classes by simple name: their bases, the method names any class declares by computing or as a stub, and the attributes each method aliases."""
     bases_by_class: dict[str, frozenset[str]]
     declared_otherwise: frozenset[str]
     declared_otherwise_by_class: dict[str, frozenset[str]]
@@ -178,14 +152,9 @@ class MethodDeclarations:
         for cls_name in self.bases_by_class:
             for ancestor in self.ancestors(cls_name): descendants[ancestor].append(cls_name)
         return {cls_name: tuple(members) for cls_name, members in descendants.items()}
-    def lineage_is_scanned(self, name: str) -> bool:
-        """Whether every ancestor is a class the scan declares: an unscanned base may declare the method as an interface the scan cannot read."""
-        return all((ancestor in self.bases_by_class or ancestor in self.NEUTRAL_BASES for ancestor in self.ancestors(name)))
-    def contract_ancestors(self, owner: str, method: str) -> frozenset[str]:
-        """Scanned ancestors of `owner` that declare `method` as a contract or non-alias body."""
-        return frozenset((ancestor for ancestor in self.ancestors(owner) if method in self.declared_otherwise_by_class.get(ancestor, frozenset())))
+    def lineage_is_scanned(self, name: str) -> bool: return all((ancestor in self.bases_by_class or ancestor in self.NEUTRAL_BASES for ancestor in self.ancestors(name)))
+    def contract_ancestors(self, owner: str, method: str) -> frozenset[str]: return frozenset((ancestor for ancestor in self.ancestors(owner) if method in self.declared_otherwise_by_class.get(ancestor, frozenset())))
     def mi_contract_ancestors(self, owner: str, method: str) -> frozenset[str]:
-        """Contract ancestors inherited by `owner`, or co-inherited by a scanned descendant via MI."""
         if (cached := self._mi_contract_cache.get((key := (owner, method)))) is not None: return cached
         if (direct := self.contract_ancestors(owner, method)):
             self._mi_contract_cache[key] = direct
@@ -194,15 +163,11 @@ class MethodDeclarations:
         self._mi_contract_cache[key] = result
         return result
     def is_repeated(self, attribute: str, method: str, owner: str) -> bool:
-        """Whether two or more compatible classes spell this same alias."""
         owner_contracts = self.mi_contract_ancestors(owner, method)
         return any((other != owner and bool(owner_contracts & (self.ancestors(other) | self.mi_contract_ancestors(other, method))) for other in self.classes_by_alias[attribute, method])) if owner_contracts else any((other != owner and (not self.mi_contract_ancestors(other, method)) for other in self.classes_by_alias[attribute, method]))
-    def is_only_answer(self, attribute: str, method: str) -> bool:
-        """Whether no class declares the method any other way: none computes it, none declares it as a stub, and none aliases another attribute under it."""
-        return method not in self.declared_otherwise and self.attributes_by_method[method] == frozenset({attribute})
+    def is_only_answer(self, attribute: str, method: str) -> bool: return method not in self.declared_otherwise and self.attributes_by_method[method] == frozenset({attribute})
 
 class AttributeAliasMethodDetector(ScanJoinedEscapeDetector[RestatingSite, tuple[ClassMethods, ...], MethodDeclarations], AttributeAliasMethodFindingRecipeSynthesizer):
-    """A method that only returns one attribute of its receiver under another name, either spelled the same way by several classes or declared no other way anywhere in the scan."""
     module_projection_family = AttributeAliasSiteFamily
     supports_focused_report_scope = True
     @classmethod

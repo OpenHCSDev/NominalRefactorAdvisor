@@ -1,12 +1,3 @@
-"""Detect and repair subclass overrides that sever an inherited cooperative mixin `super()` chain.
-
-In Python multiple inheritance (Paper1 §4.1, Theorem 4.6), a mixin `M` that defines a
-concrete method `f` calling `super().f(...)` while none of `M`'s own ancestors declare `f`
-is a pure cooperative MI wrapper relying on C3 MRO chaining. When a concrete subclass `C`
-inherits `M` and overrides `f` without reaching `super().f(...)` (directly or through a
-helper method on `C`) or calling `M.f(...)`, `C.f` silently severs `M.f` from the MRO and
-turns the inherited capability into dead code.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -29,7 +20,6 @@ SeveredCooperativeSuperSpec = declare_record('SeveredCooperativeSuperSpec', [('f
 SeveredCooperativeSuperSite = declare_record('SeveredCooperativeSuperSite', [('spec', 'SeveredCooperativeSuperSpec'), ('mixin_file_path', 'str'), ('mixin_method_line', 'int')])
 
 def _build_tuple_extend_restore_edits(*, geometry: SourceTextGeometry, file_path: str, subclass_method: FunctionNode, mixin_method: FunctionNode, mixin_qualname: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
-    """Restore an additive tuple hook returning `(*super().m(...), ...)`."""
     if (call_src := _render_forwarded_super_call(subclass_method, mixin_method)) is None:
         raise NeedsInput(f'override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`', NeededInput.SOURCE_CHANGE)
     if len((body_stmts := _strip_leading_docstring(subclass_method.body))) != 1: raise NeedsInput(f'override `{subclass_method.name}` has multiple statements; splice `*{call_src}` in source', NeededInput.SOURCE_CHANGE)
@@ -86,7 +76,6 @@ def _default_return_expr_probe(_root):
 def _ellipsis_expr_probe(node: ast.AST): return False if (node := as_ast(node, ast.Constant)) is None else node.value is Ellipsis
 
 class _MethodBodyDefaultProbe(ast.NodeVisitor):
-    """Classify a method body as noop stub, raise-only refusal, or falsy-default return."""
     def __init__(self) -> None:
         self._non_delete_count = 0
         self._all_noop = True
@@ -116,7 +105,6 @@ class _MethodBodyDefaultProbe(ast.NodeVisitor):
         self._all_noop = False
 
 def _body_non_nested_nodes(func: FunctionNode) -> list[ast.AST]:
-    """Walk statements/expressions inside `func` without descending into nested defs/classes."""
     found: list[ast.AST] = []
     def _visit(node: ast.AST) -> None:
         found.append(node)
@@ -145,7 +133,6 @@ def _is_direct_mixin_call(node: ast.AST, mixin_names: frozenset[str], method_nam
 def _receiver_name(func: FunctionNode) -> str: return '' if not (all_pos := (*func.args.posonlyargs, *func.args.args)) else all_pos[0].arg
 
 def _called_own_helpers(func: FunctionNode) -> frozenset[str]:
-    """Own methods the function reaches: called (`self.helper()`) or handed on as a bound method (`release.push_async_callback(self.close_client)`), which runs it all the same."""
     if not (receiver := _receiver_name(func)): return frozenset()
     called: set[str] = set()
     for node in _body_non_nested_nodes(func):
@@ -154,7 +141,6 @@ def _called_own_helpers(func: FunctionNode) -> frozenset[str]:
     return frozenset(called)
 
 def _method_calls_super_or_mixin(methods: dict[str, FunctionNode], start_method: str, target_method_name: str, mixin_names: frozenset[str]) -> bool:
-    """Return True if `start_method` (or any transitive `self.` helper on the same class) invokes `super().<target_method_name>(...)` or `<Mixin>.<target_method_name>(...)`."""
     visited: set[str] = set()
     stack: list[str] = [start_method]
     while stack:
@@ -163,8 +149,7 @@ def _method_calls_super_or_mixin(methods: dict[str, FunctionNode], start_method:
         if (func := methods.get(current)) is None: continue
         for node in _body_non_nested_nodes(func):
             if _is_super_call_to(node, target_method_name) or _is_direct_mixin_call(node, mixin_names, target_method_name): return True
-        for helper in _called_own_helpers(func):
-            if helper in methods and helper not in visited: stack.append(helper)
+        stack.extend((helper for helper in _called_own_helpers(func) if helper in methods and helper not in visited))
     return False
 
 def _has_void_only_returns(func: FunctionNode) -> bool:
@@ -180,7 +165,6 @@ def _is_annotated_none_return(func: FunctionNode) -> bool:
     return False
 
 def _render_forwarded_super_call(subclass_method: FunctionNode, mixin_method: FunctionNode) -> str | None:
-    """Render `super().m(...)` forwarding all non-receiver parameters when signatures align."""
     if isinstance(subclass_method, ast.AsyncFunctionDef) != isinstance(mixin_method, ast.AsyncFunctionDef): return None
     sub_pos = (*subclass_method.args.posonlyargs, *subclass_method.args.args)
     mix_pos = (*mixin_method.args.posonlyargs, *mixin_method.args.args)
@@ -189,13 +173,12 @@ def _render_forwarded_super_call(subclass_method: FunctionNode, mixin_method: Fu
     parts: list[str] = [a.arg for a in sub_pos[1:]]
     match subclass_method.args:
         case ast.arguments(vararg=ast.arg(arg=vararg_name)): parts.append(f'*{vararg_name}')
-    for kw in sub_kwonly: parts.append(f'{kw}={kw}')
+    parts.extend((f'{kw}={kw}' for kw in sub_kwonly))
     match subclass_method.args:
         case ast.arguments(kwarg=ast.arg(arg=kwarg_name)): parts.append(f'**{kwarg_name}')
     return f"super().{subclass_method.name}({', '.join(parts)})"
 
 def _collect_class_methods_by_symbol(modules: Sequence[ParsedModule], class_index: CompactClassFamilyIndex) -> tuple[dict[str, dict[str, FunctionNode]], dict[str, ast.ClassDef]]:
-    """Map every scanned class symbol to its concrete method nodes and ClassDef AST."""
     methods_by_symbol: dict[str, dict[str, FunctionNode]] = {}
     class_nodes: dict[str, ast.ClassDef] = {}
     for module in modules:
@@ -215,7 +198,6 @@ def _collect_class_methods_by_symbol(modules: Sequence[ParsedModule], class_inde
     return (methods_by_symbol, class_nodes)
 
 def find_severed_cooperative_supers(modules: Sequence[ParsedModule]) -> tuple[SeveredCooperativeSuperSite, ...]:
-    """Find every concrete subclass override that severs an inherited pure cooperative mixin."""
     class_index = CompactClassFamilyIndex.from_modules(modules)
     methods_by_symbol, class_nodes = _collect_class_methods_by_symbol(modules, class_index)
     cooperative_methods: dict[tuple[str, str], tuple[FunctionNode, bool]] = {}
@@ -254,7 +236,6 @@ def _find_method_on_class(class_node: ast.ClassDef, method_name: str) -> Functio
 
 @dataclass(frozen=True, kw_only=True)
 class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
-    """Restore cooperative `super()` chaining in a subclass overriding a void or tuple-append mixin."""
     operation_key_value: ClassVar[str] = 'restore_cooperative_super'
     target: SourceRewriteTarget
     site: SeveredCooperativeSuperSpec
@@ -270,8 +251,7 @@ class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
         mixin_sym = class_index.symbol_for(file_path=mixin_target.file_path, qualname=mixin_target.qualname)
         if sub_sym is None or mixin_sym is None: raise NeedsInput(f'class index could not resolve `{self.site.subclass_qualname}` or `{self.site.mixin_qualname}`', NeededInput.PROOF)
         if mixin_sym not in (sub_ancestors := class_index.ancestor_symbols(sub_sym)): raise NeedsInput(f'`{self.site.subclass_qualname}` no longer inherits `{self.site.mixin_qualname}`', NeededInput.PROOF)
-        after_mixin = sub_ancestors[sub_ancestors.index(mixin_sym) + 1:]
-        has_terminal_base = any(((anc_cls := class_index.class_for(anc_sym)) is not None and _find_method_on_class(anc_cls.node, self.site.method_name) is not None for anc_sym in after_mixin))
+        has_terminal_base = any(((anc_cls := class_index.class_for(anc_sym)) is not None and _find_method_on_class(anc_cls.node, self.site.method_name) is not None for anc_sym in sub_ancestors[sub_ancestors.index(mixin_sym) + 1:]))
         if not has_terminal_base: raise NeedsInput(f'no scanned base after `{self.site.mixin_qualname}` declares `{self.site.method_name}`; cannot prove `super().{self.site.method_name}()` terminates', NeededInput.PROOF)
         geometry, file_path, mixin_qualname, rationale = (SourceTextGeometry(snapshot.sources_by_file_path[subclass_target.file_path]), subclass_target.file_path, self.site.mixin_qualname, self.rationale_text(f'Restore cooperative `super().{self.site.method_name}()` in `{self.site.subclass_qualname}` so `{self.site.mixin_qualname}` stays in C3 MRO.'))
         method_name = mixin_method.name

@@ -1,59 +1,32 @@
-"""Receipts: the facts behind a score, each with a fixed weight anyone can re-add.
-
-A receipt kind carries a log-odds weight per unit and says whether it is a
-guard. A guard weighs nothing and stops the move it is attached to until the input
-its kind names is supplied. A
-receipt is one fact of a kind: how many units of it, what it says, and where.
-Class-overlap verdicts (#70) and owner candidates (#67) both score with
-receipts, each over its own family of kinds.
-"""
-
 from __future__ import annotations
-from dataclasses import dataclass
+from enum import nonmember
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from enum import StrEnum
-from typing import Self
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
 from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
-class ReceiptKind(StrEnum):
-    """One kind of evidence, with its log-odds weight per unit, whether it guards, and, for a guard, the kind of input that clears it."""
+class ReceiptKind(AttributedStrEnum):
     weight: float
     guards: bool
-    needs: NeededInput
-    def __new__(cls, value: str, weight: float, guards: bool, needs: NeededInput=NeededInput.UNTYPED) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.weight = weight
-        member.guards = guards
-        member.needs = needs
-        return member
-
+    needs: NeededInput = nonmember(NeededInput.UNTYPED)
 Receipt = declare_record('Receipt', [('kind', 'ReceiptKind'), ('detail', 'str'), ('evidence', 'tuple[SourceLocation, ...]'), ('count', 'int', 1)], _bases=(SemanticRecord,), namespace={'weight': json_report_property()(lambda self: self.kind.weight * self.count)})
 KeywordCuredReceipt = declare_record('KeywordCuredReceipt', [('constructed', 'tuple[str, ...]', ())], _bases=(Receipt,))
 ReorderingReceipt = declare_record('ReorderingReceipt', [('reordered', 'tuple[str, ...]', ())], _bases=(Receipt,))
 
 class ScoredByReceipts:
-    """A verdict whose score is the sum of its receipts and whose guards name what it needs."""
     receipts: tuple[Receipt, ...]
     @json_report_property()
     def log_odds(self) -> float: return sum((receipt.weight for receipt in self.receipts))
     @property
-    def refusals(self) -> tuple[Receipt, ...]:
-        """The guards that fired: each names an input the move needs."""
-        return tuple((receipt for receipt in self.receipts if receipt.kind.guards))
+    def refusals(self) -> tuple[Receipt, ...]: return tuple((receipt for receipt in self.receipts if receipt.kind.guards))
     @json_report_property()
     def permitted(self) -> bool: return not self.refusals
     @property
     def keyword_cure(self) -> tuple[str, ...]:
-        """The classes to build by keyword first, when that clears every guard that fired; empty when nothing fired or some guard has no such cure."""
         refusals = self.refusals
         cured = [receipt for receipt in refusals if isinstance(receipt, KeywordCuredReceipt)]
         return () if not refusals or len(cured) != len(refusals) else tuple(dict.fromkeys((symbol for receipt in cured for symbol in receipt.constructed)))
     @property
-    def reordered(self) -> tuple[str, ...]:
-        """The classes whose dataclass fields the move reorders."""
-        return tuple(dict.fromkeys((symbol for receipt in self.receipts if isinstance(receipt, ReorderingReceipt) for symbol in receipt.reordered)))
-
+    def reordered(self) -> tuple[str, ...]: return tuple(dict.fromkeys((symbol for receipt in self.receipts if isinstance(receipt, ReorderingReceipt) for symbol in receipt.reordered)))
 __all__ = ('KeywordCuredReceipt', 'Receipt', 'ReceiptKind', 'ReorderingReceipt', 'ScoredByReceipts')

@@ -1,14 +1,3 @@
-"""The in-repository import closure of modules: what moving or extracting them brings along.
-
-openhcs moves modules between OpenHCS and its arraypipe kernel. Before each move it computed by
-hand which modules come along, then searched them for domain vocabulary to find the few hub
-modules dragging in the rest. Importing `a.b.c` runs `a/__init__.py` and `a/b/__init__.py` too,
-so package `__init__` modules are part of the closure, and they are often the hubs.
-
-A `--stop-at` package is a boundary: its modules are listed as what the closure depends on
-there, not walked into.
-"""
-
 from __future__ import annotations
 import argparse
 from collections import defaultdict, deque
@@ -20,7 +9,6 @@ from nominal_refactor_advisor.query_verbs.base import _FileTargetQueryVerb
 
 @dataclass(frozen=True)
 class ImportClosure:
-    """The modules `starts` import, transitively, with the first importer of each."""
     starts: tuple[str, ...]
     importer: dict[str, str]
     boundary: dict[str, frozenset[str]]
@@ -45,13 +33,11 @@ class ImportClosure:
                     queue.append(dependency)
         return cls(starts=tuple(starts), importer=importer, boundary={module: frozenset(by) for module, by in boundary.items()}, lines={module: Path(known[module].source_path).read_text().count('\n') for module in importer})
     def chain(self, module: str) -> list[str]:
-        """The import path from a start module down to `module`."""
         path = [module]
         while self.importer.get(path[-1]):
             path.append(self.importer[path[-1]])
         return path[::-1]
     def pulled_by(self) -> dict[str, set[str]]:
-        """Module -> the closure modules reached only through it (its import-tree subtree)."""
         pulled: dict[str, set[str]] = defaultdict(set)
         for module in self.importer:
             for ancestor in self.chain(module)[1:-1]: pulled[ancestor].add(module)

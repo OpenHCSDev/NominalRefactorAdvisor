@@ -1,4 +1,3 @@
-"""Overrides that each answer `issubclass(arg, C)` become one declared requirement (E1 S1)."""
 from __future__ import annotations
 import ast
 from dataclasses import dataclass
@@ -11,7 +10,6 @@ from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 @dataclass(frozen=True)
 class RequirementAnswer:
-    """A classmethod of one parameter whose body, past its docstring, is one return: `True` for the base, `issubclass(parameter, C)` for an override."""
     method: ast.FunctionDef
     docstring: str | None
     returned: ast.expr
@@ -30,26 +28,12 @@ class RequirementAnswer:
     @property
     def parameter(self) -> str: return self.method.args.args[1].arg
     def required(self, where: str) -> ast.expr:
-        """The class the override requires its argument to be."""
         match self.returned:
             case ast.Call(func=ast.Name(id='issubclass'), args=[ast.Name(id=name), required], keywords=[]) if name == self.parameter: return required
         raise ValueError(f'{where} answers `{ast.unparse(self.returned)}`, not `issubclass({self.parameter}, C)`; name the capability it requires first')
 
 @dataclass(frozen=True, kw_only=True)
 class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
-    """Turn a family's per-member `issubclass` answers into one declared requirement
-    (IMPL-3: each override re-derives, with a type test, a class it could name).
-
-    The target is the base's classmethod, `Base.method(cls, arg)`, whose body
-    returns `True`. Each descendant overriding it must return exactly
-    `issubclass(arg, C)`; its override becomes the class attribute
-    `attribute_name = C`, keeping its docstring after it. The base gains
-    `attribute_name: ClassVar[type] = object` and answers
-    `issubclass(arg, cls.attribute_name)`. `issubclass(x, object)` holds for every
-    class, so the base's answer is unchanged, and attribute lookup follows the
-    same MRO the overrides did. Any other override, a negated test among them,
-    refuses by name.
-    """
     attribute_name: str
     preflight_passed_message = 'Every override declares the class it requires'
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
@@ -60,8 +44,8 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
         index = snapshot.required_class_family_index
         base_symbol = base.required_symbol(snapshot)
         classes = index.classes_by_symbol
-        family = (base_symbol, *index.descendant_symbols(base_symbol), *index.ancestor_symbols(base_symbol))
-        if (bound := [symbol for symbol in family if self.attribute_name in classes[symbol].member_binding_names]): raise ValueError(f'{sorted(bound)!r} already bind {self.attribute_name!r}')
+        if (bound := [symbol for symbol in (base_symbol, *index.descendant_symbols(base_symbol), *index.ancestor_symbols(base_symbol)) if self.attribute_name in classes[symbol].member_binding_names]):
+            raise ValueError(f'{sorted(bound)!r} already bind {self.attribute_name!r}')
         if (base_method := next((node for node in base.node.body if _binds(node, method_name)), None)) is None: raise ValueError(f'`{base.qualname}` declares no {method_name!r}')
         if not (isinstance((answer := RequirementAnswer.of(base_method, f'{base.qualname}.{method_name}')).returned, ast.Constant) and answer.returned.value is True):
             raise ValueError(f'`{base.qualname}.{method_name}` does not answer True by default')
@@ -74,8 +58,7 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
             where = f'{declaration.qualname}.{method_name}'
             if len((overrides := [statement for statement in node.body if _binds(statement, method_name)])) != 1: raise ValueError(f'{where} is bound more than once')
             override = RequirementAnswer.of(overrides[0], where)
-            required = ast.unparse(override.required(where))
-            text = f'{self.attribute_name} = {required}'
+            text = f'{self.attribute_name} = {ast.unparse(override.required(where))}'
             if override.docstring is not None: text += f'''\n{'"""' + override.docstring.replace('"""', '\\"\\"\\"') + '"""'}'''
             replacements.setdefault(declaration.file_path, []).append((*_whole_lines(geometry(declaration.file_path), override.method), _indented(text, override.method)))
         if not replacements: raise ValueError(f'no descendant of `{base.qualname}` overrides {method_name!r}')
@@ -94,10 +77,8 @@ def _binds(statement: ast.stmt, name: str) -> bool:
     return False
 
 def _whole_lines(geometry: SourceTextGeometry, method: ast.FunctionDef) -> tuple[int, int]:
-    """A method's lines from its first decorator through its last, without the final newline."""
     lines = geometry.source.splitlines(keepends=True)
-    first = statement_start_line(method)
-    return (sum((len(line) for line in lines[:first - 1])), sum((len(line) for line in lines[:method.end_lineno or method.lineno])) - (1 if lines[(method.end_lineno or method.lineno) - 1].endswith('\n') else 0))
+    return (sum((len(line) for line in lines[:statement_start_line(method) - 1])), sum((len(line) for line in lines[:method.end_lineno or method.lineno])) - (1 if lines[(method.end_lineno or method.lineno) - 1].endswith('\n') else 0))
 
 def _indented(text: str, method: ast.FunctionDef) -> str:
     indent = ' ' * method.col_offset

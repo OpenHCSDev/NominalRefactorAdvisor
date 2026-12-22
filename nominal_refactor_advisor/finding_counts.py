@@ -1,4 +1,3 @@
-"""Nominal count records derived from emitted refactoring findings."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import Counter
@@ -11,7 +10,6 @@ FindingDetectorCount = declare_record('FindingDetectorCount', [('detector_id', '
 
 @dataclass(frozen=True)
 class FindingSummary(SemanticRecord):
-    """Compact count projection for advisor loop payloads."""
     finding_count: int
     pattern_counts: tuple[FindingPatternCount, ...]
     detector_counts: tuple[FindingDetectorCount, ...]
@@ -23,11 +21,8 @@ class FindingSummary(SemanticRecord):
     def detector_count(self, detector_id: str) -> int: return next((detector_count.count for detector_count in self.detector_counts if detector_count.detector_id == detector_id), 0)
     def detector_counts_text(self) -> str: return ', '.join((f'{detector_count.detector_id}={detector_count.count}' for detector_count in self.detector_counts))
     def top_pattern_histogram(self, *, limit: int=12) -> str:
-        """Compact top-pattern count histogram (`P23: 233 | P111: 126 | ...`)."""
         if not (ranked := sorted(self.pattern_counts, key=lambda item: (-item.count, item.pattern_id))): return ''
         head = ' | '.join((f'P{item.pattern_id}: {item.count}' for item in ranked[:limit]))
         return f'{head} (+{remaining} more patterns)' if (remaining := (len(ranked) - limit)) > 0 else head
 
-def finding_detector_counts_authority_detector_counts(findings: Iterable[RefactorFinding]) -> tuple[FindingDetectorCount, ...]:
-    counts = Counter((finding.detector_id for finding in findings))
-    return tuple((FindingDetectorCount(detector_id=detector_id, count=count) for detector_id, count in sorted(counts.items())))
+def finding_detector_counts_authority_detector_counts(findings: Iterable[RefactorFinding]) -> tuple[FindingDetectorCount, ...]: return tuple((FindingDetectorCount(detector_id=detector_id, count=count) for detector_id, count in sorted(Counter((finding.detector_id for finding in findings)).items())))

@@ -1,4 +1,3 @@
-"""Standalone finding-recipe synthesizers for dispatch, facades, wrappers, type tests, and registries."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
@@ -22,9 +21,7 @@ WrapperAndDelegatorInlineStandaloneSynthesizer = declare_member('WrapperAndDeleg
 class ConstantDiscriminantStandaloneSynthesizer(ConstantSubtypeAnswerFindingRecipeSynthesizer):
     target_detector_names = ('manual_fiber_tag', 'base_classvar_discriminant_or_noop_optout', 'boolean_capability_patch', 'reflective_self_attribute_escape')
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if (initial := super().evaluate_recipe_for_finding(finding, context)).candidate_recipes or context is None or (not finding.evidence) or ('needs source context and family metrics' not in initial.rejection_reason):
-            return initial
-        return initial if (adapted := _adapt_constant_discriminant_finding(finding, context.execution_snapshot())) is None else super().evaluate_recipe_for_finding(adapted, context)
+        return initial if (initial := super().evaluate_recipe_for_finding(finding, context)).candidate_recipes or context is None or (not finding.evidence) or ('needs source context and family metrics' not in initial.rejection_reason) else initial if (adapted := _adapt_constant_discriminant_finding(finding, context.execution_snapshot())) is None else super().evaluate_recipe_for_finding(adapted, context)
 
 def _adapt_constant_discriminant_finding(finding: RefactorFinding, snapshot: CodemodSourceSnapshot) -> RefactorFinding | None:
     index = snapshot.overlap_class_index
@@ -47,7 +44,6 @@ def _adapt_constant_discriminant_finding(finding: RefactorFinding, snapshot: Cod
     return replace(finding, metrics=ConstantSubtypeAnswerMetrics(base_pick=None, member_name=member_names[0], declaring_family=max(shared, key=lambda a: len(family_index.ancestor_symbols(a))) if shared else declaring_syms[0], consumer_symbol=consumers[0].symbol if consumers else '', consumer_locations=tuple(consumers)))
 
 def _enclosing_callable_qualname(snapshot: CodemodSourceSnapshot, loc: SourceLocation) -> str | None:
-    """Resolve the enclosing top-level function or class method qualname covering `loc.line`."""
     if (tree := snapshot.module_nodes_by_file_path.get(loc.file_path)) is None: return None
     target_line = loc.line
     best: tuple[int, str] | None = None

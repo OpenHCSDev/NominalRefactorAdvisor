@@ -1,12 +1,3 @@
-"""Near-duplicate multi-clause template string and sibling method body detector (P164).
-
-Catches:
-1. Multi-clause f-string / string template literals (e.g. Qt QSS stylesheets, HTML, SQL,
-   formatted blocks) copied across methods/classes with only selector IDs, interpolation
-   variable names, or numeric dimensions varied.
-2. Near-verbatim sibling method bodies sharing a common repository base class where two
-   subclasses duplicate the same method body with minor attribute/constant edits.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -45,11 +36,9 @@ _MAX_SIBLING_PAIR_SCAN = 200
 
 @dataclass(frozen=True, slots=True)
 class TemplateBlockRecord(FastSlottedState):
-    """One normalized multi-clause string or f-string template inside a function/method."""
     location: SourceLocation
     clauses: tuple[str, ...]
     def shares_structure_with(self, other: TemplateBlockRecord) -> bool:
-        """True when two template blocks share enough normalized clauses to be copies of one template."""
         if not self.clauses or not other.clauses: return False
         left_set = frozenset(self.clauses)
         right_set = frozenset(other.clauses)
@@ -57,7 +46,6 @@ class TemplateBlockRecord(FastSlottedState):
 
 @dataclass(frozen=True, slots=True)
 class SiblingMethodBodyRecord(FastSlottedState):
-    """Normalized non-trivial statement-line fingerprint for one concrete class method."""
     location: SourceLocation
     normalized_lines: tuple[str, ...]
     @property
@@ -67,7 +55,6 @@ class SiblingMethodBodyRecord(FastSlottedState):
 NearDuplicateTemplateModuleProjection = declare_record('NearDuplicateTemplateModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('template_blocks', 'tuple[TemplateBlockRecord, ...]'), ('sibling_methods', 'tuple[SiblingMethodBodyRecord, ...]')], _bases=(FastSlottedState,), slots=True)
 
 def _normalize_template_clauses(raw_template: str) -> tuple[str, ...]:
-    """Split a rendered template into structural clauses, normalizing IDs, dimensions, and spacing."""
     if len(raw_template) < _MIN_TEMPLATE_RAW_LEN: return ()
     clauses: list[str] = []
     seen: set[str] = set()
@@ -131,7 +118,6 @@ def _unparse_line_bound_counter(stmts: Sequence[ast.stmt], limit: int) -> bool:
     return count >= limit
 
 def _normalize_body_lines(stmts: Sequence[ast.stmt]) -> tuple[str, ...]:
-    """Extract normalized non-docstring statement lines for near-duplicate sibling matching."""
     if not _unparse_line_bound_counter((effective_stmts := (stmts[1:] if stmts and _is_docstring_stmt(stmts[0]) else stmts)), _MIN_SIBLING_BODY_LINES): return ()
     lines: list[str] = []
     for stmt in effective_stmts:
@@ -211,7 +197,6 @@ def _template_module_collector(_root, parsed_module: ParsedModule):
     return (template_blocks, sibling_methods)
 
 class NearDuplicateTemplateModuleFamily(AstFreeCollectedFamily[NearDuplicateTemplateModuleProjection]):
-    """Per-module AST-free projection for P164."""
     item_type = NearDuplicateTemplateModuleProjection
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[NearDuplicateTemplateModuleProjection]:
@@ -222,7 +207,6 @@ class NearDuplicateTemplateModuleFamily(AstFreeCollectedFamily[NearDuplicateTemp
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool: return not in_scope_paths or file_path in in_scope_paths
 
 def _match_template_duplicates(all_blocks: Sequence[TemplateBlockRecord], in_scope_paths: frozenset[str]) -> tuple[list[tuple[str, tuple[SourceLocation, ...]]], set[tuple[str, str]]]:
-    """Find in-scope template blocks sharing >= 4 structural clauses with another method/class."""
     clause_to_indices: dict[str, list[int]] = defaultdict(list)
     block_sets: list[frozenset[str]] = [frozenset(b.clauses) for b in all_blocks]
     for idx, cset in enumerate(block_sets):
@@ -233,28 +217,20 @@ def _match_template_duplicates(all_blocks: Sequence[TemplateBlockRecord], in_sco
         if not _in_scope(block.location.file_path, in_scope_paths) or (owner_key := (block.location.file_path, block.location.symbol)) in flagged_methods: continue
         candidate_hits: dict[int, int] = defaultdict(int)
         for clause in block_sets[idx]:
-            if len((posting := clause_to_indices[clause])) > _MAX_CLAUSE_DOC_FREQ: continue
-            for other_idx in posting:
-                if other_idx != idx: candidate_hits[other_idx] += 1
-        best_peers: list[tuple[int, float, int, tuple[str, ...]]] = []
-        for other_idx, raw_shared in candidate_hits.items():
-            if raw_shared < _MIN_SHARED_CLAUSES or all_blocks[other_idx].location.symbol == block.location.symbol: continue
-            shared = block_sets[idx] & block_sets[other_idx]
-            if (shared_count := len(shared)) < _MIN_SHARED_CLAUSES or ((containment := (shared_count / min(len(block_sets[idx]), len(block_sets[other_idx])))) < _MIN_TEMPLATE_CONTAINMENT and shared_count < _STRONG_SHARED_CLAUSES):
-                continue
-            best_peers.append((shared_count, containment, other_idx, tuple(sorted(shared))))
+            if not len((posting := clause_to_indices[clause])) > _MAX_CLAUSE_DOC_FREQ:
+                for other_idx in posting:
+                    if other_idx != idx: candidate_hits[other_idx] += 1
+        best_peers: list[tuple[int, float, int, tuple[str, ...]]] = [(shared_count, containment, other_idx, tuple(sorted(shared))) for other_idx, raw_shared in candidate_hits.items() if not (raw_shared < _MIN_SHARED_CLAUSES or all_blocks[other_idx].location.symbol == block.location.symbol or (shared_count := len((shared := (block_sets[idx] & block_sets[other_idx])))) < _MIN_SHARED_CLAUSES or ((containment := (shared_count / min(len(block_sets[idx]), len(block_sets[other_idx])))) < _MIN_TEMPLATE_CONTAINMENT and shared_count < _STRONG_SHARED_CLAUSES))]
         if not best_peers: continue
         best_peers.sort(key=lambda item: (-item[0], -item[1], all_blocks[item[2]].location.symbol))
         top_shared, top_containment, top_idx, shared_clauses = best_peers[0]
-        top_peer = all_blocks[top_idx]
         peer_names = ', '.join((f'`{all_blocks[p_idx].location.symbol}`' for _, _, p_idx, _ in best_peers[:3]))
         if len((sample := '; '.join(shared_clauses[:2]))) > 110: sample = sample[:107] + '...'
-        matches.append((f'`{block.location.symbol}` duplicates a multi-clause template block with {peer_names} ({top_shared} shared structural clause(s), {top_containment:.0%} overlap; e.g. `{sample}`): hoist one parameterized template helper onto the shared owner/renderer and call it everywhere.', (block.location, top_peer.location)))
+        matches.append((f'`{block.location.symbol}` duplicates a multi-clause template block with {peer_names} ({top_shared} shared structural clause(s), {top_containment:.0%} overlap; e.g. `{sample}`): hoist one parameterized template helper onto the shared owner/renderer and call it everywhere.', (block.location, all_blocks[top_idx].location)))
         flagged_methods.add(owner_key)
     return (matches, flagged_methods)
 
 class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetector):
-    """P164: Flag newly added or existing near-duplicate multi-clause templates & sibling method bodies."""
     detector_id = 'near_duplicate_template_block'
     module_projection_families = (NearDuplicateTemplateModuleFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.NEAR_DUPLICATE_TEMPLATE_BLOCK, 'Near-duplicate multi-clause template string or sibling method body', 'A method repeats a multi-clause template string (such as QSS/CSS/HTML/SQL f-strings varying only selector IDs, interpolation names, or dimensions) or a near-verbatim sibling method body already written in another class (IMPL-12). Factor one parameterized helper/hook on the shared owner or base class.', 'extract one parameterized template helper or hoisted base hook and call it from every copy', 'two methods sharing >= 4 normalized structural template clauses (>= 50% containment) or two concrete sibling methods under a shared base with >= 72% normalized body overlap', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,))
@@ -263,14 +239,13 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
         all_blocks = tuple((block for proj in sorted_projs for block in proj.template_blocks))
         all_methods = tuple((method for proj in sorted_projs for method in proj.sibling_methods))
         template_matches, flagged = _match_template_duplicates(all_blocks, in_scope_paths)
-        already_flagged = flagged
         by_base_and_name: dict[tuple[str, str], list[SiblingMethodBodyRecord]] = defaultdict(list)
         for rec in all_methods:
             class_symbol, method_name = rec.owner_and_method
             for anc_sym in class_index.ancestor_symbols(class_symbol):
                 if anc_sym in class_index.classes_by_symbol: by_base_and_name[anc_sym, method_name].append(rec)
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
-        seen_method_keys: set[tuple[str, str]] = set(already_flagged)
+        seen_method_keys: set[tuple[str, str]] = set(flagged)
         for (base_sym, method_name), recs in sorted(by_base_and_name.items(), key=lambda item: (len(item[1]), item[0])):
             if len(recs) < 2 or len(recs) > _MAX_SIBLING_PAIR_SCAN or (in_scope_paths and (not any((rec.location.file_path in in_scope_paths for rec in recs)))): continue
             base_cls = class_index.classes_by_symbol.get(base_sym)
@@ -292,8 +267,7 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
                 best_jaccard, best_peer = peer_scores[0]
                 matches.append((f'`{rec.location.symbol}` duplicates sibling method `{best_peer.location.symbol}` under `{base_label}` ({best_jaccard:.0%} normalized body overlap across {len(rec.normalized_lines)} line(s)): hoist `{method_name}` onto `{base_label}` and parameterize only the per-subclass difference.', (rec.location, best_peer.location)))
                 seen_method_keys.add(mkey)
-        sibling_matches = matches
-        return [self.build_finding(summary, evidence) for summary, evidence in (*template_matches, *sibling_matches)]
+        return [self.build_finding(summary, evidence) for summary, evidence in (*template_matches, *matches)]
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]: return self._build_all(CompactClassFamilyIndex.require(context), NearDuplicateTemplateModuleFamily.modules_in(projections_by_family), frozenset())
     @classmethod
     def focused_prewarm_plan(cls, modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> tuple[ParsedModuleSet, tuple[type[NearDuplicateTemplateModuleFamily], ...]] | None:
@@ -309,9 +283,7 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         needed_peer_paths: set[str] = set()
         if has_in_scope_blocks:
-            for module in modules.modules:
-                if module.file_path in in_scope_paths or is_test_module_path(module.file_path): continue
-                if len((src := module.source)) >= _MIN_TEMPLATE_RAW_LEN and ('"' in src or "'" in src): needed_peer_paths.add(module.file_path)
+            needed_peer_paths.update((module.file_path for module in modules.modules if not (module.file_path in in_scope_paths or is_test_module_path(module.file_path)) if len((src := module.source)) >= _MIN_TEMPLATE_RAW_LEN and ('"' in src or "'" in src)))
         if in_scope_methods:
             wanted_methods_by_anc: dict[str, set[str]] = defaultdict(set)
             for rec in in_scope_methods:
@@ -322,8 +294,7 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
             visited_peer_paths: set[str] = set(in_scope_paths) | needed_peer_paths
             for anc_sym, wanted_methods in wanted_methods_by_anc.items():
                 for desc_sym in class_index.descendant_symbols(anc_sym):
-                    if (desc_cls := classes_by_symbol.get(desc_sym)) is None or (peer_path := desc_cls.file_path) in visited_peer_paths or is_test_module_path(peer_path): continue
-                    if not wanted_methods.isdisjoint(desc_cls.method_names):
+                    if not ((desc_cls := classes_by_symbol.get(desc_sym)) is None or (peer_path := desc_cls.file_path) in visited_peer_paths or is_test_module_path(peer_path)) and (not wanted_methods.isdisjoint(desc_cls.method_names)):
                         needed_peer_paths.add(peer_path)
                         visited_peer_paths.add(peer_path)
         if (peer_modules := tuple((module for module in modules.modules if module.file_path in needed_peer_paths))):

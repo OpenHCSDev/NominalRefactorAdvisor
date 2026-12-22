@@ -1,4 +1,3 @@
-"""Detect `@functools.singledispatch` / `@singledispatchmethod` switching on owned classes (IMPL-3 / IMPL-4)."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -20,23 +19,18 @@ _DISPATCH_DECORATOR_NAMES = frozenset({'singledispatch', 'singledispatchmethod'}
 OwnedSingleDispatchSite = declare_record('OwnedSingleDispatchSite', [('module_name', 'str'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('registered_targets', 'tuple[tuple[tuple[str, ...], int], ...]')], _bases=(RestatingSite,))
 OwnedSingleDispatchModule = declare_record('OwnedSingleDispatchModule', [('sites', 'tuple[OwnedSingleDispatchSite, ...]')], _bases=(RestatingSiteModule,))
 OwnedSingleDispatchCandidate = declare_record('OwnedSingleDispatchCandidate', [('file_path', 'str'), ('line', 'int'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('owned_target_symbols', 'tuple[str, ...]'), ('registration_lines', 'tuple[int, ...]')])
+
 def _decorator_simple_name(decorator: ast.expr) -> str | None: return decorator.id if isinstance(decorator, ast.Name) else decorator.attr if isinstance(decorator, ast.Attribute) else None
 
 def _extract_registered_type_chains(expr: ast.expr) -> tuple[tuple[str, ...], ...]:
-    """Unwrap `T`, `A | B`, `typing.Union[A, B]`, or `(A, B)` type targets to attribute chains."""
-    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr): return (*_extract_registered_type_chains(expr.left), *_extract_registered_type_chains(expr.right))
-    if isinstance(expr, ast.Tuple): return tuple((_item for elt in expr.elts for _item in _extract_registered_type_chains(elt)))
-    if isinstance(expr, ast.Subscript) and _decorator_simple_name(expr.value) == 'Union': return _extract_registered_type_chains(expr.slice)
-    return (chain,) if (chain := ExpressionReference.decoded(expr).attribute_chain) else ()
+    return (*_extract_registered_type_chains(expr.left), *_extract_registered_type_chains(expr.right)) if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr) else tuple((_item for elt in expr.elts for _item in _extract_registered_type_chains(elt))) if isinstance(expr, ast.Tuple) else _extract_registered_type_chains(expr.slice) if isinstance(expr, ast.Subscript) and _decorator_simple_name(expr.value) == 'Union' else (chain,) if (chain := ExpressionReference.decoded(expr).attribute_chain) else ()
 
 def _first_dispatched_parameter_annotation(node: ast.FunctionDef | ast.AsyncFunctionDef, *, is_method: bool) -> ast.expr | None:
     positional = (*node.args.posonlyargs, *node.args.args)
     index = 1 if is_method else 0
     return None if len(positional) <= index else positional[index].annotation
 
-def _register_call_target_and_arg(dec: ast.expr) -> tuple[str, ast.expr] | None:
-    if not isinstance(dec, ast.Call) or not dec.args: return None
-    return (func.value.id, dec.args[0]) if isinstance((func := dec.func), ast.Attribute) and func.attr == 'register' and isinstance(func.value, ast.Name) else None
+def _register_call_target_and_arg(dec: ast.expr) -> tuple[str, ast.expr] | None: return None if not isinstance(dec, ast.Call) or not dec.args else (func.value.id, dec.args[0]) if isinstance((func := dec.func), ast.Attribute) and func.attr == 'register' and isinstance(func.value, ast.Name) else None
 
 def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSingleDispatchSite, ...]:
     if 'singledispatch' not in module.source: return ()
@@ -65,13 +59,11 @@ def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSin
     return tuple((OwnedSingleDispatchSite(file_path=module.file_path, lineno=line, symbol=dispatcher_name, group=dispatcher_name, detail=tuple(('.'.join(chain) for chain, _ln in regs)), module_name=module.module_name, dispatcher_name=dispatcher_name, decorator_name=decorator_name, registered_targets=tuple(regs)) for dispatcher_name, (line, decorator_name, _is_method) in sorted(dispatchers.items(), key=lambda item: (item[1][0], item[0])) if (regs := registered_by_dispatcher.get(dispatcher_name, ()))))
 
 class OwnedSingleDispatchProjectionFamily(RestatingSiteFamily[OwnedSingleDispatchModule]):
-    """Per-module compact projection for `@singledispatch` dispatchers."""
     item_type = OwnedSingleDispatchModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnedSingleDispatchSite]: yield from _collect_module_singledispatch_sites(parsed_module)
 
 class OwnedSingleDispatchDetector(CompactMultiProjectionCandidateDetector[OwnedSingleDispatchCandidate], OwnedSingleDispatchFindingRecipeSynthesizer):
-    """Detect `@singledispatch` / `@singledispatchmethod` dispatching over owned classes."""
     supports_focused_report_scope = True
     module_projection_families = (OwnedSingleDispatchProjectionFamily, CompactModuleClassProjectionFamily)
     compact_shared_group_context_builder = staticmethod(CompactClassFamilyIndex.from_projection_groups)
@@ -81,12 +73,9 @@ class OwnedSingleDispatchDetector(CompactMultiProjectionCandidateDetector[OwnedS
         site_modules = tuple((OwnedSingleDispatchModule(module_name=mod.module_name, sites=_collect_module_singledispatch_sites(mod)) for mod in target_modules))
         if not any((mod.sites for mod in site_modules)): return []
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        candidates = self._candidates_from_sites(site_modules, class_index, CompactClassReferenceResolver.from_index(CompactModuleClassHeader.from_modules(target_modules), class_index))
-        return [self._finding_for_candidate(candidate) for candidate in candidates]
+        return [self._finding_for_candidate(candidate) for candidate in self._candidates_from_sites(site_modules, class_index, CompactClassReferenceResolver.from_index(CompactModuleClassHeader.from_modules(target_modules), class_index))]
     def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[OwnedSingleDispatchCandidate]:
-        site_modules = OwnedSingleDispatchProjectionFamily.modules_in(projections_by_family)
-        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
-        return self._candidates_from_sites(site_modules, (index := CompactClassFamilyIndex.require(context)), CompactClassReferenceResolver.from_index(class_projections, index))
+        return self._candidates_from_sites(OwnedSingleDispatchProjectionFamily.modules_in(projections_by_family), (index := CompactClassFamilyIndex.require(context)), CompactClassReferenceResolver.from_index(CompactModuleClassProjectionFamily.modules_in(projections_by_family), index))
     @staticmethod
     def _candidates_from_sites(site_modules: Sequence[OwnedSingleDispatchModule], index: CompactClassFamilyIndex, resolver: CompactClassReferenceResolver) -> tuple[OwnedSingleDispatchCandidate, ...]:
         candidates: list[OwnedSingleDispatchCandidate] = []
@@ -102,8 +91,5 @@ class OwnedSingleDispatchDetector(CompactMultiProjectionCandidateDetector[OwnedS
                 candidates.append(OwnedSingleDispatchCandidate(file_path=site.file_path, line=site.lineno, dispatcher_name=site.dispatcher_name, decorator_name=site.decorator_name, owned_target_symbols=tuple(owned_symbols), registration_lines=tuple(reg_lines)))
         return tuple(sorted(candidates, key=lambda item: (item.file_path, item.line, item.dispatcher_name)))
     def _finding_for_candidate(self, candidate: OwnedSingleDispatchCandidate) -> RefactorFinding:
-        targets = ', '.join((f"`{sym.rsplit('.', 1)[-1]}`" for sym in candidate.owned_target_symbols[:6]))
-        extra = f' (+{len(candidate.owned_target_symbols) - 6} more)' if len(candidate.owned_target_symbols) > 6 else ''
-        return self.build_finding(f'`@{candidate.decorator_name}` on `{candidate.dispatcher_name}` dispatches externally over {len(candidate.owned_target_symbols)} owned class(es) ({targets}{extra}) (IMPL-3 / IMPL-4); move the default onto the family base and each registered arm onto its owning class.', (SourceLocation(candidate.file_path, candidate.line, candidate.dispatcher_name),))
-
+        return self.build_finding(f"""`@{candidate.decorator_name}` on `{candidate.dispatcher_name}` dispatches externally over {len(candidate.owned_target_symbols)} owned class(es) ({', '.join((f"`{sym.rsplit('.', 1)[-1]}`" for sym in candidate.owned_target_symbols[:6]))}{(f' (+{len(candidate.owned_target_symbols) - 6} more)' if len(candidate.owned_target_symbols) > 6 else '')}) (IMPL-3 / IMPL-4); move the default onto the family base and each registered arm onto its owning class.""", (SourceLocation(candidate.file_path, candidate.line, candidate.dispatcher_name),))
 __all__ = ('OwnedSingleDispatchCandidate', 'OwnedSingleDispatchDetector', 'OwnedSingleDispatchModule', 'OwnedSingleDispatchProjectionFamily', 'OwnedSingleDispatchSite')

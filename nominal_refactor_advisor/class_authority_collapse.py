@@ -1,4 +1,3 @@
-"""Repository proof for collapsing one redundant class authority."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -18,7 +17,6 @@ ClassBehaviorProofContext = declare_record('ClassBehaviorProofContext', [('owner
 
 @dataclass(frozen=True)
 class ClassMethodBehaviorAuthority:
-    """One method's class-body normal form, admitted only when it is fully bound and its behavior does not depend on which class owns it."""
     digest: str
     normal_form: ClassBodyNormalForm = field(compare=False)
     @classmethod
@@ -39,7 +37,6 @@ ObsoleteClassAuthorityImport = declare_record('ObsoleteClassAuthorityImport', [(
 
 @dataclass(frozen=True)
 class ClassBaseBehaviorAuthority:
-    """One neutral base expression and its exact lexical declaration."""
     syntax: str
     qualified_name: str
     @classmethod
@@ -55,7 +52,6 @@ class ClassBaseBehaviorAuthority:
 
 @dataclass(frozen=True)
 class ClassAuthorityCollapseProofContext:
-    """Closed repository facts shared by class-authority collapse variants."""
     modules_by_path: dict[str, ParsedModule]
     class_index: ClassFamilyIndex
     displaced: IndexedClass
@@ -98,8 +94,7 @@ class ClassAuthorityCollapseProofContext:
         candidate_tokens: set[str] = {displaced.simple_name}
         if (sample_resolver := next(iter(resolvers_by_path.values()), None)) is not None and sample_resolver.reference_resolution.import_aliases_by_module_name:
             for mod_aliases in sample_resolver.reference_resolution.import_aliases_by_module_name.values():
-                for alias_name, alias_target in mod_aliases.items():
-                    if alias_target == displaced.symbol or alias_target.endswith(f'.{displaced.simple_name}'): candidate_tokens.add(alias_name)
+                candidate_tokens.update((alias_name for alias_name, alias_target in mod_aliases.items() if alias_target == displaced.symbol or alias_target.endswith(f'.{displaced.simple_name}')))
         candidate_token_tuple = tuple(candidate_tokens)
         for parsed_module in self.modules_by_path.values():
             resolver = resolvers_by_path[parsed_module.file_path]
@@ -126,8 +121,7 @@ class ClassAuthorityCollapseProofContext:
             if not isinstance(statement, ast.ImportFrom): continue
             module_name = f"{'.' * statement.level}{statement.module or ''}"
             for alias in statement.names:
-                if alias.name == '*': continue
-                local_names_by_import.setdefault((module_name, alias.name), []).append(ImportBoundNameProjection(statement).alias_bound_name(alias))
+                if alias.name != '*': local_names_by_import.setdefault((module_name, alias.name), []).append(ImportBoundNameProjection(statement).alias_bound_name(alias))
         obsolete: list[ObsoleteClassAuthorityImport] = []
         for (module_name, imported_name), local_names in local_names_by_import.items():
             if not (removed_local_names := deleted_only_names.intersection(local_names)): continue
@@ -137,7 +131,6 @@ class ClassAuthorityCollapseProofContext:
 
 @dataclass(frozen=True)
 class RedundantClassAuthorityCollapseProof:
-    """Closed repository proof for merging unrelated equivalent authorities."""
     obsolete_imports: tuple[ObsoleteClassAuthorityImport, ...]
     @classmethod
     def require(cls, parsed_modules: tuple[ParsedModule, ...], class_index: ClassFamilyIndex, *, displaced_symbol: str, replacement_symbol: str) -> RedundantClassAuthorityCollapseProof:
@@ -178,7 +171,6 @@ class RedundantClassAuthorityCollapseProof:
 
 @dataclass(frozen=True)
 class IntermediateClassAuthorityCollapseProof:
-    """Closed proof for deleting a behavior-free direct intermediary."""
     obsolete_imports: tuple[ObsoleteClassAuthorityImport, ...]
     @classmethod
     def require(cls, parsed_modules: tuple[ParsedModule, ...], class_index: ClassFamilyIndex, *, displaced_symbol: str, replacement_symbol: str) -> IntermediateClassAuthorityCollapseProof:

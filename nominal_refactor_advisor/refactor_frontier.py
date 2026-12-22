@@ -2,7 +2,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.report_text import HeadlineReport
 from dataclasses import replace, dataclass
-from functools import cached_property
+from functools import cached_property, cache
 from collections.abc import Callable, Sequence
 import gc
 import hashlib
@@ -11,18 +11,16 @@ import pickle
 import shlex
 from typing import Self
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
-from nominal_refactor_advisor.ast_tools import _replace_atomically, release_process_heap_pages, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import _replace_atomically, release_process_heap_pages, suspend_cyclic_gc, ParsedModuleSet
 from nominal_refactor_advisor.query_verbs.family_shared_work import _CallableLocator
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipePlan
 from nominal_refactor_advisor.codemod_workflow import CodemodWorkflowScan
 from nominal_refactor_advisor.detectors._base import DetectorCacheGranularity, DetectorConfig, IssueDetector
-from functools import cache
 from nominal_refactor_advisor.analysis import default_detector_types_for_analysis
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.finding_fix import FixAnchor
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_callers import DirectCallEdge, StaticCallers, SuperCallEdge, TypedReceiverEdge
 from nominal_refactor_advisor.query_verbs.analysis import _CrossModuleEdgeScope, _extract_scope_motifs, _find_parallel_method_contracts, parallel_methods_input_digest, _find_parallel_motif_clusters
@@ -39,7 +37,6 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 
 @cache
 def codemod_detector_ids() -> frozenset[str]:
-    """The detectors with an executable finding-recipe synthesizer (either by subclassing `FindingRecipeSynthesizer` or via a standalone `target_detector_types()` synthesizer). Listing the detectors imports their modules first."""
     detectors = default_detector_types_for_analysis()
     synthesizers = frozenset(runtime_subclasses(FindingRecipeSynthesizer))
     covered_types = synthesizers | frozenset((target for synth in synthesizers if issubclass(synth, FindingRecipeSynthesizer) for target in synth.target_detector_types()))
@@ -47,7 +44,6 @@ def codemod_detector_ids() -> frozenset[str]:
 
 @cache
 def fast_local_codemod_detector_ids() -> frozenset[str]:
-    """Codemod-backed detectors that evaluate strictly within the requested report scope without full-repo global projection prewarm of unrelated subtrees."""
     covered = codemod_detector_ids()
     selected: set[str] = set()
     for detector in default_detector_types_for_analysis():
@@ -60,11 +56,6 @@ def fast_local_codemod_detector_ids() -> frozenset[str]:
     return frozenset(selected)
 
 def build_refactor_search(root: Path, *, config: DetectorConfig, cache_dir: Path | None=None, use_parse_cache: bool=True, budget: SearchBudget=SearchBudget(), introspection: IntrospectionSource=NoTrace(), analysis_workers: int=1) -> RefactorPlanFrontier:
-    """Join native executable recipes and lookahead on the same initial source state.
-
-    The starting scan runs every detector over every module before any play is forked,
-    so it takes the scan's own worker count (``--analysis-workers``), as a report scan does.
-    """
     search = RefactorSearch((root,), config, budget, introspection)
     with ScanCache.scope():
         return RefactorPlanFrontier.from_scan((scan := CodemodWorkflowScan.parsed((root,), config, cache_dir=cache_dir, use_parse_cache=use_parse_cache, analysis_workers=analysis_workers)), root, lookahead=(search.turn(scan, search.score(scan), budget.depth),))
@@ -72,33 +63,23 @@ FRONTIER_ACTION_PREVIEW_LIMIT = 5
 
 @dataclass(frozen=True)
 class RefactorFrontierExecution(SemanticRecord):
-    """A native synthesis result with the exact source context used to obtain it."""
     snapshot: CodemodSourceSnapshot = json_report_field(included=False, repr=False, compare=False)
     plan: FindingRecipePlan
     @json_report_property()
     def source_state_id(self) -> str: return self.snapshot.source_state_id
     @json_report_property()
     def ready_fix_commands(self) -> tuple[str, ...]:
-        """Only recipes selected into the native clean document get apply hints.
-
-        These commands re-evaluate the anchor when run; the retained native plan,
-        not the shell text, carries the original synthesis evidence.
-        """
         if self.plan.application_blocked: return ()
         selected = frozenset((recipe.recipe_id for recipe in self.plan.document.recipes))
         return tuple((anchor.command(detector_id=record.detector_id, apply=True) for record in self.plan.report.records if record.recipe_id in selected if (anchor := FixAnchor.of_finding(record.finding)) is not None))
     @property
     def proved_ready_finding_ids(self) -> frozenset[str]:
-        """Stable IDs of findings that have a selected, unblocked ready codemod recipe."""
         if self.plan.application_blocked: return frozenset()
         selected = frozenset((recipe.recipe_id for recipe in self.plan.document.recipes))
         return frozenset((record.finding_id for record in self.plan.report.records if record.recipe_id in selected))
     @property
-    def assessed_finding_ids(self) -> frozenset[str]:
-        """Stable IDs of all findings evaluated by this execution's codemod planner."""
-        return frozenset((record.finding_id for record in self.plan.report.records))
+    def assessed_finding_ids(self) -> frozenset[str]: return frozenset((record.finding_id for record in self.plan.report.records))
     def refusal_summary_for(self, finding_id: str) -> str:
-        """Concise single-line reason when `finding_id` was evaluated and not proved ready."""
         for record in self.plan.report.records:
             if record.finding_id != finding_id: continue
             if (prompt := record.need_prompt) is not None:
@@ -119,7 +100,6 @@ class RefactorFrontierExecution(SemanticRecord):
 
 @dataclass(frozen=True)
 class RefactorPlanSlice(SemanticRecord, HeadlineReport):
-    """One disjoint, parallel-claimable connected component of refactor plans."""
     slice_id: str
     plans: tuple[RefactorPlan, ...]
     files: tuple[str, ...]
@@ -133,10 +113,7 @@ class RefactorPlanSlice(SemanticRecord, HeadlineReport):
     def preview_fix_commands(self) -> tuple[str, ...]:
         fixable = codemod_detector_ids()
         return tuple(dict.fromkeys((anchor.command(detector_id=finding.detector_id) for finding in self.findings if finding.detector_id in fixable if (anchor := FixAnchor.of_finding(finding)) is not None)))
-    def headline(self) -> str:
-        lead = self.plans[0]
-        extra = f' (+{len(self.plans) - 1} coupled plan(s))' if len(self.plans) > 1 else ''
-        return f"`{self.slice_id}` [{(f'{len(self.files)} file(s)' if self.files else '0 files')}] {lead.momentum_headline()}{extra}"
+    def headline(self) -> str: return f"`{self.slice_id}` [{(f'{len(self.files)} file(s)' if self.files else '0 files')}] {self.plans[0].momentum_headline()}{(f' (+{len(self.plans) - 1} coupled plan(s))' if len(self.plans) > 1 else '')}"
 HorizontalUnificationCandidate = declare_record('HorizontalUnificationCandidate', [('kind', 'str'), ('title', 'str'), ('estimated_removable_loc', 'int'), ('member_count', 'int'), ('command', 'str'), ('detail', 'str')], _bases=(SemanticRecord, HeadlineReport), namespace={'is_executable_preview': lambda self: self.command.lstrip().startswith('nra codemod '), 'headline': lambda self: f'[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC across {self.member_count} member(s) — {self.detail}'})
 
 def _callers_digest_for_scopes(index: RepositoryQueryIndex, scopes: frozenset[str]) -> str:
@@ -184,7 +161,6 @@ def _cached_unification_stage(stage: str, root_text: str, code: str, subtrees_ke
     return computed
 
 def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, subtrees: Sequence[str]=(), limit: int=5, analysis_cache_dir: Path | None=None) -> tuple[HorizontalUnificationCandidate, ...]:
-    """Collect and rank horizontal unification opportunities by estimated removable prod LOC."""
     if limit <= 0: return ()
     candidates: list[HorizontalUnificationCandidate] = []
     seen: set[tuple[str, str]] = set()
@@ -214,15 +190,14 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
         rows_out: list[tuple[str, str, int, int, str, str]] = []
         scopes_out: set[str] = set()
         for row in motif_rows:
-            for scope_fqn, _loc, _callers in row.members: scopes_out.add(scope_fqn)
+            scopes_out.update((scope_fqn for scope_fqn, _loc, _callers in row.members))
             est_loc = row.estimated_removable_loc
             if row.is_local_only and est_loc < 8: continue
             rows_out.append(('parallel_motif', row.members[0][0] if row.members else 'motif', est_loc, row.member_count, 'nra query parallel-paths .', f'{row.relation} (sim={row.score:.2f}, {row.file_count} file(s))'))
         return (frozenset(scopes_out), tuple(rows_out))
     if use_stage_cache:
         assert precomputed_motif_profiles is not None
-        motif_profiles = precomputed_motif_profiles
-        motif_input_digest = hashlib.blake2s(pickle.dumps((index.class_hierarchy_digest(), tuple(((p.scope_fqn, p.rel_file, p.enclosing_cls, p.method_name, p.ordered_ops, tuple(sorted(p.loop_ops))) for p in motif_profiles))), protocol=pickle.HIGHEST_PROTOCOL), digest_size=16).hexdigest()
+        motif_input_digest = hashlib.blake2s(pickle.dumps((index.class_hierarchy_digest(), tuple(((p.scope_fqn, p.rel_file, p.enclosing_cls, p.method_name, p.ordered_ops, tuple(sorted(p.loop_ops))) for p in precomputed_motif_profiles))), protocol=pickle.HIGHEST_PROTOCOL), digest_size=16).hexdigest()
         cached_motif: tuple[frozenset[str], str, tuple[tuple[str, str, int, int, str, str], ...]] | None = ResidentRepoStore.get_unification_stage('parallel_motif_v2', root_text, code, subtrees_key, motif_input_digest) if resident else None
         motif_disk_path: Path | None = _unification_stage_cache_path(analysis_cache_dir, 'parallel_motif_v2', code, subtrees_key, motif_input_digest) if analysis_cache_dir is not None else None
         if cached_motif is None and motif_disk_path is not None:
@@ -292,7 +267,6 @@ def _rewrite_unification_candidates_root(candidates: tuple[HorizontalUnification
 def _unification_cache_path(cache_dir: Path, prod_digest: str, code: str, limit: int) -> Path: return cache_dir / 'unification-frontier-v2' / (token := hashlib.blake2s(f'unification-v2\x00{prod_digest}\x00{code}\x00{limit}'.encode('utf-8'), digest_size=16).hexdigest())[:2] / f'{token}.pkl'
 
 def collect_horizontal_unification_candidates_for_root(root: Path, *, limit: int=5, query_index: RepositoryQueryIndex | None=None, analysis_cache_dir: Path | None=None) -> tuple[HorizontalUnificationCandidate, ...]:
-    """Load or reuse the prod query index for `root` and collect horizontal unification candidates."""
     if not root.is_dir(): return ()
     prod_index = query_index.without_tests() if query_index is not None and query_index.root == root.resolve() else RepositoryQueryIndex.load(root, include_tests=False)
     root_text = str(root.resolve())
@@ -321,7 +295,6 @@ def collect_horizontal_unification_candidates_for_root(root: Path, *, limit: int
 
 @dataclass(frozen=True)
 class RefactorPlanFrontier(SemanticRecord):
-    """Bounded leverage frontier separating parallel-claimable wins from long-tail polish."""
     slices: tuple[RefactorPlanSlice, ...]
     total_certified_savings: int
     frontier_savings: int
@@ -357,9 +330,7 @@ class RefactorPlanFrontier(SemanticRecord):
     def proved_ready_finding_ids(self) -> frozenset[str]: return frozenset((finding_id for execution in self.executions for finding_id in execution.proved_ready_finding_ids))
     @property
     def assessed_finding_ids(self) -> frozenset[str]: return frozenset((finding_id for execution in self.executions for finding_id in execution.assessed_finding_ids))
-    def is_assessed_unproved(self, finding: RefactorFinding) -> bool:
-        """True when this frontier's codemod planner evaluated `finding` and proved no ready recipe."""
-        return finding.stable_id in self.assessed_finding_ids and finding.stable_id not in self.proved_ready_finding_ids
+    def is_assessed_unproved(self, finding: RefactorFinding) -> bool: return finding.stable_id in self.assessed_finding_ids and finding.stable_id not in self.proved_ready_finding_ids
     def refusal_summary_for(self, finding: RefactorFinding) -> str:
         for execution in self.executions:
             if (summary := execution.refusal_summary_for(finding.stable_id)): return summary
@@ -367,17 +338,10 @@ class RefactorPlanFrontier(SemanticRecord):
     def has_displayable_content(self) -> bool: return bool(self.plans or self.lookahead or self.unification_candidates)
     @classmethod
     def from_scan(cls, scan: CodemodWorkflowScan, root: Path, *, lookahead: tuple[SearchTurn, ...]=(), unification_candidates: tuple[HorizontalUnificationCandidate, ...]=()) -> Self:
-        """Assess this scan's actual findings against its own source snapshot.
-
-        Lookahead is supplied separately: constructing this frontier never starts
-        another scan or search. Its scores are not MDL certificates.
-        """
         snapshot = scan.source_snapshot
-        resolved_unification = unification_candidates if unification_candidates else collect_horizontal_unification_candidates_for_root(root)
-        return cls.from_plans(build_refactor_plans(scan.findings, root), executions=(RefactorFrontierExecution(snapshot=snapshot, plan=snapshot.plan_from_findings(scan.findings)),), lookahead=lookahead, unification_candidates=resolved_unification)
+        return cls.from_plans(build_refactor_plans(scan.findings, root), executions=(RefactorFrontierExecution(snapshot=snapshot, plan=snapshot.plan_from_findings(scan.findings)),), lookahead=lookahead, unification_candidates=unification_candidates if unification_candidates else collect_horizontal_unification_candidates_for_root(root))
     @classmethod
     def from_source_context(cls, findings: Sequence[RefactorFinding], plans: Sequence[RefactorPlan], repo_root: Path, *, modules: ParsedModuleSet, source_snapshot: CodemodSourceSnapshot | None=None, query_index: RepositoryQueryIndex | None=None, analysis_cache_dir: Path | None=None, prove_recipes: bool=True, unification_candidates: tuple[HorizontalUnificationCandidate, ...] | None=None) -> Self:
-        """Build a source-backed frontier with codemod assessments and unification leads."""
         unification = collect_horizontal_unification_candidates_for_root(repo_root, query_index=query_index, analysis_cache_dir=analysis_cache_dir) if unification_candidates is None else unification_candidates
         if not (unique_findings := list({finding.stable_id: finding for finding in findings}.values())) or not prove_recipes: return cls.from_plans(tuple(plans), unification_candidates=unification)
         covered_ids = codemod_detector_ids()
@@ -403,8 +367,7 @@ class RefactorPlanFrontier(SemanticRecord):
         cumulative = 0
         for idx, (savings, ordered, files) in enumerate(raw_slices, start=1):
             in_frontier = False
-            qualifies = savings >= min_slice_savings and (len(files) >= 2 or savings >= min_single_file_savings)
-            if total_savings > 0 and qualifies and (cumulative == 0 or cumulative < total_savings * target_share):
+            if total_savings > 0 and (savings >= min_slice_savings and (len(files) >= 2 or savings >= min_single_file_savings)) and (cumulative == 0 or cumulative < total_savings * target_share):
                 in_frontier = True
                 cumulative += savings
             built.append(RefactorPlanSlice(slice_id=f'S{idx}', plans=ordered, files=files, certified_mdl_savings=savings, in_frontier=in_frontier))
@@ -443,19 +406,16 @@ class RefactorPlanFrontier(SemanticRecord):
                 for candidate in spec_cands:
                     lines.append(f'     - {candidate.headline()}')
                     lines.append(f'       Inspect/unify: `{candidate.command}`')
-            for note in self.redesign_guidance: lines.append(f'     Guidance: {note}')
+            lines.extend((f'     Guidance: {note}' for note in self.redesign_guidance))
         compression = self.compression_slices
         hygiene = self.hygiene_slices
         if compression:
-            pct = round(100 * self.frontier_savings / self.total_certified_savings)
-            lines.append(f'   - High-leverage compression frontier ({len(compression)} disjoint claimable slice(s) — {self.frontier_savings}/{self.total_certified_savings} certified MDL savings [{pct}%]; zero file overlap between slices):')
+            lines.append(f'   - High-leverage compression frontier ({len(compression)} disjoint claimable slice(s) — {self.frontier_savings}/{self.total_certified_savings} certified MDL savings [{round(100 * self.frontier_savings / self.total_certified_savings)}%]; zero file overlap between slices):')
         elif not self.unification_candidates: lines.append('   - No certified MDL slice above threshold. This does not settle executable readiness or OPEN proof obligations.')
         for item in compression if compression else () if self.unification_candidates else tuple((s for s in self.slices[:FRONTIER_ACTION_PREVIEW_LIMIT] if s.plans)):
             lines.append(f'     {item.headline()}')
             lines.extend((f'       Preview (not an executable proof): `{command}`' for command in item.preview_fix_commands[:FRONTIER_ACTION_PREVIEW_LIMIT]))
         if hygiene: lines.append(f'   - Hygiene / Re-layering (~0 LOC): {sum((len(item.plans) for item in hygiene))} plan(s) across {len(hygiene)} slice(s) — structural cleanup without net LOC deletion.')
         if (tail := tuple((item for item in self.long_tail_slices if item.certified_mdl_savings > 0))):
-            tail_plans = sum((len(item.plans) for item in tail))
-            tail_savings = sum((item.certified_mdl_savings for item in tail))
-            lines.append(f'   - Stopping line: {tail_plans} remaining long-tail plan(s) ({tail_savings} certified savings across {len(tail)} slice(s)) — outside the MDL frontier, not a proof that their inputs are unnecessary.')
+            lines.append(f'   - Stopping line: {sum((len(item.plans) for item in tail))} remaining long-tail plan(s) ({sum((item.certified_mdl_savings for item in tail))} certified savings across {len(tail)} slice(s)) — outside the MDL frontier, not a proof that their inputs are unnecessary.')
         return tuple(lines)

@@ -1,4 +1,3 @@
-"""Introduce a frozen dataclass return record and migrate tuple-unpacking callers."""
 from __future__ import annotations
 import ast
 from collections import defaultdict
@@ -51,8 +50,7 @@ def _collect_function_returns(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -
 def _tuple_return_annotations(node: ast.AST) -> tuple[str, ...] | None:
     match node:
         case ast.Subscript():
-            if (base_name := _call_target_name(node.value)) is None or base_name.casefold() != tuple.__name__: return None
-            return (ast.unparse(node.slice),) if (elts := _tuple_elements(node.slice)) is None else tuple((ast.unparse(elt) for elt in elts))
+            return None if (base_name := _call_target_name(node.value)) is None or base_name.casefold() != tuple.__name__ else (ast.unparse(node.slice),) if (elts := _tuple_elements(node.slice)) is None else tuple((ast.unparse(elt) for elt in elts))
     return None
 
 def _collect_func_defs(node: ast.AST, prefix: str, out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]], enclosing_cls: ast.ClassDef | None) -> None:
@@ -128,14 +126,13 @@ def _rewrite_caller_scope(*, scope_node: ast.FunctionDef | ast.AsyncFunctionDef,
         occupied.add(record_var)
         assign_start, assign_end = geometry.required_node_offsets(assign_stmt)
         call_start, call_end = geometry.required_node_offsets(call_node)
-        call_src = geometry.source[call_start:call_end]
         indent = ' ' * assign_stmt.col_offset
         projected_fields: dict[str, str] = {}
-        retained_lines: list[str] = [f'{record_var} = {call_src}']
+        retained_lines: list[str] = [f'{record_var} = {geometry.source[call_start:call_end]}']
         for local_name, field_name in zip(unpacked_names, field_names, strict=True):
-            if local_name == '_': continue
-            if len(stores.get(local_name, ())) > 1: retained_lines.append(f'{indent}{local_name} = {record_var}.{field_name}')
-            else: projected_fields[local_name] = field_name
+            if local_name != '_':
+                if len(stores.get(local_name, ())) > 1: retained_lines.append(f'{indent}{local_name} = {record_var}.{field_name}')
+                else: projected_fields[local_name] = field_name
         replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=assign_start, end_offset=assign_end, replacement_source='\n'.join(retained_lines)))
         for load_node in loads:
             if (field_name := projected_fields.get(load_node.id)) is None: continue
@@ -144,26 +141,19 @@ def _rewrite_caller_scope(*, scope_node: ast.FunctionDef | ast.AsyncFunctionDef,
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=l_start, end_offset=l_end, replacement_source=f'{record_var}.{field_name}'))
     return replacements
 
-def _annotation_is_nullable(annotation_text: str) -> bool:
-    """Return True when a field type annotation admits ``None``."""
-    if (normalized := annotation_text.strip()) == 'None' or normalized.startswith(('Optional[', 'typing.Optional[')): return True
-    return len((parts := [part.strip() for part in normalized.split('|')])) > 1 and 'None' in parts
+def _annotation_is_nullable(annotation_text: str) -> bool: return True if (normalized := annotation_text.strip()) == 'None' or normalized.startswith(('Optional[', 'typing.Optional[')) else len((parts := [part.strip() for part in normalized.split('|')])) > 1 and 'None' in parts
 
-def _nullable_field_names(field_names: tuple[str, ...], ann_types: tuple[str, ...]) -> tuple[str, ...]:
-    """Return field names whose inferred or declared annotations are nullable."""
-    return tuple((fname for fname, ftype in zip(field_names, ann_types, strict=True) if _annotation_is_nullable(ftype)))
+def _nullable_field_names(field_names: tuple[str, ...], ann_types: tuple[str, ...]) -> tuple[str, ...]: return tuple((fname for fname, ftype in zip(field_names, ann_types, strict=True) if _annotation_is_nullable(ftype)))
 
 @dataclass(frozen=True, kw_only=True)
 class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
-    """Replace a tuple-returning function with a frozen dataclass return record and migrate unpack callers."""
     record_name: str
     field_names: tuple[str, ...]
     binding_name: str = ''
     def _validate_inputs(self) -> tuple[str, tuple[str, ...]]:
-        if not self.record_name.isidentifier(): raise NeedsInput(f'record_name {self.record_name!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
-        if len(self.field_names) < 2 or len(set(self.field_names)) != len(self.field_names): raise NeedsInput('field_names must contain at least 2 distinct valid Python identifiers', NeededInput.SOURCE_CHANGE)
-        for field in self.field_names:
-            if not field.isidentifier(): raise NeedsInput(f'field name {field!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not self.record_name.isidentifier(), f'record_name {self.record_name!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(len(self.field_names) < 2 or len(set(self.field_names)) != len(self.field_names), 'field_names must contain at least 2 distinct valid Python identifiers', NeededInput.SOURCE_CHANGE)
+        for field in self.field_names: NeedsInput.fail_if(not field.isidentifier(), f'field name {field!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
         return (self.binding_name.strip() or '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(self.record_name)) or 'result', self.field_names)
     def _target_function(self, snapshot: CodemodSourceSnapshot) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]:
         if (module := snapshot.module_nodes_by_file_path.get(self.target.file_path)) is None: raise NeedsInput(f'Target file {self.target.file_path!r} is not indexed', NeededInput.SOURCE_CHANGE)
@@ -204,8 +194,7 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
             caller_defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]] = []
             _collect_func_defs(module, '', caller_defs, None)
             for _qual, caller_fn, _cls in caller_defs:
-                if file_path == self.target.file_path and caller_fn is fn_node: continue
-                if (edits := _rewrite_caller_scope(scope_node=caller_fn, target_fn_name=fn_node.name, field_names=field_names, desired_stem=desired_stem, geometry=caller_geom, file_path=file_path)):
+                if not (file_path == self.target.file_path and caller_fn is fn_node) and (edits := _rewrite_caller_scope(scope_node=caller_fn, target_fn_name=fn_node.name, field_names=field_names, desired_stem=desired_stem, geometry=caller_geom, file_path=file_path)):
                     replacements_by_file[file_path].extend(edits)
         nullable_fields = _nullable_field_names(field_names, ann_types)
         default_rationale = f'Introduce frozen return record `{self.record_name}` for `{fn_node.name}`.'

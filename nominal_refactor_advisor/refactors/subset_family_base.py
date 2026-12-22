@@ -1,28 +1,3 @@
-"""A roster naming some of a family's members, declared once as the base they share.
-
-`after = (BusDeliveryReadersPhase, BusHistoryReadersPhase, BusCarryPhase)` names 3
-of `VirtualBusPhase`'s members. Which three is a fact the source states only as that
-literal, so a fourth reader phase is one more edit to it, forgotten or not. Declaring
-the choice as a base between the family and those members (paper1 Prop 4.2) gives it
-one owner: each member inherits the base, a value every member declares alike moves
-onto it, and the roster reads the base's members, `tuple(BusReaderPhase.__subclasses__())`.
-
-The base's name and docstring are a new identity, so the picker supplies them
-(`OWNER_PICK`); everything else is proved from source:
-
-- the members are direct subclasses of the authority in one module, so the base goes
-  just above the first of them and each member's authority base becomes the base;
-- the authority's own header keywords set to None (`declared_name=None`) are how its
-  creation hook keeps an unnamed intermediate out of the family, so the base repeats
-  them; a registering family with no such keyword needs that proof as input;
-- a class attribute moves onto the base only when every member declares it with the
-  same value, an ancestor declares the slot (so lookup reads it), and every name the
-  value reads is bound before the base;
-- the roster becomes the base's direct subclasses, which Python lists in definition
-  order: an ordered roster whose order differs from the declarations keeps that order
-  as its own fact and asks for the order instead.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -50,7 +25,6 @@ HoistedAttribute = declare_record('HoistedAttribute', [('name', 'str'), ('statem
 
 @dataclass(frozen=True)
 class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
-    """The proved move declaring one roster's members as a base of their own."""
     site: ClassFamilyCollectionSite
     statement: ast.Assign | ast.AnnAssign
     collection: ClassFamilyCollectionProjection
@@ -84,20 +58,13 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         if statement.lineno <= max((member.node.end_lineno or member.line for member in members)):
             raise ValueError("the roster runs before its last member is declared, so the base's members at that point are not all of them")
         if base_name in cls.module_bindings((module := context.module_nodes_by_file_path[module_path])): raise NeedsInput(f'`{base_name}` is already bound in {module_path}', NeededInput.OWNER_PICK)
-        authority_node = site.authority.node
-        creation_keywords = tuple((keyword.name for keyword in CallKeywords.of(authority_node.keywords).named if isinstance(keyword.value, ast.Constant) and keyword.value.value is None))
+        creation_keywords = tuple((keyword.name for keyword in CallKeywords.of(site.authority.node.keywords).named if isinstance(keyword.value, ast.Constant) and keyword.value.value is None))
         if proof.authority_declaration.declares_autoregister_meta and (not creation_keywords):
             raise NeedsInput(f'`{site.authority.name}` registers each class its creation makes, and its header declares no keyword that keeps an unnamed base out', NeededInput.PROOF)
         require_none(context, ClassFamilyCollectionCandidate(statement=statement, collection=collection, membership=ClassFamilyCollectionMembershipProjection.DIRECT_SUBCLASSES))
-        source_lines = tuple(context.sources_by_file_path[module_path].splitlines())
-        insertion_line = statement_start_line(members[0].node)
-        return cls(site=site, statement=statement, collection=collection, members=members, member_bases=tuple((cls.authority_base(member, proof.authority_symbol) for member in members)), module_path=module_path, source_lines=source_lines, base_name=base_name, docstring=docstring.strip(), creation_keywords=creation_keywords, hoisted=cls.hoisted_attributes(members, tuple((sibling for symbol in proof.class_index.children_by_symbol.get(proof.authority_symbol, ()) if symbol not in declared_order and (sibling := index.class_for(symbol)) is not None)), index, proof.authority_symbol, module, insertion_line))
+        return cls(site=site, statement=statement, collection=collection, members=members, member_bases=tuple((cls.authority_base(member, proof.authority_symbol) for member in members)), module_path=module_path, source_lines=tuple(context.sources_by_file_path[module_path].splitlines()), base_name=base_name, docstring=docstring.strip(), creation_keywords=creation_keywords, hoisted=cls.hoisted_attributes(members, tuple((sibling for symbol in proof.class_index.children_by_symbol.get(proof.authority_symbol, ()) if symbol not in declared_order and (sibling := index.class_for(symbol)) is not None)), index, proof.authority_symbol, module, statement_start_line(members[0].node)))
     @staticmethod
     def roster(site: ClassFamilyCollectionSite) -> tuple[ast.Assign | ast.AnnAssign, ClassFamilyCollectionProjection]:
-        """The one literal naming at least two, and not all, of the family's direct
-            members. A holder that is itself a member counts in the family, so a roster of
-            every other member is a subset: deriving it from the whole family is the other
-            reading, and the pick says which one the roster means."""
         proof = site.proof
         family = frozenset(proof.class_index.children_by_symbol.get(proof.authority_symbol, ()))
         rosters = tuple(((statement, collection) for statement in site.statements if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is not None and pair[0] != '__all__' for collection in ClassFamilyCollectionProjection.from_value(pair[1], proof.reference.unavailable_builtin_names, proof.reference.resolver, proof.descendant_symbols) if len(set(collection.projected_symbols)) == len(collection.projected_symbols) >= 2 and frozenset(collection.projected_symbols) < family and (proof.holder_symbol not in collection.projected_symbols)))
@@ -113,7 +80,6 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         return bases[0]
     @staticmethod
     def require_no_direct_subclass_reads(context: CodemodSelectorContext, authority_name: str) -> None:
-        """Rebasing the members moves them out of the authority's direct subclasses, so a read of those would lose them; a registry over every descendant keeps them."""
         for path, module in context.module_nodes_by_file_path.items():
             for node in ast.walk(module):
                 match node:
@@ -121,7 +87,6 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
                         raise NeedsInput(f'`{authority_name}.__subclasses__()` is read at {path}:{node.lineno}, and the rebased members leave it', NeededInput.SOURCE_CHANGE)
     @staticmethod
     def module_bindings(module: ast.Module) -> dict[str, int]:
-        """Each name the module binds at its top level, with the line that first binds it."""
         bound: dict[str, int] = {}
         for statement in module.body:
             names: tuple[str, ...] = ()
@@ -173,7 +138,6 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         return tuple(hoisted)
     @staticmethod
     def class_attributes(node: ast.ClassDef) -> dict[str, ast.Assign | ast.AnnAssign]:
-        """The plain class attributes a body declares once: `name = value` or `name: T = value`, never a statement the class header shares a line with."""
         found: dict[str, ast.Assign | ast.AnnAssign] = {}
         repeated: set[str] = set()
         for statement in node.body:
@@ -188,7 +152,6 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         return ast.dump(statement.value) + "|" + (ast.dump(annotation) if annotation else "")
     @staticmethod
     def ancestor_attributes(index, authority_symbol: str) -> frozenset[str]:
-        """The names the authority or a scanned ancestor binds in its class body: the slots a member's attribute overrides and lookup reads."""
         names: set[str] = set()
         frontier = [authority_symbol]
         seen: set[str] = set()
@@ -212,7 +175,6 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
             lines.extend(self.source_lines[statement.lineno - 1:statement.end_lineno])
         return (*lines, '', '')
     def rebased_header(self, member: IndexedClass, base: ast.expr) -> tuple[int, int, tuple[str, ...]]:
-        """The member's header lines, its authority base renamed to the new base."""
         start = statement_start_line(member.node)
         if not (end := (member.node.body[0].lineno - 1)) < member.node.lineno:
             for end_line in end_line_numbers(base):
@@ -250,7 +212,6 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
 DeclareSubsetFamilyBaseOperation = declare_record('DeclareSubsetFamilyBaseOperation', [('base_name', 'str'), ('docstring', 'str')], _bases=(SourceDerivedAuthorityProjectionOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (move := self.required_move(snapshot)).source_edits(self.rationale_text(f'Declare `{self.base_name}` for the members `{SingleAssignmentAndValueNameProjection(move.statement).required_name}` names.')), 'required_move': lambda self, context: SubsetFamilyBase.from_context(context, self.target, self.projection_target, self.base_name, self.docstring)})
 
 class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBuilder):
-    """Build the declared-base recipe for a roster whose finding carries a picked base."""
     @classmethod
     def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None: return None if cls._base_pick_for(finding) is None else cls._from_context(finding, context)
     @cached_property

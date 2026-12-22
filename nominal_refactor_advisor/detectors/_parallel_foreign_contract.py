@@ -1,4 +1,3 @@
-"""Detector for a repo class that re-declares a contract a package it imports already owns."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -20,7 +19,6 @@ ClassContractModule = declare_record('ClassContractModule', [('sites', 'tuple[Cl
 _MIN_LADDER_ARMS = 3
 
 class ClassContractProjectionFamily(NestedClassSiteFamily[ClassContractModule]):
-    """Per-module class contracts; read alike from scanned and installed source."""
     item_type = ClassContractModule
     focused_report_local_only = False
     @classmethod
@@ -78,7 +76,6 @@ def _dispatch_copies(contract_modules: Sequence[ClassContractModule]) -> Iterato
             if copy.owner_module not in scanned: yield copy
 
 class ParallelForeignContractDetector(CompactClassIndexMultiProjectionDetector):
-    """Detect a repo class re-declaring the contract of a same-named imported class."""
     detector_id = "parallel_foreign_contract"
     module_projection_families = (ClassContractProjectionFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True

@@ -1,20 +1,12 @@
-"""Static cross-family `DeclaredFamily` / `ModuleMembers` join tracing for `mro` and `family-keys`.
-
-Traces a `DeclaredFamily` (or one of its concrete members) through key-producing
-classmethods/attributes (e.g. `panel_type.qt_panel_module()`) into companion
-`TargetFamily.member_named(...)` / `member_or_default(...)` lookups, including
-one-hop helper / `functools.partial` forwarding, and reports matched vs. missing
-companion members.
-"""
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.ast_projection import visit_children, ShallowAstNodeProbe, FunctionDefVisitorMixin
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import QueryClassRecord
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 _LOOKUP_METHODS = frozenset({'member_named', 'member_or_default'})
 _SELF_OR_CLS_NAMES = frozenset({'self', 'cls'})
 
@@ -33,7 +25,6 @@ CompanionFamilyJoinEntry = declare_record('CompanionFamilyJoinEntry', [('source_
 
 @dataclass(frozen=True)
 class CompanionFamilyJoin:
-    """A traced join from a source `DeclaredFamily` into a companion `member_named` family."""
     source_family_fqn: str
     key_producer: str
     key_is_call: bool
@@ -49,20 +40,15 @@ class CompanionFamilyJoin:
     def render_lines(self, focus_member_fqn: str='') -> list[str]:
         producer_label = f'{self.key_producer}()' if self.key_is_call else self.key_producer
         target_short = self.target_family_fqn.rsplit('.', 1)[-1]
-        status = f'{self.matched_count}/{len(self.entries)} matched, {self.missing_count} MISSING' if self.missing_count else f'{self.matched_count}/{len(self.entries)} matched'
-        lines = [f'    via {producer_label} -> {target_short}.{self.lookup_method} ({self.site_file}:{self.site_line}) [{status}]:']
+        lines = [f"    via {producer_label} -> {target_short}.{self.lookup_method} ({self.site_file}:{self.site_line}) [{(f'{self.matched_count}/{len(self.entries)} matched, {self.missing_count} MISSING' if self.missing_count else f'{self.matched_count}/{len(self.entries)} matched')}]:"]
         for entry in tuple((entry for entry in self.entries if entry.source_fqn == focus_member_fqn)) if focus_member_fqn else self.entries:
             if entry.is_missing: lines.append(f"      {entry.source_short} -> {entry.resolved_key!r} -> MISSING in {target_short}{(f' (expected under {entry.expected_module})' if entry.expected_module else '')}")
-            else:
-                target_member = entry.target_fqn.rsplit('.', 1)[-1]
-                lines.append(f'      {entry.source_short} -> {entry.resolved_key!r} -> {target_member} ({entry.target_location})')
+            else: lines.append(f"      {entry.source_short} -> {entry.resolved_key!r} -> {entry.target_fqn.rsplit('.', 1)[-1]} ({entry.target_location})")
         return lines
     def to_payload(self) -> dict[str, object]:
         return {'source_family': self.source_family_fqn, 'key_producer': self.key_producer, 'key_is_call': self.key_is_call, 'target_family': self.target_family_fqn, 'lookup_method': self.lookup_method, 'site_file': self.site_file, 'site_line': self.site_line, 'matched_count': self.matched_count, 'missing_count': self.missing_count, 'entries': [entry.to_payload() for entry in self.entries]}
 
-class _ShallowNodeProbe(ast.NodeVisitor):
-    """Single-node AST matcher that never recurses into child nodes."""
-    def generic_visit(self, node: ast.AST) -> None: del node
+_ShallowNodeProbe = declare_member('_ShallowNodeProbe', (ShallowAstNodeProbe,))
 
 def _name_probe(_node: ast.AST):
     identifier: str = ''
@@ -71,7 +57,6 @@ def _name_probe(_node: ast.AST):
     return identifier
 
 class _AttrProbe(_ShallowNodeProbe):
-    """Extract `(base_name, attr_name)` for a direct `base.attr` node."""
     def __init__(self) -> None:
         self.base_name: str = ''
         self.attr_name: str = ''
@@ -80,7 +65,6 @@ class _AttrProbe(_ShallowNodeProbe):
         self.base_name = _name_probe(node.value)
 
 class _StringLiteralProbe(_ShallowNodeProbe):
-    """Extract a string constant value (or distinguish `None` vs non-string)."""
     def __init__(self) -> None:
         self.has_string: bool = False
         self.string_value: str = ''
@@ -107,16 +91,13 @@ def _key_arg_extractor(_node: ast.AST):
 
 def _extract_key_exprs(expr: ast.AST) -> tuple[_DirectKeyExpr, ...]: return tuple(_key_arg_extractor(expr))
 
-def _bare_name(expr: ast.AST) -> str: return _name_probe(expr)
-
 def _callee_simple_name(func_expr: ast.AST) -> str:
-    if (direct := _bare_name(func_expr)): return direct
+    if (direct := _name_probe(func_expr)): return direct
     attr_probe = _AttrProbe()
     attr_probe.visit(func_expr)
     return attr_probe.attr_name
 
 class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Scan one module for `Target.member_named(...)` sites and helper/partial forwarders."""
     def __init__(self) -> None:
         self.lookup_sites: list[_MemberNamedCallSite] = []
         self.forward_sites: list[_HelperForwardSite] = []
@@ -145,11 +126,10 @@ class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
         direct_keys = _extract_key_exprs(arg0)
         enclosing_func = ''
         param_index = -1
-        if not direct_keys: enclosing_func, param_index = self._resolve_enclosing_param(_bare_name(arg0))
+        if not direct_keys: enclosing_func, param_index = self._resolve_enclosing_param(_name_probe(arg0))
         self.lookup_sites.append(_MemberNamedCallSite(target_name=attr_probe.base_name, lookup_method=attr_probe.attr_name, lineno=node.lineno, direct_keys=direct_keys, enclosing_func=enclosing_func, param_index=param_index))
     def _record_forwarded_args(self, callee_name: str, args: Sequence[ast.expr]) -> None:
-        for idx, arg in enumerate(args):
-            for key_expr in _extract_key_exprs(arg): self.forward_sites.append(_HelperForwardSite(callee_name=callee_name, arg_index=idx, key_expr=key_expr))
+        for idx, arg in enumerate(args): self.forward_sites.extend((_HelperForwardSite(callee_name=callee_name, arg_index=idx, key_expr=key_expr) for key_expr in _extract_key_exprs(arg)))
     def visit_Call(self, node: ast.Call) -> None:
         attr_probe = _AttrProbe()
         attr_probe.visit(node.func)
@@ -160,7 +140,6 @@ class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.generic_visit(node)
 
 class _ClassMetadataCollector(ast.NodeVisitor):
-    """Collect string `ClassVar` assignments, `discovery_package`, and method return ASTs."""
     def __init__(self, target_class_name: str) -> None:
         self.target_class_name = target_class_name
         self.string_attrs: dict[str, str] = {}
@@ -189,24 +168,26 @@ def _class_body_item_collector(_root, parent: _ClassMetadataCollector):
         match _node:
             case ast.Assign() as node:
                 for target in node.targets:
-                    if (name := _bare_name(target)): _parent._record_attr(name, node.value)
+                    if (name := _name_probe(target)): _parent._record_attr(name, node.value)
             case ast.AnnAssign() as node:
-                if not (name := _bare_name(node.target)): return
+                if not (name := _name_probe(node.target)): return
                 for value_node in _ast_expr_tuple(node.value): _parent._record_attr(name, value_node)
             case ast.FunctionDef() as node:
-                ret_probe = _SingleReturnProbe()
-                for body_stmt in node.body: ret_probe.visit(body_stmt)
-                if ret_probe.values: _parent.method_returns[node.name] = ret_probe.values[0]
+                _ret_probe_values = _single_return_probe(node.body)
+                if _ret_probe_values: _parent.method_returns[node.name] = _ret_probe_values[0]
     _visit(_root)
 
-class _SingleReturnProbe(ast.NodeVisitor):
-    """Capture the return expression of a simple helper method."""
-    def __init__(self) -> None: self.values: list[ast.expr] = []
-    def visit_Return(self, node: ast.Return) -> None:
-        if not self.values: self.values.extend(_ast_expr_tuple(node.value))
+def _single_return_probe(_roots):
+    (values): list[ast.expr] = []
+    def _visit(_node):
+        match _node:
+            case ast.Return() as node:
+                if not values: values.extend(_ast_expr_tuple(node.value))
+            case _: visit_children(_node, _visit)
+    for _item in _roots: _visit(_item)
+    return values
 
 class _KeyExprEvaluator(_ShallowNodeProbe):
-    """Statically evaluate simple classmethod key expressions (`cls.x or f'{cls.declared_name}_panel'`)."""
     def __init__(self, declared_name: str, attrs: dict[str, str]) -> None:
         self.declared_name = declared_name
         self.attrs = attrs
@@ -226,7 +207,7 @@ class _KeyExprEvaluator(_ShallowNodeProbe):
             self.resolved = text
             self.ok = True
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _bare_name(node.value) not in _SELF_OR_CLS_NAMES: return
+        if _name_probe(node.value) not in _SELF_OR_CLS_NAMES: return
         if node.attr == 'declared_name':
             self.resolved = self.declared_name
             self.ok = True
@@ -291,21 +272,16 @@ def _evaluate_member_key(index: RepositoryQueryIndex, member_cls: QueryClassReco
     return evaluator.resolved if evaluator.ok else ''
 
 def enclosing_declared_family_root(index: RepositoryQueryIndex, target: QueryClassRecord) -> QueryClassRecord | None:
-    """Return `target` if it is a `DeclaredFamily` root with members, else its outermost ancestor `DeclaredFamily` root that contains `target` as a member."""
     if index.family_member_names(target): return target
     outermost: QueryClassRecord | None = None
     for anc_fqn in index.c3_mro(target.fqn)[1:]:
-        if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
-        if target.fqn in index.family_member_names(anc).values(): outermost = anc
+        if (anc := index.classes_by_fqn.get(anc_fqn)) is not None and target.fqn in index.family_member_names(anc).values(): outermost = anc
     return outermost
 
 def _resolve_target_class(index: RepositoryQueryIndex, module_name: str, scanner: _ModuleJoinScanner, target_name: str) -> QueryClassRecord | None:
-    if target_name in scanner.local_classes and (local := index.classes_by_fqn.get(f'{module_name}.{target_name}')) is not None: return local
-    if (imported_fqn := scanner.imports.get(target_name)) and (resolved := index.classes_by_fqn.get(imported_fqn)) is not None: return resolved
-    return matches[0] if len((matches := index.find_classes(target_name))) == 1 else None
+    return local if target_name in scanner.local_classes and (local := index.classes_by_fqn.get(f'{module_name}.{target_name}')) is not None else resolved if (imported_fqn := scanner.imports.get(target_name)) and (resolved := index.classes_by_fqn.get(imported_fqn)) is not None else matches[0] if len((matches := index.find_classes(target_name))) == 1 else None
 
 def find_companion_family_joins(index: RepositoryQueryIndex, target: QueryClassRecord) -> tuple[CompanionFamilyJoin, ...]:
-    """Trace `DeclaredFamily` -> companion `TargetFamily.member_named(...)` joins."""
     if (source_root := enclosing_declared_family_root(index, target)) is None or not (source_members := index.family_member_names(source_root)): return ()
     names: set[str] = {'declared_name'}
     for anc_fqn in index.c3_mro(source_root.fqn):
@@ -339,8 +315,7 @@ def find_companion_family_joins(index: RepositoryQueryIndex, target: QueryClassR
                     matched_fqn = target_members.get(resolved_key, '')
                     matched_loc = f'{index.relpath(index.module_source_path(matched_cls.owner_module))}:{matched_cls.start_line}' if matched_fqn and (matched_cls := index.classes_by_fqn.get(matched_fqn)) is not None else ''
                     entries.append(CompanionFamilyJoinEntry(source_fqn=member_fqn, source_short=member_cls.short_name, resolved_key=resolved_key, target_fqn=matched_fqn, target_location=matched_loc, expected_module=f'{discovery_pkg}.{resolved_key}' if discovery_pkg and (not matched_fqn) else ''))
-                matched_any = any((not entry.is_missing for entry in entries))
-                if entries and (mentions_source or matched_any):
+                if entries and (mentions_source or any((not entry.is_missing for entry in entries))):
                     seen_joins.add(dedup_key)
                     joins.append(CompanionFamilyJoin(source_family_fqn=source_root.fqn, key_producer=key_expr.attr_name, key_is_call=key_expr.is_call, target_family_fqn=target_cls.fqn, lookup_method=site.lookup_method, site_file=rel_file, site_line=site.lineno, entries=tuple(entries)))
     return tuple(joins)
@@ -361,13 +336,11 @@ def _with_companion_joins(index: RepositoryQueryIndex, result: QueryResult, targ
     return QueryResult.from_lines(_insert_before_next_hint(result.text.splitlines(), join_lines), {**result.json_payload, 'companion_family_joins': serialized}, exit_code=result.exit_code)
 
 def attach_mro_companion_joins(index: RepositoryQueryIndex, result: QueryResult) -> QueryResult:
-    """Attach traced `DeclaredFamily` -> companion `member_named` joins to an `mro` result."""
     raw_fqn = result.json_payload.get('fqn')
     fqn_key = f'{raw_fqn}' if raw_fqn else ''
     return result if (target_cls := (index.classes_by_fqn.get(fqn_key) if fqn_key else None)) is None else _with_companion_joins(index, result, target_cls, focus_member_fqn='' if enclosing_declared_family_root(index, target_cls) is target_cls else target_cls.fqn)
 
 def attach_family_keys_companion_joins(index: RepositoryQueryIndex, result: QueryResult, re_execute: Callable[[str], QueryResult]) -> QueryResult:
-    """Attach traced `DeclaredFamily` -> companion `member_named` joins to a `family-keys` result."""
     if (requested := (index.classes_by_fqn.get(family_key) if (family_key := (f'{raw_family}' if (raw_family := result.json_payload.get('family')) else '')) else None)) is None: return result
     target_cls = requested
     focus_member_fqn = ''

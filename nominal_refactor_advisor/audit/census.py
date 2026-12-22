@@ -1,4 +1,3 @@
-"""Aggregates of parse outcomes, and the tables that render them."""
 from __future__ import annotations
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
@@ -22,13 +21,11 @@ class Census(JsonReport):
     def tally(self) -> Tally: return sum((o.tally for o in self.measured), Tally())
     def coverage_warning(self) -> str:
         lost = sum((o.code_lines for o in self.unparsed))
-        total = lost + sum((o.code_lines for o in self.measured))
-        return f"WARNING: {len(self.unparsed)} files ({lost} of {total} code lines) did not parse under Python {interpreter()} and were NOT measured. Re-run with the project's Python."
+        return f"WARNING: {len(self.unparsed)} files ({lost} of {lost + sum((o.code_lines for o in self.measured))} code lines) did not parse under Python {interpreter()} and were NOT measured. Re-run with the project's Python."
     def render_coverage(self) -> str: return self.coverage_warning() if self.unparsed else ''
     def render_top(self, n: int) -> str:
         ranked = sorted(self.measured, key=lambda o: -o.tally.score())[:n]
-        weighted = ', '.join((f'{m.family_name} x{m.weight}' for m in self.table.measures if m.weight))
-        lines = [f'Top {n} files by weighted debt ({weighted}):']
+        lines = [f"Top {n} files by weighted debt ({', '.join((f'{m.family_name} x{m.weight}' for m in self.table.measures if m.weight))}):"]
         lines += [f'  {o.tally.score():>6}  {o.path}  (code lines {o.tally.code_lines:+})' for o in ranked]
         return '\n'.join(lines) if ranked else ''
     @classmethod

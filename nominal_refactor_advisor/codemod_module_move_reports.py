@@ -1,4 +1,3 @@
-"""Proof-bearing dependency reports for module-move refactors."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
@@ -15,7 +14,6 @@ ModuleMoveSourceLocalDependency = declare_record('ModuleMoveSourceLocalDependenc
 ModuleMoveSourceLocalDependencyResolution = declare_record('ModuleMoveSourceLocalDependencyResolution', [('import_dependencies', 'tuple[ModuleMoveSourceLocalDependency, ...]', ()), ('unresolved_names', 'tuple[str, ...]', ()), ('destination_conflict_names', 'tuple[str, ...]', ())], namespace={'blocked': classmethod(lambda cls, names: cls(unresolved_names=names))})
 
 class ModuleMoveObstacleKind(StrEnum):
-    """Typed module-move proof failures with declaration-owned presentation."""
     SOURCE_LOCAL_DEPENDENCY = ('source_local_dependency_names', 'source-local dependencies not included in symbol_qualnames')
     SOURCE_MODULE_CONTEXT_DEPENDENCY = ('source_module_context_dependency_names', 'module-context dependencies change across module boundaries')
     DESTINATION_BUILTIN_CONFLICT = ('destination_builtin_conflict_names', 'destination bindings shadow required builtins')
@@ -39,7 +37,6 @@ ModuleMoveObstacle = declare_record('ModuleMoveObstacle', [('kind', 'ModuleMoveO
 
 @dataclass(frozen=True)
 class ModuleMoveDependencyReport(DataclassJsonReport):
-    """Dependency closure report for a multi-symbol module move."""
     selection: SourceTopLevelSymbolMoveSelection = json_report_field(included=False)
     destination_path: str
     maximum_moved_symbol_count: int | None = json_report_field(omit_none=True)

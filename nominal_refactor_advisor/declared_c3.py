@@ -1,11 +1,3 @@
-"""Python's C3 order of declared classes, read from their source without running them.
-
-A class's order is a function of its bases' orders (C3), so a class lists a
-base another of its bases already supplies exactly when dropping it leaves
-that order as it is: every lookup, and so the class, is then the same without
-it. Composing an owner and dropping a restated base both ask this one question.
-"""
-
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
@@ -21,45 +13,33 @@ makes a class a protocol only when it is a direct base, whatever the order holds
 class InconsistentDeclaredC3(NeedsInput): """Python refused a declared base order, distinct from missing creation proof."""
 
 class DeclaredC3(ABC):
-    """The C3 order of every class `ancestor` can read: scanned, installed or native,
-    once `creation` proves that creating the class keeps that order."""
     @abstractmethod
-    def ancestor(self, qualified_name: str) -> CompactIndexedClass | None:
-        """The class a base names, or None when nothing NRA reads declares it."""
-        raise NotImplementedError
+    def ancestor(self, qualified_name: str) -> CompactIndexedClass | None: raise NotImplementedError
     @property
     @abstractmethod
-    def creation(self) -> ClassCreationOrderProof:
-        """What creating a class does to its order: the one proof the class index's MRO authority reads too."""
-        raise NotImplementedError
+    def creation(self) -> ClassCreationOrderProof: raise NotImplementedError
     def declared(self, symbol: str) -> CompactIndexedClass:
         if (indexed := self.ancestor(symbol)) is None:
             raise NeedsInput(f'`{symbol}` has no declaration the scan or an installed `.py`/`.pyi` source holds (searched repo `.venv`, `VIRTUAL_ENV`, `sys.path`, and user site-packages; install the package or its `.pyi` stubs in the repo `.venv` or set `VIRTUAL_ENV`/`PYTHONPATH`)', NeededInput.PROOF)
         return indexed
     def bases(self, symbol: str) -> tuple[str, ...]:
-        """Its bases, each by the symbol it resolves to: a re-export is the class it names. Creation's own last bases follow the named ones."""
         declared = self.declared(symbol)
         named_bases = [qualified_name if NativeMroBase.for_qualified_name(qualified_name) or namespace_read_native(qualified_name) else self.declared(qualified_name).symbol for reference in declared.base_references for qualified_name in ('.'.join(reference.resolved_parts),)]
         if (implicit_base := declared.implicit_base_name) is not None: named_bases.append(implicit_base)
         return tuple(named_bases) or (NativeMroBase.OBJECT.value,)
     @cached_property
-    def inert_types(self) -> dict[str, type]:
-        """Each class's inert stand-in, once built: Python's own C3 orders them."""
-        return {}
+    def inert_types(self) -> dict[str, type]: return {}
     def inert(self, symbol: str) -> type:
-        """The inert class standing for `symbol` in an MRO: a native as `RuntimeProofBases` stands it in, a declaration by the shared `DeclarationMroType` factory over its declared bases."""
         if symbol not in self.inert_types:
             native = RuntimeProofBases().foreign_base(symbol)
             self.inert_types[symbol] = native if native is not None else self.composed(symbol, self.bases(symbol))
         return self.inert_types[symbol]
     def composed(self, symbol: str, bases: tuple[str, ...]) -> type:
-        """An inert `symbol` over `bases`; Python refusing their order is a proof the class needs."""
         try: return DeclarationMroType.from_declaration(self.declared(symbol), tuple((self.inert(base) for base in bases)))
         except TypeError as refused:
             raise InconsistentDeclaredC3(f"`{symbol.rpartition('.')[2]}` has no C3 order with bases " + ', '.join((f"`{base.rpartition('.')[2]}`" for base in bases)), NeededInput.PROOF) from refused
     @staticmethod
     def entry_symbol(entry: type) -> str:
-        """The symbol an inert MRO entry stands for."""
         if isinstance(entry, DeclarationMroType): return entry.declaration.symbol
         return entry.__name__ if (native := NativeMroBase.for_python_type(entry)) is None else native.value
     def _inert_with(
@@ -103,23 +83,9 @@ class DeclaredC3(ABC):
         except NeedsInput as unproved: raise NeedsInput(f"`{symbol.rpartition('.')[2]}` has no proved created order: {unproved}", *unproved.needs) from unproved
         for_python_type = NativeMroBase.for_python_type
         return tuple((ancestor.declaration.symbol if type(ancestor) is DeclarationMroType or isinstance(ancestor, DeclarationMroType) else native.value if (native := for_python_type(ancestor)) is not None else ancestor.__name__ for ancestor in mro))
-    def linearized(self, symbol: str, bases: tuple[str, ...] | None=None) -> tuple[str, ...]:
-        """Python's C3 order of `symbol`, over its declared bases or `bases`; refuses when creating a class with that ancestry is not proved to keep it."""
-        return self._require_created_order(symbol, self.inert(symbol) if bases is None else self.composed(symbol, bases))
-    def linearized_with(self, symbol: str, overrides: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]:
-        """Python's C3 order of `symbol` when each class in `overrides` takes its new direct bases; refuses when C3 or class creation fails anywhere in the resulting ancestry."""
-        return self._require_created_order(symbol, self._inert_with(symbol, overrides, {}))
+    def linearized(self, symbol: str, bases: tuple[str, ...] | None=None) -> tuple[str, ...]: return self._require_created_order(symbol, self.inert(symbol) if bases is None else self.composed(symbol, bases))
+    def linearized_with(self, symbol: str, overrides: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]: return self._require_created_order(symbol, self._inert_with(symbol, overrides, {}))
     def restated_bases(self, symbol: str, plain: Sequence[bool], leading: tuple[str, ...]=()) -> tuple[tuple[int, str], ...]:
-        """The bases `symbol` lists that another of its bases already supplies, as
-            (position among its listed bases, the base supplying it), with `leading`
-            first among its bases, as a composition puts its owners.
-
-            `plain` marks each listed base a name or attribute spells: a subscripted
-            or computed base is never one. A base is restated when another base's
-            order holds it and the class's order without it is exactly its order with
-            it; each is tried on the bases the earlier drops left. A base whose
-            presence `__bases__` itself reads at creation is never restated.
-            """
         listed = self.bases(symbol)
         kept = tuple((base for base in (*leading, *listed) if base != NativeMroBase.OBJECT.value))
         whole = self.linearized(symbol, kept)
@@ -136,7 +102,6 @@ class DeclaredC3(ABC):
         return tuple(restated)
 
 def c3_merge(sequences: Sequence[Sequence[str]]) -> tuple[str, ...] | None:
-    """Python's C3 linearization merge; returns None if bases have no consistent MRO."""
     result: list[str] = []
     active = [list(seq) for seq in sequences if seq]
     while active:

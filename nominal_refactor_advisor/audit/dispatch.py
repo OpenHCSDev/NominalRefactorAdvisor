@@ -1,4 +1,3 @@
-"""Dispatch outside the family that owns the cases: a subject decided by comparing literals, by testing types, or by primitive handler arms."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
@@ -6,13 +5,11 @@ import typing
 from abc import abstractmethod
 from collections.abc import Iterator
 from metaclass_registry.mro_dispatch import MroDispatch, handles
-from nominal_refactor_advisor.audit.measures import NodeCount
+from nominal_refactor_advisor.audit.measures import NodeCount, MechanismOwners
 from nominal_refactor_advisor.audit.gate import PerFileModuleMeasure, PerFileOccurrenceMeasure
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.audit.measures import MechanismOwners
 
 class MatchArms:
-    """The patterns each arm of a ``match`` tests: ``case A() | B() as x:`` tests two."""
     @classmethod
     def alternatives(cls, pattern: ast.pattern) -> Iterator[ast.pattern]:
         match pattern:
@@ -25,7 +22,6 @@ class MatchArms:
         for case in node.cases: yield from cls.alternatives(case.pattern)
 
 class DispatchCases(MroDispatch):
-    """Collect cases of one external Python AST without executing its source."""
     minimum_arms = 3
     def __init__(self) -> None:
         self.cases: dict[str, set[str]] = {}
@@ -34,9 +30,7 @@ class DispatchCases(MroDispatch):
         identity = ast.dump(subject)
         self.subjects.setdefault(identity, subject)
         self.cases.setdefault(identity, set()).add(case)
-    def decided(self) -> tuple[tuple[ast.AST, frozenset[str]], ...]:
-        """Each subject decided case by case, with its cases, screened at the arm minimum."""
-        return tuple(((self.subjects[identity], frozenset(cases)) for identity, cases in self.cases.items() if len(cases) >= self.minimum_arms))
+    def decided(self) -> tuple[tuple[ast.AST, frozenset[str]], ...]: return tuple(((self.subjects[identity], frozenset(cases)) for identity, cases in self.cases.items() if len(cases) >= self.minimum_arms))
     def groups(self) -> tuple[frozenset[str], ...]: return tuple((cases for _, cases in self.decided()))
     def read_function(self, function: ast.AST) -> None:
         pending = list(ast.iter_child_nodes(function))
@@ -65,7 +59,6 @@ class LiteralDispatchCases(MatchArms, DispatchCases):
                 case ast.MatchValue(value=value) if self.literal(value): self.add(node.subject, repr(value.value))
 
 class TypeTests(MatchArms, MroDispatch):
-    """Every test of a value's type in Python syntax: isinstance, issubclass, ``type(x) is``, ``x is C``, ``x in (A, B)`` and class patterns. A reader decides what a test means."""
     instance_checks: typing.ClassVar[frozenset[str]] = frozenset((check.__name__ for check in (isinstance, issubclass)))
     exact: typing.ClassVar[str] = type.__name__
     @abstractmethod
@@ -90,12 +83,6 @@ class TypeTests(MatchArms, MroDispatch):
 TypeDispatchCases = declare_member('TypeDispatchCases', (TypeTests, DispatchCases), tested=lambda self, subject, kind, at: (self.add(subject, ast.dump(kind)), None)[1])
 
 class DispatchMeasure(PerFileOccurrenceMeasure, NodeCount):
-    """Per function: subjects decided case by case outside the family that owns the cases,
-    screened at three arms, with per-file growth isolation.
-
-    These are candidates, not a proof that an external taxonomy is ours. Review
-    ownership at each reported site; no exception roster or second registry.
-    """
     weight = 5
     node_types = (ast.FunctionDef, ast.AsyncFunctionDef)
     @classmethod
@@ -103,7 +90,6 @@ class DispatchMeasure(PerFileOccurrenceMeasure, NodeCount):
     def collector(cls) -> DispatchCases: ...
     @classmethod
     def decided(cls, node: ast.AST) -> tuple[tuple[ast.AST, frozenset[str]], ...]:
-        """One function's subjects decided case by case; the overlay lists these too."""
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): return ()
         collector = cls.collector()
         collector.read_function(node)
@@ -120,13 +106,6 @@ StringDispatchArms = declare_member('StringDispatchArms', (DispatchArms, StringD
 TypeSwitchArms = declare_member('TypeSwitchArms', (DispatchArms, TypeSwitch))
 
 class BuiltinHandlerTypeSwitch(PerFileModuleMeasure):
-    """Primitive MroDispatch arms outside the codec, even one per method; per-file counts
-    prevent moving primitive debt.
-
-    Splitting a primitive switch into decorated methods is counted arm by arm. AST/domain
-    handlers are a different taxonomy. See the shared collector's screening scope; this count
-    does not prove native execution ownership.
-    """
     builtin_types = (dict, list, str, int, float, bool, tuple)
     weight = 5
     @classmethod

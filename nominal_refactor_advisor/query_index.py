@@ -1,7 +1,6 @@
-"""Stat-validated incremental repository index, C3 MRO, and cross-module receiver resolution."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from nominal_refactor_advisor.query_compilation import ModuleSummaryPreparation
+from nominal_refactor_advisor.query_compilation import ModuleSummaryPreparation, ForeignSyntaxSkip, ModuleSummary
 import ast
 import contextlib
 import hashlib
@@ -29,7 +28,6 @@ from nominal_refactor_advisor.product_flow import CompactFlowContext, CompactPro
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import member_source_spans
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
-from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleSummary
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.query_records import AccessMode, WriteAccess, CallSiteTuple, ClassMemberTuple, FieldAccessTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, ReferenceSiteTuple, ResolvedFieldAccessTuple, SELF_TYPE_SENTINEL, _CALLABLE_MEMBER_KINDS, iterated_type, mapping_value_type, _CLASS_FACTORY_METHOD_PREFIXES, _EXTERNAL_BASE_SKIP_NAMES, _FAMILY_ITER_METHOD_NAMES, _declared_words, _suggest_close_names
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource, _CachedModuleSummaries, _CapturedQuerySource, _CapturedSourceTextBase, _DiskQuerySource, _ModuleSummaries, _QuerySource, _RecordedQuerySource
@@ -37,21 +35,19 @@ from nominal_refactor_advisor.query_syntax import QuerySourceText, QuerySourceSn
 from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy, SourceRoot
 
 class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
-    """A receiver-chain step through a container whose recorded element type is `elem`."""
     __registry__: ClassVar[dict[str, type[_ContainerHop]]]
     __registry_key__ = 'token'
     __skip_if_no_key__ = True
     token: ClassVar[str]
     @staticmethod
     @abstractmethod
-    def through(elem: str) -> tuple[str, str]: """The (value type, element type) the step leaves."""
+    def through(elem: str) -> tuple[str, str]: pass
 _IndexHop = declare_member('_IndexHop', (_ContainerHop,), token='[]', through=staticmethod(lambda elem: (mapping_value_type(elem), '')))
 _IterateHop = declare_member('_IterateHop', (_ContainerHop,), token='*', through=staticmethod(lambda elem: (iterated_type(elem), '')))
 _ValuesViewHop = declare_member('_ValuesViewHop', (_ContainerHop,), token='values', through=staticmethod(lambda elem: ('', mapping_value_type(elem))))
 
 @dataclass(frozen=True, slots=True)
 class QueryResult:
-    """Rendered output of one `nra query` invocation."""
     text: str
     json_payload: Mapping[str, object]
     exit_code: int = 0
@@ -64,32 +60,24 @@ class QueryResult:
         payload: dict[str, object] = {'error': 'not_found', 'kind': subject_kind, 'target': target}
         if suggestions: payload['suggestions'] = list(suggestions)
         return cls(text='\n'.join(lines), json_payload=payload, exit_code=1)
-    def extended(self, lines: Sequence[str], **payload: object) -> QueryResult:
-        """This result with `lines` appended to its text and `payload` merged into its JSON."""
-        return QueryResult(text='\n'.join((self.text, *lines)), json_payload={**self.json_payload, **payload}, exit_code=self.exit_code)
+    def extended(self, lines: Sequence[str], **payload: object) -> QueryResult: return QueryResult(text='\n'.join((self.text, *lines)), json_payload={**self.json_payload, **payload}, exit_code=self.exit_code)
     @classmethod
     def from_lines(cls, lines: Sequence[str], payload: Mapping[str, object], *, exit_code: int=0) -> QueryResult: return cls(text='\n'.join(lines), json_payload=payload, exit_code=exit_code)
     @classmethod
     def ambiguous_classes(cls, index: RepositoryQueryIndex, target_name: str, matches: Sequence[QueryClassRecord], *, exit_code: int=2) -> QueryResult:
         lines = [f'Multiple classes match {target_name!r}; qualify with module:']
-        for m in matches:
-            loc = f'{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}'
-            lines.append(f'  {m.fqn}  ({loc})')
+        lines.extend((f"  {m.fqn}  ({f'{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}'})" for m in matches))
         return cls.from_lines(lines, {'ambiguous': [{'fqn': m.fqn, 'file': index.relpath(index.module_source_path(m.owner_module)), 'line': m.start_line} for m in matches]}, exit_code=exit_code)
     @classmethod
     def ambiguous_symbols(cls, index: RepositoryQueryIndex, target_name: str, matches: Sequence[QuerySymbolRecord], *, exit_code: int=2) -> QueryResult:
         lines = [f'Multiple symbols match {target_name!r}; qualify with module:']
-        for m in matches:
-            loc = f'{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}'
-            lines.append(f'  {m.fqn}  [{m.decl_kind}]  ({loc})')
+        lines.extend((f"  {m.fqn}  [{m.decl_kind}]  ({f'{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}'})" for m in matches))
         return cls.from_lines(lines, {'ambiguous': [{'fqn': m.fqn, 'kind': m.decl_kind, 'file': index.relpath(index.module_source_path(m.owner_module)), 'line': m.start_line} for m in matches]}, exit_code=exit_code)
     @classmethod
     def from_batch(cls, root: Path, targets: Sequence[str], results: Sequence[QueryResult]) -> QueryResult:
-        exit_code = max((res.exit_code for res in results), default=0)
-        return cls(text='\n\n'.join((res.text for res in results)), json_payload={'root': str(root), 'targets': list(targets), 'results': [{'target': target, 'exit_code': res.exit_code, 'result': res.json_payload} for target, res in zip(targets, results, strict=True)]}, exit_code=exit_code)
+        return cls(text='\n\n'.join((res.text for res in results)), json_payload={'root': str(root), 'targets': list(targets), 'results': [{'target': target, 'exit_code': res.exit_code, 'result': res.json_payload} for target, res in zip(targets, results, strict=True)]}, exit_code=max((res.exit_code for res in results), default=0))
 
 class _ReceiverClassification(ABC):
-    """Nominal classification of a static attribute/field receiver against a target family."""
     match_label: ClassVar[str]
     @classmethod
     @abstractmethod
@@ -122,7 +110,6 @@ class _OtherTypedReceiver(_ReceiverClassification):
         excluded_counter[0] += 1
 
 def _c3_merge_checked(sequences: list[list[str]]) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
-    """Standard C3 linearization merge; returns `(mro, ())` or `(None, stuck_heads)`."""
     result: list[str] = []
     seqs = [list(s) for s in sequences if s]
     while seqs:
@@ -143,7 +130,6 @@ def _c3_merge_checked(sequences: list[list[str]]) -> tuple[tuple[str, ...] | Non
     return (tuple(result), ())
 
 def _tarjan_sccs(nodes: Sequence[str], edges: Mapping[str, Iterable[str]]) -> list[tuple[str, ...]]:
-    """Compute strongly connected components in reverse topological order (leaves first)."""
     index_counter = 0
     indices: dict[str, int] = {}
     lowlink: dict[str, int] = {}
@@ -182,7 +168,6 @@ QueryIndexIdentity = declare_record('QueryIndexIdentity', [('modules_digest', 's
 
 @dataclass(frozen=True)
 class QueryRetentionPolicy:
-    """Select which summary and record payloads to retain for unchanged modules."""
     full_paths: frozenset[str]
     deleted_member_names: frozenset[str] = frozenset()
     removed_keywords: frozenset[str] = frozenset()
@@ -196,7 +181,6 @@ class QueryRetentionPolicy:
 
 @dataclass(frozen=True)
 class RepositoryQueryIndex(_QueryIndexScope):
-    """Incrementally cached static repository index backing all `nra query` verbs."""
     modules: tuple[QueryModuleRecord, ...]
     cache_hit_count: int
     parsed_count: int
@@ -207,13 +191,11 @@ class RepositoryQueryIndex(_QueryIndexScope):
     skipped_foreign_syntax: tuple[ForeignSyntaxSkip, ...] = ()
     _precomputed_identity: QueryIndexIdentity | None = None
     def without_tests(self) -> RepositoryQueryIndex:
-        """Return a production-only view of this index without reloading summaries."""
         if not self.include_tests: return self
         prod_modules = tuple((mod for mod in self.modules if not PythonSourcePathPolicy.is_test_path(Path(mod.source_path))))
         prod_paths = frozenset((mod.source_path for mod in prod_modules))
         return replace(self, include_tests=False, modules=prod_modules, load_seconds=0.0, _summaries={path: summary for path, summary in self._summaries.items() if path in prod_paths})
     def sources_digest(self) -> str:
-        """Content digest over every indexed module's path and source digest."""
         hasher = hashlib.blake2s(digest_size=16)
         for mod in self.modules:
             summary = self._summaries.get(mod.source_path)
@@ -230,7 +212,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         if source_digest and ResidentRepoStore.is_enabled(): ResidentRepoStore.put_query_shard_digest(tag, path_key, source_digest, digest)
         return digest
     def captured_identity(self) -> QueryIndexIdentity:
-        """Digest recorded module records and all reader shards without pinning them in memory."""
         if self._precomputed_identity is not None: return self._precomputed_identity
         modules_hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
@@ -247,7 +228,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return QueryIndexIdentity(root=self.root, include_tests=self.include_tests, modules_digest=modules_hasher.hexdigest(), readers_digest=readers_hasher.hexdigest())
     @staticmethod
     def _semantic_module_payload(mod_record: QueryModuleRecord, rel_path: str) -> tuple[object, ...]:
-        """Semantic module summary payload excluding volatile filesystem `mtime_ns`/`byte_size`."""
         return (mod_record.import_name, rel_path, mod_record.classes, mod_record.symbols, mod_record.type_aliases, mod_record.marker_classes, mod_record.rosters, mod_record.func_return_types, mod_record.param_signatures, mod_record.signatures, mod_record.constructions, mod_record.receiver_constructions, mod_record.super_calls)
     @staticmethod
     def _dto_module_payload(mod_record: QueryModuleRecord, rel_path: str) -> tuple[object, ...]:
@@ -255,46 +235,35 @@ class RepositoryQueryIndex(_QueryIndexScope):
     @staticmethod
     def _class_hierarchy_payload(mod_record: QueryModuleRecord, rel_path: str) -> tuple[object, ...]: return (mod_record.import_name, rel_path, tuple(((cls.fqn, cls.raw_bases, cls.resolved_bases) for cls in mod_record.classes)))
     def dto_digest(self) -> str:
-        """Content digest over DTO class shapes (bases, dataclass fields, member types, lines)."""
         hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
-            src_digest = self._module_source_digest(mod_record.source_path)
-            hasher.update(self._cached_shard_digest('hdto', mod_record.source_path, src_digest, self._dto_module_payload(mod_record, self.relpath(mod_record.source_path))))
+            hasher.update(self._cached_shard_digest('hdto', mod_record.source_path, self._module_source_digest(mod_record.source_path), self._dto_module_payload(mod_record, self.relpath(mod_record.source_path))))
         return hasher.hexdigest()
     def class_hierarchy_digest(self) -> str:
-        """Content digest over every indexed class's FQN and declared/resolved bases."""
         hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
-            src_digest = self._module_source_digest(mod_record.source_path)
-            hasher.update(self._cached_shard_digest('hhier', mod_record.source_path, src_digest, self._class_hierarchy_payload(mod_record, self.relpath(mod_record.source_path))))
+            hasher.update(self._cached_shard_digest('hhier', mod_record.source_path, self._module_source_digest(mod_record.source_path), self._class_hierarchy_payload(mod_record, self.relpath(mod_record.source_path))))
         return hasher.hexdigest()
     def classes_digest(self) -> str:
-        """Content digest over every indexed module's semantic class/symbol record."""
         hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
-            src_digest = self._module_source_digest(mod_record.source_path)
-            hasher.update(self._cached_shard_digest('hmod', mod_record.source_path, src_digest, self._semantic_module_payload(mod_record, self.relpath(mod_record.source_path))))
+            hasher.update(self._cached_shard_digest('hmod', mod_record.source_path, self._module_source_digest(mod_record.source_path), self._semantic_module_payload(mod_record, self.relpath(mod_record.source_path))))
         return hasher.hexdigest()
     @staticmethod
     def _class_members_module_payload(mod_record: QueryModuleRecord, rel_path: str) -> tuple[object, ...]:
-        """Line-shift-invariant class & member payload for shared-member clustering."""
         return (mod_record.import_name, rel_path, tuple(((cls.fqn, cls.short_name, cls.line_span[1] - cls.line_span[0], cls.raw_bases, cls.resolved_bases, cls.dataclass_flags, cls.is_nominal_family, cls.is_abstract, tuple(((m[0], m[1], m[3], m[4], m[5]) for m in cls.members)), cls.dataclass_fields, cls.dataclass_init_enabled, cls.dataclass_init_vars, cls.dataclass_class_vars, cls.family_key_spec, tuple(((df[0], df[2]) for df in cls.default_factories)), cls.enum_member_values, cls.member_types, cls.subclass_hook_computes, cls.method_digests, tuple(((f[0], f[1], f[3]) for f in cls.instance_fields))) for cls in mod_record.classes)))
     def class_members_digest(self) -> str:
-        """Line-shift-invariant content digest over indexed class hierarchies and members."""
         hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
-            src_digest = self._module_source_digest(mod_record.source_path)
-            hasher.update(self._cached_shard_digest('hcmem', mod_record.source_path, src_digest, self._class_members_module_payload(mod_record, self.relpath(mod_record.source_path))))
+            hasher.update(self._cached_shard_digest('hcmem', mod_record.source_path, self._module_source_digest(mod_record.source_path), self._class_members_module_payload(mod_record, self.relpath(mod_record.source_path))))
         return hasher.hexdigest()
     def structure_digest(self) -> str:
-        """Content digest over semantic module records plus refs/fields/call_sites shards."""
         hasher = hashlib.blake2s(digest_size=16)
         hasher.update(self.classes_digest().encode('ascii'))
         hasher.update(b'|')
         hasher.update(self.captured_identity().readers_digest.encode('ascii'))
         return hasher.hexdigest()
     def state_shape_digest(self) -> str:
-        """Content digest over class hierarchy, `self.` field accesses, and nonlocal-bearing sources."""
         hasher = hashlib.blake2s(digest_size=16)
         fields_by_path = self.field_accesses_by_path
         summaries = self._summaries
@@ -311,22 +280,16 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return hasher.hexdigest()
     @staticmethod
     def vendored_import_bases(root: Path) -> tuple[Path, ...]:
-        """The import roots of the source trees `root` vendors (git submodules, `uv` path sources): their modules are the repository's own, named from their own root (`external/arraypipe/src/arraypipe/x.py` is `arraypipe.x`), though the root's git listing never shows a submodule's files."""
         if not root.is_dir(): return ()
         own = {root, root / 'src'}
         bases = [base for base in DeclaredRoot.source_bases(root) if base not in own]
         return tuple((base for base in bases if base / 'src' not in bases))
     @property
     def coverage(self) -> str:
-        """The trees this index read, so a zero answer says where it looked."""
         vendored = [self.relpath(str(base)) for base in self._source_bases]
         return f'{self.root}' + (f" + vendored {', '.join(vendored)}" if vendored else '')
     @contextlib.contextmanager
     def at_revision(self, revision: str) -> Iterator[RepositoryQueryIndex]:
-        """This root's index as of git `revision`, built from an exported copy of that tree.
-
-            The copy lives until the context exits, so verbs that read source text from the
-            index's paths keep working on it."""
         def git(*args: str) -> str: return subprocess.run(('git', '-C', str(self.root), *args), capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout.strip()
         prefix = git('rev-parse', '--show-prefix')
         with tempfile.TemporaryDirectory(prefix='nra-query-base-') as export_dir:
@@ -334,7 +297,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
             yield type(self).load(Path(export_dir) / prefix, include_tests=self.include_tests, use_cache=False)
     @classmethod
     def load(cls, root: Path, *, include_tests: bool=False, use_cache: bool=True, cache_dir: Path | None=None, parsed_modules: Sequence[ParsedModule]=(), parsed_source_type: type[_CapturedSourceTextBase]=_CapturedQuerySource, complete_parsed_modules: bool=False, retention: QueryRetentionPolicy | None=None) -> RepositoryQueryIndex:
-        """Read the live root; supplied ASTs replace their disk readers before compilation."""
         t0 = time.perf_counter()
         resolved_root = SourceRoot.admit(root).resolved_root
         CliProgress.phase(f'Loading sources and cache: {resolved_root}')
@@ -371,7 +333,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
             return index
     @classmethod
     def from_inputs(cls, root: Path, *, include_tests: bool=False, use_cache: bool=True, cache_dir: Path | None=None, parsed_modules: Sequence[ParsedModule]=(), parsed_source_type: type[_CapturedSourceTextBase]=_CapturedQuerySource, complete_parsed_modules: bool=False, retention: QueryRetentionPolicy | None=None) -> RepositoryQueryIndex:
-        """Use the active source authority, never live-discover over a retained corpus."""
         def captured(modules: tuple[SourceModule, ...], bases: tuple[Path, ...]) -> RepositoryQueryIndex:
             return cls.from_reader_snapshot(PythonModuleInputs.current().normalized_path(root), modules, include_tests=include_tests, use_cache=use_cache, cache_dir=cache_dir, source_bases=bases, overlay_modules=parsed_modules, overlay_source_type=parsed_source_type, retention=retention)
         return PythonModuleInputs.current().query_reader(root, PythonSourcePathPolicy(include_tests=include_tests), lambda: cls.load(root, include_tests=include_tests, use_cache=use_cache, cache_dir=cache_dir, parsed_modules=parsed_modules, parsed_source_type=parsed_source_type, complete_parsed_modules=complete_parsed_modules, retention=retention), captured)
@@ -379,15 +340,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
     def _summary_store(use_cache: bool, cache_dir: Path | None) -> _ModuleSummaries: return _CachedModuleSummaries(cache_dir if cache_dir is not None else default_query_index_cache_dir()) if use_cache else _ModuleSummaries()
     @classmethod
     def from_reader_snapshot(cls, root: Path, modules: Sequence[SourceModule | ParsedModule], *, include_tests: bool=False, use_cache: bool=True, cache_dir: Path | None=None, source_bases: tuple[Path, ...]=(), overlay_modules: Sequence[ParsedModule]=(), overlay_source_type: type[_CapturedSourceTextBase]=_CapturedQuerySource, retention: QueryRetentionPolicy | None=None) -> RepositoryQueryIndex:
-        """Compile the COMPLETE captured reader domain in one pass, without source filesystem access.
-
-            The capture owner supplies already-absolute logical identities, the full
-            filtered primary/context roster, and its known vendored source bases.
-            Overlay modules replace matching paths in place and append new paths in
-            overlay order before the single compilation pass. Primary module namespaces
-            shadow declared vendored copies; non-vendored context modules remain readers,
-            including tests whose import names match tests in another root.
-            """
         started = time.perf_counter()
         if not root.is_absolute(): raise ValueError(f'Captured root identity must be absolute: {root}')
         sources: dict[str, _QuerySource] = {}
@@ -402,7 +354,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return cls._from_sources(root, admitted, frozenset((source.identity.import_name.split('.', 1)[0] for source in admitted)), cls._summary_store(use_cache, cache_dir), include_tests=include_tests, started=started, source_bases=source_bases, retention=retention)
     @staticmethod
     def _primary_namespace_sources(root: Path, sources: Sequence[_QuerySource], source_bases: tuple[Path, ...]) -> tuple[_QuerySource, ...]:
-        """Shadow only declared dependency copies, never independent consumer readers."""
         vendored_roots = frozenset(source_bases)
         nested_vendored_roots = frozenset((base for base in vendored_roots if root in base.parents))
         vendored_paths: set[str] = set()
@@ -472,18 +423,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 precomputed_identity = QueryIndexIdentity(root=root, include_tests=include_tests, modules_digest=modules_hasher.hexdigest(), readers_digest=readers_hasher.hexdigest())
             return cls(root=root, modules=tuple(bound_records), cache_hit_count=summaries.hit_count - hits_before, parsed_count=summaries.parsed_count - parsed_before, load_seconds=time.perf_counter() - started, include_tests=include_tests, _summaries=bound_summaries, _summary_authority=summaries, _source_bases=source_bases, skipped_foreign_syntax=skipped, _precomputed_identity=precomputed_identity)
     def with_parsed_modules(self, modules: Sequence[ParsedModule], *, deleted_paths: frozenset[str]=frozenset()) -> RepositoryQueryIndex:
-        """Overlay captures; reclassify EVERY reader if the namespace changes.
-
-            Existing readers retain positioned syntax certificates, so even a context
-            change cannot send this projection back to live source files.
-            """
         started = time.perf_counter()
         sources: dict[str, _QuerySource] = {record.source_path: _RecordedQuerySource(record, self._summaries[record.source_path]) for record in self.modules if record.source_path not in deleted_paths}
         for module in modules:
             if (source := _CapturedQuerySource(module)).source_path in deleted_paths: continue
             sources[source.source_path] = source
-        roots = frozenset((source.identity.import_name.split('.', 1)[0] for source in sources.values()))
-        return type(self)._from_sources(self.root, tuple(sources.values()), roots, self._summary_authority, include_tests=self.include_tests, started=started, source_bases=self._source_bases)
+        return type(self)._from_sources(self.root, tuple(sources.values()), frozenset((source.identity.import_name.split('.', 1)[0] for source in sources.values())), self._summary_authority, include_tests=self.include_tests, started=started, source_bases=self._source_bases)
     @cached_property
     def references_by_path(self) -> Mapping[str, tuple[ReferenceSiteTuple, ...]]: return {path: summary.references for path, summary in self._summaries.items()}
     @cached_property
@@ -515,7 +460,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         memo[cls_fqn] = resolved
         return resolved
     def _declared_class_member_types(self, cls_fqn: str) -> Mapping[str, tuple[str, str]]:
-        """MRO-resolved declared `{member_name: (value_type_fqn, elem_type_fqn)}` for `cls_fqn`."""
         if (cached := (memo := self._declared_class_member_types_memo).get(cls_fqn)) is not None: return cached
         merged: dict[str, tuple[str, str]] = {}
         memo[cls_fqn] = merged
@@ -525,7 +469,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 merged[member_name] = ((cls_fqn if val_t == SELF_TYPE_SENTINEL else val_t) or prev_val, (cls_fqn if elem_t == SELF_TYPE_SENTINEL else elem_t) or prev_elem)
         return merged
     def class_member_types(self, cls_fqn: str) -> Mapping[str, tuple[str, str]]:
-        """MRO-resolved `{member_name: (value_type_fqn, elem_type_fqn)}` for `cls_fqn`, combining declared annotations/assignments with inferred runtime-receiver bindings."""
         if (cached := (memo := self._class_member_types_memo).get(cls_fqn)) is not None: return cached
         declared = self._declared_class_member_types(cls_fqn)
         if not self._has_member_bindings:
@@ -544,14 +487,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
         memo[cls_fqn] = merged
         return merged
     def descriptor_value_type(self, cls_fqn: str) -> str:
-        """What reading a class-body attribute holding a `cls_fqn` yields: the return annotation of the class's `__get__` when it is a descriptor (`_SubPath.__get__ -> Path` makes `PipelineLayout.stage2_receipt.name` a `Path` read), else `cls_fqn` itself."""
         if cls_fqn not in self.classes_by_fqn: return cls_fqn
         bound, _elem = self._declared_class_member_types(cls_fqn).get('__get__', ('', ''))
         return bound or cls_fqn
     @cached_property
     def _param_signatures(self) -> dict[str, tuple[tuple[str, ...], int, int, frozenset[str]]]: return {func_fqn: (positional, via_instance, via_class, frozenset(untyped)) for mod in self.modules for func_fqn, positional, via_instance, via_class, untyped in mod.param_signatures}
     def _callable_members(self, cls_fqn: str) -> frozenset[str]:
-        """Methods `cls_fqn` reaches through its MRO: reading one names a callable."""
         if (found := (memo := self._callable_members_memo).get(cls_fqn)) is None:
             found = frozenset((item[0] for ancestor in self.c3_mro(cls_fqn) if (anc_cls := self.classes_by_fqn.get(ancestor)) is not None for item in anc_cls.members if item[1] in _CALLABLE_MEMBER_KINDS))
             memo[cls_fqn] = found
@@ -559,7 +500,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
     @cached_property
     def _callable_members_memo(self) -> dict[str, frozenset[str]]: return {}
     def method_owner(self, cls_fqn: str, member_name: str, *, skip_self: bool=False) -> tuple[QueryClassRecord, ClassMemberTuple] | None:
-        """The first class in `cls_fqn`'s MRO (after itself with `skip_self`) declaring `member_name`, with that member."""
         mro = self.c3_mro(cls_fqn)
         for anc_fqn in mro[1:] if skip_self else mro:
             if (anc := self.classes_by_fqn.get(anc_fqn)) is None: continue
@@ -567,7 +507,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 if member[0] == member_name: return (anc, member)
         return None
     def enclosing_class(self, scope: str) -> str:
-        """The innermost indexed class enclosing `scope`, or '' for module functions."""
         if scope in self.classes_by_fqn: return scope
         parts = scope.split('.')
         for end in range(len(parts) - 1, 0, -1):
@@ -577,7 +516,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
     @cached_property
     def _dataclass_init_signature_cache(self) -> dict[str, DataclassInitSignature | None]: return {}
     def dataclass_init_signature(self, cls_fqn: str) -> DataclassInitSignature | None:
-        """Effective generated dataclass `__init__` signature for `cls_fqn`, or `None` when an explicit `__init__`/`__new__`, custom metaclass, or unindexed base governs construction."""
         if cls_fqn in (cache := self._dataclass_init_signature_cache): return cache[cls_fqn]
         result = self._compute_dataclass_init_signature(cls_fqn)
         cache[cls_fqn] = result
@@ -625,13 +563,10 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 pos_index += 1
         return DataclassInitSignature(owner_fqn=dc_owner.fqn, accepted_keywords=accepted, required_params=tuple(required))
     @cached_property
-    def signatures(self) -> dict[str, tuple[frozenset[str], bool]]:
-        """Function fqn -> (names a call may pass by keyword, whether `**kwargs` takes any)."""
-        return {func_fqn: (frozenset(names), accepts_any) for mod in self.modules for func_fqn, names, accepts_any, *_leading in mod.signatures}
+    def signatures(self) -> dict[str, tuple[frozenset[str], bool]]: return {func_fqn: (frozenset(names), accepts_any) for mod in self.modules for func_fqn, names, accepts_any, *_leading in mod.signatures}
     @cached_property
     def _signatures_by_module(self) -> dict[str, dict[str, tuple[frozenset[str], bool]]]: return {}
     def signature_for(self, func_fqn: str) -> tuple[frozenset[str], bool] | None:
-        """Look up one function's keyword signature without materializing all repo signatures."""
         if 'signatures' in self.__dict__: return self.signatures.get(func_fqn)
         by_name = self.modules_by_name
         cache = self._signatures_by_module
@@ -644,15 +579,10 @@ class RepositoryQueryIndex(_QueryIndexScope):
             if (found := mod_sigs.get(func_fqn)) is not None: return found
         return (dc_sig.accepted_keywords, False) if func_fqn.endswith('.__init__') and (dc_sig := self.dataclass_init_signature(func_fqn[:-9])) is not None else None
     @cached_property
-    def leading_params(self) -> dict[str, tuple[str, str]]:
-        """Function fqn -> (its first explicitly passed parameter, that parameter's annotation)."""
-        return {func_fqn: (leading, annotation) for mod in self.modules for func_fqn, _names, _accepts_any, leading, annotation, *_answer in mod.signatures if leading}
+    def leading_params(self) -> dict[str, tuple[str, str]]: return {func_fqn: (leading, annotation) for mod in self.modules for func_fqn, _names, _accepts_any, leading, annotation, *_answer in mod.signatures if leading}
     @cached_property
-    def answered_from(self) -> dict[str, tuple[str, str]]:
-        """Method fqn -> (the sibling method its whole body answers from on its own leading argument, how it falls back), for methods that are such a wrapper."""
-        return {func_fqn: (sibling, fallback) for mod in self.modules for func_fqn, *_signature, sibling, fallback in mod.signatures if sibling}
+    def answered_from(self) -> dict[str, tuple[str, str]]: return {func_fqn: (sibling, fallback) for mod in self.modules for func_fqn, *_signature, sibling, fallback in mod.signatures if sibling}
     def callee(self, owner_key: str, member: str, params: Mapping[str, str] | None=None, inferred_members: Mapping[str, Mapping[str, str]] | None=None) -> tuple[str, str, bool]:
-        """(function fqn, receiver class, whether `self` binds implicitly) a recorded call reaches, with an empty function when the callee is unknown."""
         parameter_type = self._inferred_parameter_type if params is None else params.get
         if owner_key.startswith('@F:') and (not member):
             if (cls_fqn := (self._resolve_class_fqn((target := owner_key[3:])) or '')):
@@ -693,7 +623,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return instantiated
     @cached_property
     def _inferred_param_and_member_types(self) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
-        """Joint fixed-point inference of untyped parameter types and runtime-receiver attribute bindings (`self._manager = manager` and helper `bind(provider, manager)`)."""
         callers = tuple((mod for mod in self.modules if not PythonSourcePathPolicy.is_test_path(Path(mod.source_path))))
         param_sigs = self._param_signatures
         empty_params: dict[str, str] = {}
@@ -784,23 +713,16 @@ class RepositoryQueryIndex(_QueryIndexScope):
             members = settled_members
         return (params, members)
     @property
-    def inferred_param_types(self) -> dict[str, str]:
-        """`func#param` -> the one class every call site passes for an unannotated parameter."""
-        return self._inferred_param_and_member_types[0]
+    def inferred_param_types(self) -> dict[str, str]: return self._inferred_param_and_member_types[0]
     @property
-    def inferred_member_types(self) -> dict[str, dict[str, str]]:
-        """Class fqn -> `{attr_name: static_class_fqn}` inferred from parameter/helper bindings."""
-        return self._inferred_param_and_member_types[1]
+    def inferred_member_types(self) -> dict[str, dict[str, str]]: return self._inferred_param_and_member_types[1]
     def resolve_receiver_chain(self, chain: str) -> str:
-        """Resolve a cross-module static receiver chain (`@T:...|@F:...|@P:...|.attr|.m()|[]`)."""
         if not chain: return ''
         if (cached := (memo := self._receiver_chain_memo).get(chain)) is None:
             cached = self._resolve_chain(chain, self._inferred_parameter_type)
             memo[chain] = cached
         return cached
-    def _inferred_parameter_type(self, parameter: str, default: str) -> str:
-        """Do not build parameter votes until the chain decoder requests a parameter."""
-        return self.inferred_param_types.get(parameter, default)
+    def _inferred_parameter_type(self, parameter: str, default: str) -> str: return self.inferred_param_types.get(parameter, default)
     @cached_property
     def _container_hops(self) -> dict[str, type[_ContainerHop]]: return dict(_ContainerHop.__registry__)
     def _inferred_member_type_for_mro(self, cls_fqn: str, attr_name: str, inferred_members: Mapping[str, Mapping[str, str]]) -> str:
@@ -817,8 +739,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         elif head.startswith('@T:'): cur_val = head[3:]
         elif head.startswith('@E:'): cur_elem = head[3:]
         elif head.startswith('@F:'):
-            target = head[3:]
-            if (found := self._func_return_type_map.get(target)) is not None: cur_val, cur_elem = found
+            if (found := self._func_return_type_map.get((target := head[3:]))) is not None: cur_val, cur_elem = found
             elif (resolved_cls := self._resolve_class_fqn(target)): cur_val = resolved_cls
         else: return ''
         container_hops = self._container_hops
@@ -844,24 +765,14 @@ class RepositoryQueryIndex(_QueryIndexScope):
             if is_call and (not (next_val or next_elem)): next_val, next_elem = self._guessed_call_type(resolved_cls or '', cur_val, attr_name)
             cur_val, cur_elem = (next_val, next_elem)
         return cur_val
-    def _guessed_call_type(self, cls_fqn: str, owner_type: str, member_name: str) -> tuple[str, str]:
-        """A call's result when its member states no type. A name like `from_x` or `for_x`
-                    is taken to return its class only for a classmethod or staticmethod that states no
-                    return type: `self.for_resolved_inputs_execute()` is an ordinary method, and
-                    `from_columnar_table_by_object(...) -> dict[...] | None` says what it returns. A
-                    member the repository class does not declare is not guessed at."""
-        return ('', '') if cls_fqn and ((found := self.method_owner(cls_fqn, member_name)) is None or not (found[1][1] != 'method' and ' -> ' not in found[1][3])) else self._fallback_call_member_type(cls_fqn or owner_type, member_name)
+    def _guessed_call_type(self, cls_fqn: str, owner_type: str, member_name: str) -> tuple[str, str]: return ('', '') if cls_fqn and ((found := self.method_owner(cls_fqn, member_name)) is None or not (found[1][1] != 'method' and ' -> ' not in found[1][3])) else self._fallback_call_member_type(cls_fqn or owner_type, member_name)
     @staticmethod
     def _fallback_call_member_type(owner_type: str, attr_name: str) -> tuple[str, str]: return ('', owner_type) if attr_name in _FAMILY_ITER_METHOD_NAMES else (owner_type, '') if attr_name.startswith(_CLASS_FACTORY_METHOD_PREFIXES) else ('', '')
-    def resolve_access_receiver(self, site: FieldAccessTuple) -> str:
-        """The recorded receiver, or the answer from the existing deferred-chain resolver."""
-        return site[6] or (self.resolve_receiver_chain(site[7]) if site[7] else '')
+    def resolve_access_receiver(self, site: FieldAccessTuple) -> str: return site[6] or (self.resolve_receiver_chain(site[7]) if site[7] else '')
     def accesses_by_name(self, *kinds: type[AccessMode]) -> Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]:
-        """Member name -> its recorded accesses of `kinds`, receivers resolved."""
         if kinds not in (memo := self._accesses_by_name_memo): memo[kinds] = _ModeMemberAccessMap(self, kinds)
         return memo[kinds]
     def accesses_for_names(self, names: frozenset[str], *kinds: type[AccessMode]) -> dict[str, tuple[ResolvedFieldAccessTuple, ...]]:
-        """Resolved recorded accesses of `kinds` restricted to attribute `names`."""
         if not names: return {}
         if '_recorded_accesses_by_name' in self.__dict__:
             by_name = self.accesses_by_name(*kinds)
@@ -877,7 +788,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 grouped[attr_name].append((src_path, lineno, scope, mode, owner_hint, loop_depth, self.resolve_access_receiver(site)))
         return {name: tuple(sites) for name, sites in grouped.items()}
     def accesses_by_path(self, *kinds: type[AccessMode]) -> Mapping[str, tuple[FieldAccessTuple, ...]]:
-        """Source path -> its recorded accesses of `kinds`, receivers as recorded."""
         if kinds not in (memo := self._accesses_by_path_memo): memo[kinds] = _ModePathAccessMap(self, kinds)
         return memo[kinds]
     @cached_property
@@ -896,19 +806,14 @@ class RepositoryQueryIndex(_QueryIndexScope):
     def field_accesses_by_name(self) -> dict[str, tuple[ResolvedFieldAccessTuple, ...]]: return dict(_MemberAccessMap(self))
     @cached_property
     def field_accesses_by_receiver(self) -> dict[str, tuple[tuple[str, ResolvedFieldAccessTuple], ...]]:
-        """Resolved field accesses grouped by receiver class FQN, each paired with its attribute name."""
         grouped: dict[str, list[tuple[str, ResolvedFieldAccessTuple]]] = defaultdict(list)
         for attr_name, sites in self.field_accesses_by_name.items():
             for site in sites:
                 if site[6]: grouped[site[6]].append((attr_name, site))
         return {k: tuple(v) for k, v in grouped.items()}
     @cached_property
-    def imported_module_names(self) -> frozenset[str]:
-        """Module identities declared by indexed imports, including external modules."""
-        return frozenset((module_name for module in self.modules for module_name, _names, _line, _conditional in module.import_edges))
-    def is_module_namespace(self, name: str) -> bool:
-        """Whether indexed declarations/imports identify this name as a module."""
-        return name in self.imported_module_names or name in self.modules_by_name
+    def imported_module_names(self) -> frozenset[str]: return frozenset((module_name for module in self.modules for module_name, _names, _line, _conditional in module.import_edges))
+    def is_module_namespace(self, name: str) -> bool: return name in self.imported_module_names or name in self.modules_by_name
     @cached_property
     def call_sites_by_path(self) -> Mapping[str, tuple[CallSiteTuple, ...]]: return {path: summary.call_sites for path, summary in self._summaries.items()}
     @cached_property
@@ -945,7 +850,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         memo[source_path] = result
         return result
     def merge_with_siblings(self, siblings: Sequence[RepositoryQueryIndex]) -> RepositoryQueryIndex:
-        """Return a combined index containing modules from this repo and `--with` sibling repos."""
         if not siblings: return self
         merged_modules = list(self.modules)
         seen_paths = {mod.source_path for mod in merged_modules}
@@ -968,26 +872,18 @@ class RepositoryQueryIndex(_QueryIndexScope):
             parsed += sib.parsed_count
             load_s += sib.load_seconds
         return type(self)(root=self.root, include_tests=self.include_tests, modules=tuple(merged_modules), cache_hit_count=cache_hits, parsed_count=parsed, load_seconds=load_s, _summaries=merged_summaries, _summary_authority=self._summary_authority, _source_bases=tuple(source_bases))
-    def module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot:
-        """The exact snapshot supplying this repository module's facts."""
-        return self._summaries[self.module_source_path(module_name)]
-    def external_module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot:
-        """The separate external namespace's admitted source, not a local namesake."""
-        return self._external_module_sources[module_name]
-    def module_source_tree(self, source: QuerySourceSnapshot) -> ast.Module:
-        """The original positioned syntax admitted with this particular snapshot."""
-        return self._summary_authority.tree_for(source)
+    def module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot: return self._summaries[self.module_source_path(module_name)]
+    def external_module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot: return self._external_module_sources[module_name]
+    def module_source_tree(self, source: QuerySourceSnapshot) -> ast.Module: return self._summary_authority.tree_for(source)
     @cached_property
     def _member_source_spans_memo(self) -> dict[str, dict[int, tuple[int, int]]]: return {}
     def member_source_span(self, source: QuerySourceSnapshot, member_line: int) -> tuple[int, int]:
-        """One range index per captured syntax, including external source snapshots."""
         if (key := source.syntax_input.cache_key) not in self._member_source_spans_memo: self._member_source_spans_memo[key] = member_source_spans(self.module_source_tree(source), source.source_text.text)
         return self._member_source_spans_memo[key][member_line]
     _MAX_RETAINED_PARSED_SOURCES: ClassVar[int] = 64
     @cached_property
     def _module_parsed_sources_memo(self) -> OrderedDict[str, ParsedModule]: return OrderedDict()
     def module_parsed_source(self, module_name: str) -> ParsedModule:
-        """One canonical parse/fact owner over this index's authenticated snapshot."""
         if (parsed := (memo := self._module_parsed_sources_memo).get(module_name)) is not None:
             memo.move_to_end(module_name)
             return parsed
@@ -997,31 +893,20 @@ class RepositoryQueryIndex(_QueryIndexScope):
         if len(memo) > self._MAX_RETAINED_PARSED_SOURCES: memo.popitem(last=False)
         return parsed
     def release_transient_ast_caches(self) -> None:
-        """Drop transient AST/ParsedModule memos so resident query indexes stay bounded in RSS."""
         if '_module_parsed_sources_memo' in self.__dict__: self._module_parsed_sources_memo.clear()
         self._summary_authority.clear_transient_trees()
     @cached_property
     def _module_product_contexts_memo(self) -> dict[str, Mapping[str, CompactFlowContext]]: return {}
     def module_product_flow_contexts(self, module_name: str) -> Mapping[str, CompactFlowContext]:
-        """Demand original compiler contexts once per immutable module snapshot.
-
-            Batch class queries select methods by symbol rather than repeatedly
-            compiling or walking every function in a shared ancestor module.
-            Duplicate source identities remain unavailable, not last-writer winners.
-            """
         if module_name not in self._module_product_contexts_memo:
-            parsed = self.module_parsed_source(module_name)
-            self._module_product_contexts_memo[module_name] = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle((context for projection in collect_family_items(parsed, CompactProductFlowModuleProjectionFamily) for context in projection.flow_contexts), lambda context: context.owner_symbol)
+            self._module_product_contexts_memo[module_name] = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle((context for projection in collect_family_items(self.module_parsed_source(module_name), CompactProductFlowModuleProjectionFamily) for context in projection.flow_contexts), lambda context: context.owner_symbol)
         return self._module_product_contexts_memo[module_name]
     def module_source_path(self, module_name: str) -> str: return mod.source_path if (mod := self.modules_by_name.get(module_name)) else ''
     @cached_property
     def modules_by_name(self) -> dict[str, QueryModuleRecord]: return {m.import_name: m for m in self.modules}
     @cached_property
-    def runtime_class_bases(self) -> frozenset[str]:
-        """Every class some module names as a base of a class it creates at run time."""
-        return frozenset((base for module in self.modules for base in module.runtime_class_bases))
+    def runtime_class_bases(self) -> frozenset[str]: return frozenset((base for module in self.modules for base in module.runtime_class_bases))
     def gains_members_outside_body(self, fqn: str) -> bool:
-        """Whether an instance typed as `fqn` can carry members no class body declares: its `__init_subclass__` binds computed names, or a class created at run time inherits it beside bases this index cannot see."""
         record = self.classes_by_fqn.get(fqn)
         return fqn in self.runtime_class_bases or (record is not None and record.subclass_hook_computes)
     @cached_property
@@ -1047,11 +932,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return {k: tuple(sorted(v, key=lambda c: c.fqn)) for k, v in grouped.items()}
     @cached_property
     def external_base_subclasses_by_short_name(self) -> dict[str, dict[str, tuple[QueryClassRecord, ...]]]:
-        """Repo classes grouped under each external base they name, keyed by its short name.
-
-        A repo class and an imported class can share a short name; this keeps the
-        imported one's subclasses apart so a bare-name query can say both exist.
-        """
         grouped: dict[str, dict[str, list[QueryClassRecord]]] = defaultdict(lambda: defaultdict(list))
         for cls_rec in self.classes_by_fqn.values():
             for base_ref in cls_rec.resolved_bases:
@@ -1075,9 +955,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         suffix = f'.{query}'
         return tuple(sorted([s for fqn, s in self.symbols_by_fqn.items() if fqn.endswith(suffix)], key=lambda s: s.fqn))
     @cached_property
-    def modules_by_source_path(self) -> dict[Path, QueryModuleRecord]:
-        """The indexed files, independent of their package's import-root spelling."""
-        return {Path(module.source_path): module for module in self.modules}
+    def modules_by_source_path(self) -> dict[Path, QueryModuleRecord]: return {Path(module.source_path): module for module in self.modules}
     def find_module(self, query: str) -> QueryModuleRecord | None:
         if query in self.modules_by_name: return self.modules_by_name[query]
         if (file_match := self.modules_by_source_path.get(((self.root.parent if self.root in self.modules_by_source_path else self.root) / query).resolve())) is not None: return file_match
@@ -1104,11 +982,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
     @cached_property
     def _mro_conflicts_memo(self) -> dict[str, str]: return {}
     def mro_conflict(self, fqn: str) -> str | None:
-        """Exact C3 MRO conflict message if `fqn` (or an indexed ancestor) cannot linearize in CPython."""
         self.c3_mro(fqn)
         return self._mro_conflicts_memo.get(fqn)
     def c3_mro(self, fqn: str) -> tuple[str, ...]:
-        """Compute static C3 MRO for one indexed class."""
         memo = self._mro_memo
         conflicts = self._mro_conflicts_memo
         if (cached := memo.get(fqn)) is not None: return cached
@@ -1165,7 +1041,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         parts = module_name.split('.')
         return tuple(('.'.join(parts[:idx]) for idx in range(1, len(parts))))
     def internal_graph(self, *, include_local: bool=False, include_package_inits: bool=False) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
-        """Return `(upstream_by_mod, downstream_by_mod)` across internal modules."""
         known = set(self.modules_by_name)
         upstream: dict[str, set[str]] = {m: set() for m in known}
         downstream: dict[str, set[str]] = {m: set() for m in known}
@@ -1207,7 +1082,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return paths
     @cached_property
     def _reexport_aliases_by_target(self) -> dict[str, tuple[str, ...]]:
-        """Reverse re-export edges across top-level `from X import Y` imports."""
         reexports: dict[str, set[str]] = defaultdict(set)
         for mod in self.modules:
             mod_prefix = f'{mod.import_name}.'
@@ -1219,7 +1093,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     if (alias := f'{mod_prefix}{name}') != origin: reexports[origin].add(alias)
         return {origin: tuple(sorted(aliases)) for origin, aliases in reexports.items()}
     def _reexport_fqns_for(self, symbol_fqn: str) -> tuple[str, ...]:
-        """`symbol_fqn` plus every transitive module re-export alias pointing to it."""
         def _expand(seed: str) -> set[str]:
             seen: set[str] = {seed}
             queue: deque[str] = deque([seed])
@@ -1233,11 +1106,10 @@ class RepositoryQueryIndex(_QueryIndexScope):
         all_fqns = _expand(symbol_fqn)
         if (sym := self.symbols_by_fqn.get(symbol_fqn)) is not None and '.' in sym.local_qualname:
             outer_name, nested_tail = sym.local_qualname.split('.', 1)
-            for outer_alias in _expand(f'{sym.owner_module}.{outer_name}'): all_fqns.add(f'{outer_alias}.{nested_tail}')
+            all_fqns.update((f'{outer_alias}.{nested_tail}' for outer_alias in _expand(f'{sym.owner_module}.{outer_name}')))
         return tuple(sorted(all_fqns))
     @cached_property
     def _reference_occurrences_by_target(self) -> Mapping[str, tuple[_ReferenceOccurrence, ...]]:
-        """Index each captured occurrence once, without expanding every dotted ancestor."""
         grouped: dict[str, list[_ReferenceOccurrence]] = defaultdict(list)
         refs_by_path = self.references_by_path
         source_order = 0
@@ -1249,7 +1121,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 source_order += 1
         return {target: tuple(sites) for target, sites in grouped.items()}
     def _resolve_script_local_target(self, parent_pkg: str, target: str) -> str | None:
-        """Resolve a script-local sibling import against indexed modules under `parent_pkg`."""
         if not parent_pkg or not target: return None
         head, _, _ = target.partition('.')
         if head in self.repo_top_level_packages: return None
@@ -1270,7 +1141,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         targets = self._reference_targets
         for position in range(bisect_left(targets, key + '.'), bisect_left(targets, key + '/')): yield from by_target[targets[position]]
     def references_to(self, symbol_fqn: str, *, short_name: str) -> tuple[_ResolvedReferenceSite, ...]:
-        """Return `(source_path, line, scope, role, expr)` matching `symbol_fqn` directly or via any top-level module re-export."""
         target_fqns = self._reexport_fqns_for(symbol_fqn)
         positions: dict[_ResolvedReferenceSite, tuple[int, int]] = {}
         for lookup_order, key in enumerate((*target_fqns, short_name) if short_name else target_fqns):
@@ -1282,14 +1152,13 @@ class RepositoryQueryIndex(_QueryIndexScope):
     @cached_property
     def _dir_mtimes(self) -> dict[str, int]:
         dirs: set[str] = {str(self.root)}
-        for mod in self.modules: dirs.add(str(Path(mod.source_path).parent))
+        dirs.update((str(Path(mod.source_path).parent) for mod in self.modules))
         out: dict[str, int] = {}
         for d in dirs:
             try: out[d] = os.stat(d).st_mtime_ns
             except OSError: out[d] = -1
         return out
     def is_stale(self) -> bool:
-        """Fast stat check across indexed files and directories for warm in-memory reuse."""
         for mod in self.modules:
             try: st = os.stat(mod.source_path)
             except OSError: return True
@@ -1300,14 +1169,11 @@ class RepositoryQueryIndex(_QueryIndexScope):
             except OSError: return True
         return False
     @cached_property
-    def _external_repo_root(self) -> Path:
-        """Dependency lookup uses the repository, even for a file or subtree query."""
-        return DeclaredRoot.enclosing_repo_root(self.root) or self.root
+    def _external_repo_root(self) -> Path: return DeclaredRoot.enclosing_repo_root(self.root) or self.root
     @cached_property
     def _external_module_sources(self) -> dict[str, ExternalModuleClasses]: return {}
     @cached_property
     def external_base_classes(self) -> dict[str, tuple[QueryClassRecord, str]]:
-        """Installed external base classes referenced by repo classes, loaded purely via AST."""
         seed_refs: set[str] = {base_ref for cls_rec in self.classes_by_fqn.values() for base_ref in cls_rec.resolved_bases if not (base_ref in self.classes_by_fqn or '.' not in base_ref or base_ref.rsplit('.', 1)[-1] in _EXTERNAL_BASE_SKIP_NAMES or (self._resolve_class_fqn(base_ref) is not None))}
         parsed_cache = self._external_module_sources
         loaded: dict[str, tuple[QueryClassRecord, str]] = {}
@@ -1343,8 +1209,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     continue
                 loaded[ext_cls.fqn] = (ext_cls, src_path)
                 if ref != ext_cls.fqn: loaded[ref] = (ext_cls, src_path)
-                for parent_ref in ext_cls.resolved_bases:
-                    if '.' in parent_ref and parent_ref not in visited and (parent_ref.rsplit('.', 1)[-1] not in _EXTERNAL_BASE_SKIP_NAMES): queue.append(parent_ref)
+                queue.extend((parent_ref for parent_ref in ext_cls.resolved_bases if '.' in parent_ref and parent_ref not in visited and (parent_ref.rsplit('.', 1)[-1] not in _EXTERNAL_BASE_SKIP_NAMES)))
         return loaded
     @cached_property
     def external_classes_by_short_name(self) -> dict[str, tuple[tuple[QueryClassRecord, str], ...]]:
@@ -1368,7 +1233,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         matches.sort(key=lambda item: item[0].fqn)
         return tuple(matches)
     def external_mro(self, ext_fqn: str) -> tuple[tuple[QueryClassRecord, str], ...]:
-        """Walk an installed external class and its installed external bases."""
         out: list[tuple[QueryClassRecord, str]] = []
         visited: set[str] = set()
         queue: deque[str] = deque([ext_fqn])
@@ -1383,7 +1247,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 elif len((by_short := self.external_classes_by_short_name.get(base_ref.rsplit('.', 1)[-1], ()))) == 1 and by_short[0][0].fqn not in visited: queue.append(by_short[0][0].fqn)
         return tuple(out)
     def resolve_external_mro_member(self, requested_cls: QueryClassRecord, member_name: str) -> tuple[QueryClassRecord, ClassMemberTuple, str] | None:
-        """Resolve a member inherited from an installed external base of `requested_cls`."""
         for anc_fqn in self.c3_mro(requested_cls.fqn):
             if (anc_cls := self.classes_by_fqn.get(anc_fqn)) is None: continue
             for base_ref in anc_cls.resolved_bases:
@@ -1394,7 +1257,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
                         if (member := ext_anc.member_named(member_name)) is not None: return (ext_anc, member, ext_src)
         return None
     def repo_subclasses_of_external_base(self, ext_cls: QueryClassRecord) -> tuple[QueryClassRecord, ...]:
-        """All repo-local classes inheriting an external base class (directly or transitively)."""
         roots: list[QueryClassRecord] = [cls_rec for cls_rec in self.classes_by_fqn.values() if any((base_ref == ext_cls.fqn or base_ref.rsplit('.', 1)[-1] == ext_cls.short_name for base_ref in (*cls_rec.resolved_bases, *cls_rec.raw_bases)))]
         all_subs: dict[str, QueryClassRecord] = {}
         for root_cls in roots:
@@ -1402,7 +1264,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
             for sub in self.all_subclasses(root_cls.fqn): all_subs[sub.fqn] = sub
         return tuple(sorted(all_subs.values(), key=lambda c: c.fqn))
     def receiver_family_set(self, target_query: str) -> tuple[str, frozenset[str], frozenset[str]]:
-        """Return `(label, matching_fqns, matching_short_names)` for a repo-local or external class."""
         if (local_hits := self.find_classes(target_query)):
             fqns: set[str] = set()
             shorts: set[str] = set()
@@ -1423,29 +1284,23 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     fqns.add(sub.fqn)
                     shorts.add(sub.short_name)
             return (ext_hits[0][0].fqn if len(ext_hits) == 1 else target_query, frozenset(fqns), frozenset(shorts))
-        tail = target_query.rsplit('.', 1)[-1]
-        return (target_query, frozenset({target_query}), frozenset({tail}))
+        return (target_query, frozenset({target_query}), frozenset({target_query.rsplit('.', 1)[-1]}))
     def classify_receiver(self, receiver_type: str, target_fqns: frozenset[str], target_shorts: frozenset[str]) -> type[_ReceiverClassification]:
-        """Classify a static `receiver_type` into `_ReceiverClassification`."""
         if not receiver_type: return _UntypedReceiver
         if receiver_type in target_fqns: return _TypedMatchReceiver
         if (resolved_cls := self.classes_by_fqn.get(receiver_type)) is None and len((by_short := self.classes_by_short_name.get(receiver_type.rsplit('.', 1)[-1], ()))) == 1: resolved_cls = by_short[0]
-        if resolved_cls is not None: return next((_TypedMatchReceiver for anc_fqn in self.c3_mro(resolved_cls.fqn) if anc_fqn in target_fqns or anc_fqn.rsplit('.', 1)[-1] in target_shorts), _OtherTypedReceiver)
-        return _TypedMatchReceiver if receiver_type.rsplit('.', 1)[-1] in target_shorts else _OtherTypedReceiver
+        return next((_TypedMatchReceiver for anc_fqn in self.c3_mro(resolved_cls.fqn) if anc_fqn in target_fqns or anc_fqn.rsplit('.', 1)[-1] in target_shorts), _OtherTypedReceiver) if resolved_cls is not None else _TypedMatchReceiver if receiver_type.rsplit('.', 1)[-1] in target_shorts else _OtherTypedReceiver
     def root_family_for_receiver(self, receiver_type: str, ext_base_short: str='') -> str:
-        """Map a receiver type to its enclosing nominal family root (or class short name)."""
         if not receiver_type: return '<untyped>'
         if (cls_rec := self.classes_by_fqn.get(receiver_type)) is None and len((by_short := self.classes_by_short_name.get(receiver_type.rsplit('.', 1)[-1], ()))) == 1: cls_rec = by_short[0]
         if cls_rec is None: return receiver_type.rsplit('.', 1)[-1]
-        mro = self.c3_mro(cls_rec.fqn)
-        repo_chain = [self.classes_by_fqn[anc] for anc in mro if anc in self.classes_by_fqn]
+        repo_chain = [self.classes_by_fqn[anc] for anc in self.c3_mro(cls_rec.fqn) if anc in self.classes_by_fqn]
         if ext_base_short:
             for cand in reversed(repo_chain):
                 if any((b.rsplit('.', 1)[-1] == ext_base_short for b in (*cand.resolved_bases, *cand.raw_bases))): return cand.fqn
         return cls_rec.fqn
     @cached_property
     def family_roots_member_names(self) -> dict[str, dict[str, str]]:
-        """Derived member-name maps for every top-level Enum / DeclaredFamily / Case root."""
         direct_subs = self.direct_subclasses
         candidate_names: dict[str, dict[str, str]] = {}
         for cand in self.classes_by_fqn.values():
@@ -1453,7 +1308,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
             if (cand_names := self.family_member_names(cand)): candidate_names[cand.fqn] = cand_names
         return {cand_fqn: cand_names for cand_fqn, cand_names in candidate_names.items() if not any((anc in candidate_names for anc in self.c3_mro(cand_fqn)[1:]))}
     def family_member_names(self, family_cls: QueryClassRecord) -> dict[str, str]:
-        """Derive `{wire_name: member_fqn}` for a `DeclaredFamily`, `Enum`, or `Case` root."""
         names: dict[str, str] = {}
         if family_cls.enum_member_values:
             for member_attr, raw_val in family_cls.enum_member_values: names[raw_val] = f'{family_cls.fqn}.{member_attr}'
@@ -1486,7 +1340,6 @@ type _ReferenceOccurrence = tuple[int, str, ReferenceSiteTuple]
 type _ResolvedReferenceSite = tuple[str, int, str, str, str]
 
 class _MemberAccessMap(Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]):
-    """Select raw sites by name and resolve only values the caller requests."""
     def __init__(self, index: RepositoryQueryIndex) -> None:
         self.index = index
         self._selected: dict[str, tuple[_RecordedFieldAccess, ...]] = {}
@@ -1518,7 +1371,6 @@ class _ModeMemberAccessMap(_MemberAccessMap):
         self._allowed_labels = _admitted_access_labels(kinds)
 
 class _ModePathAccessMap(Mapping[str, tuple[FieldAccessTuple, ...]]):
-    """Lazily filter recorded accesses per source path by `AccessMode` kinds."""
     def __init__(self, index: RepositoryQueryIndex, kinds: tuple[type[AccessMode], ...]) -> None:
         self.index = index
         self.kinds = kinds

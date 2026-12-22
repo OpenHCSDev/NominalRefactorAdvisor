@@ -1,4 +1,3 @@
-"""Closed semantic axes for codemod execution and proof."""
 from nominal_refactor_advisor.class_families.declarative import declare_member
 from collections.abc import Callable, Iterable
 from enum import StrEnum
@@ -6,26 +5,19 @@ from typing import ClassVar
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.native_compilation import NativePythonCompilation
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty, AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 class RewriteOperation(StrEnum):
-    """Supported source-index anchored rewrite operations."""
     REPLACE_TARGET = 'replace_target'
 
 class CodemodSourceDependencyScope(AttributedStrEnum):
-    """Source coverage required to prove one operation's physical edits."""
     EXPLICIT_TARGETS = ('explicit_targets', True)
     REPOSITORY = ('repository', False)
     _permits_fast_snapshot: bool
-    @property
-    def permits_fast_snapshot(self) -> bool:
-        """Return whether explicit targets are a complete proof source."""
-        return self._permits_fast_snapshot
+    permits_fast_snapshot = AliasProperty('_permits_fast_snapshot')
     @classmethod
-    def compose(cls, scopes: Iterable['CodemodSourceDependencyScope']) -> 'CodemodSourceDependencyScope':
-        """Return the first scope that forbids narrowing, if one exists."""
-        return next((scope for scope in scopes if not scope.permits_fast_snapshot), cls.EXPLICIT_TARGETS)
+    def compose(cls, scopes: Iterable['CodemodSourceDependencyScope']) -> 'CodemodSourceDependencyScope': return next((scope for scope in scopes if not scope.permits_fast_snapshot), cls.EXPLICIT_TARGETS)
 
 @ScanCache.cached
 def _validated_ast_span_sources() -> set[tuple[str, str]]: return set()
@@ -40,17 +32,12 @@ def _validate_ast_span_source(source: str, file_path: str) -> None:
     NativePythonCompilation(source, file_path).compile()
 
 class CodemodBackend(AttributedStrEnum):
-    """Source backend carrying its simulated-source validation behavior."""
     AST_SPAN = ('ast_span', _validate_ast_span_source)
     _source_validator: Callable[[str, str], None]
-    def validate_source(self, source: str, file_path: str) -> None:
-        """Check syntax and Python compilation rules without executing source."""
-        self._source_validator(source, file_path)
-
+    def validate_source(self, source: str, file_path: str) -> None: self._source_validator(source, file_path)
 FindingRecipeSynthesisDisposition = StrEnum('FindingRecipeSynthesisDisposition', {'CANDIDATE': 'candidate', 'REJECTED': 'needs_input', 'UNSUPPORTED': 'needs_nra', 'UNCOUNTED': 'uncounted'}, module=__name__)
 
 class FindingRecipePlanningHorizon(str):
-    """MRO-ordered proof horizon for an executable recipe candidate."""
     wire_value: ClassVar[str] = 'unproved'
     NONE: ClassVar['FindingRecipePlanningHorizon']
     CURRENT_SNAPSHOT: ClassVar['FindingRecipePlanningHorizon']
@@ -64,7 +51,6 @@ class FindingRecipePlanningHorizon(str):
         raise TypeError('planning horizons must form one nominal MRO chain')
     requires_trajectory_proof = ConstantProperty[bool](True)
     application_block_reason = ConstantProperty[str]('application requires a complete proof across reachable refactor trajectories')
-
 CurrentSnapshotFindingRecipePlanningHorizon = declare_member('CurrentSnapshotFindingRecipePlanningHorizon', (FindingRecipePlanningHorizon,), wire_value='current_snapshot', application_block_reason=ConstantProperty[str]('application requires a proof across reachable refactor trajectories'))
 CompleteFindingRecipePlanningHorizon = declare_member('CompleteFindingRecipePlanningHorizon', (CurrentSnapshotFindingRecipePlanningHorizon,), wire_value='none', requires_trajectory_proof=ConstantProperty[bool](False), application_block_reason=ConstantProperty[str](''))
 FindingRecipePlanningHorizon.NONE = CompleteFindingRecipePlanningHorizon()
@@ -72,7 +58,6 @@ FindingRecipePlanningHorizon.CURRENT_SNAPSHOT = CurrentSnapshotFindingRecipePlan
 FindingRecipePlanningHorizon.UNPROVED = FindingRecipePlanningHorizon()
 
 class FindingRecipeSynthesisStatus(AttributedStrEnum):
-    """Recipe-synthesis outcome for one advisor finding, with the kinds of input an outcome of it needs before NRA can apply a fix."""
     EXECUTABLE_CANDIDATE = ('executable_candidate', '', FindingRecipeSynthesisDisposition.CANDIDATE, ())
     NO_EVALUATOR = ('needs_operation', "no operation is written for this detector's findings yet", FindingRecipeSynthesisDisposition.UNSUPPORTED, (NeededInput.OPERATION,))
     NO_ACTION_KEYS = ('no_action_keys', 'the executable recipe needs stable source action keys', FindingRecipeSynthesisDisposition.UNSUPPORTED, (NeededInput.PROOF,))
@@ -84,8 +69,7 @@ class FindingRecipeSynthesisStatus(AttributedStrEnum):
     _default_reason: str
     _disposition: FindingRecipeSynthesisDisposition
     default_needs: tuple[NeededInput, ...]
-    @property
-    def default_reason(self) -> str: return self._default_reason
+    default_reason = AliasProperty('_default_reason')
     @property
     def candidate(self) -> bool: return self._disposition is FindingRecipeSynthesisDisposition.CANDIDATE
     @property
@@ -96,22 +80,15 @@ class FindingRecipeSynthesisStatus(AttributedStrEnum):
     def covered(self) -> bool: return self._disposition is FindingRecipeSynthesisDisposition.UNCOUNTED
 
 def _passed_preflight_needs(needs: tuple[NeededInput, ...]) -> tuple[NeededInput, ...]: return ()
+
 def _failed_preflight_needs(needs: tuple[NeededInput, ...]) -> tuple[NeededInput, ...]: return NeededInput.distinct(needs)
 
 class CodemodPreflightStatus(AttributedStrEnum):
-    """Machine-readable codemod preflight outcome."""
     PASSED = ('passed', True, _passed_preflight_needs)
     FAILED = ('failed', False, _failed_preflight_needs)
     _is_passed: bool
     _needs_normalizer: Callable[[tuple[NeededInput, ...]], tuple[NeededInput, ...]]
+    is_passed = AliasProperty('_is_passed')
     @property
-    def is_passed(self) -> bool:
-        """Whether the checked codemod contract is satisfied."""
-        return self._is_passed
-    @property
-    def is_failed(self) -> bool:
-        """Whether the checked codemod contract is unsatisfied."""
-        return not self.is_passed
-    def normalize_needs(self, needs: tuple[NeededInput, ...]) -> tuple[NeededInput, ...]:
-        """Return the typed inputs required for this outcome (`()` when passed)."""
-        return self._needs_normalizer(needs)
+    def is_failed(self) -> bool: return not self.is_passed
+    def normalize_needs(self, needs: tuple[NeededInput, ...]) -> tuple[NeededInput, ...]: return self._needs_normalizer(needs)

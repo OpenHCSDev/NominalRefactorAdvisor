@@ -1,20 +1,9 @@
-"""Closed families of classes, registered by name.
-
-A family root is declared with ``root=True``. Every concrete member registers under a name
-derived from its class name (snake case, minus the family's affix). ``name=`` is only for
-spellings an external format dictates (git's status letters, for example). A class with an
-unimplemented abstract method is an intermediate that groups members, never a member: its
-ABC abstractness is the one declaration, read whenever the family is read.
-"""
-
 from __future__ import annotations
 import inspect
 import re
 from typing import ClassVar, Self
 
-def snake_case(name: str) -> str:
-    """`TextRouteUpdate` -> `text_route_update`; an acronym or a constant stays one word: `ACPFailure` -> `acp_failure`, `LIMIT` -> `limit`."""
-    return re.sub('(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', '_', name).lower()
+def snake_case(name: str) -> str: return re.sub('(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', '_', name).lower()
 
 class Family:
     _declared: ClassVar[list[type[Family]]]

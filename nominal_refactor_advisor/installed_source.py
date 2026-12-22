@@ -1,12 +1,10 @@
-"""Modules outside the scan, read from their installed source and never run."""
 from __future__ import annotations
-import os
 import ast
 import sys
 from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
-from nominal_refactor_advisor.sdk_environment import ACTIVE_VIRTUAL_ENV
+from nominal_refactor_advisor.sdk_environment import ACTIVE_VIRTUAL_ENV, current_virtual_env
 from functools import lru_cache
 from importlib.machinery import ModuleSpec, PathFinder
 from pathlib import Path
@@ -17,26 +15,9 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME, STUB_SUFFIX, source_path_is_package_init
-from nominal_refactor_advisor.sdk_environment import current_virtual_env
 ItemT = TypeVar('ItemT')
 
 class InstalledModule:
-    """A module outside the scan, read from its installed source and never run.
-
-    The analysing interpreter's import path locates it (`PathFinder`, which
-    executes no package). A `.py` source is read; a module with none, an
-    extension module, is read from the `.pyi` stub installed beside it, which
-    states its classes, their bases and their members as its author declares
-    them (PySide6's `QtWidgets.abi3.so` beside `QtWidgets.pyi`). A stub holds no
-    bodies and no creation code: it says what a class is, never what creating
-    it runs. A module that has both is read from its `.py`; the stub beside it is
-    read only for what the `.py` leaves to run time (`stub=True`: Textual's
-    `widgets/__init__.py` binds its widgets in `__getattr__` and states them in
-    `widgets/__init__.pyi`). Its collected families
-    are kept in the running scan's family cache, keyed like a scanned module's
-    by path, source signature and family schema, so a warm scan reads them
-    instead of parsing the installed source again.
-    """
     _family_cache_dir: ClassVar[ContextVar[Path | None]] = ContextVar('installed_module_family_cache_dir', default=None)
     _family_cache_dir_explicit: ClassVar[ContextVar[bool]] = ContextVar('installed_module_family_cache_dir_explicit', default=False)
     _repo_root: ClassVar[ContextVar[Path | None]] = ContextVar('installed_module_repo_root', default=None)
@@ -51,7 +32,6 @@ class InstalledModule:
     @classmethod
     @contextmanager
     def with_virtual_env(cls, virtual_env: str | None) -> Iterator[None]:
-        """Use `virtual_env`'s site-packages for external module lookup within this scope."""
         token = cls._virtual_env.set(virtual_env)
         try: yield
         finally: cls._virtual_env.reset(token)
@@ -60,7 +40,6 @@ class InstalledModule:
     @classmethod
     @contextmanager
     def cached_in(cls, family_cache_dir: Path | None, *, scanned: Path) -> Iterator[None]:
-        """Keep installed modules' collected families in this cache while a scan of `scanned` runs."""
         cache_token = cls._family_cache_dir.set(family_cache_dir)
         explicit_token = cls._family_cache_dir_explicit.set(True)
         root_token = cls._repo_root.set(DeclaredRoot.enclosing_repo_root(scanned))
@@ -71,12 +50,10 @@ class InstalledModule:
             cls._family_cache_dir.reset(cache_token)
     @classmethod
     def cached_for_parse_cache(cls, *, parse_cache_dir: Path | None, use_parse_cache: bool, scanned: Path | None) -> AbstractContextManager[None]:
-        """Use the collected-family cache directory derived from `parse_cache_dir` when unset."""
         return cls.cached_if_unset(ParseCacheDirectory(parse_cache_dir=parse_cache_dir if parse_cache_dir is not None or not use_parse_cache else advisor_cache_layout.parse_cache_dir(), use_parse_cache=use_parse_cache).collected_family_cache_dir, scanned=scanned)
     @classmethod
     @contextmanager
     def in_repo(cls, scanned: Path) -> Iterator[None]:
-        """Resolve external modules through the repository enclosing `scanned` when unset, preserving the configured or default collected-family cache directory."""
         if cls._repo_root.get() is not None:
             yield
             return
@@ -89,7 +66,6 @@ class InstalledModule:
     @classmethod
     @contextmanager
     def cached_if_unset(cls, family_cache_dir: Path | None, *, scanned: Path | None=None) -> Iterator[None]:
-        """Use `family_cache_dir` (and the repository enclosing `scanned`) for external modules when unset."""
         set_cache = not cls._family_cache_dir_explicit.get()
         repo_root = DeclaredRoot.enclosing_repo_root(scanned) if scanned is not None and cls._repo_root.get() is None else None
         set_root = repo_root is not None
@@ -106,7 +82,6 @@ class InstalledModule:
             if cache_token is not None: cls._family_cache_dir.reset(cache_token)
     @staticmethod
     def _loaded_module_source_path(module_name: str) -> Path | None:
-        """The `.py` or `.pyi` file of a module already loaded in `sys.modules` (e.g. stdlib aliases like `collections.abc` -> `_collections_abc.py` and `os.path` -> `posixpath.py` that have no file at their dotted path). Never imports or executes any module."""
         if (loaded := sys.modules.get(module_name)) is None or not isinstance((raw := getattr(loaded, '__file__', None)), str): return None
         if (path := Path(raw)).suffix in ('.py', STUB_SUFFIX) and path.is_file(): return path
         return sibling_stub if (sibling_stub := path.with_name(f"{module_name.rpartition('.')[2]}{STUB_SUFFIX}")).is_file() else None
@@ -142,10 +117,6 @@ class InstalledModule:
         return InstalledModule._collect_site_packages(tuple((root / venv_name / 'lib' for root in roots for venv_name in ('.venv', 'venv'))))
     @staticmethod
     def _pth_directories(site_packages: Path) -> Iterator[Path]:
-        """The directories a site-packages' `.pth` files add to the import path, as
-                `site.addpackage` reads them but without running their `import` lines: an
-                editable install (`_editable_impl_agent_comms.pth` naming `…/src`) is only
-                such a line, so `PathFinder` over site-packages alone never reaches it."""
         for pth in sorted(site_packages.glob('*.pth')):
             for line in pth.read_text(encoding='utf-8', errors='replace').splitlines():
                 if not (entry := line.strip()) or entry.startswith(('#', 'import ', 'import\t')): continue
@@ -178,10 +149,6 @@ class InstalledModule:
         return None if found is None else found if found.suffix in ('.py', STUB_SUFFIX) else sibling_stub if not rest and (sibling_stub := found.with_name(f'{top}{STUB_SUFFIX}')).is_file() else None
     @staticmethod
     def source_path(module_name: str, repo_root: Path | None=None) -> Path | None:
-        """The file a module name selects: a sibling package inside the enclosing
-                repository root (for non-stdlib names), or the top package (or its PEP 561
-                `-stubs` package) through `PathFinder`, each submodule under its package's
-                directories. A `.py` file, or the `.pyi` stub of a module that has no `.py`."""
         top, *rest = module_name.split('.')
         raw_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
         effective_root = None if raw_root is None else DeclaredRoot.enclosing_repo_root(raw_root)
@@ -193,7 +160,6 @@ class InstalledModule:
         return resolved if (spec := InstalledModule._find_package_spec(top, venv_paths, is_stdlib=is_stdlib)) is not None and (resolved := InstalledModule._resolve_under_spec(spec, top, rest)) is not None else resolved_stub if not is_stdlib and (stub_spec := InstalledModule._find_package_spec(f'{top}-stubs', venv_paths, is_stdlib=False)) is not None and ((resolved_stub := InstalledModule._resolve_under_spec(stub_spec, top, rest)) is not None) else InstalledModule._loaded_module_source_path(module_name)
     @staticmethod
     def stub_path(module_name: str, repo_root: Path | None=None) -> Path | None:
-        """The stub beside a module's `.py` source; None for a module that has no `.py` (its stub is its source) or no stub."""
         if (path := InstalledModule.source_path(module_name, repo_root=repo_root)) is None or path.suffix == STUB_SUFFIX: return None
         return stub if (stub := path.with_suffix(STUB_SUFFIX)).is_file() else None
     @staticmethod
@@ -203,17 +169,14 @@ class InstalledModule:
         return None if path is None else (path, path.read_text())
     @staticmethod
     def located_source(module_name: str, stub: bool=False, repo_root: Path | None=None) -> tuple[Path, str] | None:
-        """The installed or sibling-repo file and its text, or None when it has none."""
         return InstalledModule._located_source(module_name, stub, None if (raw_root := (repo_root if repo_root is not None else InstalledModule._repo_root.get())) is None else DeclaredRoot.enclosing_repo_root(raw_root), InstalledModule.current_virtual_env())
     @staticmethod
     def parse_located(path: Path, module_name: str, source: str) -> ParsedModule | None:
-        """Parse one located external source transiently without retaining its AST."""
         try: module = ast.parse(source, filename=str(path))
         except SyntaxError: return None
         return SourceModule.from_path_identity(PythonModulePathIdentity(path=path, import_name=module_name), source).parsed_module(module)
     @classmethod
     def family_items(cls, module_name: str, family: type[CollectedFamily[ItemT]], stub: bool=False, repo_root: Path | None=None) -> tuple[ItemT, ...] | None:
-        """One family's items for the module: the scan's family cache holds them, or they are collected from the parsed source and stored there."""
         effective_root = repo_root if repo_root is not None else cls._repo_root.get()
         active_venv = cls.current_virtual_env()
         cache_dir = cls.current_family_cache_dir()
@@ -240,12 +203,9 @@ class InstalledModule:
         path, source = located
         return InstalledModule.parse_located(path, module_name, source)
     @staticmethod
-    def parsed(module_name: str, stub: bool=False, repo_root: Path | None=None) -> ParsedModule | None:
-        """The module parsed from its installed or sibling-repo source, or None."""
-        return InstalledModule._parsed(module_name, stub, repo_root if repo_root is not None else InstalledModule._repo_root.get(), InstalledModule.current_virtual_env())
+    def parsed(module_name: str, stub: bool=False, repo_root: Path | None=None) -> ParsedModule | None: return InstalledModule._parsed(module_name, stub, repo_root if repo_root is not None else InstalledModule._repo_root.get(), InstalledModule.current_virtual_env())
     @staticmethod
     def is_stub_c_extension_metaclass_alias(alias_name: str, module_name: str) -> bool:
-        """Whether `alias_name` in `module_name` is a module-level alias `Alias = type(ExtClass)` whose target is imported from a stub-only C-extension module (e.g. `_QtMetaclass = type(QObject)` -> `Shiboken.ObjectType`)."""
         if (parsed := InstalledModule.parsed(module_name)) is None: return False
         target_name: str | None = None
         for stmt in parsed.module.body:
@@ -266,7 +226,6 @@ class InstalledModule:
         return (source := InstalledModule.source_path(imported_module)) is not None and source.suffix == STUB_SUFFIX
     @classmethod
     def clear_caches(cls) -> int:
-        """Clear all process-wide installed-module lookup and parse caches."""
         evicted = cls._linked_worktree_main_root.cache_info().currsize + cls._repo_venv_site_packages.cache_info().currsize + cls._virtual_env_site_packages.cache_info().currsize + cls._located_source.cache_info().currsize + cls._parsed.cache_info().currsize + len(cls._family_items_cache)
         cls._linked_worktree_main_root.cache_clear()
         cls._repo_venv_site_packages.cache_clear()

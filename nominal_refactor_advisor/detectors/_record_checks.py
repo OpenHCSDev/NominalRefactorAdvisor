@@ -1,4 +1,3 @@
-"""Declared attribute-contract detector over the shared semantic projection."""
 from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
@@ -17,7 +16,6 @@ from nominal_refactor_advisor.detectors._semantic_descent import SemanticProject
 def _base_redundant_type_checks_slot() -> list[tuple[dict[str, CompactSemanticModuleProjection], dict[str, CompactModuleClassProjection], CompactClassFamilyIndex, dict[str, tuple[RefactorFinding, ...]], dict[str, frozenset[str]], dict[str, frozenset[str]]] | None]: return [None]
 
 class _LazyTypeCheckModules(dict[str, DeclaredTypeCheckModule]):
-    """Load non-target module bindings on demand without collecting their checks."""
     def __init__(self, initial: dict[str, DeclaredTypeCheckModule], modules_by_name: dict[str, ParsedModule]) -> None:
         super().__init__(initial)
         self._modules_by_name = modules_by_name
@@ -27,7 +25,6 @@ class _LazyTypeCheckModules(dict[str, DeclaredTypeCheckModule]):
         return loaded
 
 class RedundantTypeCheckDetector(SemanticProjectionDetector, SourceDesignLeadRecipeSynthesizer):
-    """Source-backed leads for rechecking an already declared attribute type."""
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not (target_modules := tuple((module for module in modules if includes_path(module.path)))): return []
         target_checks = {module.module_name: DeclaredTypeCheckModule.collect(module) for module in target_modules}
@@ -52,11 +49,8 @@ class RedundantTypeCheckDetector(SemanticProjectionDetector, SourceDesignLeadRec
             base_sem_by_path, base_class_by_path, base_index, base_findings_by_path, base_deps_by_path, base_unresolved_by_type_name = base_entry
             changed_sem_paths = {m.file_path for m in sem_projs if base_sem_by_path.get(m.file_path) is not m}
             cur_sem_paths = {m.file_path for m in sem_projs}
-            removed_sem_paths = set(base_sem_by_path) - cur_sem_paths
             changed_class_paths = {p.file_path for p in class_projs if base_class_by_path.get(p.file_path) is not p}
-            cur_class_paths = {p.file_path for p in class_projs}
-            removed_class_paths = set(base_class_by_path) - cur_class_paths
-            if len(changed_sem_paths) + len(removed_sem_paths) + len(changed_class_paths) + len(removed_class_paths) <= 64:
+            if len(changed_sem_paths) + len(set(base_sem_by_path) - cur_sem_paths) + len(changed_class_paths) + len((removed_class_paths := (set(base_class_by_path) - {p.file_path for p in class_projs}))) <= 64:
                 cur_index = repository.class_index
                 changed_class_syms: set[str] = set()
                 added_class_simple_names: set[str] = set()
@@ -79,9 +73,7 @@ class RedundantTypeCheckDetector(SemanticProjectionDetector, SourceDesignLeadRec
                 dirty_paths = set(changed_sem_paths)
                 if added_class_simple_names:
                     for type_name in added_class_simple_names: dirty_paths.update(base_unresolved_by_type_name.get(type_name, ()))
-                if affected_syms:
-                    for path, deps in base_deps_by_path.items():
-                        if path in cur_sem_paths and (not deps.isdisjoint(affected_syms)): dirty_paths.add(path)
+                if affected_syms: dirty_paths.update((path for path, deps in base_deps_by_path.items() if path in cur_sem_paths and (not deps.isdisjoint(affected_syms))))
                 resolver = DeclaredAttributeContractResolver(cur_index, repository.class_reference_resolver, {m.module_name: m.type_checks for m in sem_projs}) if dirty_paths else None
                 findings: list[RefactorFinding] = []
                 for module in sem_projs:

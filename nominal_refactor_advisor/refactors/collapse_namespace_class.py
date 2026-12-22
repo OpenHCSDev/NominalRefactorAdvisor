@@ -1,26 +1,3 @@
-"""Collapse stateless namespace-bag classes into module-level functions and constants.
-
-Paper1 Theorem 4.6: a class with zero instance state, zero bases, and zero subclasses
-that exists solely as a namespace bag for `@staticmethod`/`@classmethod`/stateless
-methods and constants supplies no inheritance edge — every `Cls.fn(...)` / `Cls().fn(...)`
-call site restates a module prefix outside the module namespace.
-
-`CollapseNamespaceClassOperation` (`collapse-namespace-class`):
-1. Proves the class is a top-level stateless namespace bag (zero bases, zero subclasses,
-   zero custom metaclasses/keywords, zero non-dataclass decorators, zero instance state,
-   zero dunders, `>= 1` method, zero `super()` calls, zero attribute mutations, and
-   every `self`/`cls` reference strictly `recv.<own_member>`).
-2. Proves every reference to the class across the scanned repository (and `--with`
-   sibling repos) is strictly `Cls.<own_member>` or `Cls().<own_member>` (never passed
-   as a value, stored as an instance, annotated as a type, or accessed dynamically).
-3. Chooses collision-free top-level names (keeping member names when free across the
-   defining and referencing modules, falling back to `<snake_class>_<member>` on
-   collision), un-nests the class body to module level (stripping `@staticmethod` /
-   `@classmethod` and leading `cls`/`self` parameters, unwrapping `ClassVar[T]`),
-   rewrites all call sites, updates imports and `__all__`, prunes newly unused
-   `dataclass`/`ClassVar` imports, and deletes the class with zero `TIME-3` shims.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -66,7 +43,6 @@ def _prefixed_member_name(prefix: str, member_name: str) -> str:
 # ---------------------------------------------------------------------------
 
 class _NamespaceAstProbe:
-    """Stateless AST helpers for namespace-class syntax checks backed by `semantic_match`."""
     @staticmethod
     def is_empty_sequence(node: ast.AST) -> bool: return (seq := (as_ast(node, ast.Tuple) or as_ast(node, ast.List))) is not None and (not seq.elts)
     @staticmethod
@@ -74,18 +50,12 @@ class _NamespaceAstProbe:
     @staticmethod
     def as_import(node: ast.AST) -> ast.Import | None: return as_ast(node, ast.Import)
     @staticmethod
-    def simple_attr(node: ast.AST) -> tuple[str, str] | None:
-        if (attr := as_ast(node, ast.Attribute)) is None: return None
-        return (base, attr.attr) if (base := name_id(attr.value)) else None
+    def simple_attr(node: ast.AST) -> tuple[str, str] | None: return None if (attr := as_ast(node, ast.Attribute)) is None else (base, attr.attr) if (base := name_id(attr.value)) else None
     @staticmethod
-    def zero_arg_call(node: ast.AST) -> tuple[str, tuple[str, str] | None]:
-        if (call := as_ast(node, ast.Call)) is None or call.args or call.keywords: return ('', None)
-        return (callee, None) if (callee := name_id(call.func)) else ('', _NamespaceAstProbe.simple_attr(call.func))
+    def zero_arg_call(node: ast.AST) -> tuple[str, tuple[str, str] | None]: return ('', None) if (call := as_ast(node, ast.Call)) is None or call.args or call.keywords else (callee, None) if (callee := name_id(call.func)) else ('', _NamespaceAstProbe.simple_attr(call.func))
     @staticmethod
     def decorator_terminal(dec: ast.expr) -> tuple[str, str]:
-        if (bare := name_id((target := (dec if (call := as_ast(dec, ast.Call)) is None else call.func)))) is not None: return (bare, bare)
-        if (attr := as_ast(target, ast.Attribute)) is not None: return (attr.attr, f'{base}.{attr.attr}' if (base := name_id(attr.value)) else attr.attr)
-        return ('', '')
+        return (bare, bare) if (bare := name_id((target := (dec if (call := as_ast(dec, ast.Call)) is None else call.func)))) is not None else (attr.attr, f'{base}.{attr.attr}' if (base := name_id(attr.value)) else attr.attr) if (attr := as_ast(target, ast.Attribute)) is not None else ('', '')
     @staticmethod
     def classvar_info(ann: ast.expr) -> tuple[bool, ast.expr | None]:
         if (bare := name_id(ann)) is not None: return (bare == 'ClassVar', None)
@@ -97,9 +67,7 @@ class _NamespaceAstProbe:
     @staticmethod
     def top_level_class_defs(tree: ast.Module) -> dict[int, ast.ClassDef]: return {cls.lineno: cls for stmt in tree.body if (cls := as_ast(stmt, ast.ClassDef)) is not None}
 
-def top_level_class_defs_by_line(tree: ast.Module) -> dict[int, ast.ClassDef]:
-    """Return `{lineno: ast.ClassDef}` for every top-level class in `tree`."""
-    return _NamespaceAstProbe().top_level_class_defs(tree)
+def top_level_class_defs_by_line(tree: ast.Module) -> dict[int, ast.ClassDef]: return _NamespaceAstProbe().top_level_class_defs(tree)
 
 def _is_load_ctx(ctx: ast.expr_context) -> bool: return _CollapseAstProbe().is_load_ctx(ctx)
 def _is_store_ctx(ctx: ast.expr_context) -> bool: return _NamespaceAstProbe().is_store_ctx(ctx)
@@ -108,7 +76,6 @@ NamespaceMemberSpec = declare_record('NamespaceMemberSpec', [('name', 'str'), ('
 NamespaceClassInspection = declare_record('NamespaceClassInspection', [('ok', 'bool'), ('reason', 'str'), ('is_dataclass', 'bool'), ('members', 'tuple[NamespaceMemberSpec, ...]'), ('method_count', 'int'), ('constant_count', 'int')], slots=True)
 
 class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Inspect top-level statements inside a candidate namespace class body."""
     def __init__(self, *, is_dataclass: bool) -> None:
         self._is_dataclass = is_dataclass
         self.members: list[NamespaceMemberSpec] = []
@@ -191,7 +158,6 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def generic_visit(self, node: ast.AST) -> None: self.refusal = f'unsupported class-body statement at line {self._current_lineno}'
 
 class _MethodBodySafetyAndRewriteProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Verify receiver usage (`self`/`cls`) and collect internal member rewrite spans."""
     def __init__(self, *, receiver_param: str, class_name: str, own_member_names: frozenset[str], name_map: Mapping[str, str]) -> None:
         self._receiver = receiver_param
         self._class_name = class_name
@@ -267,7 +233,6 @@ class _MethodBodySafetyAndRewriteProbe(FunctionDefVisitorMixin, ast.NodeVisitor)
         if node.id == self._class_name: self.refusal = f'uses `{self._class_name}` as a runtime value at line {node.lineno}'
 
 class _ConstantRhsRewriteProbe(ast.NodeVisitor):
-    """Rewrite `Cls.OTHER` or bare `OTHER` references inside a class constant RHS."""
     def __init__(self, *, class_name: str, own_member_names: frozenset[str], name_map: Mapping[str, str]) -> None:
         self._class_name = class_name
         self._own = own_member_names
@@ -295,7 +260,6 @@ class _ConstantRhsRewriteProbe(ast.NodeVisitor):
         if node.id in self._own and self._name_map[node.id] != node.id: self.span_edits.append(_TextSpanEdit.for_node(node, self._name_map[node.id]))
 
 def _visit_method_parts(probe: _MethodBodySafetyAndRewriteProbe, fn_node: ast.FunctionDef | ast.AsyncFunctionDef, strip_lines: frozenset[int], *, class_name: str, own_member_names: frozenset[str], name_map: Mapping[str, str]) -> None:
-    """Visit non-stripped decorators, defaults (class scope), annotations, and body."""
     for dec in fn_node.decorator_list:
         if dec.lineno not in strip_lines: probe.visit(dec)
     for arg in (*fn_node.args.posonlyargs, *fn_node.args.args, *fn_node.args.kwonlyargs, *((fn_node.args.vararg,) if fn_node.args.vararg else ()), *((fn_node.args.kwarg,) if fn_node.args.kwarg else ())):
@@ -312,7 +276,6 @@ def _visit_method_parts(probe: _MethodBodySafetyAndRewriteProbe, fn_node: ast.Fu
     for item in fn_node.body: probe.visit(item)
 
 def inspect_namespace_class_node(cls_node: ast.ClassDef) -> NamespaceClassInspection:
-    """Fast pure-AST check: is `cls_node` a stateless namespace-bag class?"""
     if cls_node.keywords: return NamespaceClassInspection(False, 'has class keywords/metaclass', False, (), 0, 0)
     if cls_node.bases:
         if len(cls_node.bases) != 1: return NamespaceClassInspection(False, 'inherits base classes', False, (), 0, 0)
@@ -354,21 +317,18 @@ def _module_name_inventory_collector(_root: ast.AST, excluded_node_ids: frozense
             case ast.Name(): names.add(_node.id)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 names.add(_node.name)
-                for arg in (*_node.args.posonlyargs, *_node.args.args, *_node.args.kwonlyargs, *((_node.args.vararg,) if _node.args.vararg else ()), *((_node.args.kwarg,) if _node.args.kwarg else ())): names.add(arg.arg)
+                names.update((arg.arg for arg in (*_node.args.posonlyargs, *_node.args.args, *_node.args.kwonlyargs, *((_node.args.vararg,) if _node.args.vararg else ()), *((_node.args.kwarg,) if _node.args.kwarg else ()))))
                 _visit_children(_node)
             case ast.ClassDef():
                 names.add(_node.name)
                 _visit_children(_node)
-            case ast.Import():
-                for alias in _node.names: names.add(alias.asname or alias.name.split('.', 1)[0])
-            case ast.ImportFrom():
-                for alias in _node.names: names.add(alias.asname or alias.name)
+            case ast.Import(): names.update((alias.asname or alias.name.split('.', 1)[0] for alias in _node.names))
+            case ast.ImportFrom(): names.update((alias.asname or alias.name for alias in _node.names))
             case _: _visit_children(_node)
     _visit(_root)
     return names
 
 class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
-    """Validate and collect every `Cls.<m>`, `Cls().<m>`, `mod.Cls.<m>`, `mod.Cls().<m>` reference."""
     def __init__(self, *, local_class_names: frozenset[str], module_aliases: frozenset[str], class_name: str, own_member_names: frozenset[str], name_map: Mapping[str, str], excluded_node_ids: frozenset[int], source: str) -> None:
         super().__init__(excluded_node_ids, source)
         self._local_names = local_class_names
@@ -448,14 +408,10 @@ class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
         if (_probe_hit := _string_annotation_ref_probe_fn(ann, self._local_names)): self.unsafe_reason = f'references `{_probe_hit}` inside string annotation at line {ann.lineno}'
 
 class _MethodLocalNamesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Collect parameter and locally bound names inside namespace methods to prevent shadowing."""
     def __init__(self, receiver_param: str) -> None:
         self._receiver = receiver_param
         self.names: set[str] = set()
-    def _collect_args(self, args: ast.arguments, *, skip_receiver: bool) -> None:
-        for idx, arg in enumerate((*args.posonlyargs, *args.args, *args.kwonlyargs, *((args.vararg,) if args.vararg else ()), *((args.kwarg,) if args.kwarg else ()))):
-            if skip_receiver and idx == 0 and (arg.arg == self._receiver): continue
-            self.names.add(arg.arg)
+    def _collect_args(self, args: ast.arguments, *, skip_receiver: bool) -> None: self.names.update((arg.arg for idx, arg in enumerate((*args.posonlyargs, *args.args, *args.kwonlyargs, *((args.vararg,) if args.vararg else ()), *((args.kwarg,) if args.kwarg else ()))) if not (skip_receiver and idx == 0 and (arg.arg == self._receiver))))
     def collect_method(self, fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._collect_args(fn_node.args, skip_receiver=bool(self._receiver))
         for item in fn_node.body: self.visit(item)
@@ -485,20 +441,12 @@ def _string_annotation_ref_probe_fn(_target: ast.AST, target_names: frozenset[st
 # Un-nesting source renderer
 # ---------------------------------------------------------------------------
 
-def _line_offset_table(lines: Sequence[str]) -> list[int]:
-    offsets = [0]
-    for line in lines: offsets.append(offsets[-1] + len(line))
-    return offsets
-
 def _char_offset(offsets: Sequence[int], lineno: int, col: int) -> int: return offsets[lineno - 1] + col
 
 def _receiver_removal_span(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, line_offsets: Sequence[int], member_start_offset: int, raw_member_text: str) -> tuple[int, int]:
-    """Return `(rel_start, rel_end)` to delete leading `self`/`cls` (and solo `, /`) in `raw_member_text`."""
     posonly = fn_node.args.posonlyargs
     first_arg = (*posonly, *fn_node.args.args)[0]
-    end_lineno = first_arg.end_lineno
-    end_col = first_arg.end_col_offset
-    if end_lineno is None or end_col is None: raise NeedsInput(f'cannot locate parameter span for `{fn_node.name}` receiver `{first_arg.arg}`', NeededInput.PROOF)
+    if (end_lineno := first_arg.end_lineno) is None or (end_col := first_arg.end_col_offset) is None: raise NeedsInput(f'cannot locate parameter span for `{fn_node.name}` receiver `{first_arg.arg}`', NeededInput.PROOF)
     abs_start = _char_offset(line_offsets, first_arg.lineno, first_arg.col_offset)
     abs_end = _char_offset(line_offsets, end_lineno, end_col)
     rel_start = abs_start - member_start_offset
@@ -511,7 +459,6 @@ def _receiver_removal_span(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, line
     return (rel_start, cursor)
 
 def _render_unnested_member(*, member: NamespaceMemberSpec, new_name: str, class_name: str, own_member_names: frozenset[str], name_map: Mapping[str, str], src_lines: Sequence[str], line_offsets: Sequence[int], full_source: str) -> str:
-    """Render one un-nested top-level function or constant with internal rewrites applied."""
     stmt = member.stmt
     start_line = statement_start_line(stmt)
     end_line = stmt.end_lineno or start_line
@@ -530,9 +477,8 @@ def _render_unnested_member(*, member: NamespaceMemberSpec, new_name: str, class
             span_edits.extend(rhs_probe.span_edits)
         cv_slice = member.classvar_slice
         ann = member.ann_node
-        if cv_slice is not None and ann is not None:
-            end_col = ann.end_col_offset
-            if ann.end_lineno == ann.lineno and end_col and (slice_src := ast.get_source_segment(full_source, cv_slice)): span_edits.append(_TextSpanEdit.for_node(ann, slice_src))
+        if cv_slice is not None and ann is not None and (ann.end_lineno == ann.lineno) and ann.end_col_offset and (slice_src := ast.get_source_segment(full_source, cv_slice)):
+            span_edits.append(_TextSpanEdit.for_node(ann, slice_src))
     by_line: dict[int, list[_TextSpanEdit]] = defaultdict(list)
     for edit in span_edits: by_line[edit.lineno].append(edit)
     if fn_node is not None and member.receiver_param:
@@ -574,7 +520,6 @@ def _render_unnested_member(*, member: NamespaceMemberSpec, new_name: str, class
     return dedented
 
 def _rewrite_import_from_replacing_class(imp_from: ast.ImportFrom, *, class_name: str, replacement_names: Sequence[str]) -> str:
-    """Replace `class_name` (and any alias) in `imp_from` with `replacement_names` (or `''`)."""
     remaining_aliases: list[str] = []
     existing_local: set[str] = set()
     for alias in imp_from.names:
@@ -587,11 +532,9 @@ def _rewrite_import_from_replacing_class(imp_from: ast.ImportFrom, *, class_name
             existing_local.add(name)
     if not remaining_aliases: return ''
     mod_part = f"{'.' * imp_from.level}{imp_from.module or ''}"
-    joined = ', '.join(remaining_aliases)
-    return single if len((single := f'from {mod_part} import {joined}\n')) <= 98 else f"from {mod_part} import (\n{''.join((f'    {item},\n' for item in remaining_aliases))})\n"
+    return single if len((single := f"from {mod_part} import {', '.join(remaining_aliases)}\n")) <= 98 else f"from {mod_part} import (\n{''.join((f'    {item},\n' for item in remaining_aliases))})\n"
 
 def _module_uses_name_outside_lines(tree: ast.Module, name: str, skip_lines: frozenset[int]) -> bool:
-    """True if `name` is referenced anywhere in `tree` outside imports and `skip_lines`."""
     class _Probe(ast.NodeVisitor):
         def __init__(self) -> None: self.found = False
         def visit(self, node: ast.AST) -> None:
@@ -609,7 +552,6 @@ def _module_uses_name_outside_lines(tree: ast.Module, name: str, skip_lines: fro
 ModuleNamespaceBindings = declare_record('ModuleNamespaceBindings', [('local_names', 'frozenset[str]'), ('module_aliases', 'frozenset[str]'), ('matching_imports', 'tuple[ast.ImportFrom, ...]'), ('refusal', 'str', '')], slots=True)
 
 def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: str, file_path: str, source_module: str, class_name: str) -> ModuleNamespaceBindings:
-    """Inspect how `tree` imports `class_name` from `source_module` (shared by codemod and leverage)."""
     bindings = _bindings_for_parsed_module(tree, module_name, file_path)
     bindings.collect_module(tree)
     top_ids = frozenset((id(imp) for imp in bindings.import_nodes))
@@ -632,8 +574,7 @@ def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: st
                     elif '.' not in alias.name: mod_aliases.add(alias.name)
                     else: return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'dotted module import `import {alias.name}` in `{file_path}` cannot be safely rewritten for `{class_name}`')
     for node in ast.walk(tree):
-        if (imp_from := _CollapseAstProbe().as_import_from(node)) is None or id(imp_from) in top_ids: continue
-        if _import_from_matches_module(bindings, imp_from, source_module) and any((alias.name == class_name or alias.name.startswith('*') for alias in imp_from.names)):
+        if not ((imp_from := _CollapseAstProbe().as_import_from(node)) is None or id(imp_from) in top_ids) and _import_from_matches_module(bindings, imp_from, source_module) and any((alias.name == class_name or alias.name.startswith('*') for alias in imp_from.names)):
             return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'local import of `{class_name}` from `{source_module}` at `{file_path}:{imp_from.lineno}`')
     if local_names:
         caller_all = _AllExportFinder()
@@ -647,7 +588,6 @@ def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: st
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
-    """Collapse a stateless namespace-bag class into module-level functions and constants."""
     prefix: str | None = None
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
@@ -657,8 +597,7 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         parsed_source = snapshot.parsed_module_for_source_path(source_path)
         source_module = parsed_source.module_name
         if (descendants := snapshot.compact_class_index.descendant_symbols(cls_obj.facts.symbol)):
-            sample = ', '.join(sorted(descendants)[:3])
-            raise NeedsInput(f'`{qualname}` has {len(descendants)} subclass(es) ({sample}); not a namespace bag.', NeededInput.PROOF)
+            raise NeedsInput(f"`{qualname}` has {len(descendants)} subclass(es) ({', '.join(sorted(descendants)[:3])}); not a namespace bag.", NeededInput.PROOF)
         if not (inspection := inspect_namespace_class_node(cls_node)).ok: raise NeedsInput(f'`{qualname}` is not a stateless namespace class: {inspection.reason}.', NeededInput.PROOF)
         if (non_direct := _non_direct_import_refusal_reason(snapshot, {source_module: frozenset({qualname})}, {qualname: source_path})): raise NeedsInput(non_direct, NeededInput.PROOF)
         if (string_imp := _string_import_refusal_reason(snapshot, source_module, qualname)): raise NeedsInput(string_imp, NeededInput.PROOF)
@@ -699,7 +638,9 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
             assigned_targets.add(candidate)
         src_text = parsed_source.source
         src_lines = src_text.splitlines(keepends=True)
-        line_offsets = _line_offset_table(src_lines)
+        offsets = [0]
+        for _line in src_lines: offsets.append(offsets[-1] + len(_line))
+        line_offsets = offsets
         rendered_blocks: list[str] = []
         for member in inspection.members:
             block = _render_unnested_member(member=member, new_name=name_map[member.name], class_name=qualname, own_member_names=own_names, name_map=name_map, src_lines=src_lines, line_offsets=line_offsets, full_source=src_text)
@@ -757,7 +698,6 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 def namespace_class_refs_are_safe(tree: ast.Module, source: str, *, class_name: str, local_names: frozenset[str], module_aliases: frozenset[str], own_member_names: frozenset[str], excluded_node_ids: frozenset[int]=frozenset()) -> bool:
-    """Fast pure-AST preflight check for `leverage --emit-chain`: every reference is `Cls.<m>` or `Cls().<m>`."""
     probe = _NamespaceExternalRefCollector(local_class_names=local_names, module_aliases=module_aliases, class_name=class_name, own_member_names=own_member_names, name_map={name: name for name in own_member_names}, excluded_node_ids=excluded_node_ids, source=source)
     probe.visit(tree)
     return not probe.unsafe_reason

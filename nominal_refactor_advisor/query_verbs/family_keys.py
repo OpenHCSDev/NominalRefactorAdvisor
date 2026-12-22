@@ -1,4 +1,3 @@
-"""Family key/roster collision lookup verb (`nra query family-keys`)."""
 from __future__ import annotations
 import argparse
 from collections import Counter
@@ -63,8 +62,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         member_name_set = frozenset(member_names)
         colliding_families: list[tuple[str, str, int, tuple[str, ...], int]] = []
         for cand_fqn, cand_names in index.family_roots_member_names.items():
-            if cand_fqn in excluded_fqns or family_cls.fqn in index.c3_mro(cand_fqn): continue
-            if len((overlap := tuple(sorted(member_name_set & set(cand_names))))) >= min_overlap:
+            if not (cand_fqn in excluded_fqns or family_cls.fqn in index.c3_mro(cand_fqn)) and len((overlap := tuple(sorted(member_name_set & set(cand_names))))) >= min_overlap:
                 cand_cls = index.classes_by_fqn[cand_fqn]
                 cand_rel = index.relpath(index.module_source_path(cand_cls.owner_module))
                 if subtrees and (not matches_subtrees(cand_rel, subtrees)): continue
@@ -79,12 +77,11 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
             lines.append(f"    {r_file}:{r_line}  in {r_scope}  [{(f'{r_kind}:member.declared_name' if r_via_attr else r_kind)}]  {len(r_matched)}/{r_total} matched: {', '.join(r_matched)}{extra_note}")
         lines.extend(limit.more(len(roster_hits), '    '))
         lines.append(f'  colliding sibling families ({len(colliding_families)}):')
-        for c_fqn, c_file, c_line, c_overlap, c_total in limit.take(colliding_families): lines.append(f"    {c_fqn}  ({c_file}:{c_line})  {len(c_overlap)}/{c_total} matched: {', '.join(c_overlap)}")
+        lines.extend((f"    {c_fqn}  ({c_file}:{c_line})  {len(c_overlap)}/{c_total} matched: {', '.join(c_overlap)}" for c_fqn, c_file, c_line, c_overlap, c_total in limit.take(colliding_families)))
         lines.extend(limit.more(len(colliding_families), '    '))
         if roster_hits or colliding_families:
             lines.append('')
-            pattern_hint = ReplacePatternArguments.example_command(root=str(index.root))
-            lines.append(f'Next: derive rosters from {family_cls.short_name}.members_with(...) or rewrite repeated call sites via `{pattern_hint}`')
+            lines.append(f'Next: derive rosters from {family_cls.short_name}.members_with(...) or rewrite repeated call sites via `{ReplacePatternArguments.example_command(root=str(index.root))}`')
         return QueryResult.from_lines(lines, {'family': family_cls.fqn, 'file': rel_file, 'line': family_cls.start_line, 'in_subtrees': list(subtrees), 'min_overlap': min_overlap, 'members': dict(sorted(member_names.items())), 'rosters': [{'file': item[0], 'line': item[1], 'scope': item[2], 'kind': item[3], 'via_member_attr': item[7], 'matched_names': list(item[4]), 'total_keys': item[5], 'extra_keys': list(item[6])} for item in roster_hits], 'colliding_families': [{'fqn': item[0], 'file': item[1], 'line': item[2], 'matched_names': list(item[3]), 'total_members': item[4]} for item in colliding_families]})
     @classmethod
     def enrich_result(cls, index: RepositoryQueryIndex, result: QueryResult, args: argparse.Namespace) -> QueryResult: return attach_family_keys_companion_joins(index, result, lambda redirected: cls.execute_one(index, redirected, args))

@@ -1,18 +1,8 @@
-"""Pretrained model loading and state-dict hashing safety detectors (Patterns 109, 110).
-
-- Pattern 109 (`CPU_STAGED_PRETRAINED_LOAD`): HuggingFace model loaders called as
-  `AutoModel*.from_pretrained(...).to(device)` (or assigned and immediately moved
-  with `.to(device)`) without `device_map=` or `low_cpu_mem_usage=True`, staging
-  multi-GB checkpoints on host RAM before transferring to GPU (IMPL-13 / BOUND-2).
-- Pattern 110 (`STATE_DICT_CPU_HASH`): loops over `model.state_dict()` feeding raw
-  tensor bytes into a cryptographic hasher on CPU instead of indexing weight files
-  with a file-digest cache or using on-device scalar reductions (IMPL-13 / BOUND-2).
-"""
 from __future__ import annotations
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Sequence, Iterable
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
@@ -21,8 +11,6 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.ast_projection import iter_ast_preorder
-from collections.abc import Iterable
 _HF_MODEL_CLASS_PREFIXES = ('AutoModel',)
 _HF_MODEL_CLASS_SUFFIXES = ('ForCausalLM', 'ForImageTextToText', 'ForConditionalGeneration', 'ForVision2Seq', 'ForSequenceClassification', 'ForTokenClassification', 'ForMaskedLM', 'ForQuestionAnswering', 'PreTrainedModel')
 _DIRECT_DEVICE_LOAD_KWARGS = frozenset({'device_map', 'low_cpu_mem_usage'})
@@ -32,7 +20,6 @@ _ON_DEVICE_REDUCTION_ATTRS = frozenset({'sum', 'vector_norm', 'norm', 'mean', 'a
 _EXEMPT_STATE_DICT_HASH_OWNERS = frozenset({'digest_state_dict'})
 
 class _PretrainedLoadVisitor(ast.NodeVisitor):
-    """Post-order AST visitor detecting `AutoModel*.from_pretrained(...).to(device)` without `device_map`."""
     def __init__(self) -> None:
         self._attr_by_id: dict[int, tuple[str, int]] = {}
         self._pretrained_by_id: dict[int, tuple[ast.Call, str]] = {}
@@ -71,7 +58,6 @@ class _PretrainedLoadVisitor(ast.NodeVisitor):
 _PRETRAINED_CALL_HANDLERS = {'from_pretrained': _PretrainedLoadVisitor._record_from_pretrained, 'to': _PretrainedLoadVisitor._record_device_transfer}
 
 class CpuStagedPretrainedLoadSiteFamily(RestatingSiteFamily):
-    """Collect HuggingFace `.from_pretrained(...).to(device)` calls staging weights on CPU."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'from_pretrained' not in parsed_module.source: return
@@ -86,7 +72,6 @@ class CpuStagedPretrainedLoadSiteFamily(RestatingSiteFamily):
                 yield cls.site(parsed_module, call_node, definition.qualname, definition.node.name, (label,))
 
 class CpuStagedPretrainedLoadDetector(SingleFamilyRestatedFactDetector):
-    """Pretrained model loaded onto CPU first and moved with `.to(device)`."""
     module_projection_family = CpuStagedPretrainedLoadSiteFamily
     restated = RestatedFact(fact='This `.from_pretrained(...).to(device)` call omits `device_map=` and `low_cpu_mem_usage=True`, materializing multi-GB model weights on host CPU RAM before copying them to the accelerator (IMPL-13 / BOUND-2).', owner="Direct accelerator model loading belongs to `from_pretrained(..., low_cpu_mem_usage=True, device_map={'': str(device)})` (or the repo's shared model loader).", factoring="Pass `low_cpu_mem_usage=True, device_map={'': str(device)}` directly to `.from_pretrained(...)` and drop the trailing `.to(device)` call (or call the repo's shared direct-GPU loader).")
     finding_spec = restated.spec(PatternId.CPU_STAGED_PRETRAINED_LOAD, 'Pretrained model staged on CPU before `.to(device)`', "direct-device loading via `low_cpu_mem_usage=True, device_map={'': str(device)}`", 'HuggingFace model `from_pretrained(...).to(device)` call omitting `device_map` and `low_cpu_mem_usage`', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
@@ -119,7 +104,6 @@ def _state_dict_hash_visitor(_roots: Iterable[ast.AST]):
     return (has_hash_builder, raw_hash_loops)
 
 class StateDictCpuHashSiteFamily(RestatingSiteFamily):
-    """Collect functions hashing raw `model.state_dict()` tensors on CPU."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'state_dict' not in parsed_module.source: return
@@ -131,7 +115,6 @@ class StateDictCpuHashSiteFamily(RestatingSiteFamily):
                 yield cls.site(parsed_module, loop_node, definition.qualname, definition.node.name, (iter_src,))
 
 class StateDictCpuHashDetector(SingleFamilyRestatedFactDetector):
-    """Function hashes raw `model.state_dict()` tensor bytes on CPU."""
     module_projection_family = StateDictCpuHashSiteFamily
     restated = RestatedFact(fact='Iterating `model.state_dict()` to hash raw tensor bytes copies multi-GB model weights from CUDA to CPU on every run instead of indexing immutable weight files by content digest (IMPL-13 / BOUND-2).', owner='Model-weight cache identity belongs to a file-digest index over the checkpoint files (`FileDigestIndexCache`) or a batched on-device reduction.', factoring='Replace the `for ..., tensor in model.state_dict().items()` byte-hashing loop with `FileDigestIndexCache` over the checkpoint safetensors/weight files (or an on-device batched reduction).')
     finding_spec = restated.spec(PatternId.STATE_DICT_CPU_HASH, 'Raw tensor-byte hashing over `model.state_dict()` loop', 'checkpoint file-digest indexing (`FileDigestIndexCache`) instead of CUDA->CPU state_dict byte hashing', 'hashing function iterating `.state_dict()` and feeding raw tensors into a digest without on-device reduction', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))

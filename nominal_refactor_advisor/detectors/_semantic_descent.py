@@ -1,10 +1,9 @@
-"""Detectors backed by the semantic-descent graph."""
 from __future__ import annotations
 from collections import defaultdict
 import keyword
 from pathlib import Path
 from typing import Callable, ClassVar, Iterator
-from nominal_refactor_advisor.refactors.finding_recipes import SemanticMirrorFindingRecipeEvaluator
+from nominal_refactor_advisor.refactors.finding_recipes import SemanticMirrorFindingRecipeEvaluator, FindingRecipeSynthesizer
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactFindingStream, CompactProjectionGroups, ContextualGlobalCacheContract, DetectorConfig, SemanticMirrorIssueDetector, IssueDetector, high_confidence_spec, high_confidence_certified_spec
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, collect_family_items
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
@@ -13,23 +12,14 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_descent import CompactSemanticAuthorityModuleProjectionFamily, CompactSemanticDescentRepository, CompactSemanticModuleProjectionFamily, MirrorEdge, PresentationProjection, SemanticAuthorityKind, ResolvedDescentCertificate, SemanticDescentGraph, SemanticDescentGraphCacheIdentity, SemanticFact, normalized_name_variants
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.mapping_read_decode import ExtractUnmodeledRecordOperation
+from nominal_refactor_advisor.refactors.mapping_read_decode import ExtractUnmodeledRecordOperation, MappingReadSiteSpec, _pick_declaring_file, _pick_record_name, _prove_mapping_read_site, _unify_multi_site_schema
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.mapping_read_decode import MappingReadSiteSpec
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.needed_input import NeedsInput
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.refactors.mapping_read_decode import _pick_declaring_file
-from nominal_refactor_advisor.refactors.mapping_read_decode import _pick_record_name
-from nominal_refactor_advisor.refactors.mapping_read_decode import _prove_mapping_read_site
-from nominal_refactor_advisor.refactors.mapping_read_decode import _unify_multi_site_schema
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 class AliasOverlapClassKeySourceResolver:
-    """Use fact aliases when no structured projection key owns the key source."""
     def key_source_for(self, fact: SemanticFact, projection: PresentationProjection, matched_token_set: frozenset[str]) -> str | None:
         if projection.has_structured_key_source: return None
         for alias in tuple((alias for alias in fact.aliases if alias != fact.name)):
@@ -40,7 +30,6 @@ class AliasOverlapClassKeySourceResolver:
         return tuple((f'{fact.name}={key_source}' for fact in facts if (key_source := self.key_source_for(fact, projection, matched_token_set)) is not None))
 
 class SemanticMirrorClassKeySourceResolver(AliasOverlapClassKeySourceResolver):
-    """Prefer a unique structured mapping key, then use alias overlap."""
     def key_source_for(self, fact: SemanticFact, projection: PresentationProjection, matched_token_set: frozenset[str]) -> str | None:
         fact_aliases = frozenset(fact.normalized_aliases)
         return matches[0] if len((matches := tuple((pair.key_source for pair in projection.key_value_pairs if fact_aliases & frozenset(pair.value_tokens))))) == 1 else super().key_source_for(fact, projection, matched_token_set)
@@ -93,14 +82,12 @@ def _focused_semantic_descent_bundle(
     return projections_by_family, repository
 
 class SemanticProjectionDetector(CompactClassIndexMultiProjectionDetector, ContextualGlobalCacheContract, IssueDetector):
-    """Shared compact syntax/schema join for semantic projection consumers."""
     module_projection_families = (CompactSemanticModuleProjectionFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(CompactSemanticDescentRepository.from_projection_groups_with_index)
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        if not (target_modules := tuple((module for module in modules if includes_path(module.path)))): return []
-        target_semantic = tuple((item for module in target_modules for item in collect_family_items(module, CompactSemanticModuleProjectionFamily)))
-        if not any((item.projections for item in target_semantic)): return []
+        if not (target_modules := tuple((module for module in modules if includes_path(module.path)))) or not any((item.projections for item in tuple((item for module in target_modules for item in collect_family_items(module, CompactSemanticModuleProjectionFamily))))):
+            return []
         projections_by_family, repository = _focused_semantic_descent_bundle(modules, frozenset((module.file_path for module in target_modules)))
         return self._findings_from_compact_projection_groups_context(projections_by_family, repository, config)
     @staticmethod
@@ -110,7 +97,6 @@ class SemanticProjectionDetector(CompactClassIndexMultiProjectionDetector, Conte
     def context_signature(cls, modules: ParsedModuleSet, config: DetectorConfig) -> str: return SemanticDescentGraphCacheIdentity.from_modules(modules).cache_token
 
 class SemanticMirrorWithoutDescentDetector(SemanticProjectionDetector, SemanticMirrorIssueDetector, SemanticMirrorFindingRecipeEvaluator):
-    """Report presentation projections that mirror a nominal semantic authority."""
     compact_finding_chunk_size = 64
     class_key_source_resolver: ClassVar[SemanticMirrorClassKeySourceResolver] = SemanticMirrorClassKeySourceResolver()
     finding_spec = high_confidence_certified_spec(PatternId.NOMINAL_BOUNDARY, 'Semantic mirror should descend to its nominal authority', "A raw syntax surface enumerates facts that already have a nominal owner. The surface is a presentation-level mirror unless it is derived from the authority's registry, class family, enum, or schema declaration.", 'one descent path from the nominal authority to every presentation view', 'presentation-level syntax mirrors a semantic authority without derivation', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE, CapabilityTag.ENUMERATION, CapabilityTag.AUTHORITATIVE_MAPPING), (ObservationTag.CLASS_FAMILY, ObservationTag.MANUAL_SYNCHRONIZATION, ObservationTag.PROJECTION_DICT))
@@ -149,11 +135,9 @@ class SemanticMirrorWithoutDescentDetector(SemanticProjectionDetector, SemanticM
         return self.build_finding(f'`{projection.label}` mirrors {len(resolved.matched_facts)} member(s) of `{authority.name}` without a descent path', resolved.evidence, projection_evidence=projection.location, authority_evidence=authority.location, title=f'`{projection.label}` mirrors `{authority.name}`', why=f"The {projection.kind.value.replace('_', ' ')} at {projection.location.file_path}:{projection.location.line} repeats {', '.join(matched_names[:6])} from the `{authority.name}` semantic authority. A later class, enum member, or schema field can diverge from this hand-maintained view.", capability_gap=authority.kind.reporting_capability_gap, relation_context=f'{projection.kind.value} has semantic overlap {edge.match.tokens} with {authority.kind.value} `{authority.name}`; {certificate.missing_derivation_path}', metrics=authority.kind.semantic_mirror_metrics(SemanticMirrorMetricRelation(fact_names=matched_names, projection_name=projection.label, authority_name=authority.name, identity_field_names=edge.match.tokens, class_key_pairs=self.class_key_source_resolver.key_pairs_for(resolved.matched_facts, projection, edge.match.tokens))))
 
 class UnmodeledRecordShapeDetector(SemanticProjectionDetector, FindingRecipeSynthesizer, NominalBoundaryConcept):
-    """Aggregate raw key sets which have no declared schema owner."""
     finding_spec = high_confidence_spec(PatternId.NOMINAL_BOUNDARY, 'Raw record shape has no declared schema owner', 'Three or more literal keys are read from one subject, with no matching schema in the complete source context. Domain meaning remains OPEN.', 'a declared record owner for the observed key set', 'unmodeled raw read shape; investigate domain intent before introducing a type', (CapabilityTag.NOMINAL_IDENTITY,), (ObservationTag.PROJECTION_DICT,))
     @staticmethod
     def _is_boundary_decoded_by_owner_construction(projection: PresentationProjection, module_name: str, keys: tuple[str, ...], resolver: CompactClassReferenceResolver, class_index: CompactClassFamilyIndex) -> bool:
-        """Return whether the enclosing function directly constructs a declared nominal record covering the read mapping keys (single-step boundary decoder)."""
         if not projection.owner_constructions: return False
         key_set = set(keys)
         for construction in projection.owner_constructions:
@@ -183,9 +167,8 @@ class UnmodeledRecordShapeDetector(SemanticProjectionDetector, FindingRecipeSynt
                 if name.endswith('_') and keyword.iskeyword(name[:-1]): inherited_schema.add(name[:-1])
             schemas_list.append(inherited_schema)
             if len(indexed_cls.resolved_base_symbols) < len(indexed_cls.base_references): unscanned_base_dataclass_schemas[indexed_cls.file_path].append((indexed_cls.line, indexed_cls.end_line, inherited_schema))
-        schemas = tuple(schemas_list)
         schemas_by_field: dict[str, list[set[str]]] = defaultdict(list)
-        for schema_fields in schemas:
+        for schema_fields in tuple(schemas_list):
             for field_name in schema_fields: schemas_by_field[field_name].append(schema_fields)
         groups = defaultdict(list)
         key_modeled_cache: dict[tuple[str, ...], bool] = {}

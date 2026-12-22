@@ -1,27 +1,3 @@
-"""Whether a class's creation path stores the class it creates into a mapping.
-
-A class registers the classes it creates when that is what it does, not when
-it is named like a registry or reads a library's configuration names. The
-creation path is the language's own protocol:
-
-- a metaclass's `__new__`, from what its `__new__(...)` call returns when
-  that call forwards the class-creation triple (the method's own `name`,
-  `bases` and `namespace` parameters, in order);
-- a metaclass's `__init__`, from its first parameter, when it forwards that
-  triple to an `__init__(...)` call;
-- a base's `__init_subclass__`, from its first parameter.
-
-Forwarding the triple is what makes a `__new__` or `__init__` a class
-creation rather than an instance's: an instance never receives bases and a
-namespace. Along that path the created class may be stored directly
-(`mapping[key] = created`, `mapping.setdefault(key, created)`,
-`mapping.__setitem__(key, created)`, `dict.__setitem__(mapping, key,
-created)`, `mapping.update({key: created})`) or passed, by position or
-keyword, to a method of the same class or a function of the same module that
-stores it, to a bounded depth. A call into another module is not followed, so
-a store NRA cannot read is not claimed.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -34,21 +10,15 @@ ABC_META = 'abc.ABCMeta'
 ABSTRACT_HOOKS_META = 'metaclass_registry.abstract_hooks.AbstractHooksMeta'
 AUTO_REGISTER_META = 'metaclass_registry.core.AutoRegisterMeta'
 MODELLED_METACLASSES = frozenset(('builtins.type', ABC_META, ABSTRACT_HOOKS_META, AUTO_REGISTER_META))
-
-"""Metaclasses whose class creation NRA knows without reading it: they keep the
-bases they are handed and bind only registry names (`MODELLED_BINDINGS`)."""
-
+'Metaclasses whose class creation NRA knows without reading it: they keep the\nbases they are handed and bind only registry names (`MODELLED_BINDINGS`).'
 REGISTRY_NAMES = frozenset(('__abstractmethods__', '__key_extractor__', '__registry__', '__registry_config__', '__registry_dict__', '__registry_family__', '__registry_key__', '__registry_name__', '__replaces_registered__', '__secondary_registries__', '__skip_if_no_key__'))
-"""The names a modelled metaclass reads from a class being created."""
+'The names a modelled metaclass reads from a class being created.'
 AUTO_REGISTER_PROTOCOL_NAMES = frozenset(('__key_extractor__', '__registry_key__', '__registry_name__', '__secondary_registries__', '__skip_if_no_key__'))
-
-"""Registry-protocol attributes `AutoRegisterMeta._auto_configure_registry` reads
-through the MRO from an inherited mixin that does not own `__registry__`."""
+'Registry-protocol attributes `AutoRegisterMeta._auto_configure_registry` reads\nthrough the MRO from an inherited mixin that does not own `__registry__`.'
 
 def _functions(statements: list[ast.stmt]) -> dict[str, FunctionNode]: return {statement.name: statement for statement in FunctionDefinition.within(statements)}
 
 def module_callees(statements: list[ast.stmt]) -> dict[str, CreationCallee]:
-    """What each module-level name runs when called: a function, or the `__init__` a plain class runs on its new instance. A class with a base, keyword, decorator or `__new__` may run code this module does not show, so it is not read."""
     callees = {name: CreationCallee(function, False) for name, function in _functions(statements).items()}
     for statement in statements:
         match statement:
@@ -57,12 +27,12 @@ def module_callees(statements: list[ast.stmt]) -> dict[str, CreationCallee]:
     return callees
 
 def _is_static(function: FunctionNode) -> bool: return any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in function.decorator_list))
+
 def _parameters(function: FunctionNode) -> list[str]: return [parameter.arg for parameter in (*function.args.posonlyargs, *function.args.args)]
 CreationCallee = declare_record('CreationCallee', [('function', 'FunctionNode'), ('binds_receiver', 'bool')])
 
 @dataclass(frozen=True)
 class CreatedClassStore:
-    """The creation path of one class statement, read with its module's functions."""
     methods: Mapping[str, FunctionNode]
     callees: Mapping[str, CreationCallee]
     _visited: set[tuple[int, frozenset[str]]] = field(default_factory=set, compare=False, repr=False)
@@ -72,18 +42,12 @@ class CreatedClassStore:
     @classmethod
     def of_module_callees(cls, node: ast.ClassDef, callees: Mapping[str, CreationCallee]) -> CreatedClassStore: return cls(_functions(node.body), callees)
     def stores_created_class(self) -> bool:
-        """As a metaclass: `__new__` or `__init__` stores the class it creates."""
-        if (new := self.methods.get('__new__')) is not None and self._stores(new, self._created_by_new(new), 0): return True
-        return (init := self.methods.get('__init__')) is not None and any((self._forwards_creation(init, call) for call in self._calls_of(init, '__init__'))) and self._stores(init, self._receiver(init), 0)
-    def stores_subclass(self) -> bool:
-        """As a base: `__init_subclass__` stores the subclass being created."""
-        return (hook := self.methods.get('__init_subclass__')) is not None and self._stores(hook, self._receiver(hook), 0)
+        return True if (new := self.methods.get('__new__')) is not None and self._stores(new, self._created_by_new(new), 0) else (init := self.methods.get('__init__')) is not None and any((self._forwards_creation(init, call) for call in self._calls_of(init, '__init__'))) and self._stores(init, self._receiver(init), 0)
+    def stores_subclass(self) -> bool: return (hook := self.methods.get('__init_subclass__')) is not None and self._stores(hook, self._receiver(hook), 0)
     def keeps_bases(self) -> bool:
-        """As a metaclass: creation keeps the order C3 gives the declared bases. It defines no `mro`, and its `__new__`, if any, hands its own `bases` on to `super().__new__` and returns what that built."""
         new = self.methods.get('__new__')
         return 'mro' not in self.methods and (new is None or passes_bases_on(new))
     def metaclass_bindings(self) -> CreationBindings:
-        """As a metaclass: what its `__new__` binds on the class it builds or in the namespace it is handed, and what its `__init__` binds on its class."""
         found = NO_BINDINGS
         if (new := self.methods.get('__new__')) is not None:
             parameters = _parameters(new)
@@ -92,11 +56,8 @@ class CreatedClassStore:
             parameters = _parameters(init)
             found |= self._bindings_of(init, self._receiver(init), frozenset(parameters[3:4]), depth=0, seen=set())
         return found
-    def subclass_hook_bindings(self) -> CreationBindings:
-        """As a base: what its `__init_subclass__` binds on the subclass."""
-        return NO_BINDINGS if (hook := self.methods.get('__init_subclass__')) is None else self._bindings_of(hook, self._receiver(hook), frozenset(), depth=0, seen=set())
+    def subclass_hook_bindings(self) -> CreationBindings: return NO_BINDINGS if (hook := self.methods.get('__init_subclass__')) is None else self._bindings_of(hook, self._receiver(hook), frozenset(), depth=0, seen=set())
     def instance_new_computes(self) -> bool:
-        """Whether `__new__` binds a computed (non-literal) attribute name on the allocated instance."""
         if (new := self.methods.get('__new__')) is None or not (allocated := self._aliases(new, self._allocated_by_new(new))): return False
         for node in ast.walk(new):
             match node:
@@ -158,7 +119,6 @@ class CreatedClassStore:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (node.func.attr == method): yield node
     @staticmethod
     def _forwards_creation(function: FunctionNode, call: ast.Call) -> bool:
-        """The call receives the method's `name`, `bases`, `namespace` parameters, in order."""
         triple = _parameters(function)[1:4]
         passed = [argument.id if isinstance(argument, ast.Name) else None for argument in call.args]
         return len(triple) == 3 and any((passed[start:start + 3] == triple for start in range(len(passed))))
@@ -166,10 +126,10 @@ class CreatedClassStore:
     def _assigned_from_new_calls(function: FunctionNode, matches_call: Callable[[ast.Call], bool]) -> frozenset[str]:
         names: set[str] = set()
         for node in ast.walk(function):
-            if not (isinstance((value := unwrap_cast(getattr(node, 'value', None))), ast.Call) and isinstance(value.func, ast.Attribute) and (value.func.attr == '__new__') and matches_call(value)): continue
-            match node:
-                case ast.Assign(targets=targets): names.update((target.id for target in targets if isinstance(target, ast.Name)))
-                case ast.AnnAssign(target=ast.Name(id=name)) | ast.NamedExpr(target=ast.Name(id=name)): names.add(name)
+            if isinstance((value := unwrap_cast(getattr(node, 'value', None))), ast.Call) and isinstance(value.func, ast.Attribute) and (value.func.attr == '__new__') and matches_call(value):
+                match node:
+                    case ast.Assign(targets=targets): names.update((target.id for target in targets if isinstance(target, ast.Name)))
+                    case ast.AnnAssign(target=ast.Name(id=name)) | ast.NamedExpr(target=ast.Name(id=name)): names.add(name)
         return frozenset(names)
     def _created_by_new(self, function: FunctionNode) -> frozenset[str]: return self._assigned_from_new_calls(function, lambda call: self._forwards_creation(function, call))
     def _allocated_by_new(self, function: FunctionNode) -> frozenset[str]:
@@ -223,30 +183,20 @@ class CreatedClassStore:
 
 @dataclass(frozen=True, slots=True)
 class CreationBindings:
-    """The names creation code binds on the class it creates.
-
-    A store whose name is computed (`setattr(cls, name, value)`, a non-literal
-    namespace key) or the class handed to code NRA does not read could bind
-    any name: `computed`. `key_attributes` are the literal `key_attribute=`
-    names a registry configuration names, which the modelled
-    `AutoRegisterMeta` binds on each registered class.
-    """
     names: frozenset[str] = frozenset()
     computed: bool = False
     key_attributes: frozenset[str] = frozenset()
     def __or__(self, other: CreationBindings) -> CreationBindings: return CreationBindings(self.names | other.names, self.computed or other.computed, self.key_attributes | other.key_attributes)
     def may_bind(self, name: str) -> bool: return self.computed or name in self.names or name in self.key_attributes
-
 NO_BINDINGS = CreationBindings()
 MODELLED_BINDINGS = CreationBindings(REGISTRY_NAMES | {'__registry_key_derived__', '__registry_declaration__'})
-"""What the modelled metaclasses bind besides the configured key attribute."""
+'What the modelled metaclasses bind besides the configured key attribute.'
 READ_ONLY_CALLS = frozenset(('cast', 'isinstance', 'issubclass', 'getattr', 'hasattr', 'type', 'id', 'repr', 'vars'))
-"""Calls that read the class handed to them and bind nothing on it."""
+'Calls that read the class handed to them and bind nothing on it.'
 _NAMESPACE_KEY_SETTERS = frozenset(('setdefault', '__setitem__'))
 _READ_ONLY_NAMESPACE_METHODS = frozenset(('get', '__getitem__', '__contains__', 'keys', 'values', 'items', 'copy'))
 
 def unwrap_cast(node: ast.AST | None) -> ast.AST | None:
-    """Strip transparent `cast(T, expr)` / `typing.cast(T, expr)` wrappers."""
     while isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) and node.func.id == 'cast' or (isinstance(node.func, ast.Attribute) and node.func.attr == 'cast')) and (len(node.args) == 2) and (not node.keywords):
         node = node.args[1]
     return node
@@ -257,7 +207,6 @@ def _is_super_call(node: ast.AST | None, method: str) -> bool:
     return False
 
 def passes_bases_on(node: FunctionNode) -> bool:
-    """`__new__(mcs, name, bases, namespace, ...)` never rebinds `bases`, hands it on as the third argument of every `super().__new__` it calls, and returns what that call built (allowing transparent `cast(T, ...)` wrappers)."""
     if len((names := _parameters(node))) < 3: return False
     bases = names[2]
     built: set[str] = set()

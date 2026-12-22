@@ -1,4 +1,3 @@
-"""Declaration-only values and wire codecs used by codemod selectors."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import os
@@ -17,7 +16,6 @@ from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrig
 
 @dataclass(frozen=True)
 class SourceRewriteTarget(SourceTargetIdentity[str | None], CodemodPayloadRecord):
-    """Source-index target selector for a planned rewrite."""
     target_id: str | None = None
     qualname: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), field_name='target_qualname', default=None)
     file_path: str | None = None
@@ -25,17 +23,11 @@ class SourceRewriteTarget(SourceTargetIdentity[str | None], CodemodPayloadRecord
     def __post_init__(self) -> None:
         if self.file_path is not None: object.__setattr__(self, 'file_path', os.fspath(self.file_path))
     @classmethod
-    def from_semantic_target(cls, target: AstTargetDigest) -> Self:
-        """Address a declaration by stable source path and nominal identity."""
-        return cls(file_path=target.file_path, qualname=target.qualname)
+    def from_semantic_target(cls, target: AstTargetDigest) -> Self: return cls(file_path=target.file_path, qualname=target.qualname)
     @classmethod
-    def for_symbol(cls, file_path: str | os.PathLike[str], qualname: str) -> Self:
-        """Address a declaration by resolved source path and qualified name."""
-        return cls(file_path=os.fspath(file_path), qualname=qualname)
+    def for_symbol(cls, file_path: str | os.PathLike[str], qualname: str) -> Self: return cls(file_path=os.fspath(file_path), qualname=qualname)
     @classmethod
-    def from_evidence(cls, source_index: SourceIndex, evidence: SourceLocation) -> Self:
-        """Use an enclosing indexed target, or the evidence's declared symbol."""
-        return cls(target_id=enclosing.target_id) if (enclosing := source_index.targets_by_file.smallest_enclosing_target(evidence.file_path, evidence.line, evidence.line)) is not None else cls.for_symbol(evidence.file_path, evidence.symbol)
+    def from_evidence(cls, source_index: SourceIndex, evidence: SourceLocation) -> Self: return cls(target_id=enclosing.target_id) if (enclosing := source_index.targets_by_file.smallest_enclosing_target(evidence.file_path, evidence.line, evidence.line)) is not None else cls.for_symbol(evidence.file_path, evidence.symbol)
     def optional_file_path(self, source_index: SourceIndex) -> str | None: return None if self.file_path is None else SourcePathResolutionAuthority.from_source_index(self.file_path, source_index).required_path()
     def required_file_path(self, source_index: SourceIndex) -> str:
         if (file_path := self.optional_file_path(source_index)) is None: raise ValueError('Source rewrite target requires file_path')
@@ -44,20 +36,17 @@ class SourceRewriteTarget(SourceTargetIdentity[str | None], CodemodPayloadRecord
         eligible_ids = set(eligible_target_ids) if eligible_target_ids is not None else None
         if self.target_id is not None: return self.target_id if self.target_id in source_index.target_by_id and (eligible_ids is None or self.target_id in eligible_ids) else None
         file_path = self.optional_file_path(source_index)
-        if self.qualname is None: return self._optional_module_target_id(source_index, eligible_ids, file_path)
-        return None if len((matching_target_ids := [target.target_id for target in self.candidate_targets(source_index, file_path) if eligible_ids is None or target.target_id in eligible_ids])) != 1 else matching_target_ids[0]
+        return self._optional_module_target_id(source_index, eligible_ids, file_path) if self.qualname is None else None if len((matching_target_ids := [target.target_id for target in self.candidate_targets(source_index, file_path) if eligible_ids is None or target.target_id in eligible_ids])) != 1 else matching_target_ids[0]
     def _optional_module_target_id(self, source_index: SourceIndex, eligible_target_ids: set[str] | None, file_path: str | None) -> str | None:
-        if file_path is None: return None
-        return None if len((matching_target_ids := [target.target_id for target in source_index.targets_by_file[file_path] if target.node_kind.is_module and (eligible_target_ids is None or target.target_id in eligible_target_ids)])) != 1 else matching_target_ids[0]
+        return None if file_path is None else None if len((matching_target_ids := [target.target_id for target in source_index.targets_by_file[file_path] if target.node_kind.is_module and (eligible_target_ids is None or target.target_id in eligible_target_ids)])) != 1 else matching_target_ids[0]
     def candidate_targets(self, source_index: SourceIndex, file_path: str | None) -> tuple[AstTargetDigest, ...]:
         return () if self.qualname is None else (() if file_path not in source_index.targets_by_file else tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.qualname))) if file_path is not None else source_index.targets_by_qualname.tuple_for_key(self.qualname)
     def required_target_id(self, source_index: SourceIndex, *, eligible_target_ids: Iterable[str] | None=None) -> str:
         if (target_id := self.optional_target_id(source_index, eligible_target_ids=eligible_target_ids)) is not None: return target_id
         raise ValueError('Source rewrite target did not resolve to exactly one eligible source-index target')
     def of(self, snapshot, cls):
-        if self.file_path is None or self.qualname is None: raise NeedsInput('a moved class needs its module and name', NeededInput.OPERATION)
+        NeedsInput.fail_if(self.file_path is None or self.qualname is None, 'a moved class needs its module and name', NeededInput.OPERATION)
         return cls.of_roots(snapshot, self.file_path, (self.qualname,))
-
 SourcePathPayloadValueCodec = declare_member('SourcePathPayloadValueCodec', (RequiredStringPayloadValueCodec,), nested_records=lambda self, value: (SourceRewriteTarget(file_path=cast(str, self.serialize(value))),))
 SourceRewriteReferences = declare_record('SourceRewriteReferences', _bases=(CodemodPayloadRecord,), namespace={'referenced_source_targets': lambda self: self.records_of_type(SourceRewriteTarget)})
 SourceRewriteTargetPreflightDetail = declare_record('SourceRewriteTargetPreflightDetail', [('target', 'SourceRewriteTarget')], _bases=(CodemodPayloadRecord,))
@@ -65,18 +54,15 @@ SourceRewriteTargetReference = declare_record('SourceRewriteTargetReference', [(
 
 @dataclass(frozen=True, kw_only=True)
 class SourceRewritePlanItem(SourceRewriteTargetReference):
-    """Common target and rationale state for source rewrite plan items."""
     rationale: str = ''
     def rationale_text(self, default: str) -> str: return self.rationale if self.rationale else default
     @classmethod
     @abstractmethod
     def operation_key(cls) -> str: raise NotImplementedError
-
 CodemodTargetSelection = declare_record('CodemodTargetSelection', [('target_ids', 'tuple[str, ...]')], namespace={'is_empty': property(lambda self: not self.target_ids), 'digests': lambda self, source_index: tuple((source_index.target_by_id[target_id] for target_id in self.target_ids))})
 
 @dataclass(frozen=True)
 class SelectionCountExpectation(CodemodPayloadRecord):
-    """Cardinality contract for selector-backed codemod operations."""
     omit_none_payload_values: ClassVar[bool] = True
     minimum: int | None = codemod_payload_field(IntegerPayloadValueCodec(), field_name='min', default=None)
     maximum: int | None = codemod_payload_field(IntegerPayloadValueCodec(), field_name='max', default=None)
@@ -101,7 +87,6 @@ class SelectionCountExpectation(CodemodPayloadRecord):
 
 @dataclass(frozen=True)
 class NodeKindArrayPayloadValueCodec(OptionalStringArrayPayloadValueCodec):
-    """AST target-node kind array payload semantics."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[AstTargetNodeKind, ...]: return tuple((AstTargetNodeKind(value) for value in super().read(payload, field_name)))
     def serialize(self, value: object) -> JsonValue:
         if not isinstance(value, (list, tuple)) or not all((isinstance(item, AstTargetNodeKind) for item in value)): raise TypeError('node-kind payload codec requires AstTargetNodeKind values')
@@ -109,22 +94,18 @@ class NodeKindArrayPayloadValueCodec(OptionalStringArrayPayloadValueCodec):
 
 @dataclass(frozen=True)
 class SelectionCountPayloadValueCodec(PayloadValueCodec[SelectionCountExpectation]):
-    """Optional selected-target cardinality contract semantics."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> SelectionCountExpectation: return SelectionCountExpectation() if (value := payload.get(field_name)) is None else SelectionCountExpectation.from_json_value(value)
     def serialize(self, value: object) -> JsonValue:
         if not isinstance(value, SelectionCountExpectation): raise TypeError('selection-count payload codec requires SelectionCountExpectation')
         return None if value.is_empty else json_report_object(value)
-
 DeclaredCallSelection = declare_record('DeclaredCallSelection', [('callee', 'SourceRewriteTarget', codemod_payload_field(PayloadRecordValueCodec(SourceRewriteTarget))), ('selection_count', 'SelectionCountExpectation', codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation))], kw_only=True)
 
 @dataclass(frozen=True)
 class RegexPatternSet:
-    """Validated regular-expression filter set for source-index selectors."""
     patterns: tuple[re.Pattern[str], ...] = ()
     @classmethod
     def from_patterns(cls, patterns: Iterable[str]) -> RegexPatternSet:
         try: return cls(tuple((re.compile(pattern) for pattern in patterns)))
         except re.error as error: raise ValueError(f'Invalid selector regex pattern: {error}') from error
     def matches(self, value: str) -> bool: return True if not self.patterns else any((pattern.search(value) is not None for pattern in self.patterns))
-
 CallSiteDigest = declare_record('CallSiteDigest', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('enclosing_target_id', 'str | None', None)], namespace={'source_location': property(lambda self: SourceLocation(self.file_path, self.line, self.symbol))})

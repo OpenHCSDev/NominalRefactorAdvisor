@@ -1,13 +1,3 @@
-"""Where a spelled declaration can be written as the reference it spells.
-
-A quoted class name in a type position, or a module's dotted name given to an
-importer, spells a declaration as text. Whether the position could hold the
-reference instead depends on two facts this module owns: when the module binds
-each name (and whether its annotations are evaluated lazily), and which Python
-the project declares. The restated-identity detector, the codemods that write
-the reference, and the codemods that emit annotations all ask here.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -29,31 +19,21 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True)
 class DeclaredInterpreter:
-    """The Python a project declares in its pyproject's `requires-python`."""
     lowest: tuple[int, int] | None
     LAZY_ANNOTATIONS = (3, 14)
     LOWER_BOUND = re.compile('(?:>=|==|~=)\\s*(\\d+)\\.(\\d+)')
     @property
-    def lazy_annotations(self) -> bool:
-        """Whether every interpreter the project allows evaluates annotations lazily."""
-        return self.lowest is not None and self.lowest >= self.LAZY_ANNOTATIONS
+    def lazy_annotations(self) -> bool: return self.lowest is not None and self.lowest >= self.LAZY_ANNOTATIONS
     @classmethod
     def of(cls, source: Path) -> DeclaredInterpreter: return cls.declared_by(DeclaredRoot.nearest_pyproject(source))
     @classmethod
     @ScanCache.cached
     def declared_by(cls, pyproject: Path | None) -> DeclaredInterpreter:
-        """Read once per scan: an edited `requires-python` is read by the next one."""
         if pyproject is None: return cls(None)
         declared = tomllib.loads(pyproject.read_text()).get('project', {})
         return cls(max(bounds) if (bounds := [(int(major), int(minor)) for major, minor in cls.LOWER_BOUND.findall(declared.get('requires-python', ''))]) else None)
 
 class ReferenceRewrite(StrEnum):
-    """Where a spelled declaration can be rewritten as its reference.
-
-    `ANY_INTERPRETER`: the reference resolves where it stands on every Python.
-    `LAZY_INTERPRETER`: it resolves only where annotations are evaluated lazily.
-    `NONE`: some name in it does not resolve there, or it nests another string.
-    """
     ANY_INTERPRETER = 'any interpreter'
     LAZY_INTERPRETER = 'lazy interpreter'
     NONE = 'none'
@@ -63,7 +43,6 @@ class ReferenceRewrite(StrEnum):
 QuotedTypeName = declare_record('QuotedTypeName', [('node', 'ast.Constant'), ('names', 'tuple[tuple[str, str], ...]'), ('annotation', 'bool')], namespace={'expression': property(lambda self: ast.parse(self.node.value, mode='eval').body)})
 
 class ModuleReferenceScope:
-    """What one module binds, when, and where it spells types as strings."""
     FUTURE = "__future__"
     LAZY_ANNOTATIONS = "annotations"
     TYPE_VARIABLE = "TypeVar"
@@ -76,17 +55,9 @@ class ModuleReferenceScope:
         self.package = package
         self._syntax_index = syntax_index
     @cached_property
-    def lazy_annotations(self) -> bool:
-        """Whether the module imports `annotations` from `__future__`."""
-        return any((isinstance(statement, ast.ImportFrom) and statement.module == self.FUTURE and any((alias.name == self.LAZY_ANNOTATIONS for alias in statement.names)) for statement in self.module.body))
+    def lazy_annotations(self) -> bool: return any((isinstance(statement, ast.ImportFrom) and statement.module == self.FUTURE and any((alias.name == self.LAZY_ANNOTATIONS for alias in statement.names)) for statement in self.module.body))
     @cached_property
     def bound_after(self) -> dict[str, int]:
-        """The line after which each module-level name is bound at run time.
-
-            A class or function is bound when its statement ends, so a reference
-            inside its own body still runs before the name exists. Names bound only
-            under a condition (`if TYPE_CHECKING:`) are not bound here.
-            """
         bound: dict[str, int] = {}
         for statement in self.module.body:
             match statement:
@@ -99,24 +70,12 @@ class ModuleReferenceScope:
                 case ast.AnnAssign(target=ast.Name(id=name), value=value) if value is not None: bound.setdefault(name, statement.lineno)
         return bound
     @cached_property
-    def module_bound_names(self) -> frozenset[str]:
-        """Every name bound anywhere in module scope, including conditional and TYPE_CHECKING blocks."""
-        return ModuleNamespaceScope(self.module).declarations.local_names
-    def is_bound_in_module(self, root: str) -> bool:
-        """Whether `root` is bound anywhere in module scope or in Python builtins."""
-        return root in self.module_bound_names or hasattr(builtins, root)
+    def module_bound_names(self) -> frozenset[str]: return ModuleNamespaceScope(self.module).declarations.local_names
+    def is_bound_in_module(self, root: str) -> bool: return root in self.module_bound_names or hasattr(builtins, root)
     def resolves_eagerly(self, root: str, line: int, annotation: bool) -> bool:
-        """Whether the name resolves unquoted at this position on any interpreter.
-
-                A future-import annotation is never evaluated eagerly, but still requires
-                the root name to be bound somewhere in the module or builtins; any other
-                position can name what the module has bound before it runs, or a builtin.
-                """
         if annotation and self.lazy_annotations: return self.is_bound_in_module(root)
         return bound < line if (bound := self.bound_after.get(root)) is not None else hasattr(builtins, root)
-    def resolves(self, root: str, line: int, annotation: bool, interpreter: DeclaredInterpreter) -> bool:
-        """Whether the name resolves unquoted at this position on the declared interpreter."""
-        return True if self.resolves_eagerly(root, line, annotation) else annotation and self.is_bound_in_module(root) and ReferenceRewrite.LAZY_INTERPRETER.rewritable(interpreter)
+    def resolves(self, root: str, line: int, annotation: bool, interpreter: DeclaredInterpreter) -> bool: return True if self.resolves_eagerly(root, line, annotation) else annotation and self.is_bound_in_module(root) and ReferenceRewrite.LAZY_INTERPRETER.rewritable(interpreter)
     def quoted_type_names(self) -> Iterator[QuotedTypeName]:
         for expression, annotation in self.type_expressions():
             if isinstance(expression, ast.Name): continue
@@ -129,26 +88,12 @@ class ModuleReferenceScope:
             for node in str_constants:
                 if id(node) not in metadata and (names := self.annotation_names(node.value)): yield QuotedTypeName(node, names, annotation)
     def rewrite_of(self, quoted: QuotedTypeName) -> ReferenceRewrite:
-        """Where the whole quoted string can be written as the expression it spells."""
         return ReferenceRewrite.NONE if any((isinstance(part, ast.Constant) and isinstance(part.value, str) for part in ast.walk(quoted.expression))) else ReferenceRewrite.ANY_INTERPRETER if all((self.resolves_eagerly(root, quoted.node.lineno, quoted.annotation) for _name, root in quoted.names)) else ReferenceRewrite.LAZY_INTERPRETER if quoted.annotation and all((self.is_bound_in_module(root) for _name, root in quoted.names)) else ReferenceRewrite.NONE
     def unquotable(self, interpreter: DeclaredInterpreter) -> Iterator[QuotedTypeName]:
-        """The quoted type strings that can be written as the expressions they spell."""
         for quoted in self.quoted_type_names():
             if self.rewrite_of(quoted).rewritable(interpreter): yield quoted
-    def module_rewrite(self, spelled: SpelledModule) -> ReferenceRewrite:
-        """Whether the spelled module can be written as a reference the file already has."""
-        return ReferenceRewrite.ANY_INTERPRETER if self.module_reference(spelled) is not None else ReferenceRewrite.NONE
-    def module_reference(self, spelled: SpelledModule) -> str | None:
-        """The expression that stands where the spelled module is, or None.
-
-            A module the file imports eagerly is its import's reference. The file's
-            own package, where the string itself is the value, is `__package__`:
-            a module with a top-level relative import runs only as a submodule of
-            its package, and the import system sets `__package__` to that package's
-            name, so `__package__` is the string wherever the file does not
-            rebind it.
-            """
-        return spelled.module_reference(self)
+    def module_rewrite(self, spelled: SpelledModule) -> ReferenceRewrite: return ReferenceRewrite.ANY_INTERPRETER if self.module_reference(spelled) is not None else ReferenceRewrite.NONE
+    def module_reference(self, spelled: SpelledModule) -> str | None: return spelled.module_reference(self)
     _BOUND_NODE_TYPES = (ast.Import, ast.ImportFrom, ast.Name, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.arg)
     _TYPE_EXPR_NODE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.ClassDef, ast.Call)
     def _nodes_for(self, node_types: tuple[type[ast.AST], ...]) -> Iterator[ast.AST]:
@@ -161,11 +106,8 @@ class ModuleReferenceScope:
             return
         yield from ast.walk(self.module)
     @cached_property
-    def runs_in_package(self) -> bool:
-        """Whether the module imports relatively at top level and never rebinds `__package__`."""
-        return any((isinstance(statement, ast.ImportFrom) and statement.level > 0 for statement in self.module.body)) and (not any((bound == self.OWN_PACKAGE for node in self._nodes_for(self._BOUND_NODE_TYPES) for bound in self.bound_names(node))))
+    def runs_in_package(self) -> bool: return any((isinstance(statement, ast.ImportFrom) and statement.level > 0 for statement in self.module.body)) and (not any((bound == self.OWN_PACKAGE for node in self._nodes_for(self._BOUND_NODE_TYPES) for bound in self.bound_names(node))))
     def type_expressions(self) -> Iterator[tuple[ast.expr, bool]]:
-        """Each type position, and whether it is an annotation."""
         for node in self._nodes_for(self._TYPE_EXPR_NODE_TYPES):
             match node:
                 case ast.FunctionDef(args=arguments, returns=returns) | ast.AsyncFunctionDef(args=arguments, returns=returns):
@@ -185,13 +127,10 @@ class ModuleReferenceScope:
             case ast.Name(id=name) | ast.Attribute(attr=name): return name
         return ""
     def metadata_parts(self, node: ast.Subscript) -> Iterator[ast.AST]:
-        """`Literal[...]` is all values; `Annotated[T, ...]` is T and then metadata."""
-        elements = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
         kept = 1 if self.called(node.value) == self.ANNOTATED else 0
-        for element in elements[kept:]: yield from ast.walk(element)
+        for element in (node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice])[kept:]: yield from ast.walk(element)
     @staticmethod
     def annotation_names(literal: str) -> tuple[tuple[str, str], ...]:
-        """The names a quoted annotation refers to, each with the module-level name it starts from."""
         try: parsed = ast.parse(literal, mode='eval')
         except SyntaxError: return ()
         found: dict[tuple[str, str], None] = {}
@@ -203,19 +142,12 @@ class ModuleReferenceScope:
         return tuple((name for name in found if name[1]))
     @staticmethod
     def root_name(node: ast.expr) -> str:
-        """The name an attribute chain starts from, or empty if it starts elsewhere."""
         match node:
             case ast.Attribute(value=value): return ModuleReferenceScope.root_name(value)
             case ast.Name(id=name): return name
         return ''
     @cached_property
     def imported_modules(self) -> dict[str, str]:
-        """Each module the module imports eagerly by `import`, and the expression that names it.
-
-            `import a.b` makes `a` and `a.b` reachable as `a` and `a.b`; `import a.b as
-            c` makes `a.b` reachable as `c`. A root name the module also binds any
-            other way names something else somewhere, so it reaches nothing here.
-            """
         reachable: dict[str, str] = {}
         bindings: dict[str, int] = {}
         for node in self._nodes_for(self._BOUND_NODE_TYPES):
@@ -238,7 +170,6 @@ class ModuleReferenceScope:
 SpelledModule = declare_record('SpelledModule', [('literal', 'ast.Constant'), ('replaced', 'ast.expr | None'), ('suffix', 'str', '')], namespace={'name': AliasProperty[str]('literal.value'), 'module_reference': lambda self, owner: None if self.replaced is None else f'{owner.imported_modules[self.name]}{self.suffix}' if self.name in owner.imported_modules else owner.OWN_PACKAGE if self.replaced is self.literal and owner.package and (self.name == owner.package) and owner.runs_in_package else None})
 
 class SpelledModules:
-    """Where one module spells another module's dotted name."""
     DOTTED = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
     RETURNS_MODULE = "import_module"
     TAKES_MODULE = "files"

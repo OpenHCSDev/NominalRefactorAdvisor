@@ -1,4 +1,3 @@
-"""Proof objects for behavior projected through an external type-keyed family."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -14,7 +13,6 @@ TypeKeyedBehaviorBinding = declare_record('TypeKeyedBehaviorBinding', [('project
 
 @dataclass(frozen=True)
 class TypeKeyedBehaviorProjectionComponent:
-    """External behavior family whose type keys duplicate a nominal hierarchy."""
     projection_root: CompactIndexedClass
     target_root: CompactIndexedClass
     key_attribute_name: str
@@ -34,7 +32,6 @@ class TypeKeyedBehaviorProjectionComponent:
 
 @dataclass(frozen=True)
 class TypeKeyedBehaviorProjectionComponentBuilder:
-    """Prove that an AutoRegister family duplicates type-owned behavior."""
     class_index: CompactClassFamilyIndex
     class_reference_resolver: CompactClassReferenceResolver
     @classmethod
@@ -62,9 +59,7 @@ class TypeKeyedBehaviorProjectionComponentBuilder:
         except SyntaxError: return None
         return ExpressionReference.decoded(node).attribute_chain
     def _declared_target_root(self, projection_root: CompactIndexedClass, *, key_attribute_name: str) -> CompactIndexedClass | None:
-        if (declaration := projection_root.direct_annotation_writes_by_name.get(key_attribute_name)) is None or declaration.annotation_expression is None or (reference_parts := self._type_class_reference_parts(declaration.annotation_expression)) is None:
-            return None
-        return None if (target_symbol := self.class_reference_resolver.symbol_for(module_name=projection_root.module_name, reference_parts=reference_parts)) is None else self.class_index.class_for(target_symbol)
+        return None if (declaration := projection_root.direct_annotation_writes_by_name.get(key_attribute_name)) is None or declaration.annotation_expression is None or (reference_parts := self._type_class_reference_parts(declaration.annotation_expression)) is None else None if (target_symbol := self.class_reference_resolver.symbol_for(module_name=projection_root.module_name, reference_parts=reference_parts)) is None else self.class_index.class_for(target_symbol)
     @staticmethod
     def _type_class_reference_parts(annotation_expression: str) -> tuple[str, ...] | None:
         try: annotation = ast.parse(annotation_expression, mode='eval').body
@@ -76,7 +71,6 @@ class TypeKeyedBehaviorProjectionComponentBuilder:
         return None if not (isinstance(annotation, ast.Subscript) and (parts := ExpressionReference.decoded(annotation.value).attribute_chain) and (parts[-1] == 'type')) else ExpressionReference.decoded(annotation.slice).attribute_chain
     @staticmethod
     def _behavior_method_names(projection_root: CompactIndexedClass, bindings: tuple[TypeKeyedBehaviorBinding, ...]) -> tuple[str, ...]:
-        leaf_method_sets = tuple((frozenset(binding.projection_class.method_names) for binding in bindings))
-        common_leaf_methods = set.intersection(*(set(names) for names in leaf_method_sets))
+        common_leaf_methods = set.intersection(*(set(names) for names in tuple((frozenset(binding.projection_class.method_names) for binding in bindings))))
         registry_projection_names = frozenset(projection_root.autoregister_registry_projection_names)
         return sorted_tuple((method_name for method_name in common_leaf_methods.intersection(projection_root.method_names) if not method_name.startswith('__') and method_name not in registry_projection_names and all((method_name not in binding.target_class.method_names for binding in bindings))))

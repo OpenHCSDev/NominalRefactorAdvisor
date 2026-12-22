@@ -1,17 +1,9 @@
-"""Catch what `member_named` raises instead of the `KeyError` it never does.
-
-A `try` whose only `KeyError` source is `Family.member_named(...)` guards nothing
-with `except KeyError`: the lookup raises its own error, read here from the `raise`
-in the `member_named` the family's MRO reaches, scanned or installed. The handler
-catches that error instead, imported from the module declaring it.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import exception_types, import_modules
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.class_index import CompactIndexedClass, DefinedOrAbsent
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -19,22 +11,18 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImport
-from nominal_refactor_advisor.semantic_match import as_ast
-from nominal_refactor_advisor.semantic_match import iter_ast_nodes
-from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from nominal_refactor_advisor.semantic_match import as_ast, iter_ast_nodes
 from collections.abc import Iterable
 LOOKUP_NAME = 'member_named'
 DEAD_CATCH_NAME = 'KeyError'
 DefiningDef = declare_member('DefiningDef', (DefinedOrAbsent[tuple[CompactIndexedClass, int]],), defined=lambda self, owner, declaration: ((owner, declaration.line),))
 
 class _RaisedClassNames(ast.NodeVisitor):
-    """Every class name a definition raises; `None` for one no name resolves, a bare re-raise included, since it raises whatever was caught."""
     def __init__(self) -> None: self.names: set[str | None] = set()
     def visit_Raise(self, node: ast.Raise) -> None:
         self.names.add(ExpressionReference.decoded(node.exc).callee.terminal_name)
         self.generic_visit(node)
     def sole_live_name(self) -> str | None:
-        """The one error class raised, when it is one resolved class other than KeyError."""
         name, = self.names if len(self.names) == 1 else (None,)
         return None if name == DEAD_CATCH_NAME else name
 
@@ -68,15 +56,18 @@ def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
     if node.attr == LOOKUP_NAME: _result = (node.value,)
     return _result
 
-class _CaughtClasses(ShallowAstNodeProbe):
-    """The class expressions an `except` names, one per element of a tuple."""
-    def __init__(self) -> None: self.classes: list[ast.AST] = []
-    def visit_Tuple(self, node: ast.Tuple) -> None: self.classes.extend(node.elts)
-    def generic_visit(self, node: ast.AST) -> None: self.classes.append(node)
+def _caught_classes(_roots):
+    (classes): list[ast.AST] = []
+    def _generic_visit(node: ast.AST) -> None: classes.append(node)
+    def _visit(_node):
+        match _node:
+            case ast.Tuple() as node: classes.extend(node.elts)
+            case _: _generic_visit(_node)
+    for _item in _roots: _visit(_item)
+    return classes
 
 @dataclass(frozen=True)
 class RaisedLookupError:
-    """The one error class a `member_named` definition raises, and where it is declared."""
     name: str
     module_name: str
     declaring_file_path: str | None
@@ -108,7 +99,6 @@ class RaisedLookupError:
 
 @dataclass(frozen=True, kw_only=True)
 class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImport):
-    """Replace the dead `KeyError` an `except` clause names around `member_named` with the error the lookup raises. `KeyError` stays beside it while anything else in the `try` body could still raise one."""
     handler_line: int
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _identifier, digest, function = self.target_node_from_context(snapshot)
@@ -132,9 +122,7 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
             raise NeedsInput(f'no single `except` clause at line {self.handler_line}', NeededInput.PROOF)
         return handlers[0]
     def dead_catch(self, handler: ast.ExceptHandler) -> tuple[ast.AST, bool]:
-        """The `KeyError` the handler names, and whether it is the handler's only class."""
-        caught = _CaughtClasses()
-        for exception_type in exception_types(handler): caught.visit(exception_type)
-        if len((named := tuple((node for node in caught.classes if ExpressionReference.decoded(node).terminal_name == DEAD_CATCH_NAME)))) != 1:
+        _caught_classes = _caught_classes(exception_types(handler))
+        if len((named := tuple((node for node in _caught_classes if ExpressionReference.decoded(node).terminal_name == DEAD_CATCH_NAME)))) != 1:
             raise NeedsInput(f'the `except` at line {self.handler_line} does not name `{DEAD_CATCH_NAME}` once', NeededInput.PROOF)
-        return (named[0], len(caught.classes) == 1)
+        return (named[0], len(_caught_classes) == 1)

@@ -1,4 +1,3 @@
-"""Proof-gated findings for collapsing flat fields into nominal carriers."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 from abc import abstractmethod
@@ -22,11 +21,9 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import CompactMultiProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, high_confidence_certified_spec
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.refactor_concepts import SemanticCarrierConcept
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
@@ -53,8 +50,7 @@ def _header_import_bindings_by_module(modules: ParsedModuleSet) -> dict[str, tup
     if digest is not None: ResidentRepoStore.put_module_class_headers('import_bindings', digest, bindings)
     return bindings
 
-class CarrierCollapseCandidateDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, SemanticCarrierConcept, CompactMultiProjectionCandidateDetector[ClosedCarrierCollapseComponent]):
-    """Share product-flow authority and finding assembly across collapse forms."""
+class CarrierCollapseCandidateDetector(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, SemanticCarrierConcept, CompactMultiProjectionCandidateDetector[ClosedCarrierCollapseComponent]):
     module_projection_families = (CompactProductFlowModuleProjectionFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     include_return_factories: ClassVar[bool] = True
@@ -80,11 +76,9 @@ class CarrierCollapseCandidateDetector(FindingEvidenceActionKeysMixin, FindingRe
     @classmethod
     @abstractmethod
     def carrier_collapse_operation(cls, target: SourceRewriteTarget) -> CarrierCollapseOperationABC: raise NotImplementedError
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None: return self.rejected_evaluation('carrier collapse requires source context', (NeededInput.PROOF,))
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         if (authority_location := finding.authority_evidence) is None: return self.rejected_evaluation('carrier-collapse finding lacks authority evidence', (NeededInput.PROOF,))
-        try: authority_target = context.required_class_target_for_authority_evidence(authority_location)
-        except ValueError as error: return self.stopped_evaluation(error)
+        authority_target = context.required_class_target_for_authority_evidence(authority_location)
         operation = type(self).carrier_collapse_operation(SourceRewriteTarget(target_id=authority_target.target_id))
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason='Replace the complete flat parameter component with its existing nominal carrier.').with_authority_claim(ast_target_authority_claim_from_target(authority_target, authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA)).with_operation(operation))
 ClosedParameterConveyorDetector = declare_member('ClosedParameterConveyorDetector', (CarrierCollapseCandidateDetector,), finding_spec=high_confidence_certified_spec(PatternId.AUTHORITATIVE_CONTEXT, 'Closed parameter conveyor should use its existing nominal carrier', 'A complete private call family repeatedly transports every field of one existing product authority while the product is already constructed at its roots. The proven component can carry that authority directly without preserving parallel flat parameters.', 'one existing nominal carrier across the complete participating call family', 'every product field is transported injectively through one closed call component', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.DATAFLOW_ROOT, ObservationTag.KEYWORD_MAPPING)), carrier_collapse_operation=classmethod(lambda cls, target: CollapseClosedParameterConveyorOperation(target=target)), _proven_components=lambda self, repository: ClosedParameterConveyorComponentBuilder(repository).proven_components())

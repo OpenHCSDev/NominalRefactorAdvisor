@@ -1,4 +1,3 @@
-"""Shared query flags for real parsers and parser-owned command examples."""
 from __future__ import annotations
 import argparse
 

@@ -1,4 +1,3 @@
-"""Operation-scoped cooperative cancellation for work inside a shared caller."""
 from __future__ import annotations
 import json
 from collections.abc import Iterator, Mapping
@@ -13,7 +12,6 @@ from nominal_refactor_advisor.operation_identity import OperationIdentity
 
 @dataclass(frozen=True)
 class LocalOperationCancellation:
-    """One local operation's control address; it never identifies a process to kill."""
     operation: OperationIdentity
     @property
     def config(self) -> ZMQConfig: return ZMQConfig(app_name='nra-local-operation', ipc_socket_prefix=self.operation.hex)
@@ -21,7 +19,6 @@ class LocalOperationCancellation:
     def address(self) -> str: return TransportMode.IPC.declaration.endpoint_url(0, "", self.config)
     @contextmanager
     def receiving(self) -> Iterator[LocalOperationCancelEvent]:
-        """Receive at existing cancellation checkpoints, without a polling thread."""
         socket: zmq.Socket = zmq.Context.instance().socket(zmq.ROUTER)
         with socket:
             socket.setsockopt(zmq.LINGER, 0)
@@ -34,11 +31,6 @@ class LocalOperationCancellation:
                 event.confirm_finished()
             finally: TransportMode.IPC.declaration.cleanup_endpoint(0, self.config)
     def request(self, seconds: float) -> bool:
-        """Request cancellation once and bound the acknowledgment wait.
-
-            A retained terminal receipt remains authoritative if completion won the
-            connection race. The caller must check that receipt even after an ACK.
-            """
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'cancel local operation {self.operation.hex}')
         socket: zmq.Socket = zmq.Context.instance().socket(zmq.DEALER)
         try:
@@ -51,7 +43,6 @@ class LocalOperationCancellation:
         finally: socket.close(linger=0)
 
 class LocalOperationCancelEvent(Event):
-    """An operation's existing cancellation token backed by its control socket."""
     def __init__(self, operation: OperationIdentity, socket: zmq.Socket) -> None:
         super().__init__()
         self.operation = operation
@@ -73,7 +64,6 @@ class LocalOperationCancelEvent(Event):
         self.set()
         return True
     def confirm_finished(self) -> None:
-        """Acknowledge only after the owning operation's lifecycle has returned."""
         self.is_set()
         payload = json.dumps(CancelResponse(status=ResponseType.OK, workers_killed=0, message=f'Local operation {self.operation.hex} finished; caller process retained').to_dict()).encode()
         for peer in self.waiters: self.socket.send_multipart([peer, payload])

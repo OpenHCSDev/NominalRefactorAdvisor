@@ -1,4 +1,3 @@
-"""Durable heavy-operation outcomes. Reading a receipt never submits its request again."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import fcntl
@@ -28,11 +27,6 @@ from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 @dataclass(frozen=True)
 class OriginalCapacity:
-    """Point-in-time observations, not an admission grant or a terminal verdict.
-
-    The recorded minimum excludes the zygote's additional initial-fork floor.
-    Available host budget is measured before the listed remaining reservations.
-    """
     repository: str
     minimum_forecast_kib: int
     host_budget_kib: int
@@ -52,9 +46,7 @@ class RunReceipt:
     def submitted(self) -> RunReceipt: raise RuntimeError(f'Operation {self.request.operation.hex} was already submitted; not replaying it')
     def local_waiting(self, owner: ProcessIdentity | None=None) -> RunReceipt: raise RuntimeError('Only a prepared operation may start waiting for local admission')
     def local_started(self, owner: ProcessIdentity | None=None) -> RunReceipt: raise RuntimeError('Only an operation waiting for local admission may start locally')
-    def local_interrupted(self, interruption: str) -> RunReceipt:
-        """Retain a terminal race winner; interruption cannot replace its answer."""
-        return self
+    def local_interrupted(self, interruption: str) -> RunReceipt: return self
     def local_cancelled(self) -> RunReceipt: raise RuntimeError('Only an operation that has not started may cancel before admission')
     def admitted(self, execution_id: str) -> RunReceipt: return AdmittedRun(self.request, self.inputs, execution_id, QueuedProgress())
     def progressed(self, progress: HeavyRunProgress) -> RunReceipt: return self
@@ -82,7 +74,6 @@ LocalAdmissionPending = declare_member('LocalAdmissionPending', (RunReceipt,), l
 
 @dataclass(frozen=True)
 class LocalProcessRun(RunReceipt):
-    """A local operation; its caller identity is observation, not kill authority."""
     owner: ProcessIdentity | None = None
     def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
         if cancel_local is None: raise RuntimeError(f'Operation {self.request.operation.hex} requires operation-scoped local cancellation; its caller process must not be signalled')
@@ -96,7 +87,6 @@ LocalRunningRun = declare_record('LocalRunningRun', _bases=(LocalProcessRun,), n
 SubmittedRun = declare_record('SubmittedRun', _bases=(RunReceipt,))
 
 class AdmittedExecution(RunReceipt, ABC):
-    """An original execution identity survives interruption and terminal completion."""
     @abstractmethod
     def admitted(self, execution_id: str) -> RunReceipt: ...
     def interrupted_wait(self, execution_id: str) -> HeavyOutcome:
@@ -117,7 +107,6 @@ class AdmittedRun(SubmittedRun, AdmittedExecution):
         if record.execution_id != self.execution_id: raise ValueError('The terminal record belongs to another admitted execution')
         super().require_terminal(record)
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord:
-        """Observe the record without reconstructing a historical receipt in this runtime."""
         record = wait(self.execution_id)
         self.require_terminal(record)
         return record
@@ -146,7 +135,6 @@ ReapedRun = declare_member('ReapedRun', (NoRemoteWork, TerminalRun), execution_r
 
 @dataclass(frozen=True)
 class LocalCancelledRun(AnsweredRun, NoRemoteWork):
-    """The local operation stopped and released admission; its caller stays alive."""
     def reaping_description(self) -> str: return 'local operation stopped; caller process retained'
     def admitted(self, execution_id: str) -> RunReceipt: raise RuntimeError('A locally cancelled NRA operation cannot be admitted remotely')
     def summary(self) -> dict[str, object]: return {**super().summary(), 'outcome': 'CANCELLED'}
@@ -154,7 +142,6 @@ class LocalCancelledRun(AnsweredRun, NoRemoteWork):
 
 @dataclass(frozen=True, kw_only=True)
 class LocalInterruptedRun(AnsweredRun, NoRemoteWork, LocalProcessRun):
-    """The local stack unwound; its interrupt proves no child-cleanup outcome."""
     interruption: str
     def admitted(self, execution_id: str) -> RunReceipt: raise RuntimeError('An interrupted local NRA invocation cannot be admitted remotely')
     def reaping_description(self) -> str: return 'local invocation interrupted; child cleanup unconfirmed'
@@ -164,7 +151,6 @@ class LocalInterruptedRun(AnsweredRun, NoRemoteWork, LocalProcessRun):
 
 @dataclass(frozen=True)
 class CancelledBeforeAdmission(AnsweredRun, NoRemoteWork):
-    """The local admission wait ended before any operation code started."""
     def admitted(self, execution_id: str) -> RunReceipt: raise RuntimeError('An operation cancelled before admission cannot be admitted')
     def summary(self) -> dict[str, object]: return {**super().summary(), 'outcome': 'CANCELLED_BEFORE_ADMISSION'}
     def answer(self) -> HeavyAnswer: return HeavyAnswer.message(InterruptedOutcome.exit_code, f'nra: operation {self.request.operation.hex} cancelled before admission; no execution started\n')
@@ -180,22 +166,10 @@ def _recorded_link_target(path: Path) -> Path:
     try: return Path(os.readlink(path))
     except OSError: return path
 
-class RecordedRuntime(ABC):
-    """Recorded runtime binding for a journaled operation, whether live or pruned."""
-    @abstractmethod
-    def needs_reexec(self) -> bool: """Return whether recovery should re-execute under the recorded interpreter."""
-    @abstractmethod
-    def run_recovery_subprocess(self, module_name: str, entry_name: str, arguments: Sequence[str]) -> int: """Execute the recovery entrypoint under the recorded interpreter."""
-    @abstractmethod
-    def render_summary(self, journal: OperationJournal, operation: OperationIdentity) -> dict[str, object]: """Render the operation receipt summary as a JSON-compatible mapping."""
-    @abstractmethod
-    def render_completed_summary(self, journal: OperationJournal, operation: OperationIdentity, observed: ExecutionRecord) -> dict[str, object]: """Render the operation receipt summary folded with a terminal observed record."""
-    @abstractmethod
-    def metadata_fields(self) -> dict[str, object]: """Return JSON metadata describing the operation's recorded runtime."""
+RecordedRuntime = declare_member('RecordedRuntime', (ABC,), needs_reexec=abstractmethod(lambda self: None), run_recovery_subprocess=abstractmethod(lambda self, module_name, entry_name, arguments: None), render_summary=abstractmethod(lambda self, journal, operation: None), render_completed_summary=abstractmethod(lambda self, journal, operation, observed: None), metadata_fields=abstractmethod(lambda self: None))
 
 @dataclass(frozen=True)
 class LiveRecordedRuntime(RecordedRuntime):
-    """A journaled operation whose recorded runtime and source still exist on disk."""
     owner: RuntimeRef
     source: Path
     def needs_reexec(self) -> bool: return self.owner != RuntimeRef.running()
@@ -216,7 +190,6 @@ class LiveRecordedRuntime(RecordedRuntime):
 
 @dataclass(frozen=True)
 class MissingRecordedRuntime(RecordedRuntime):
-    """A journaled operation whose recorded runtime directory was already pruned."""
     recorded_runtime: Path
     recorded_source: Path
     def needs_reexec(self) -> bool: return False
@@ -227,7 +200,6 @@ class MissingRecordedRuntime(RecordedRuntime):
 
 @dataclass(frozen=True)
 class OperationJournal:
-    """One atomic receipt per operation, with a pinned interpreter owning its format."""
     home: Path
     RECEIPT_ARTIFACT: ClassVar[str] = 'receipt'
     INPUT_ARTIFACT: ClassVar[str] = 'consumer-inputs'
@@ -240,26 +212,19 @@ class OperationJournal:
     def owner(self, operation: OperationIdentity) -> RuntimeRef: return RuntimeRef(self.directory(operation) / 'runtime')
     def source(self, operation: OperationIdentity) -> Path: return (self.directory(operation) / 'source').resolve(strict=True)
     def recorded_runtime(self, operation: OperationIdentity) -> RecordedRuntime:
-        """Resolve the operation's recorded runtime or fall back cleanly if it was pruned."""
         if not (op_dir := self.directory(operation)).is_dir(): raise FileNotFoundError(op_dir)
         try: return LiveRecordedRuntime(owner=self.owner(operation), source=self.source(operation))
         except FileNotFoundError: return MissingRecordedRuntime(recorded_runtime=_recorded_link_target(op_dir / 'runtime'), recorded_source=_recorded_link_target(op_dir / 'source'))
-    def render_retained_summary(self, operation: OperationIdentity) -> dict[str, object]:
-        """Render retained receipt state in the current interpreter when its old runtime is gone."""
-        return self.read(operation).summary()
+    def render_retained_summary(self, operation: OperationIdentity) -> dict[str, object]: return self.read(operation).summary()
     def render_retained_completed_summary(self, operation: OperationIdentity, observed: ExecutionRecord) -> dict[str, object]:
-        """Render retained receipt state folded with a terminal observed record."""
         if observed.subject_id != operation.hex: raise ValueError('The observed result belongs to another operation')
         return self.read(operation).completed(observed).summary()
     def summary(self, operation: OperationIdentity, observed: ExecutionRecord | None=None) -> dict[str, object]:
-        """Render historical state under its own declarations; never rewrite its artifacts."""
         binding = self.recorded_runtime(operation)
         value = binding.render_summary(self, operation) if observed is None else binding.render_completed_summary(self, operation, observed)
         preview_patch = self.preview_patch_path(operation)
-        patch_meta = {'preview_patch': str(preview_patch)} if preview_patch.is_file() else {}
-        return {**value, 'available_results': self.available_results(operation), **patch_meta}
+        return {**value, 'available_results': self.available_results(operation), **({'preview_patch': str(preview_patch)} if preview_patch.is_file() else {})}
     def available_results(self, operation: OperationIdentity) -> tuple[dict[str, object], ...]:
-        """Read completed phase results without an endpoint or a terminal answer."""
         results: list[dict[str, object]] = []
         for artifact in sorted(self.directory(operation).glob(f'{self.RESULT_PREFIX}*')):
             with artifact.open('rb') as source:
@@ -293,7 +258,6 @@ class OperationJournal:
         self._write_artifact(directory, self.INPUT_ARTIFACT, inputs)
         self._write(directory, PreparedRun(request, inputs.receipt))
     def read_activated_inputs(self, operation: OperationIdentity) -> ActivatedCorpus:
-        """Load the one immutable consumer corpus belonging to this operation."""
         with (self.directory(operation) / self.INPUT_ARTIFACT).open('rb') as source:
             value: object = pickle.load(source)
         if not isinstance(value, ActivatedCorpus): raise ValueError('The operation input artifact is not a submitted source corpus')
@@ -326,10 +290,8 @@ class OperationJournal:
         finally: os.close(descriptor)
 
 class HeavyOutcome(ABC):
-    """How a heavy run gets its result: from the host's server, or in this process."""
     @staticmethod
     def from_wait(waited: ExecutionWaitResult, request: HeavyRequest, journal: OperationJournal) -> HeavyOutcome:
-        """Decode one wait reply without turning cancellation into a second run."""
         if waited.status == ExecutionStatus.CANCELLED.value:
             receipt = journal.read(request.operation)
             if (record := waited.execution) is None:
@@ -341,14 +303,12 @@ class HeavyOutcome(ABC):
         return ServerAnswered(HeavyAnswer.of(waited.require_completed_execution("the host's heavy NRA server could not answer", expected_execution_id=str(waited.execution_id))))
     @staticmethod
     def from_record(receipt: RunReceipt, record: ExecutionRecord) -> HeavyOutcome:
-        """Only an original terminal record establishes the execution's outcome."""
         receipt.require_terminal(record)
         return ServerCancelled(receipt.completed(record)) if record.status == ExecutionStatus.CANCELLED.value else ServerAnswered(HeavyAnswer.of(record))
     @abstractmethod
-    def result(self, own: Callable[[], int]) -> int: """The run's exit code; `own` runs it in this process."""
+    def result(self, own: Callable[[], int]) -> int: pass
 
 class InterruptedOutcome(HeavyOutcome):
-    """A client interruption exit is not a captured worker exit."""
     exit_code: ClassVar[int] = 130
     @abstractmethod
     def message(self) -> str: ...
@@ -363,7 +323,6 @@ def _sha256_text(text: str) -> str: return hashlib.sha256(text.encode('utf-8')).
 
 @dataclass(frozen=True)
 class RetainedPreviewPatch:
-    """Validated codemod preview patch persisted for inspection and verified apply."""
     operation_label: str
     unified_diff: str
     created: tuple[tuple[str, str], ...]

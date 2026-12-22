@@ -1,9 +1,7 @@
-"""MCP request decoding and stdio framing, shared by the runtime gateway and worker."""
 from __future__ import annotations
-from collections.abc import Sequence
+from collections.abc import Sequence, Mapping
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import json
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import IO, ClassVar
 from nominal_refactor_advisor.query_records import ForeignValueAdapter
@@ -11,7 +9,6 @@ JsonRpcId = str | int | None
 
 @dataclass(frozen=True)
 class _JsonValueAdapter(ForeignValueAdapter):
-    """Single-boundary MRO decoder for foreign JSON builtin values."""
     __registry__: ClassVar[dict[type, type[_JsonValueAdapter]]]
     __registry_key__: ClassVar[str] = 'adapts'
     @classmethod
@@ -25,7 +22,6 @@ class _JsonValueAdapter(ForeignValueAdapter):
     def as_optional_mapping(self, label: str) -> Mapping[str, object]: return self.as_mapping(label)
     def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]: raise ValueError(f'Parameter {key!r} must be a list of objects')
     def as_rpc_id(self) -> JsonRpcId: raise ValueError("JSON-RPC 'id' must be string, integer, or null")
-
 _UnsupportedJsonAdapter = declare_record('_UnsupportedJsonAdapter', _bases=(_JsonValueAdapter,), namespace={'adapts': object})
 _RpcIdJsonAdapter = declare_record('_RpcIdJsonAdapter', [('value', 'JsonRpcId')], _bases=(_JsonValueAdapter,), namespace={'as_rpc_id': lambda self: self.value})
 _NoneJsonAdapter = declare_record('_NoneJsonAdapter', [('value', 'None')], _bases=(_RpcIdJsonAdapter,), namespace={'adapts': type(None), 'as_optional_str': lambda self, key, default='': default, 'as_optional_bool': lambda self, key, default=False: default, 'as_optional_int': lambda self, key: None, 'as_optional_float': lambda self, key: None, 'as_str_tuple': lambda self, key: (), 'as_optional_mapping': lambda self, label: {}, 'as_mapping_tuple': lambda self, key: ()})
@@ -38,6 +34,7 @@ _ListJsonAdapter = declare_record('_ListJsonAdapter', _bases=(_IterableJsonAdapt
 _TupleJsonAdapter = declare_record('_TupleJsonAdapter', _bases=(_IterableJsonAdapter,), namespace={'adapts': tuple})
 _DictJsonAdapter = declare_record('_DictJsonAdapter', [('value', 'dict[str, object]')], _bases=(_JsonValueAdapter,), namespace={'adapts': dict, 'as_mapping': lambda self, label: self.value})
 _RpcRequest = declare_record('_RpcRequest', [('id', 'JsonRpcId'), ('has_id', 'bool'), ('method', 'str'), ('params', 'Mapping[str, object]')])
+
 def _optional_str(params: Mapping[str, object], key: str, default: str='') -> str: return _JsonValueAdapter.decode(params.get(key)).as_optional_str(key, default)
 
 def _decode_rpc_request(raw: object) -> _RpcRequest:
@@ -48,13 +45,11 @@ def _decode_rpc_request(raw: object) -> _RpcRequest:
     return _RpcRequest(id=req_id, has_id=has_id, method=method, params=_JsonValueAdapter.decode(envelope.get('params')).as_optional_mapping("JSON-RPC 'params'"))
 
 class _StdioJsonRpcTransport:
-    """Auto-detecting stdio JSON-RPC framing (newline-delimited JSON or Content-Length)."""
     def __init__(self, reader: IO[bytes], writer: IO[bytes]) -> None:
         self._reader = reader
         self._writer = writer
         self._use_content_length = False
     def read_message(self) -> tuple[object, bool]:
-        """Return `(decoded_json, eof)`."""
         while True:
             if not (raw_line := self._reader.readline()): return (None, True)
             if not (stripped := raw_line.strip()): continue

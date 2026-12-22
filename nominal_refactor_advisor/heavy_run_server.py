@@ -838,9 +838,9 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                     cancel_reason = self._cancel_reasons.pop(job_id, '')
                     if (waiting := self._waiting.pop(job_id, None)) is not None: to_resolve.append((waiting, cancel_reason))
             for waiting, cancel_reason in to_resolve:
-                if waiting.done(): continue
-                if cancel_reason: waiting.set_result(HeavyAnswer.failed(cancel_reason))
-                else: waiting.set_exception(gone)
+                if not waiting.done():
+                    if cancel_reason: waiting.set_result(HeavyAnswer.failed(cancel_reason))
+                    else: waiting.set_exception(gone)
             self._commands.put(partial(self._dispatch_backend_died, target, backend, proc))
     def job_completed(self, job_id: str, answer: HeavyAnswer) -> None:
         with self._cancel_lock:
@@ -905,9 +905,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         record.results_summary = asdict(self._answers.pop(record.execution_id))
         operation = OperationIdentity.parse(record.subject_id)
         ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
-    def has_unfinished_work(self) -> bool:
-        lingering = time.monotonic() - self._last_finished < self.idle_seconds
-        return self._lifetime.keep_alive(active=super().has_unfinished_work() or not self.progress_queue.empty(), lingering=lingering)
+    def has_unfinished_work(self) -> bool: return self._lifetime.keep_alive(active=super().has_unfinished_work() or not self.progress_queue.empty(), lingering=time.monotonic() - self._last_finished < self.idle_seconds)
     def _stop_if_orphaned(self) -> None:
         self._lifetime = self._lifetime.refreshed()
         if not self.has_unfinished_work():

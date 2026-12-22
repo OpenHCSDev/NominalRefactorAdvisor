@@ -1,4 +1,3 @@
-"""Build and publish NRA without borrowing an editable checkout or Core's venv."""
 from __future__ import annotations
 import argparse
 from collections.abc import Sequence
@@ -21,7 +20,6 @@ def _base_python() -> Path: return Path(sysconfig.get_config_var('EXENAME')).res
 
 @dataclass(frozen=True)
 class RuntimeBuildSettings:
-    """Build policy, exposed by the install and bootstrap commands."""
     command_timeout: float = 300.0
     revision: str = "main"
     python: Path = field(default_factory=_base_python)
@@ -37,7 +35,6 @@ class RuntimeBuildSettings:
         environment[advisor_cache_layout.environment_cache_home_name] = str(self.cache_home)
         return environment
     def run(self, argv: Sequence[str | Path], *, cwd: Path, output: Path | None=None) -> str:
-        """One bounded process path; command failures retain their original output."""
         command = [str(part) for part in argv]
         print(f'runtime: {command}', file=sys.stderr, flush=True)
         result = subprocess.run(command, cwd=cwd, env=self.environment, check=False, timeout=self.command_timeout, stdout=subprocess.PIPE, stderr=sys.stderr, text=True)
@@ -49,7 +46,6 @@ class RuntimeBuildSettings:
 
 @dataclass(frozen=True)
 class RuntimeBuild(RuntimeBuildSettings):
-    """All build inputs belong to this operation; existing roots are untouched."""
     layout: RuntimeLayout = field(kw_only=True)
     source: str = field(kw_only=True)
     def build(self) -> RuntimeRef:
@@ -87,7 +83,6 @@ class RuntimeBuild(RuntimeBuildSettings):
 
 @dataclass(frozen=True)
 class RuntimePublication:
-    """Validate a complete candidate before changing its single public pointer."""
     layout: RuntimeLayout
     ref: RuntimeRef
     settings: RuntimeBuildSettings

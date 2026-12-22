@@ -1,4 +1,3 @@
-"""Nominal authorities for Python annotation syntax semantics."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -11,53 +10,31 @@ from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 
 class TypeWrapper(Enum):
-    """A typing subscript whose slice is the type it annotates, by its spellings.
-
-    ``type[X]`` and ``typing.Type[X]`` are one wrapper, the class object of
-    ``X``, spelled twice.
-    """
     OPTIONAL = ('Optional',)
     REQUIRED = ('Required',)
     NOT_REQUIRED = ('NotRequired',)
     CLASS_OBJECT = (BuiltinCallName.TYPE.value, 'Type')
     def spelled_by(self, name: str | None) -> bool: return name in self.value
     @classmethod
-    def wraps(cls, name: str | None) -> bool:
-        """Whether a subscript rooted at ``name`` annotates its slice's type."""
-        return any((wrapper.spelled_by(name) for wrapper in cls))
-
+    def wraps(cls, name: str | None) -> bool: return any((wrapper.spelled_by(name) for wrapper in cls))
 TYPING_MODULES = frozenset((typing.__name__, 'typing_extensions'))
-"""The modules exporting the typing special forms."""
+'The modules exporting the typing special forms.'
 
 class TypeQualifier(Enum):
-    """A typing subscript qualifying a variable that holds a value of its slice's type.
-
-    ``x: ClassVar[E]`` and ``x: Final[E]`` hold an ``E``; unlike a
-    ``TypeWrapper`` such as ``type[E]``, the qualifier never changes what the
-    value is.
-    """
     CLASS_VARIABLE = 'ClassVar'
     FINAL = 'Final'
     @property
-    def qualified_names(self) -> frozenset[str]:
-        """The qualifier as each of `TYPING_MODULES` exports it."""
-        return frozenset((f'{module}.{self.value}' for module in TYPING_MODULES))
+    def qualified_names(self) -> frozenset[str]: return frozenset((f'{module}.{self.value}' for module in TYPING_MODULES))
     @classmethod
-    def qualifies(cls, qualified: str) -> bool:
-        """Whether a qualified name is one of the qualifiers a typing module exports."""
-        return any((qualified in qualifier.qualified_names for qualifier in cls))
-
+    def qualifies(cls, qualified: str) -> bool: return any((qualified in qualifier.qualified_names for qualifier in cls))
 ClassVarAnnotationAuthority = declare_record('ClassVarAnnotationAuthority', [('root_name', 'str', TypeQualifier.CLASS_VARIABLE.value)], namespace={'matches': lambda self, annotation: self.annotation_root_name(annotation) == self.root_name, 'matches_source': lambda self, annotation_source: self.annotation_source_root_name(annotation_source) == self.root_name, 'annotation_root_name': lambda self, annotation: annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else self.annotation_root_name(annotation.value) if isinstance(annotation, ast.Subscript) else None, 'annotation_source_root_name': staticmethod(lambda annotation_source: annotation_source.partition('[')[0].strip().rsplit('.', maxsplit=1)[-1])})
 CLASSVAR_ANNOTATION_AUTHORITY = ClassVarAnnotationAuthority()
 
 @dataclass(frozen=True)
 class NominalAnnotationSourceAuthority:
-    """Own source projection for annotations that name one concrete type."""
     erased_type_names: frozenset[str] = frozenset(('Any', 'object'))
     def source_or_none(self, annotation: ast.AST) -> str | None: return None if (reference := self.reference_or_none(annotation)) is None or self.terminal_name(reference) in self.erased_type_names else ast.unparse(reference)
-    def deferred_source_or_none(self, annotation: ast.AST) -> str | None:
-        """Return an evaluation-safe forward-reference source projection."""
-        return f'"{source}"' if (source := self.source_or_none(annotation)) is not None else None
+    def deferred_source_or_none(self, annotation: ast.AST) -> str | None: return f'"{source}"' if (source := self.source_or_none(annotation)) is not None else None
     @classmethod
     def reference_or_none(cls, annotation: ast.AST) -> ast.Name | ast.Attribute | None: return reference if isinstance((reference := cls.expression_or_none(annotation)), ast.Name | ast.Attribute) and cls.reference_parts(reference) is not None else None
     @staticmethod
@@ -74,17 +51,13 @@ class NominalAnnotationSourceAuthority:
         except SyntaxError: return None
         return self.reference_parts_or_none(annotation)
     def annotation_allows_callable(self, annotation_source: str) -> bool:
-        """Whether a type annotation permits a callable value (`Callable[...]`, qualifiers, or unions)."""
         try: annotation = ast.parse(annotation_source, mode='eval').body
         except SyntaxError: return False
         return _ast_annotation_allows_callable(annotation)
     @classmethod
-    def reference_parts(cls, reference: ast.Name | ast.Attribute) -> tuple[str, ...] | None:
-        if isinstance(reference, ast.Name): return (reference.id,)
-        return None if (parent := (cls.reference_parts(reference.value) if isinstance(reference.value, ast.Name | ast.Attribute) else None)) is None else (*parent, reference.attr)
+    def reference_parts(cls, reference: ast.Name | ast.Attribute) -> tuple[str, ...] | None: return (reference.id,) if isinstance(reference, ast.Name) else None if (parent := (cls.reference_parts(reference.value) if isinstance(reference.value, ast.Name | ast.Attribute) else None)) is None else (*parent, reference.attr)
     @staticmethod
     def terminal_name(annotation: ast.Name | ast.Attribute) -> str: return annotation.id if isinstance(annotation, ast.Name) else annotation.attr
-
 NOMINAL_ANNOTATION_SOURCE_AUTHORITY = NominalAnnotationSourceAuthority()
 _TRANSPARENT_CALLABLE_WRAPPER_ROOTS = frozenset((TypeQualifier.CLASS_VARIABLE.value, TypeQualifier.FINAL.value, 'Optional', 'Required', 'NotRequired', 'Union'))
 
@@ -100,17 +73,13 @@ def _ast_annotation_allows_callable(node: ast.AST) -> bool:
             parameters = _StringizedAnnotationLiteralCollector._subscript_parameters(node.slice)
             return bool(parameters) and _ast_annotation_allows_callable(parameters[0]) if root_name in _StringizedAnnotationLiteralCollector._TYPE_THEN_VALUE_PARAMETER_ROOTS else any((_ast_annotation_allows_callable(part) for part in parameters)) if root_name in _TRANSPARENT_CALLABLE_WRAPPER_ROOTS else False
         case _: return False
-
 ModuleNameReferenceScope = declare_record('ModuleNameReferenceScope', [('owner_classes', 'tuple[ast.ClassDef, ...]')], namespace={'resolves_module_name': lambda self, name, self_binding_owner: all((owner is self_binding_owner or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body) for owner in self.owner_classes))})
 
 @dataclass(frozen=True)
 class StringizedAnnotationSurface(ModuleNameReferenceScope):
-    """One string literal parsed as annotation syntax in its class scope."""
     literal: ast.Constant
     @classmethod
-    def from_annotation(cls, expression: ast.expr, *, owner_classes: tuple[ast.ClassDef, ...]=()) -> tuple[StringizedAnnotationSurface, ...]:
-        """Project string literals occupying type-expression positions."""
-        return tuple((cls(literal=literal, owner_classes=owner_classes) for literal in _StringizedAnnotationLiteralCollector.collect(expression)))
+    def from_annotation(cls, expression: ast.expr, *, owner_classes: tuple[ast.ClassDef, ...]=()) -> tuple[StringizedAnnotationSurface, ...]: return tuple((cls(literal=literal, owner_classes=owner_classes) for literal in _StringizedAnnotationLiteralCollector.collect(expression)))
     @cached_property
     def expression(self) -> ast.expr | None:
         try: expression = ast.parse(self.literal.value, mode='eval').body
@@ -118,14 +87,12 @@ class StringizedAnnotationSurface(ModuleNameReferenceScope):
         return expression
     def reference_count(self, name: str) -> int: return 0 if (expression := self.expression) is None else count(expression, name)
     def renamed_source(self, literal_source: str, *, old_name: str, new_name: str) -> str:
-        """Rename exactly the parsed name references in one literal token."""
         if (expected_count := self.reference_count(old_name)) == 0: raise ValueError(f'Stringized annotation does not reference {old_name!r}')
         if len(tuple((name_pattern := re.compile(f'(?<![\\w]){re.escape(old_name)}(?![\\w])')).finditer(literal_source))) != expected_count:
             raise ValueError('Stringized annotation source does not reconstruct its parsed names')
         return name_pattern.sub(new_name, literal_source)
 
 class _StringizedAnnotationLiteralCollector:
-    """Identify deferred type expressions without treating values as types."""
     _VALUE_PARAMETER_ROOTS = frozenset(('Literal',))
     _TYPE_THEN_VALUE_PARAMETER_ROOTS = frozenset(('Annotated',))
     def __init__(self) -> None: self.literals: list[ast.Constant] = []

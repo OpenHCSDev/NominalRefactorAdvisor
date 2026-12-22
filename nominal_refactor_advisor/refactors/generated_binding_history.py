@@ -1,6 +1,5 @@
-"""Reconcile observed generated exports without weakening declaration history."""
 from __future__ import annotations
-from nominal_refactor_advisor.refactors.module_history import GitModuleBindingSource
+from nominal_refactor_advisor.refactors.module_history import GitModuleBindingSource, GitDeclarationSource, GitModuleSource, RecordedBindingImportsOperation, RecordedGitBindingCutover
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import hashlib
 import inspect
@@ -20,13 +19,11 @@ from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, Paylo
 from nominal_refactor_advisor.generated_binding_probe import BindingProbeInputs, BindingProbeRequest, ClassFrameProjection, FrameProjection, LoadedSourceFrameProjection, FactoryReturnProbeRequest, LoadedSourceProbeRequest, GeneratedBindingObservation, GeneratedBindingProbeRequest, ImportedModuleSource
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.json_reports import JsonObject, JsonValue
-from nominal_refactor_advisor.refactors.module_history import GitDeclarationSource, GitModuleSource, RecordedBindingImportsOperation, RecordedGitBindingCutover
 from nominal_refactor_advisor.runtime_install import RuntimeBuildSettings
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True)
 class GitGeneratorFunction(CodemodPayloadRecord):
-    """A function scope under an owned module declaration at an immutable commit."""
     module: GitModuleSource
     qualname: str
     def __post_init__(self) -> None:
@@ -36,7 +33,6 @@ class GitGeneratorFunction(CodemodPayloadRecord):
 
 @dataclass(frozen=True)
 class GitBindingInitializer(CodemodPayloadRecord):
-    """An explicit startup call rooted in an immutable owned declaration."""
     declaration: GitDeclarationSource
     qualname: str
     def __post_init__(self) -> None:
@@ -44,19 +40,10 @@ class GitBindingInitializer(CodemodPayloadRecord):
 
 def _imported_source(source: GitModuleSource, path: Path, calls: tuple[str, ...]=()) -> ImportedModuleSource: return ImportedModuleSource((module := source.parsed_module()).module_name, str(path), hashlib.sha256(module.source.encode()).hexdigest(), calls)
 
-@dataclass(frozen=True, kw_only=True)
-class GitBindingWitnessFamily(CodemodPayloadRecord):
-    generator: GitGeneratorFunction
-    support_modules: tuple[GitModuleSource, ...] = ()
-    initializers: tuple[GitBindingInitializer, ...] = ()
-    def additional_modules(self) -> tuple[GitModuleSource, ...]: return ()
-    def sources(self, namespace: GitModuleSource, producer: GitModuleSource) -> tuple[GitModuleSource, ...]: return (namespace, self.generator.module, producer, *self.additional_modules(), *self.support_modules, *(item.declaration.module for item in self.initializers))
-    @abstractmethod
-    def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest: ...
+GitBindingWitnessFamily = declare_record('GitBindingWitnessFamily', [('generator', 'GitGeneratorFunction'), ('support_modules', 'tuple[GitModuleSource, ...]', ()), ('initializers', 'tuple[GitBindingInitializer, ...]', ())], _bases=(CodemodPayloadRecord,), kw_only=True, namespace={'additional_modules': lambda self: (), 'sources': lambda self, namespace, producer: (namespace, self.generator.module, producer, *self.additional_modules(), *self.support_modules, *(item.declaration.module for item in self.initializers)), 'request': abstractmethod(lambda self, inputs, paths, producer: None)})
 
 @dataclass(frozen=True)
 class FrameProjectionCodec[ProjectionT: FrameProjection](PayloadValueCodec[ProjectionT]):
-    """A standard-library projection owns this boundary's string fields."""
     record_type: type[ProjectionT]
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> ProjectionT:
         value = ObjectPayloadValueCodec().read(payload, field_name)
@@ -69,7 +56,6 @@ class FrameProjectionCodec[ProjectionT: FrameProjection](PayloadValueCodec[Proje
 
 @dataclass(frozen=True, kw_only=True)
 class GitGeneratedBindingFamily(GitBindingWitnessFamily):
-    """Class exports observed with a producer and registration owner in one frame."""
     registration_owner: GitDeclarationSource
     projection: ClassFrameProjection = codemod_payload_field(FrameProjectionCodec(ClassFrameProjection))
     def additional_modules(self) -> tuple[GitModuleSource, ...]: return (self.registration_owner.module,)
@@ -81,7 +67,6 @@ GitFactoryReturnBindingFamily = declare_record('GitFactoryReturnBindingFamily', 
 
 @dataclass(frozen=True)
 class RecordedFunctionSource(CodemodPayloadRecord):
-    """A persisted function input captured by content, independently of Git."""
     path: str
     sha256: str
     name: str
@@ -93,11 +78,6 @@ class RecordedFunctionSource(CodemodPayloadRecord):
 
 @dataclass(frozen=True, kw_only=True)
 class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
-    """Lazy exports observed while the pinned loader executes captured source.
-
-    The directory factory supplies storage under a private user-data home. The
-    observer executes the ordinary lazy import, never a registration request.
-    """
     source: RecordedFunctionSource
     directory_factory: GitBindingInitializer
     projection: LoadedSourceFrameProjection = codemod_payload_field(FrameProjectionCodec(LoadedSourceFrameProjection))
@@ -108,7 +88,6 @@ class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
 
 @dataclass(frozen=True)
 class GitGeneratedBindingRuntime(CodemodPayloadRecord):
-    """An explicit application interpreter and private immutable-source workspace."""
     python_executable: str
     workspace: str
     timeout_seconds: int = 120
@@ -154,21 +133,7 @@ class GitGeneratedBindingRuntime(CodemodPayloadRecord):
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error: raise NeedsInput(f'Generated binding observation needs a runnable recorded environment: {error}', NeededInput.PROOF) from error
             return GeneratedBindingObservation.read(Path(request.output_path))
 
-class GitObservedBindingSource(CodemodPayloadRecord):
-    name: str
-    family: GitBindingWitnessFamily
-    @property
-    @abstractmethod
-    def module(self) -> GitModuleSource: ...
-    @property
-    @abstractmethod
-    def producer_name(self) -> str: ...
-    @property
-    @abstractmethod
-    def producer_module(self) -> GitModuleSource: ...
-    def require_binding(self, runtime: GitGeneratedBindingRuntime) -> None:
-        if len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1:
-            raise NeedsInput(f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}', NeededInput.PROOF)
+GitObservedBindingSource = declare_member('GitObservedBindingSource', (CodemodPayloadRecord,), _annotations={'name': 'str', 'family': 'GitBindingWitnessFamily'}, module=property(abstractmethod(lambda self: None)), producer_name=property(abstractmethod(lambda self: None)), producer_module=property(abstractmethod(lambda self: None)), require_binding=lambda self, runtime: (NeedsInput.fail_if(len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1, f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}', NeededInput.PROOF), None)[1])
 GitGeneratedClassBindingSource = declare_record('GitGeneratedClassBindingSource', [('published_namespace', 'GitModuleSource'), ('producer', 'GitModuleBindingSource'), ('family', 'GitGeneratedBindingFamily'), ('name', 'str')], _bases=(GitObservedBindingSource,), kw_only=True, namespace={'module': AliasProperty[GitModuleSource]('published_namespace'), 'producer_module': AliasProperty[GitModuleSource]('producer.module'), 'producer_name': AliasProperty[str]('producer.name')})
 NamespaceGeneratorBindingMixin = declare_member('NamespaceGeneratorBindingMixin', (GitObservedBindingSource,), _annotations={'namespace': 'GitModuleSource'}, module=AliasProperty[GitModuleSource]('namespace'), producer_name=AliasProperty[str]('family.generator.qualname'), producer_module=AliasProperty[GitModuleSource]('family.generator.module'))
 GitFactoryReturnBindingSource = declare_record('GitFactoryReturnBindingSource', [('namespace', 'GitModuleSource'), ('family', 'GitFactoryReturnBindingFamily'), ('name', 'str')], _bases=(NamespaceGeneratorBindingMixin,))

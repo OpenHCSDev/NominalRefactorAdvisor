@@ -1,30 +1,3 @@
-"""Classes in a project's installed dependencies that already own registration.
-
-A project that registers its classes by hand may depend on a package whose
-class already does it. NRA finds that class from what the package's source
-does, never from its name: a metaclass whose creation path stores each class
-it creates into a mapping, or a base whose `__init_subclass__` stores each
-subclass (`CreatedClassStore`). No package or class is named in NRA.
-
-**Which packages.** The installed distributions whose top-level modules the
-scanned project imports, plus any the project declares in its
-``pyproject.toml``::
-
-    [tool.nominal-refactor-advisor]
-    owner-packages = ["metaclass-registry"]
-
-A declared package counts even when nothing imports it yet. The declaration
-is recorded with the file's sha256, so a changed declaration is a different
-premise; without the key, only imported packages count. A declared package
-that is not installed is reported as a gap, not skipped. "Installed" means
-visible to the interpreter running NRA, which reads each module's source and
-never imports it.
-
-**Cache.** One distribution's owners depend only on its files, so they are
-cached under the distribution's name, version and RECORD sha256, together
-with the digest of the source that judged them.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -82,7 +55,6 @@ def _allocates_per_class_mapping(func: ast.FunctionDef | ast.AsyncFunctionDef) -
     return False
 
 def _is_reusable_metaclass_owner(node: ast.ClassDef) -> bool:
-    """True when a registering metaclass is a reusable per-family owner rather than a closed domain metaclass writing into a single hardcoded global registry."""
     if not _has_only_framework_bases(node, _FRAMEWORK_METACLASS_BASES): return False
     for stmt in node.body:
         match stmt:
@@ -98,61 +70,44 @@ def _has_class_or_static_decorator(func: ast.FunctionDef | ast.AsyncFunctionDef)
     return False
 
 def _is_reusable_subclass_hook_owner(node: ast.ClassDef) -> bool:
-    """True when an `__init_subclass__` base is a reusable per-family registration owner rather than a closed domain family storing all subclasses in one shared dict."""
     if not _has_only_framework_bases(node, _FRAMEWORK_CLASS_BASES): return False
     hook: ast.FunctionDef | ast.AsyncFunctionDef | None = None
     for stmt in node.body:
         match stmt:
             case ast.FunctionDef(name='__init_subclass__') | ast.AsyncFunctionDef(name='__init_subclass__'): hook = stmt
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if not (name.startswith('__') and name.endswith('__')) and (not _has_class_or_static_decorator(stmt)): return False
-    if hook is None: return False
-    return False if max(len((args := hook.args).posonlyargs) + len(args.args) - 1, 0) > len(args.defaults) or any((default is None for default in args.kw_defaults)) else _allocates_per_class_mapping(hook)
+    return False if hook is None else False if max(len((args := hook.args).posonlyargs) + len(args.args) - 1, 0) > len(args.defaults) or any((default is None for default in args.kw_defaults)) else _allocates_per_class_mapping(hook)
 
 class RegistrationRole(AttributedStrEnum):
-    """How an owner registers the classes of its family, with how it is said."""
     receipt_text: str
     finding_text: str
     reusability_predicate: Callable[[ast.ClassDef], bool]
     METACLASS = ('metaclass', 'is a metaclass that stores each class it creates in a mapping', 'stores each class it creates in a mapping', _is_reusable_metaclass_owner)
-    'Its `__new__` or `__init__` stores each class it creates.'
     SUBCLASS_HOOK = ('subclass_hook', 'stores each subclass in a mapping from `__init_subclass__`', 'stores each subclass in a mapping from `__init_subclass__`', _is_reusable_subclass_hook_owner)
-    'Its `__init_subclass__` stores each subclass.'
-    def admits_installed_owner(self, node: ast.ClassDef) -> bool:
-        """Whether `node` is a reusable registration owner for this role."""
-        return self.reusability_predicate(node)
+    def admits_installed_owner(self, node: ast.ClassDef) -> bool: return self.reusability_predicate(node)
     @classmethod
-    def decoded(cls, value: str) -> RegistrationRole:
-        """The member a cache entry wrote by value."""
-        return {role.value: role for role in cls}[value]
+    def decoded(cls, value: str) -> RegistrationRole: return {role.value: role for role in cls}[value]
     @classmethod
-    def played(cls, stores_created_class: bool, stores_subclass: bool) -> tuple[RegistrationRole, ...]:
-        """The roles a class plays, from what its creation path stores."""
-        return tuple((role for role, stores in ((cls.METACLASS, stores_created_class), (cls.SUBCLASS_HOOK, stores_subclass)) if stores))
+    def played(cls, stores_created_class: bool, stores_subclass: bool) -> tuple[RegistrationRole, ...]: return tuple((role for role, stores in ((cls.METACLASS, stores_created_class), (cls.SUBCLASS_HOOK, stores_subclass)) if stores))
 
 @dataclass(frozen=True)
 class OwnerPackagesDeclaration:
-    """The ``owner-packages`` a project declares. A project without the key declares none, so only the packages it imports count."""
     packages: tuple[str, ...] = ()
     premise = ConstantProperty[str]('owner-packages: not declared')
     @staticmethod
-    def declared_for(source: Path) -> OwnerPackagesDeclaration:
-        if (pyproject := DeclaredRoot.nearest_pyproject(source)) is None: return OwnerPackagesDeclaration()
-        return OwnerPackagesDeclaration.read(pyproject, (status := pyproject.stat()).st_mtime_ns, status.st_size)
+    def declared_for(source: Path) -> OwnerPackagesDeclaration: return OwnerPackagesDeclaration() if (pyproject := DeclaredRoot.nearest_pyproject(source)) is None else OwnerPackagesDeclaration.read(pyproject, (status := pyproject.stat()).st_mtime_ns, status.st_size)
     @staticmethod
     @cache
     def read(pyproject: Path, modified_ns: int, size: int) -> OwnerPackagesDeclaration:
-        """The declaration in one version of the file; a rewrite is read again."""
         match tomllib.loads((content := pyproject.read_bytes()).decode()):
             case {'tool': {'nominal-refactor-advisor': {'owner-packages': list(names)}}}: return DeclaredOwnerPackages(tuple(sorted({str(name) for name in names})), str(pyproject), hashlib.sha256(content).hexdigest())
         return OwnerPackagesDeclaration()
-
 DeclaredOwnerPackages = declare_record('DeclaredOwnerPackages', [('pyproject', 'str', ''), ('digest', 'str', '')], _bases=(OwnerPackagesDeclaration,), namespace={'premise': property(lambda self: f'owner-packages {list(self.packages)} declared in {self.pyproject} (sha256 {self.digest[:12]})')})
 InstalledRegistrationOwner = declare_record('InstalledRegistrationOwner', [('distribution', 'str'), ('version', 'str'), ('record_digest', 'str'), ('symbol', 'str'), ('file_path', 'str'), ('line', 'int'), ('role', 'RegistrationRole')], namespace={'receipt': property(lambda self: f'`{self.symbol}` ({self.distribution} {self.version}, RECORD sha256 {self.record_digest[:12]}) {self.role.receipt_text}, read from {self.file_path}:{self.line}')})
 InstalledOwner = declare_record('InstalledOwner', [('installed', 'InstalledRegistrationOwner')], _bases=(OwnerCandidate,), kw_only=True, namespace={'subject': property(lambda self: (self.installed.symbol,)), 'describe': lambda self: f'inherit or compose installed {self.installed.receipt}'})
 
 @dataclass(frozen=True)
 class InstalledDistributionOwners:
-    """The registration owners one installed distribution declares."""
     distribution: str
     version: str
     record_digest: str
@@ -161,7 +116,6 @@ class InstalledDistributionOwners:
     @staticmethod
     @cache
     def judge_digest() -> str:
-        """The digest of the source that decides what an owner is."""
         here = Path(__file__).parent
         digest = hashlib.sha256(f'{sys.version_info[:2]}'.encode())
         for name in InstalledDistributionOwners.JUDGE_SOURCES: digest.update((here / name).read_bytes())
@@ -171,7 +125,6 @@ class InstalledDistributionOwners:
     @classmethod
     @cache
     def of(cls, distribution_name: str) -> InstalledDistributionOwners:
-        """The distribution's owners, from the cache when its files are unchanged. Raises `metadata.PackageNotFoundError` when it is not installed."""
         distribution = metadata.distribution(distribution_name)
         record = distribution.read_text('RECORD') or ''
         name = distribution.metadata['Name']
@@ -202,8 +155,7 @@ class InstalledDistributionOwners:
                 if not isinstance(node, ast.ClassDef): continue
                 store = CreatedClassStore.of(node, module)
                 for role in RegistrationRole.played(store.stores_created_class(), store.stores_subclass())[:1]:
-                    if not role.admits_installed_owner(node): continue
-                    yield InstalledRegistrationOwner(name, version, record_digest, f'{module_name}.{node.name}', str(path), node.lineno, role)
+                    if role.admits_installed_owner(node): yield InstalledRegistrationOwner(name, version, record_digest, f'{module_name}.{node.name}', str(path), node.lineno, role)
 
 @ScanCache.cached
 def _registration_owners_for_key(imported_top_levels: frozenset[str], pyproject: Path | None) -> RegistrationOwners:
@@ -225,24 +177,19 @@ def _registration_owners_for_key(imported_top_levels: frozenset[str], pyproject:
 
 @dataclass(frozen=True)
 class RegistrationOwners:
-    """The installed registration owners one scan may compose, and what is missing."""
     owners: tuple[InstalledRegistrationOwner, ...]
     distributions: tuple[str, ...]
     imported: frozenset[str]
-    'The distributions the scanned package already imports; a declared one\n    it does not import yet is a dependency the move adds.'
     gaps: tuple[str, ...]
     declaration: OwnerPackagesDeclaration
     @classmethod
     def for_scan(cls, imported_top_levels: Iterable[str], source: Path) -> RegistrationOwners: return _registration_owners_for_key(frozenset(imported_top_levels), DeclaredRoot.nearest_pyproject(source))
     @classmethod
     def for_package(cls, projections: Iterable[CompactModuleClassHeader], module_name: str, source: Path) -> RegistrationOwners:
-        """The owners for one scanned module: the top-level modules its package imports (the scan's own excluded), and the declaration above ``source``."""
         projections = tuple(projections)
         package = module_name.split('.')[0]
-        scanned = {projection.module_name.split('.')[0] for projection in projections}
-        return cls.for_scan({target.split('.')[0] for projection in projections if projection.module_name.split('.')[0] == package for _local, target in projection.import_aliases} - scanned, source)
+        return cls.for_scan({target.split('.')[0] for projection in projections if projection.module_name.split('.')[0] == package for _local, target in projection.import_aliases} - {projection.module_name.split('.')[0] for projection in projections}, source)
     def candidates(self, besides: frozenset[str], roles: tuple[RegistrationRole, ...], rewritten: int) -> tuple[InstalledOwner, ...]:
-        """Each installed owner not in ``besides`` as an owner candidate for a registration that plays ``roles`` and rewrites ``rewritten`` statements."""
         return tuple((InstalledOwner(module_name=owner.symbol.rpartition('.')[0], receipts=self._receipts(owner, roles), cost=OwnerCost(rewritten, int(owner.distribution not in self.imported), 0), installed=owner) for owner in self.owners if owner.symbol not in besides))
     def _receipts(self, owner: InstalledRegistrationOwner, roles: tuple[RegistrationRole, ...]) -> tuple[Receipt, ...]:
         evidence = (SourceLocation(owner.file_path, owner.line, owner.symbol),)
@@ -252,5 +199,4 @@ class RegistrationOwners:
 
 @cache
 def _distributions_by_top_level() -> dict[str, tuple[str, ...]]: return {top_level: tuple(sorted(set(names))) for top_level, names in metadata.packages_distributions().items()}
-
 __all__ = ('DeclaredOwnerPackages', 'InstalledDistributionOwners', 'InstalledOwner', 'InstalledRegistrationOwner', 'OwnerPackagesDeclaration', 'RegistrationOwners', 'RegistrationRole')

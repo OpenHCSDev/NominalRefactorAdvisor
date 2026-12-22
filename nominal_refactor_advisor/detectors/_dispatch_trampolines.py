@@ -1,11 +1,3 @@
-"""Detect dispatch trampoline methods carrying caller scope across the boundary (PatternId 93).
-
-Catches codemod-generated and hand-written dispatch escape hooks (`handle_handle_*`,
-`handle_*`, `when_has_*`, `when_applicable`, `for_row_*`, `for_*_kept`) that either
-stack double prefixes (`handle_handle_*`) or shovel six or more caller locals,
-class objects, or private helper functions into method parameters to silence a
-branch detector without owning cohesive behavior (Paper 1 Theorem 4.6; IMPL-12).
-"""
 from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
@@ -27,8 +19,7 @@ def _is_trampoline_method_name(name: str) -> bool: return name.startswith(_TRAMP
 def _non_receiver_param_names(method: FunctionNode) -> tuple[str, ...]:
     is_static = any((ast.unparse(dec).rsplit('.', 1)[-1] == staticmethod.__name__ for dec in method.decorator_list))
     positional = (*method.args.posonlyargs, *method.args.args)
-    kept_pos = positional if is_static else positional[1:]
-    return tuple((arg.arg for arg in (*kept_pos, *method.args.kwonlyargs)))
+    return tuple((arg.arg for arg in (*(positional if is_static else positional[1:]), *method.args.kwonlyargs)))
 
 def _noop_expr_probe(node: ast.AST, param_names: frozenset[str]):
     match node:
@@ -49,7 +40,6 @@ def _noop_stmt_probe(node: ast.AST, param_names: frozenset[str]):
 def _is_noop_stub_method(method: FunctionNode, param_names: frozenset[str]) -> bool: return True if not (body := [stmt for stmt in statements_after_docstring(method.body) if not is_ast(stmt, ast.Delete)]) else False if len(body) != 1 else _noop_stmt_probe(body[0], param_names)
 
 class DispatchTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    """Per-module collector for double-prefixed or high-arity caller-scope dispatch trampolines."""
     focused_report_local_only = True
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -71,7 +61,6 @@ class DispatchTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                     yield cls.site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('noop-base-scope-dump', str(len(param_names)), ', '.join(param_names[:6])))
 
 class DispatchTrampolineMethodDetector(SingleFamilyRestatedFactDetector):
-    """A dispatch hook carrying caller locals, classes, or private helpers across the boundary."""
     module_projection_family = DispatchTrampolineSiteFamily
     restated = RestatedFact(fact='The dispatch hook relocates an entire caller block by shoveling caller locals, class objects, or private helper functions into its parameter list (or stacking `handle_handle_*` prefixes) instead of declaring a cohesive method on the family owner.', owner="The owner is the class family or the consumer's real domain record: each subclass should supply only its own missing domain data or focused behavior without capturing the caller's environment.", factoring='Delete the trampoline hook; return or compute only the family-owned domain value (or pass a single typed context object if multiple collaborators genuinely share it) and keep caller orchestration at the consumer.')
     finding_spec = restated.spec(PatternId.DISPATCH_TRAMPOLINE_METHOD, 'Dispatch trampoline method shovels caller scope across the boundary', 'cohesive domain method on the family owner instead of a high-arity caller-scope trampoline', 'a `handle_handle_*` method, or a `handle_*`/`when_has_*`/`when_applicable`/`for_row_*`/`for_*_kept` method taking >= 6 non-receiver parameters that either passes class/private-helper objects or overrides a no-op stub', (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY, ObservationTag.BRANCH_DISPATCH))

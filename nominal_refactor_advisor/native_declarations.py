@@ -1,5 +1,6 @@
 """Identity and source derived from a native Python declaration."""
 from __future__ import annotations
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 import ast
 import __future__
 import builtins
@@ -21,7 +22,6 @@ from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.semantic_match import loaded_concrete_nominal_descendants
 
 class DataclassRuntimeDeclaration(StrEnum):
-    """Standard-library dataclass declarations with nominal qualified identity."""
     DATACLASS = (dataclasses.dataclass, True, False)
     FIELD = (dataclasses.field, False, True)
     declaration: Callable[..., object]
@@ -35,12 +35,9 @@ class DataclassRuntimeDeclaration(StrEnum):
         return member
     @cached_property
     def native_declaration(self) -> NativeDeclaration: return NativeDeclaration(self.declaration)
-    @property
-    def qualified_name(self) -> str: return self.native_declaration.qualified_name
-    @property
-    def is_dataclass_decorator(self) -> bool: return self._is_dataclass_decorator
-    @property
-    def is_field_factory(self) -> bool: return self._is_field_factory
+    qualified_name = AliasProperty('native_declaration.qualified_name')
+    is_dataclass_decorator = AliasProperty('_is_dataclass_decorator')
+    is_field_factory = AliasProperty('_is_field_factory')
     def matches(self, qualified_name: str | None) -> bool: return qualified_name == self.qualified_name
     def matches_reference_name(self, reference_name: str | None) -> bool: return reference_name in (self.value, self.qualified_name)
     @classmethod
@@ -48,9 +45,7 @@ class DataclassRuntimeDeclaration(StrEnum):
     @classmethod
     def for_reference_name(cls, reference_name: str | None) -> Self | None: return next((member for member in cls if member.matches_reference_name(reference_name)), None)
     @classmethod
-    def dataclass_decorator_for_name(cls, reference_name: str | None) -> Self | None:
-        """Resolve a standard dataclass decorator from either source spelling."""
-        return next((member for member in cls if member.is_dataclass_decorator and member.matches_reference_name(reference_name)), None)
+    def dataclass_decorator_for_name(cls, reference_name: str | None) -> Self | None: return next((member for member in cls if member.is_dataclass_decorator and member.matches_reference_name(reference_name)), None)
 if TYPE_CHECKING:
     from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution
 NativeScalar: TypeAlias = str | int | bool | None
@@ -62,11 +57,6 @@ _NATIVE_CONSTANT_ATOM_TYPES: tuple[type, ...] = tuple(get_args(NativeConstantAto
 _NATIVE_CONSTANT_ATOM_TYPE_IDS: frozenset[int] = frozenset(map(id, _NATIVE_CONSTANT_ATOM_TYPES))
 
 class NativeConstantContentsABC(ABC):
-    """Exact primitive, ellipsis and tuple contents, independent of object identity.
-
-    Comparison consumes only declared exact atoms and exact tuples. It never
-    invokes equality, iteration or conversion on an unadmitted object.
-    """
     __slots__ = ()
     @staticmethod
     def supports_scalar(value: object) -> bool: return id(type(value)) in _NATIVE_SCALAR_TYPE_IDS
@@ -110,12 +100,6 @@ class NativeConstantContentsABC(ABC):
 
 @dataclass(frozen=True, eq=False, slots=True)
 class NativeParameterDefault(NativeConstantContentsABC):
-    """One observed native default association, not source syntax or an effect proof.
-
-    Each query reads current function storage. Values retain original identity;
-    no cache, annotations, signature override, body execution or equality callback
-    participates in collecting them.
-    """
     parameter_name: str
     value: object = field(repr=False)
     def _native_constant_value(self) -> object: return self.value
@@ -133,13 +117,6 @@ class NativeParameterDefault(NativeConstantContentsABC):
         return tuple((cls(name, value) for name, value in zip(names[max(0, len(names) - len(positional)):], positional[max(0, len(positional) - len(names)):], strict=True))) + tuple((cls(name, value) for name, value in keyword_items if name in keyword_names))
 
 class NativeScalarValueABC(NativeConstantContentsABC):
-    """Exact primitive contents, independently of analyzed object identity.
-
-    The declared domain excludes subclasses, mutable values and compound or
-    floating-point values whose observations need separate native laws.
-    Type-only evidence supplies no contents. Queries never coerce values or
-    execute their equality, hashing, conversion or descriptor protocols.
-    """
     __slots__ = ()
     def _native_constant_value(self) -> object: return self.require_native_scalar()
     def _native_scalar_value(self) -> object: raise ValueError('Native scalar contents remain unproved')
@@ -151,14 +128,12 @@ class NativeScalarValueABC(NativeConstantContentsABC):
         return cast(str, value)
 
 class QualifiedDeclaration(ABC):
-    """A declaration with a qualified source name, independent of representation."""
     __slots__ = ()
     @property
     @abstractmethod
     def qualified_name(self) -> str: raise NotImplementedError
 
 class ClassNamespaceDeclaration(QualifiedDeclaration):
-    """Names whose class-level binding must be accounted for in member lookup."""
     __slots__ = ()
     @property
     @abstractmethod
@@ -166,7 +141,6 @@ class ClassNamespaceDeclaration(QualifiedDeclaration):
 
 @dataclass(frozen=True, eq=False)
 class NativeLanguageFeature(QualifiedDeclaration):
-    """An actual Python language-feature export, not source-name authentication."""
     declaration: __future__._Feature
     module: ClassVar[ModuleType] = __future__
     @cached_property
@@ -178,21 +152,16 @@ class NativeLanguageFeature(QualifiedDeclaration):
     def qualified_name(self) -> str: return f'{self.module.__name__}.{self.export_name}'
     @property
     def import_source(self) -> str: return f'from {self.module.__name__} import {self.export_name}\n'
-    def imported_by(self, module: ast.Module) -> bool:
-        """Select syntax policy only; runtime import still requires source admission."""
-        return any((isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == self.module.__name__) and any((alias.name == self.export_name for alias in statement.names)) for statement in module.body))
+    def imported_by(self, module: ast.Module) -> bool: return any((isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == self.module.__name__) and any((alias.name == self.export_name for alias in statement.names)) for statement in module.body))
 
 @dataclass(frozen=True, eq=False)
 class NativeDeclaration(QualifiedDeclaration):
-    """Keep native identity and lazily inspected source on one declaration."""
     declaration: type | Callable[..., object]
     def __hash__(self) -> int: return id(self.declaration)
     def __eq__(self, other: object) -> bool: return NotImplemented if type(self) is not type(other) else self.declaration is cast(NativeDeclaration, other).declaration
     @property
     def qualified_name(self) -> str:
-        module = self.declaration.__module__
-        qualname = self.declaration.__qualname__
-        if type(module) is not str or type(qualname) is not str: raise ValueError('Native declaration qualification requires exact text')
+        if type((module := self.declaration.__module__)) is not str or type((qualname := self.declaration.__qualname__)) is not str: raise ValueError('Native declaration qualification requires exact text')
         return f'{module}.{qualname}'
     @property
     @lru_cache(maxsize=None)
@@ -202,65 +171,40 @@ class NativeDeclaration(QualifiedDeclaration):
         if len((statements := ast.parse(dedent(source)).body)) != 1 or not isinstance(statements[0], (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             raise ValueError('Native source does not identify one declaration')
         return statements[0]
-    def source_matches(self, node: ast.AST) -> bool:
-        """Whether ``node`` is this declaration's own source, positions aside."""
-        return ast.dump(self.node, include_attributes=False) == ast.dump(node, include_attributes=False)
+    def source_matches(self, node: ast.AST) -> bool: return ast.dump(self.node, include_attributes=False) == ast.dump(node, include_attributes=False)
     def require_source_matches(self, node: ast.AST) -> None:
         if not self.source_matches(node): raise ValueError(f'Source does not match native declaration {self.qualified_name!r}')
 
 class NativeDeclarationFamily(ABC):
-    """Select a native protocol by captured identity and nominal refinement."""
     __slots__ = ()
     native_declarations: ClassVar[tuple[NativeDeclaration, ...]]
     @classmethod
-    def admitted_native_declarations(cls) -> tuple[NativeDeclaration, ...]:
-        """Every native some loaded concrete member owns."""
-        return tuple((declaration for authority in loaded_concrete_nominal_descendants(cls) for declaration in authority.native_declarations))
+    def admitted_native_declarations(cls) -> tuple[NativeDeclaration, ...]: return tuple((declaration for authority in loaded_concrete_nominal_descendants(cls) for declaration in authority.native_declarations))
     @classmethod
     def select_from_capture(cls, captured: CapturedReferenceResolution) -> type[Self]: return cls.select(captured.require_native(cls.admitted_native_declarations()))
     @classmethod
     def select(cls, native: NativeDeclaration) -> type[Self]:
-        """The unique most-specific loaded member owning this native."""
         matches = tuple((authority for authority in loaded_concrete_nominal_descendants(cls) if native in authority.native_declarations))
         if len((refinements := tuple((authority for authority in matches if not any((authority in other.__mro__[1:] for other in matches)))))) != 1:
             raise ValueError('Native operation has no unique most-specific declaration-owned protocol')
         return refinements[0]
 
 class OwnerIndependentMethodDecorator(NativeDeclarationFamily):
-    """A source-certified decorator whose application is independent of its owner."""
     __slots__ = ()
     @classmethod
-    def modules(cls) -> tuple[ModuleType, ...]:
-        """Cached module associations required by the declared decorators."""
-        return tuple(dict.fromkeys((sys.modules[native.declaration.__module__] for native in cls.admitted_native_declarations())))
+    def modules(cls) -> tuple[ModuleType, ...]: return tuple(dict.fromkeys((sys.modules[native.declaration.__module__] for native in cls.admitted_native_declarations())))
     @classmethod
     @abstractmethod
-    def require_current_source(cls) -> None:
-        """Prove this decorator's current implementation before admitting effects."""
-        raise NotImplementedError
+    def require_current_source(cls) -> None: raise NotImplementedError
 
 class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
-    """A native decorator that runs no user code when applied and is inert toward the class
-    declaring the method it decorates. Applied to a function, it builds a new function object
-    and calls `functools.update_wrapper` on it, which reads the function's attributes named in
-    `read_attributes`, writes them onto the new wrapper, copies the function's `__dict__`
-    entries into the wrapper's `__dict__`, and sets `__wrapped__` to the function. Every write
-    lands on the returned wrapper; nothing is written to the function, the class namespace,
-    the module or any registry. The result is a pure function of the function it wraps, so a
-    method it decorates means the same declared in an ancestor. A decorator is one of these
-    only when its binding resolves to the member's declaration, never by how it is spelled,
-    and only while `require_current_source` finds the running interpreter's code to be the
-    code this claim describes."""
     __slots__ = ()
     native_declarations: ClassVar[tuple[NativeDeclaration, ...]] = ()
     manager: ClassVar[str]
-    'The class the returned wrapper constructs when called; applying the decorator\n    references it only inside the unexecuted wrapper body.'
     read_attributes: ClassVar[tuple[str, ...]] = ('__module__', '__name__', '__qualname__', '__doc__', '__annotate__', '__type_params__')
-    'Reading each of these on an exact function returns a stored slot; none evaluates\n    annotations or calls user code. CPython before 3.14 read `__annotations__` instead.'
     updated_attributes: ClassVar[tuple[str, ...]] = ('__dict__',)
     @classmethod
     def require_current_source(cls) -> None:
-        """Check the claim's hypotheses against the running interpreter: the member's own source, `functools.wraps` and `functools.update_wrapper` must have the shapes the claim describes, bound to each other, with the attribute tuples it names."""
         native, = cls.native_declarations
         if type((decorator := native.declaration)) is not FunctionType: raise ValueError('Owner-independent wrapper is not an exact Python function')
         if functools.WRAPPER_ASSIGNMENTS != cls.read_attributes or functools.WRAPPER_UPDATES != cls.updated_attributes or functools.wraps.__defaults__ != (cls.read_attributes, cls.updated_attributes) or (functools.update_wrapper.__defaults__ != (cls.read_attributes, cls.updated_attributes)) or (decorator.__globals__.get('wraps') is not functools.wraps) or (functools.wraps.__globals__.get('partial') is not functools.partial) or (functools.wraps.__globals__.get('update_wrapper') is not functools.update_wrapper):
@@ -288,20 +232,17 @@ def _docless_body(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -
     return body
 
 def _require_wraps_shape(body: tuple[ast.stmt, ...]) -> None:
-    """`wraps` only constructs a native partial over `update_wrapper` from its own names."""
     match body:
         case [ast.Return(value=ast.Call(func=ast.Name(id='partial'), args=[ast.Name(id='update_wrapper')], keywords=keywords))] if all((isinstance(keyword.value, ast.Name) for keyword in keywords)): return
     raise ValueError('functools.wraps differs from its claimed shape')
 
 class ContextManagerWrapper(OwnerIndependentMethodWrapper):
-    """`contextlib.contextmanager`: the wrapper it returns builds a generator context manager from the function it wrapped, each time it is called."""
     __slots__ = ()
     value = 'contextmanager'
     native_declarations = (NativeDeclaration(contextlib.contextmanager),)
     manager = '_GeneratorContextManager'
 
 class AsyncContextManagerWrapper(OwnerIndependentMethodWrapper):
-    """`contextlib.asynccontextmanager`: the same, building an async generator context manager."""
     __slots__ = ()
     value = 'asynccontextmanager'
     native_declarations = (NativeDeclaration(contextlib.asynccontextmanager),)
@@ -309,12 +250,6 @@ class AsyncContextManagerWrapper(OwnerIndependentMethodWrapper):
 
 @dataclass(frozen=True, eq=False)
 class NativeTypeDeclaration(NativeDeclaration):
-    """An actual native type serialized through its standard-library export.
-
-    Some native types advertise a builtins name that is not exported there.
-    Export selection is derived by object identity; no type-name table is kept.
-    This transport relation does not identify an analyzed-program object.
-    """
     declaration: type
     native_modules: ClassVar[tuple[ModuleType, ...]] = (builtins, types)
     @property

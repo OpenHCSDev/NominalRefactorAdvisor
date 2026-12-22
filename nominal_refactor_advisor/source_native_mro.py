@@ -1,4 +1,3 @@
-"""Project source hierarchies across authenticated native class boundaries."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -20,7 +19,6 @@ NativeClassBaseSubstitution = declare_record('NativeClassBaseSubstitution', [('o
 
 @dataclass(frozen=True)
 class SourceNativeClassMro:
-    """Close reachable source bases, then delegate all precedence to native C3."""
     context: CodemodSelectorContext
     native_roots: tuple[type, ...] = tuple((base.python_type for base in NativeMroBase))
     substitution: NativeClassBaseSubstitution | None = None
@@ -37,9 +35,8 @@ class SourceNativeClassMro:
                 declaration.require_source_matches(self.context.ast_target_nodes_by_id[targets[0].target_id])
         return native.mro_type
     def required_base_symbol(self, owner: IndexedClass, base: ast.expr) -> str:
-        reference = ClassSymbolResolutionAuthority.reference_node(base)
-        module = self.context.parsed_module_for_source_path(owner.file_path)
-        if (witness := self.bindings.reference_or_builtin_witness_at(module, reference, line=owner.line)) is None: raise ValueError('MRO base has no closed declaration binding')
+        if (witness := self.bindings.reference_or_builtin_witness_at(self.context.parsed_module_for_source_path(owner.file_path), ClassSymbolResolutionAuthority.reference_node(base), line=owner.line)) is None:
+            raise ValueError('MRO base has no closed declaration binding')
         if isinstance(base, ast.Subscript):
             if (native := self.native_declarations.get(witness.qualified_name)) is None: raise ValueError('Source generic base application remains unproved')
             native.require_generic_origin()
@@ -59,8 +56,7 @@ class SourceNativeClassMro:
             namespace = owner.member_binding_names
             owner.namespace_execution.require_closed(self.bindings, self.context.parsed_module_for_source_path(owner.file_path), owner.node)
             if owner.node.keywords or not owner.class_decorators_are_promotion_safe or (not CLASS_METHOD_OWNERSHIP_HOOK_NAMES.isdisjoint(namespace)):
-                hooks = sorted(CLASS_METHOD_OWNERSHIP_HOOK_NAMES.intersection(namespace))
-                raise ValueError(f'Source class creation remains unproved for {owner.symbol!r} ({owner.file_path}:{owner.line}): keywords={[keyword.arg for keyword in owner.node.keywords]!r}, promotion_safe_decorators={owner.class_decorators_are_promotion_safe!r}, ownership_hooks={hooks!r}; class-creation evidence is required')
+                raise ValueError(f'Source class creation remains unproved for {owner.symbol!r} ({owner.file_path}:{owner.line}): keywords={[keyword.arg for keyword in owner.node.keywords]!r}, promotion_safe_decorators={owner.class_decorators_are_promotion_safe!r}, ownership_hooks={sorted(CLASS_METHOD_OWNERSHIP_HOOK_NAMES.intersection(namespace))!r}; class-creation evidence is required')
             bases = []
             for base in owner.node.bases:
                 base_symbol = self.required_base_symbol(owner, base)

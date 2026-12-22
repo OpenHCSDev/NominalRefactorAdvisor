@@ -1,19 +1,3 @@
-"""Derive exact literal key sets from their owning dataclass or `DeclaredFamily` (BOUND-3 / MEMB-1).
-
-When an `exact_key_set` finding compares a mapping's keys against a literal set
-(e.g. `set(d) == {'a', 'b', 'c'}` or `set(d) - {'a', 'b'}`), and a unique
-top-level scanned authority owns that exact set of names:
-- a `@dataclass` with no inherited dataclass fields whose field names equal the
-  literal key set -> `{field.name for field in dataclasses.fields(Record)}` (or
-  `frozenset(...)`), or
-- a `DeclaredFamily` whose concrete descendants (all declared in the base's
-  module for closed-load soundness) have `declared_name`s equal to the literal
-  key set -> `set(Family.names())` (or `frozenset(Family.names())`).
-
-Otherwise, report a typed `NeedsInput(..., NeededInput.SOURCE_CHANGE)` naming the
-missing record or family owner so zero `exact_key_set` findings stall in
-`needs_operation`.
-"""
 from __future__ import annotations
 from typing import ClassVar
 from nominal_refactor_advisor.source_location import SourceLineReference
@@ -41,9 +25,9 @@ def _snake_name(class_name: str, affix: str) -> str: return _CAMEL_BOUNDARY_RE.s
 
 def _declared_family_affix(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, base_indexed: CompactIndexedClass) -> str:
     for symbol in (base_indexed.symbol, *class_index.ancestor_symbols(base_indexed.symbol)):
-        if (cls := class_index.class_for(symbol)) is None or (node := _class_def_for_indexed(snapshot, cls)) is None: continue
-        for kw in node.keywords:
-            if kw.arg == 'affix' and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str): return kw.value.value
+        if not ((cls := class_index.class_for(symbol)) is None or (node := _class_def_for_indexed(snapshot, cls)) is None):
+            for kw in node.keywords:
+                if kw.arg == 'affix' and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str): return kw.value.value
     return ''
 
 def _declared_family_member_name(class_node: ast.ClassDef, affix: str) -> str | None:
@@ -61,7 +45,6 @@ def _has_declared_family_ancestor(class_index: CompactClassFamilyIndex, indexed:
     return False
 
 def _extract_set_literal_node(scope_nodes: Iterable[ast.AST], site_line: int) -> tuple[ast.expr, str, frozenset[str]] | None:
-    """Return `(literal_node, container_kind, keys)` for an exact-key-set literal at `site_line`."""
     matches: list[tuple[ast.expr, str, frozenset[str]]] = []
     seen_ids: set[int] = set()
     def _inspect_candidate(expr: ast.expr) -> None:
@@ -77,17 +60,17 @@ def _extract_set_literal_node(scope_nodes: Iterable[ast.AST], site_line: int) ->
                         seen_ids.add(id(expr))
                         matches.append((expr, fn_name, keys))
     for node in scope_nodes:
-        if not isinstance(node, (ast.Compare, ast.BinOp, ast.Call, ast.GeneratorExp)) or node.lineno != site_line: continue
-        if isinstance(node, ast.Compare):
-            _inspect_candidate(node.left)
-            for comp in node.comparators: _inspect_candidate(comp)
-        elif isinstance(node, ast.BinOp):
-            _inspect_candidate(node.left)
-            _inspect_candidate(node.right)
-        elif isinstance(node, ast.Call):
-            for arg in node.args: _inspect_candidate(arg)
-        elif isinstance(node, ast.GeneratorExp):
-            for gen in node.generators: _inspect_candidate(gen.iter)
+        if not (not isinstance(node, (ast.Compare, ast.BinOp, ast.Call, ast.GeneratorExp)) or node.lineno != site_line):
+            if isinstance(node, ast.Compare):
+                _inspect_candidate(node.left)
+                for comp in node.comparators: _inspect_candidate(comp)
+            elif isinstance(node, ast.BinOp):
+                _inspect_candidate(node.left)
+                _inspect_candidate(node.right)
+            elif isinstance(node, ast.Call):
+                for arg in node.args: _inspect_candidate(arg)
+            elif isinstance(node, ast.GeneratorExp):
+                for gen in node.generators: _inspect_candidate(gen.iter)
     return None if len(matches) != 1 else matches[0]
 
 def _string_constants(elts: Sequence[ast.expr]) -> frozenset[str] | None:
@@ -141,7 +124,6 @@ FilePathImportEditsFields = declare_record('FilePathImportEditsFields', [('file_
 
 @dataclass(frozen=True, kw_only=True)
 class ExactKeySetDerivationProof(FilePathImportEditsFields):
-    """Source-reproved replacement of a literal key set by its owning authority."""
     literal_node: ast.expr
     authority_kind: str
     @classmethod
@@ -150,8 +132,7 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
             raise NeedsInput(f'source for {site_file_path} is unavailable', NeededInput.PROOF)
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(site_file_path, site_line, site_line)
         enclosing_node = snapshot.ast_target_nodes_by_id.get(enclosing.target_id) if enclosing is not None else None
-        if (extracted := _extract_set_literal_node(walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node), site_line)) is None:
-            raise NeedsInput(f'no unique literal set of 2+ string keys found at {site_file_path}:{site_line}', NeededInput.SOURCE_CHANGE)
+        extracted = NeedsInput.require_some(_extract_set_literal_node(walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node), site_line), f'no unique literal set of 2+ string keys found at {site_file_path}:{site_line}', NeededInput.SOURCE_CHANGE)
         literal_node, container_kind, key_set = extracted
         resolved_owner = ResolvedClassTarget.from_rewrite_target(snapshot, owner_target)
         class_index = snapshot.overlap_class_index

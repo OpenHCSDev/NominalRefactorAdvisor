@@ -1,23 +1,3 @@
-"""String keys that select behaviour, joined across sites into the family they spell.
-
-A string compared with literals to pick a branch is a nominal key kept by hand
-(paper1 Thm 3.2). One site is `StringKindDispatchDetector`'s; the family is the
-cross-site object: every place that tests the same key with overlapping literals.
-
-Per module, `StringKeySiteFamily` records each selecting site: the key it tests,
-each literal's branch (normalized), the default branch, whether the default
-refuses (a closed set) and whether the site is a boundary decoder (a raw mapping
-read, or every arm building its own class). Across the scan, `StringFamily` joins
-the sites of one key whose literals overlap or that share a module, and builds
-the confusability graph:
-two literals are joined when some site sends them to different branches, a
-literal a site does not name taking that site's default. Literals no edge joins
-agree at every site, so they are one member spelled several ways; the fewest
-members that keep every site's answer is the graph's chromatic number, exactly
-for small families and by greedy colouring, between the largest clique found and
-the colouring, above that.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -34,13 +14,13 @@ from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationM
 from nominal_refactor_advisor.role_suffixes import AstNodeVisitorDispatch
 from nominal_refactor_advisor.source_location import SourceLocation
 FALLS_THROUGH = '<falls through>'
-"""The branch of a literal a chain names no arm for and has no else: the code after it."""
+'The branch of a literal a chain names no arm for and has no else: the code after it.'
 REFUSES = '<refuses>'
-"""An else that raises: the literal set is closed."""
+'An else that raises: the literal set is closed.'
 EXACT_COLOURING_LIMIT = 12
-"""Families up to this many literals are coloured exactly; larger ones greedily."""
+'Families up to this many literals are coloured exactly; larger ones greedily.'
 DECODER_NAMES = frozenset({'decode', 'parse', 'from_wire', 'from_json', 'from_dict', 'load', 'loads', 'member_named'})
-"""Function names whose string tests read a foreign value: the one place strings belong."""
+'Function names whose string tests read a foreign value: the one place strings belong.'
 _AST_CLASS_NAMES: frozenset[str] = frozenset((name for name, value in vars(ast).items() if value.__class__ is type and issubclass(value, ast.AST)))
 _AST_NODE_PRODUCERS: frozenset[str] = frozenset({'ast.parse'})
 _AST_NODE_ITERATORS: frozenset[str] = frozenset({'ast.walk', 'ast.iter_child_nodes'})
@@ -49,7 +29,6 @@ _AST_SEQUENCE_TYPES: frozenset[str] = frozenset({'list', 'tuple', 'set', 'frozen
 _AST_STRING_FIELDS: frozenset[str] = frozenset({'name', 'id', 'attr', 'arg', 'asname', 'module', 'rest'})
 
 class _StdlibAstModuleContext:
-    """Per-module resolver for local variables statically proved to hold stdlib `ast.AST` nodes."""
     def __init__(self, parsed_module: ParsedModule) -> None:
         self._imports = _extract_imports(parsed_module.module_name, parsed_module.module)
         self.imports_ast = any((target == 'ast' or target.startswith('ast.') for target in self._imports.values()))
@@ -69,9 +48,7 @@ class _StdlibAstModuleContext:
         match (resolved := _parse_annotation_expr(expr)):
             case ast.Tuple(elts=elts) if elts: return all((self.is_ast_class_expr(elt) for elt in elts))
             case ast.BinOp(op=ast.BitOr(), left=left, right=right):
-                left_is_none = self._is_none_expr(left)
-                right_is_none = self._is_none_expr(right)
-                return self.is_ast_class_expr(right) if left_is_none else self.is_ast_class_expr(left) if right_is_none else self.is_ast_class_expr(left) and self.is_ast_class_expr(right)
+                return self.is_ast_class_expr(right) if self._is_none_expr(left) else self.is_ast_class_expr(left) if self._is_none_expr(right) else self.is_ast_class_expr(left) and self.is_ast_class_expr(right)
             case ast.Subscript(value=base, slice=inner):
                 if (leaf := (_dotted_name(base) or '').rpartition('.')[2]) in _AST_WRAPPER_TYPES:
                     match inner:
@@ -159,12 +136,9 @@ class _StdlibAstModuleContext:
             case ast.Attribute(value=receiver): return self.expr_is_ast_node(receiver, ast_vars)
         return False
 
-def _behaviour(body: list[ast.stmt]) -> str:
-    """One branch, normalized: its statements without positions or comments; no statements is the code after the test."""
-    return FALLS_THROUGH if not body else ast.dump(ast.Module(body=body, type_ignores=[]), annotate_fields=False)
+def _behaviour(body: list[ast.stmt]) -> str: return FALLS_THROUGH if not body else ast.dump(ast.Module(body=body, type_ignores=[]), annotate_fields=False)
 
 def _key(subject: ast.expr) -> str:
-    """What a site tests, as sites elsewhere spell it: the attribute read, or the bare name."""
     match subject:
         case ast.Attribute(attr=attr): return attr
         case ast.Name(id=name): return name
@@ -173,20 +147,17 @@ def _key(subject: ast.expr) -> str:
     return ''
 
 def _raw_read(subject: ast.expr) -> bool:
-    """A value read off a mapping (`d["kind"]`, `d.get("kind")`): foreign until decoded."""
     match subject:
         case ast.Subscript(slice=ast.Constant(value=str())): return True
         case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str()), *_]): return True
     return False
 
 def _builds_a_class(body: list[ast.stmt]) -> bool:
-    """`return Name(...)` or `return Name`: an arm that decodes to its own class."""
     match body:
         case [ast.Return(value=ast.Call(func=ast.Name(id=name)) | ast.Name(id=name))]: return name[:1].isupper()
     return False
 
 def _literals(test: ast.expr) -> tuple[ast.expr, tuple[str, ...], bool] | None:
-    """`x == "a"`, `"a" == x`, `x in ("a", "b")`, `x.startswith("a")`: the subject, its literals, and whether the test is negated (`!=`, `not in`), so that its literals take the else branch and every other value the body."""
     match test:
         case ast.Compare(left=left, ops=[ast.Eq() | ast.NotEq() as op], comparators=[ast.Constant(value=str() as literal)]): return (left, (literal,), isinstance(op, ast.NotEq))
         case ast.Compare(left=ast.Constant(value=str() as literal), ops=[ast.Eq() | ast.NotEq() as op], comparators=[right]): return (right, (literal,), isinstance(op, ast.NotEq))
@@ -194,12 +165,10 @@ def _literals(test: ast.expr) -> tuple[ast.expr, tuple[str, ...], bool] | None:
             if (values := tuple((e.value for e in elements if isinstance(e, ast.Constant) and isinstance(e.value, str)))) and len(values) == len(elements): return (left, values, isinstance(op, ast.NotIn))
         case ast.Call(func=ast.Attribute(value=subject, attr='startswith'), args=[ast.Constant(value=str() as prefix)]): return (subject, (prefix + '*',), False)
     return None
-
 StringKeySite = declare_record('StringKeySite', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('key', 'str'), ('subject', 'str'), ('arms', 'tuple[tuple[str, str], ...]'), ('default', 'str'), ('boundary', 'bool')], _bases=(LinenoSymbolObservationMixin,), namespace={'closed': property(lambda self: self.default == REFUSES), 'location': property(lambda self: SourceLocation(self.file_path, self.lineno, self.symbol)), 'literals': property(lambda self: frozenset((literal for literal, _branch in self.arms))), 'branch': lambda self, literal: dict(self.arms).get(literal, self.default)})
 StringKeySiteModule = declare_record('StringKeySiteModule', [('module_name', 'str'), ('sites', 'tuple[StringKeySite, ...]')])
 
 def _iter_module_functions(stmts: list[ast.stmt]) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
-    """Yield every FunctionDef/AsyncFunctionDef in `stmts` without walking expressions."""
     stack: list[list[ast.stmt]] = [stmts]
     while stack:
         for stmt in stack.pop():
@@ -213,14 +182,12 @@ def _iter_module_functions(stmts: list[ast.stmt]) -> Iterator[ast.FunctionDef | 
             elif isinstance(stmt, (ast.With, ast.AsyncWith)): stack.append(stmt.body)
             elif isinstance(stmt, (ast.Try, ast.TryStar)):
                 stack.append(stmt.body)
-                for handler in stmt.handlers: stack.append(handler.body)
+                stack.extend((handler.body for handler in stmt.handlers))
                 if stmt.orelse: stack.append(stmt.orelse)
                 if stmt.finalbody: stack.append(stmt.finalbody)
-            elif isinstance(stmt, ast.Match):
-                for case in stmt.cases: stack.append(case.body)
+            elif isinstance(stmt, ast.Match): stack.extend((case.body for case in stmt.cases))
 
 class StringKeySiteFamily(PresenceSiteModuleFamilyMixin, ShapeFamily[StringKeySiteModule]):
-    """Every if/elif chain and match statement whose arms select by string literal."""
     item_type = StringKeySiteModule
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[StringKeySiteModule]: return [StringKeySiteModule(parsed_module.module_name, tuple(cls.sites(parsed_module)))]
@@ -238,7 +205,6 @@ class StringKeySiteFamily(PresenceSiteModuleFamilyMixin, ShapeFamily[StringKeySi
                 if site is not None: yield site
     @classmethod
     def _walk_statements(cls, body: list[ast.stmt], ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str], ast_seqs: frozenset[str]) -> Iterator[tuple[ast.stmt, frozenset[str]]]:
-        """Yield this function's own `If`/`Match` statements with their lexically narrowed stdlib `ast.*` variable names, never entering nested functions or classes."""
         cur_vars = ast_vars
         cur_seqs = ast_seqs
         for stmt in body:
@@ -281,14 +247,9 @@ class StringKeySiteFamily(PresenceSiteModuleFamilyMixin, ShapeFamily[StringKeySi
     @staticmethod
     def _site(parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.stmt, subject: ast.expr, arms: list[tuple[str, list[ast.stmt]]], default: list[ast.stmt] | None, decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
         if not arms or not _key(subject) or ast_ctx.is_ast_attribute_subject(subject, ast_vars): return None
-        default_branch = FALLS_THROUGH if default is None else REFUSES if len(default) == 1 and isinstance(default[0], ast.Raise) else _behaviour(default)
-        return StringKeySite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{parsed_module.module_name}.{function.name}', key=_key(subject), subject=ast.unparse(subject), arms=tuple(sorted(((literal, _behaviour(body)) for literal, body in arms))), default=default_branch, boundary=decoder or _raw_read(subject) or all((_builds_a_class(body) for _literal, body in arms)))
+        return StringKeySite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{parsed_module.module_name}.{function.name}', key=_key(subject), subject=ast.unparse(subject), arms=tuple(sorted(((literal, _behaviour(body)) for literal, body in arms))), default=FALLS_THROUGH if default is None else REFUSES if len(default) == 1 and isinstance(default[0], ast.Raise) else _behaviour(default), boundary=decoder or _raw_read(subject) or all((_builds_a_class(body) for _literal, body in arms)))
     @classmethod
     def chain(cls, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.If, nested: set[int], decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
-        """An if/elif chain testing one subject: each `elif` is the next arm, the last `else` the default.
-
-                A negated first test is a site of its own: its literals take the else, and
-                everything else the body; a negated test later in a chain ends it."""
         arms: list[tuple[str, list[ast.stmt]]] = []
         subject_text: str | None = None
         subject: ast.expr | None = None
@@ -332,12 +293,10 @@ class StringKeySiteFamily(PresenceSiteModuleFamilyMixin, ShapeFamily[StringKeySi
 
 @dataclass(frozen=True)
 class StringFamily:
-    """The sites of one key whose literals overlap, and the members they need."""
     key: str
     sites: tuple[StringKeySite, ...]
     @classmethod
     def joined(cls, sites: Iterable[StringKeySite]) -> tuple[StringFamily, ...]:
-        """Sites of one key, joined when their literals overlap or they share a module: one module's tests of a key are one family even split one literal per function; across modules, a shared literal is the evidence (union-find over sites)."""
         by_key: dict[str, list[StringKeySite]] = defaultdict(list)
         for site in sites: by_key[site.key].append(site)
         families = []
@@ -362,23 +321,17 @@ class StringFamily:
     @cached_property
     def literals(self) -> tuple[str, ...]: return tuple(sorted(frozenset().union(*(site.literals for site in self.sites))))
     @cached_property
-    def edges(self) -> frozenset[tuple[str, str]]:
-        """Literal pairs some site sends to different branches: they cannot share a member."""
-        return frozenset(((first, second) for index, first in enumerate(self.literals) for second in self.literals[index + 1:] if any((site.branch(first) != site.branch(second) for site in self.sites))))
+    def edges(self) -> frozenset[tuple[str, str]]: return frozenset(((first, second) for index, first in enumerate(self.literals) for second in self.literals[index + 1:] if any((site.branch(first) != site.branch(second) for site in self.sites))))
     @cached_property
     def members(self) -> tuple[tuple[str, ...], ...]:
-        """The fewest literal groups that keep every site's answer: a colouring of `edges`."""
         colours = self._colouring()
         groups: dict[int, list[str]] = defaultdict(list)
         for literal in self.literals: groups[colours[literal]].append(literal)
         return tuple(sorted((tuple(group) for group in groups.values())))
     @property
-    def exact(self) -> bool:
-        """Whether `members` is the minimum (paper1 Thm 3.2's chromatic number) or a greedy bound."""
-        return len(self.literals) <= EXACT_COLOURING_LIMIT
+    def exact(self) -> bool: return len(self.literals) <= EXACT_COLOURING_LIMIT
     @cached_property
     def clique(self) -> int:
-        """A lower bound on the member count: the largest clique the greedy search finds."""
         neighbours = self._neighbours()
         best = 1 if self.literals else 0
         for start in self.literals:
@@ -401,8 +354,7 @@ class StringFamily:
             used = {greedy[other] for other in neighbours[literal] if other in greedy}
             greedy[literal] = next((colour for colour in range(len(order) + 1) if colour not in used))
         if not self.exact: return greedy
-        bound = max(greedy.values(), default=-1) + 1
-        for count in range(self.clique, bound):
+        for count in range(self.clique, max(greedy.values(), default=-1) + 1):
             if (found := self._colour_with(order, neighbours, count, {})) is not None: return found
         return greedy
     def _colour_with(self, order: list[str], neighbours: dict[str, set[str]], count: int, given: dict[str, int]) -> dict[str, int] | None:
@@ -416,18 +368,11 @@ class StringFamily:
             del given[literal]
         return None
     @property
-    def merges(self) -> tuple[tuple[str, ...], ...]:
-        """Members spelled by more than one literal: one member, many spellings."""
-        return tuple((member for member in self.members if len(member) > 1))
+    def merges(self) -> tuple[tuple[str, ...], ...]: return tuple((member for member in self.members if len(member) > 1))
     @property
     def boundary_share(self) -> float: return sum((site.boundary for site in self.sites)) / len(self.sites)
     @property
-    def confidence(self) -> float:
-        """How likely the strings are a hand-kept identity rather than a wire boundary, uncalibrated: more sites and a closed set raise it; decoder sites lower it."""
-        return 1.0 / (1.0 + math.exp(-(1.0 * math.log(len(self.sites)) + 0.5 * math.log(len(self.literals)) + (0.5 if any((site.closed for site in self.sites)) else 0.0) + (0.5 if self.merges else 0.0) - 3.0 * self.boundary_share)))
+    def confidence(self) -> float: return 1.0 / (1.0 + math.exp(-(1.0 * math.log(len(self.sites)) + 0.5 * math.log(len(self.literals)) + (0.5 if any((site.closed for site in self.sites)) else 0.0) + (0.5 if self.merges else 0.0) - 3.0 * self.boundary_share)))
     @property
-    def weight(self) -> int:
-        """Sites times literals: how much hand-kept identity the family carries."""
-        return len(self.sites) * len(self.literals)
-
+    def weight(self) -> int: return len(self.sites) * len(self.literals)
 __all__ = ('StringFamily', 'StringKeySite', 'StringKeySiteFamily', 'StringKeySiteModule')

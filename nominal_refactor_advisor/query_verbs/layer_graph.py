@@ -1,4 +1,3 @@
-"""Fast cached layer-graph query verbs: `imports`, `taint`, and `clean-siblings`."""
 from __future__ import annotations
 import argparse
 from collections.abc import Sequence
@@ -44,7 +43,7 @@ class ImportsQueryVerb(UnscopedQueryVerb):
         mode = 'transitive' if args.transitive else 'direct'
         limit = max(int(args.limit), 1)
         lines = [f'imports ({mode}): {len(edges)} edge(s) from `{from_label}` -> `{to_label}`']
-        for edge in edges[:limit]: lines.append(f'  {edge.render_edge_line()}')
+        lines.extend((f'  {edge.render_edge_line()}' for edge in edges[:limit]))
         if len(edges) > limit: lines.append(f'  ... ({len(edges) - limit} more; pass --limit to expand)')
         return QueryResult.from_lines(lines, {'mode': mode, 'from': from_label, 'to': to_label, 'count': len(edges), 'edges': [{'source': e.source_module, 'target': e.target_module, 'path': list(e.via_path)} for e in edges]})
 
@@ -67,7 +66,7 @@ class TaintQueryVerb(UnscopedQueryVerb):
         upstream, _downstream = index.internal_graph(include_local=args.include_local)
         report = compute_transitive_taint(upstream, from_prefixes=from_prefixes, to_prefixes=to_prefixes, from_label=from_label, to_label=to_label, top_hubs=max(int(args.top_hubs), 1))
         lines = [report.render_taint_summary()]
-        for rank, hub in enumerate(report.hubs, start=1): lines.append(f'  {hub.render_hub_line(rank)}')
+        lines.extend((f'  {hub.render_hub_line(rank)}' for rank, hub in enumerate(report.hubs, start=1)))
         return QueryResult.from_lines(lines, {'from': from_label, 'to': to_label, 'total_from_modules': report.total_from_modules, 'tainted_count': len(report.tainted_sources), 'tainted_sources': list(report.tainted_sources), 'hubs': [{'hub_module': h.hub_module, 'exclusive_clear_count': h.exclusive_clear_count, 'passing_source_count': h.passing_source_count, 'sample_tainted_sources': list(h.sample_tainted_sources), 'sample_targets': list(h.sample_targets)} for h in report.hubs]})
 
 class CleanSiblingsQueryVerb(UnscopedQueryVerb):
@@ -91,7 +90,7 @@ class CleanSiblingsQueryVerb(UnscopedQueryVerb):
         lines = [cluster.render_clean_sibling_summary()]
         if cluster.clean_sibling_modules:
             lines.append('Clean modules (0 transitive edges):')
-            for mod in cluster.clean_sibling_modules: lines.append(f'  - {mod}')
+            lines.extend((f'  - {mod}' for mod in cluster.clean_sibling_modules))
             lines.append(f'Move hint: `{cluster.suggested_move_command()}`')
         if cluster.tainted_sibling_modules: lines.append(f'Tainted modules ({len(cluster.tainted_sibling_modules)}): ' + ', '.join(cluster.tainted_sibling_modules[:8]))
         return QueryResult.from_lines(lines, {'package': cluster.package_prefix, 'avoid': cluster.avoid_label, 'target_stratum': cluster.target_stratum, 'clean_modules': list(cluster.clean_sibling_modules), 'tainted_modules': list(cluster.tainted_sibling_modules), 'suggested_move_command': cluster.suggested_move_command()})

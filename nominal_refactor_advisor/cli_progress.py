@@ -1,9 +1,3 @@
-"""One CLI run clock, active scope and flushed stderr phases.
-
-The scope is process-wide so work reported from a type-checking thread reaches
-its CLI caller. Programmatic callers remain silent outside an explicit run.
-"""
-
 from __future__ import annotations
 import sys
 from collections.abc import Iterator
@@ -15,7 +9,6 @@ from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, Struct
 
 @dataclass(frozen=True)
 class CliProgress:
-    """Report actual phase transitions, without a timer or a second work state."""
     started: float
     command_prefix: ClassVar[tuple[str, ...]]
     heavy_progress_type: ClassVar[type[StructuralProgress]] = StructuralProgress

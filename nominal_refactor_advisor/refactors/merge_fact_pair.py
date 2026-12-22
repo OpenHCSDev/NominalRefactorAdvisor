@@ -1,4 +1,3 @@
-"""Turn a strict getter and a lenient view of it into one fact with a known/unknown state."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -26,15 +25,11 @@ _StrictRead = declare_record('_StrictRead', [('call', 'ast.expr'), ('conversion'
 
 @dataclass(frozen=True)
 class _LenientShape:
-    """One family declaration of the lenient method whose every `return` gives the strict value (`CONV(self.STRICT(...))`, `super().LENIENT(...)`, or `CONV(...) or D`) or one sentinel: the explicit unknown. Its other statements (locals, guards, `try`) stay."""
     file_path: str
     method: Method
     known: tuple[ast.expr, ...]
-    'Each returned expression that answers the strict value.'
     unknown: tuple[ast.expr, ...]
-    'Each returned sentinel.'
     or_fallbacks: tuple[ast.BoolOp, ...] = ()
-    'Each returned `CONV(self.STRICT(...)) or D`: known when truthy, else unknown.'
     @classmethod
     def of(cls, file_path: str, method: Method, strict: str, lenient: str) -> _LenientShape:
         where = f'{file_path}:{method.lineno} `{method.name}`'
@@ -48,17 +43,14 @@ class _LenientShape:
                 unknown.append(fallback.values[1])
             elif _StrictRead.of(value, strict, lenient) is not None: known.append(value)
             else: unknown.append(value)
-        if not known and (not fallbacks):
-            raise NeedsInput(f"{where} never returns `{strict}`'s value; this lenient view computes its own fact, and merging it into `{strict}` would erase that distinction", NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not known and (not fallbacks), f"{where} never returns `{strict}`'s value; this lenient view computes its own fact, and merging it into `{strict}` would erase that distinction", NeededInput.SOURCE_CHANGE)
         return cls(file_path, method, tuple(known), tuple(unknown), tuple(fallbacks))
     def require_sentinel(self, sentinel: str) -> None:
-        """Every non-strict return is the family's one unknown sentinel."""
         for value in self.unknown:
             if ast.unparse(value) != sentinel:
                 raise NeedsInput(f'{self.file_path}:{value.lineno} `{self.method.name}` returns `{ast.unparse(value)}`, neither the strict value nor the unknown `{sentinel}`: this view computes its own fact', NeededInput.SOURCE_CHANGE)
 
 def _strict_or(value: ast.expr, strict: str, lenient: str) -> ast.BoolOp | None:
-    """`CONV(self.STRICT(...)) or D`: the strict view, or the sentinel when it is falsy."""
     if (either := next(BooleanOperation.within((value,)), None)) is None or next(_OrOperator.within((either.op,)), None) is None: return None
     first, *rest = either.values
     return cast(ast.BoolOp, either) if len(rest) == 1 and _StrictRead.of(first, strict, lenient) is not None else None
@@ -73,18 +65,6 @@ def _returns(statements: Iterable[ast.AST]) -> Iterator[ast.Return]:
 
 @dataclass(frozen=True, kw_only=True)
 class MergeFactPairOperation(RepositorySourceReprovedOperation):
-    """A family answers one fact twice: STRICT returns it or raises, and LENIENT returns
-    a view of STRICT's value or a sentinel when the fact is explicitly unknown. Make them
-    one fact: a state family `New` (`KnownNew(value)` / `UnknownNew()`, each answering
-    `require()` and `view()`), and one family method `new(...) -> New` in LENIENT's place,
-    built from the same guards; every `h.LENIENT(...)` becomes `h.new(...).view()`.
-
-    Proved per declaration of LENIENT (base and overrides): every `return` gives
-    `CONV(self.STRICT(...))`, `super().LENIENT(...)`, `CONV(self.STRICT(...)) or D`, or the
-    one sentinel D; locals, guards and `try` around them stay. Refuses, naming the line, a
-    declaration that returns any other value (it computes its own fact) (a separate fact: merging it would erase the distinction); a
-    conversion or sentinel that differs between declarations; no sentinel at all (the
-    view is a pure forwarder: inline-forwarder deletes it)."""
     strict: str
     new_name: str
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
@@ -100,8 +80,8 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         declarations = [_LenientShape.of(source_path, base_lenient, self.strict, lenient)]
         for symbol in sorted(snapshot.required_class_family_index.descendant_symbols(base.required_symbol(snapshot))):
             member = classes[symbol]
-            node = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(member.file_path, member.qualname)).node
-            if (method := next((method for method in _methods(node.body) if method.name == lenient), None)) is not None: declarations.append(_LenientShape.of(member.file_path, method, self.strict, lenient))
+            if (method := next((method for method in _methods(ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(member.file_path, member.qualname)).node.body) if method.name == lenient), None)) is not None:
+                declarations.append(_LenientShape.of(member.file_path, method, self.strict, lenient))
         conversions = {read.conversion for declaration in declarations for known in declaration.known if (read := _StrictRead.of(known, self.strict, lenient)) is not None and (not read.inherited)}
         sentinels = {ast.unparse(unknown) for unknown in declarations[0].unknown} or {ast.unparse(unknown) for declaration in declarations[1:] for unknown in declaration.unknown[:1]}
         if len(conversions) > 1:
@@ -128,8 +108,7 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
                 _read = _StrictRead.of(_known, self.strict, lenient)
                 assert _read is not None
                 if _read.inherited:
-                    access = next(AttributeAccess.within((ExpressionReference.decoded(_known).callee.referenced,)))
-                    _in_, _attribute_end = _geometry.required_node_offsets(cast(ast.expr, access))
+                    _in_, _attribute_end = _geometry.required_node_offsets(cast(ast.expr, next(AttributeAccess.within((ExpressionReference.decoded(_known).callee.referenced,)))))
                     _file_edits.append((_attribute_end - len(lenient), _attribute_end, names.method))
                     continue
                 _start, _end = _geometry.required_node_offsets(_known)
@@ -166,6 +145,6 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         return tuple(result)
     @staticmethod
     def _declared(class_node: ast.ClassDef, name: str, where: str) -> Method:
-        if (method := next((method for method in _methods(class_node.body) if method.name == name), None)) is None: raise NeedsInput(f'{where} declares no method `{name}`', NeededInput.SOURCE_CHANGE)
+        method = NeedsInput.require_some(next((method for method in _methods(class_node.body) if method.name == name), None), f'{where} declares no method `{name}`', NeededInput.SOURCE_CHANGE)
         return method
 _FactNames = declare_record('_FactNames', [('family', 'str'), ('known', 'str'), ('unknown', 'str'), ('method', 'str')], namespace={'declarations': lambda self, strict_type, view_type, conversion, sentinel, strict, lenient: f'''\n\nclass {self.family}(ABC):\n    """One fact, known or explicitly unknown: `{strict}` raised for the unknown, and\n    `{lenient}` answered it with `{sentinel}`."""\n\n    @abstractmethod\n    def require(self) -> {strict_type}:\n        """The value; an unknown fact raises."""\n\n    @abstractmethod\n    def view(self) -> {view_type}:\n        """The value as `{lenient}` gave it, or `{sentinel}` when unknown."""\n\n\n@dataclass(frozen=True)\nclass {self.known}({self.family}):\n    value: {strict_type}\n\n    def require(self) -> {strict_type}:\n        return self.value\n\n    def view(self) -> {view_type}:\n        return {conversion.applied('self.value')}\n\n\nclass {self.unknown}({self.family}):\n    def require(self) -> {strict_type}:\n        raise LookupError("{self.method} is unknown")\n\n    def view(self) -> {view_type}:\n        return {sentinel}\n'''})

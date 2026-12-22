@@ -7,7 +7,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, TypeVar, cast
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
@@ -16,8 +16,7 @@ from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem, SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanDeletion, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.needed_input import NeededInput
@@ -30,59 +29,47 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import FalseDistinctionErasureConcept
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.stored_records import StoredRecords
+from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 FoundT = TypeVar('FoundT')
 
 @dataclass(frozen=True, kw_only=True)
 class ScopeBranchOperation(SourceReprovedOperation):
-    """Rewrite the branch at `line` of the scope the target names."""
     line: int
     target_description: ClassVar[str]
     @abstractmethod
-    def matching_targets(self, scope: Scope) -> list[object]:
-        """Candidate branch targets at `self.line` inside `scope`."""
-        raise NotImplementedError
+    def matching_targets(self, scope: Scope) -> list[object]: raise NotImplementedError
     @abstractmethod
-    def collapse_target(self, target: object, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
-        """Collapse the single validated branch target into span replacements."""
-        raise NotImplementedError
-    def replacements(self, scope: Scope, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
-        """The edits for the one branch at `line`; a ValueError when it is gone or unsafe."""
-        return self.collapse_target(self.only(self.matching_targets(scope), self.target_description), geometry, fit)
+    def collapse_target(self, target: object, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]: raise NotImplementedError
+    def replacements(self, scope: Scope, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]: return self.collapse_target(self.only(self.matching_targets(scope), self.target_description), geometry, fit)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[target.file_path])
-        fit = RewrittenLineFit(geometry, DeclaredRoot.line_length_for(Path(target.file_path)))
-        return geometry.physical_edits(file_path=target.file_path, replacements=self.replacements(Scope(cast(ScopeNode, node).body), geometry, fit), rationale=self.rationale or f'Delete the distinction at line {self.line} that the code treats identically.')
+        return geometry.physical_edits(file_path=target.file_path, replacements=self.replacements(Scope(cast(ScopeNode, node).body), geometry, RewrittenLineFit(geometry, DeclaredRoot.line_length_for(Path(target.file_path)))), rationale=self.rationale or f'Delete the distinction at line {self.line} that the code treats identically.')
     def only(self, found: list[FoundT], what: str) -> FoundT:
-        """The one `what` at `line`; current source must still hold exactly one."""
         if len(found) != 1: raise ValueError(f'{len(found)} {what} at line {self.line} of the target scope')
         return found[0]
 CollapseIdenticalArmsOperation = declare_record('CollapseIdenticalArmsOperation', [('target_description', 'ClassVar[str]', 'branch(es) with identical arms')], _bases=(ScopeBranchOperation,), kw_only=True, namespace={'matching_targets': lambda self, scope: [arms for arms in IdenticalArms.in_scope(scope) if arms.node.lineno == self.line], 'collapse_target': lambda self, target, geometry, fit: (cast(IdenticalArms, target).collapse(geometry),)})
 MergeTypeTestArmsOperation = declare_record('MergeTypeTestArmsOperation', [('target_description', 'ClassVar[str]', 'undistinguished type test group(s)')], _bases=(ScopeBranchOperation,), kw_only=True, namespace={'matching_targets': lambda self, scope: [arms for arms in UndistinguishedTypeArms.in_scope(scope) if arms.line == self.line], 'collapse_target': lambda self, target, geometry, fit: cast(UndistinguishedTypeArms, target).collapse(geometry, fit)})
 
-class ScopeBranchFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, FalseDistinctionErasureConcept):
-    """One operation on the branch the finding's primary witness names, in its scope."""
+class ScopeBranchFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, FalseDistinctionErasureConcept):
     operation_type: ClassVar[type[ScopeBranchOperation]]
     recipe_reason: ClassVar[str]
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        evidence = finding.primary_evidence
-        if context is None or evidence is None: return self.rejected_evaluation('deleting a false distinction requires source context and a primary witness', (NeededInput.PROOF,))
-        if len((target_ids := (SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.MODULE,), file_paths=(evidence.file_path,)) if evidence.symbol == '<module>' else SourceIndexTargetSelector.for_function_or_method(evidence.file_path, evidence.symbol)).target_ids(context))) != 1:
-            return self.rejected_evaluation(f'`{evidence.symbol}` is not one function, method or module', (NeededInput.PROOF,))
-        return self.prove_operation_for_finding(finding, context, (operation := self.operation_type(target=SourceRewriteTarget(target_id=target_ids[0]), line=evidence.line)), self.recipe_reason, recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
+    missing_context_reason: ClassVar[str] = 'deleting a false distinction requires source context and a primary witness'
+    min_evidence_count = 1
+    missing_evidence_reason = 'deleting a false distinction requires source context and a primary witness'
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
+        evidence = finding.evidence[0]
+        return self.rejected_evaluation(f'`{evidence.symbol}` is not one function, method or module', (NeededInput.PROOF,)) if len((target_ids := (SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.MODULE,), file_paths=(evidence.file_path,)) if evidence.symbol == '<module>' else SourceIndexTargetSelector.for_function_or_method(evidence.file_path, evidence.symbol)).target_ids(context))) != 1 else self.prove_operation_for_finding(finding, context, (operation := self.operation_type(target=SourceRewriteTarget(target_id=target_ids[0]), line=evidence.line)), self.recipe_reason, recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
 @dataclass(frozen=True, kw_only=True)
 class ClassRedirectOperationABC(RepositorySourceReprovedOperation):
-    """Delete one top-level class and point every consumer in the repository at another name its module binds, through `DeclarationRedirectProof`."""
     @staticmethod
     def test_refusals(tests: SiblingTestModules, name: str) -> Iterator[str]:
-        """A test spelling the class: the redirect rewrites scanned modules only."""
         for test in tests.modules:
             for spelled, kind, line in NameUse.spellings(test):
                 if spelled == name: yield f'{test.file_path}:{line} spells `{spelled}` in a test ({kind}); the redirect rewrites scanned modules only'
     @classmethod
     def module_edits(cls, module: DeclarationAuthorityModuleRenameProof, redirect_name: str, rationale: str) -> Iterator[NominalSourceEdit]:
-        """The module's reads, imports and export strings of the deleted class, read as `redirect_name`; an export list already naming `redirect_name` loses the deleted entry instead."""
         geometry = SourceTextGeometry(module.module.source)
         file_path = module.module.file_path
         exports = ModulePublicExportSourceAuthority.from_module(module.module.module)
@@ -96,7 +83,6 @@ class ClassRedirectOperationABC(RepositorySourceReprovedOperation):
         if replacements: yield from geometry.physical_edits(file_path=file_path, replacements=replacements, rationale=rationale)
     @staticmethod
     def export_deletion(geometry: SourceTextGeometry, literal: ast.Constant) -> SourceTextSpanReplacement:
-        """Delete one export string with its separator: its whole line when it stands alone on one, else the comma after it, or before it when last."""
         source = geometry.source
         start, end = geometry.required_node_offsets(literal)
         if (trailing := _EXPORT_SEPARATOR.match(source, end)) is not None:
@@ -108,15 +94,6 @@ _EXPORT_SEPARATOR = re.compile('[ \\t]*,[ \\t]*')
 
 @dataclass(frozen=True, kw_only=True)
 class RedirectEmptySubclassOperation(ClassRedirectOperationABC):
-    """Delete an empty subclass and point every consumer in the repository at its base.
-
-    The repository proof is the declaration-rename proof with the base's name
-    as the new name (`DeclarationRedirectProof`): imports, direct and
-    qualified references are the rename's surfaces, and a string or comment
-    spelling the class refuses. Every reference must construct or raise the
-    class; any other use tells it apart from its base, so the operation refuses
-    and names the site.
-    """
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         if len((found := list(EmptySubclass.decoded(node)))) != 1: raise ValueError(f'`{target.qualname}` is not one undecorated class with a single named base and no body')
@@ -129,8 +106,8 @@ class RedirectEmptySubclassOperation(ClassRedirectOperationABC):
                     raise ValueError(f'`{subclass.name}` is the default empty member of unconstructed polymorphic family `{base_name}`; redirecting it would force direct `{base_name}()` instantiation beside overriding siblings')
             StoredRecords.of(snapshot, target.file_path).require_unstored(frozenset((symbol, *index.ancestor_symbols(symbol))), f'`{subclass.name}`')
         proof = DeclarationRedirectProof.require_redirect(snapshot.parsed_modules, target, node, bound_name=subclass.base.id)
-        tests = SiblingTestModules.beside(snapshot.module_set, test_filter=MentioningSiblingTests.for_names(frozenset((subclass.name,))))
-        if (refusals := (*self.refusals(proof, subclass), *self.test_refusals(tests, subclass.name))): raise ValueError('; '.join(dict.fromkeys(refusals)))
+        if (refusals := (*self.refusals(proof, subclass), *self.test_refusals(SiblingTestModules.beside(snapshot.module_set, test_filter=MentioningSiblingTests.for_names(frozenset((subclass.name,)))), subclass.name))):
+            raise ValueError('; '.join(dict.fromkeys(refusals)))
         rationale = self.rationale or f'Delete `{subclass.name}`: it differs from `{subclass.base.id}` only by name.'
         return (SourceSpanDeletion.for_statement(snapshot, target, rationale=rationale), *(edit for module in proof.modules for edit in self.module_edits(module, subclass.base.id, rationale)))
     @staticmethod
@@ -142,8 +119,7 @@ class RedirectEmptySubclassOperation(ClassRedirectOperationABC):
             for annotation in module.annotation_references: yield f'{module.module.file_path}:{annotation.literal.lineno} spells `{subclass.name}` in a string annotation'
             for export in (*module.public_exports, *module.stable_public_exports): yield f'{module.module.file_path}:{export.literal.lineno} spells `{subclass.name}` in a public export string'
 
-class ClassTargetFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, FalseDistinctionErasureConcept):
-    """One operation on the top-level class the finding's primary witness names."""
+class ClassTargetFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, FalseDistinctionErasureConcept):
     prefers_parallel_synthesis = True
     recipe_reason: ClassVar[str]
     @classmethod
@@ -157,12 +133,13 @@ class ClassTargetFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, Findin
                 _ = StoredRecords.of(snapshot, evidence.file_path).records
     collapse_operation_type: ClassVar[type[SourceRewritePlanItem] | None] = None
     def operation_for(self, target: SourceRewriteTarget, context: CodemodSelectorContext) -> RefactorRecipeOperation:
-        """The operation on `target`; a ValueError when current source admits none."""
         if (op_type := self.collapse_operation_type) is None: raise NotImplementedError
         return cast(RefactorRecipeOperation, op_type(target=target, rationale=self.recipe_reason))
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        evidence = finding.primary_evidence
-        if context is None or evidence is None: return self.rejected_evaluation('deleting a false distinction requires source context and a primary witness', (NeededInput.PROOF,))
+    missing_context_reason: ClassVar[str] = 'deleting a false distinction requires source context and a primary witness'
+    min_evidence_count = 1
+    missing_evidence_reason = 'deleting a false distinction requires source context and a primary witness'
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
+        evidence = finding.evidence[0]
         if len((target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(evidence.file_path,), qualnames=(evidence.symbol,)).target_ids(context))) != 1:
             return self.rejected_evaluation(f'`{evidence.symbol}` is not one class', (NeededInput.PROOF,))
         try:
@@ -173,7 +150,6 @@ class ClassTargetFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, Findin
 
 @dataclass(frozen=True)
 class EnumFoldProof:
-    """Every spelling of one plain Enum in the repository, read for a fold."""
     name: str
     members: EnumMembers
     uses: tuple[tuple[ParsedModule, list[EnumMemberUse], list[EnumClassUse], list[MemberGroup]], ...]
@@ -210,21 +186,11 @@ class EnumFoldProof:
 
 @dataclass(frozen=True, kw_only=True)
 class FoldEnumMembersOperation(RepositorySourceReprovedOperation):
-    """Fold plain-Enum members that every spelling names together into the first of them.
-
-    The folded members' declarations are deleted and each grouped test drops
-    their spellings: `x in (E.A, E.B)` keeps `E.A`, `case E.A | E.B` becomes
-    `case E.A`, `x is E.A or x is E.B` becomes `x is E.A`. The enum class must
-    be a plain `Enum` with literal values, spelled only by member accesses
-    and type uses, and every spelling of a folded member must be grouped with
-    all of them.
-    """
     members: tuple[str, ...]
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         proof = EnumFoldProof.of(snapshot, node, target.file_path)
-        statements = proof.members.statements_by_member
-        if len(self.members) < 2 or not set(self.members) <= set(statements): raise ValueError(f'`{proof.name}` does not declare the members {self.members!r}')
+        if len(self.members) < 2 or not set(self.members) <= set((statements := proof.members.statements_by_member)): raise ValueError(f'`{proof.name}` does not declare the members {self.members!r}')
         kept, *folded = sorted(self.members, key=list(statements).index)
         if (enum_symbol := snapshot.compact_class_index.symbol_for(file_path=target.file_path, qualname=target.qualname)) is not None:
             StoredRecords.of(snapshot, target.file_path).require_unstored(frozenset((enum_symbol,)), ', '.join((f'`{proof.name}.{name}`' for name in folded)))
@@ -235,6 +201,5 @@ class FoldEnumMembersOperation(RepositorySourceReprovedOperation):
     @staticmethod
     def group_edits(parsed: ParsedModule, groups: list[MemberGroup], owner: str, folded: frozenset[str], rationale: str) -> Iterator[NominalSourceEdit]:
         geometry = SourceTextGeometry(parsed.source)
-        unique = {tuple(map(id, group.members)): group for group in groups}
-        if (replacements := [replacement for group in unique.values() for replacement in group.folded(geometry, owner, folded, parsed.file_path)]):
+        if (replacements := [replacement for group in {tuple(map(id, group.members)): group for group in groups}.values() for replacement in group.folded(geometry, owner, folded, parsed.file_path)]):
             yield from geometry.physical_edits(file_path=parsed.file_path, replacements=replacements, rationale=rationale)

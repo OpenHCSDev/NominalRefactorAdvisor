@@ -11,22 +11,11 @@ from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, So
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 
-@dataclass(frozen=True)
-class DataclassFieldNameCollectionProjectionDerivation(SourceDerivedDataclassProjection[DataclassFieldNameCollectionProjectionTarget]):
-    """Current-source proof for one exhaustive dataclass field-name collection."""
-    dataclasses_reference: DataclassesModuleReference
-    @classmethod
-    def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget) -> DataclassFieldNameCollectionProjectionDerivation:
-        return DataclassProjectionBoundary.from_context(context, authority_reference, projection_reference).require_existing_runtime_authority(context, cls)
-    @staticmethod
-    def projection_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DataclassFieldNameCollectionProjectionTarget, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
-        if (offsets := SourceTextGeometry((source := context.sources_by_file_path[projection.source_path])).node_offsets(projection.collection_node)) is None: return None
-        return None if (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source) else replacement_span.replacement(source, projection.derived_source(dataclasses_reference, authority))
+DataclassFieldNameCollectionProjectionDerivation = declare_record('DataclassFieldNameCollectionProjectionDerivation', [('dataclasses_reference', 'DataclassesModuleReference')], _bases=(SourceDerivedDataclassProjection[DataclassFieldNameCollectionProjectionTarget],), namespace={'from_context': classmethod(lambda cls, context, authority_reference, projection_reference: DataclassProjectionBoundary.from_context(context, authority_reference, projection_reference).require_existing_runtime_authority(context, cls)), 'projection_replacement': staticmethod(lambda context, authority, projection, dataclasses_reference: None if (offsets := SourceTextGeometry((source := context.sources_by_file_path[projection.source_path])).node_offsets(projection.collection_node)) is None else None if (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source) else replacement_span.replacement(source, projection.derived_source(dataclasses_reference, authority)))})
 DeriveDataclassFieldNameCollectionProjectionOperation = declare_record('DeriveDataclassFieldNameCollectionProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassFieldNameCollectionProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassFieldNameCollectionProjectionDerivation})
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassFieldNameCollectionProjectionMappingRecipeBuilder(DataclassAuthorityMappingRecipeBuilder[DataclassFieldNameCollectionProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DataclassFieldNameCollectionProjectionTarget]], DataclassPayloadProjectionConcept):
-    """Derive an exhaustive local field-name collection from a dataclass."""
     finding: RefactorFinding
     projection_label = 'dataclass field-name projection'
     rejection_requirement = 'one local tuple or list that exhaustively names direct dataclass fields in declaration order, with the authority already available at runtime'

@@ -1,4 +1,3 @@
-"""Declaration-derived proof components for exact method promotion."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict, deque
@@ -21,7 +20,6 @@ from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 ClosedLeafMethodAuthorityPredicate: TypeAlias = Callable[['ClosedLeafMethodAuthorityProof'], bool]
 
 class ClosedLeafMethodAuthorityViolation(AttributedStrEnum):
-    """One failed proof obligation for promoting leaf methods to an ancestor."""
     TOO_FEW_PARTICIPANTS = ('too_few_participants', 'the authority relation requires at least two participating leaves', lambda proof: len(proof.participant_symbol_set) < 2)
     AMBIGUOUS_DIRECT_AUTHORITY = ('ambiguous_direct_authority', 'the participants do not have exactly one resolved direct authority', lambda proof: frozenset(proof.common_direct_base_symbols) != frozenset((proof.authority_symbol,)))
     AMBIGUOUS_DECLARED_AUTHORITY = ('ambiguous_declared_authority', 'the participants do not have exactly one declared nominal base', lambda proof: proof.common_declared_nominal_base_simple_names != frozenset((proof.authority_simple_name,)))
@@ -34,32 +32,27 @@ class ClosedLeafMethodAuthorityViolation(AttributedStrEnum):
     UNDECLARED_RECEIVER_MEMBER = ('undeclared_receiver_member', 'a promoted method requires a receiver member outside the authority contract', lambda proof: bool(frozenset(proof.receiver_member_names) - (proof.authority_lineage_member_name_set | proof.promoted_method_name_set)))
     _explanation: str
     _predicate: ClosedLeafMethodAuthorityPredicate
-    @property
-    def explanation(self) -> str: return self._explanation
+    explanation = AliasProperty('_explanation')
     def is_violated_by(self, proof: ClosedLeafMethodAuthorityProof) -> bool: return self._predicate(proof)
 ClosedLeafMethodAuthorityProof = declare_record('ClosedLeafMethodAuthorityProof', [('authority_symbol', 'str'), ('authority_simple_name', 'str'), ('participant_symbols', 'tuple[str, ...]'), ('common_direct_base_symbols', 'tuple[str, ...]'), ('common_declared_nominal_base_names', 'tuple[str, ...]'), ('authority_direct_child_symbols', 'tuple[str, ...]'), ('non_leaf_participant_symbols', 'tuple[str, ...]'), ('incompletely_resolved_symbols', 'tuple[str, ...]'), ('method_ownership_sensitive_symbols', 'tuple[str, ...]'), ('authority_lineage_member_names', 'tuple[str, ...]'), ('competing_ancestor_member_names', 'tuple[str, ...]'), ('promoted_method_names', 'tuple[str, ...]'), ('receiver_member_names', 'tuple[str, ...]')], namespace={'participant_symbol_set': cached_property(lambda self: frozenset(self.participant_symbols)), 'promoted_method_name_set': cached_property(lambda self: frozenset(self.promoted_method_names)), 'authority_lineage_member_name_set': cached_property(lambda self: frozenset(self.authority_lineage_member_names)), 'common_declared_nominal_base_simple_names': cached_property(lambda self: frozenset((name.rsplit('.', 1)[-1] for name in self.common_declared_nominal_base_names))), 'violations': cached_property(lambda self: tuple((violation for violation in ClosedLeafMethodAuthorityViolation if violation.is_violated_by(self)))), 'is_proven': property(lambda self: not self.violations), 'rejection_reason': property(lambda self: '; '.join((violation.explanation for violation in self.violations)))})
 
 @dataclass(frozen=True)
 class CompactExactMethodOrbit:
-    """One exact, promotion-safe method declaration shared by a class cohort."""
     file_path: str
     method_name: str
     indexed_classes: tuple[CompactIndexedClass, ...]
     methods: tuple[CompactClassMethod, ...]
     @classmethod
     def from_declarations(cls, indexed_classes: tuple[CompactIndexedClass, ...], methods: tuple[CompactClassMethod, ...]) -> Self | None:
-        """Build one orbit only when every declaration proves one exact source."""
         if len(indexed_classes) < 2 or len(indexed_classes) != len(methods): return None
         file_paths = frozenset((item.file_path for item in indexed_classes))
         method_names = frozenset((method.method_name for method in methods))
         source_digests = frozenset((method.exact_promotion_source_digest for method in methods))
         return None if len(file_paths) != 1 or len(method_names) != 1 or len(source_digests) != 1 or (None in source_digests) or (len(frozenset((method.line_count for method in methods))) != 1) else cls(file_path=next(iter(file_paths)), method_name=next(iter(method_names)), indexed_classes=indexed_classes, methods=methods)
-    @property
-    def class_symbols(self) -> tuple[str, ...]: return tuple((indexed_class.symbol for indexed_class in self.indexed_classes))
+    class_symbols = CollectionAttributeProjection('indexed_classes', 'symbol')
 
 @dataclass(frozen=True)
 class ExactMethodOrbitComponent:
-    """Shared declaration-derived surface of one exact-method orbit cohort."""
     orbits: tuple[CompactExactMethodOrbit, ...]
     def __post_init__(self) -> None:
         if not self.orbits: raise ValueError('Exact-method component requires at least one method orbit')
@@ -68,8 +61,7 @@ class ExactMethodOrbitComponent:
         if (method_names := tuple((orbit.method_name for orbit in self.orbits))) != tuple(sorted(set(method_names))): raise ValueError('Exact-method component orbits must be uniquely ordered')
     @property
     def file_path(self) -> str: return self.orbits[0].file_path
-    @property
-    def method_names(self) -> tuple[str, ...]: return tuple((orbit.method_name for orbit in self.orbits))
+    method_names = CollectionAttributeProjection('orbits', 'method_name')
     @property
     def participant_class_symbols(self) -> tuple[str, ...]: return self.orbits[0].class_symbols
     @property
@@ -89,7 +81,6 @@ ExactMirroredLeafRoleComponent = declare_record('ExactMirroredLeafRoleComponent'
 
 @dataclass(frozen=True)
 class ParallelMirroredLeafFamilyComponent:
-    """Exact role implementations repeated across nominal domain axes."""
     roots: tuple[CompactIndexedClass, ...]
     contract_method_names: tuple[str, ...]
     roles: tuple[ExactMirroredLeafRoleComponent, ...]
@@ -101,9 +92,7 @@ class ParallelMirroredLeafFamilyComponent:
         if not self.roles: raise ValueError('Parallel leaf family requires at least one exact role')
         if any((len(role.classes) != len(self.roots) for role in self.roles)): raise ValueError('Every parallel role must span the complete root product')
     @property
-    def file_path(self) -> str:
-        """Return the source file shared by the proven parallel family."""
-        return self.roots[0].file_path
+    def file_path(self) -> str: return self.roots[0].file_path
     @cached_property
     def leaf_classes(self) -> tuple[CompactIndexedClass, ...]: return tuple((indexed_class for role in self.roles for indexed_class in role.classes))
     @cached_property
@@ -112,7 +101,6 @@ ExactLeafMethodAncestorPromotionComponent = declare_record('ExactLeafMethodAnces
 
 @dataclass(frozen=True)
 class ExactLeafMethodAncestorPromotionComponentBuilder:
-    """Recover exact promotion components from one complete class projection."""
     projections: Sequence[CompactModuleClassProjection]
     class_index: CompactClassFamilyIndex
     @classmethod
@@ -120,16 +108,13 @@ class ExactLeafMethodAncestorPromotionComponentBuilder:
     @classmethod
     def from_modules(cls, modules: tuple[ParsedModule, ...]) -> Self: return cls.from_projections(CompactModuleClassProjectionFamily.collect_modules(modules))
     @cached_property
-    def class_method_multiplicity(self) -> IdentityHandleMultiplicityProjection[tuple[str, str], CompactClassMethod]:
-        """Derive unambiguous method declarations for every exact-method consumer."""
-        return UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle((method for projection in self.projections for method in projection.class_methods), lambda method: (method.class_symbol, method.method_name))
+    def class_method_multiplicity(self) -> IdentityHandleMultiplicityProjection[tuple[str, str], CompactClassMethod]: return UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle((method for projection in self.projections for method in projection.class_methods), lambda method: (method.class_symbol, method.method_name))
     @cached_property
     def exact_method_orbits(self) -> tuple[CompactExactMethodOrbit, ...]:
         methods_by_role: dict[tuple[str, str, str], list[tuple[CompactIndexedClass, CompactClassMethod]]] = defaultdict(list)
-        methods = self.class_method_multiplicity.unambiguous_declarations_by_handle.values()
-        for method in methods:
-            if (source_digest := method.exact_promotion_source_digest) is None or (indexed_class := self.class_index.class_for(method.class_symbol)) is None or '.' in indexed_class.qualname: continue
-            methods_by_role[indexed_class.file_path, method.method_name, source_digest].append((indexed_class, method))
+        for method in self.class_method_multiplicity.unambiguous_declarations_by_handle.values():
+            if not ((source_digest := method.exact_promotion_source_digest) is None or (indexed_class := self.class_index.class_for(method.class_symbol)) is None or '.' in indexed_class.qualname):
+                methods_by_role[indexed_class.file_path, method.method_name, source_digest].append((indexed_class, method))
         orbits = []
         for (_file_path, _method_name, _source_digest), class_methods in methods_by_role.items():
             if len(class_methods) < 2: continue
@@ -153,7 +138,6 @@ class ExactLeafMethodAncestorPromotionComponentBuilder:
     @cached_property
     def proven_components(self) -> tuple[ExactLeafMethodAncestorPromotionComponent, ...]: return tuple((component for component in self.assessed_components if component.proof.is_proven))
     def required_proven_component(self, authority_symbol: str) -> ExactLeafMethodAncestorPromotionComponent:
-        """Return the unique current component after proving its placement."""
         if len((components := tuple((component for component in self.assessed_components if component.authority_symbol == authority_symbol)))) != 1:
             raise ValueError(f'Authority {authority_symbol!r} has {len(components)} current exact leaf-method components')
         if not (component := components[0]).proof.is_proven: raise ValueError(component.proof.rejection_reason)
@@ -172,14 +156,11 @@ class ExactLeafMethodAncestorPromotionComponentBuilder:
         participant_ancestor_symbols = frozenset((ancestor_symbol for participant_symbol in participant_symbols for ancestor_symbol in self.class_index.ancestor_symbols(participant_symbol)))
         relevant_symbols = frozenset((*participant_symbols, *participant_ancestor_symbols))
         directly_rewritten_symbols = frozenset((authority_symbol, *participant_symbols))
-        promoted_method_names = tuple((orbit.method_name for orbit in orbits))
-        receiver_member_names = tuple(sorted({member_name for orbit in orbits for method in orbit.methods for member_name in method.receiver_member_names}))
-        return ClosedLeafMethodAuthorityProof(authority_symbol=authority_symbol, authority_simple_name=authority.simple_name, participant_symbols=participant_symbols, common_direct_base_symbols=common_direct_base_symbols, common_declared_nominal_base_names=common_declared_nominal_base_names, authority_direct_child_symbols=self.class_index.children_by_symbol.get(authority_symbol, ()), non_leaf_participant_symbols=tuple((symbol for symbol in participant_symbols if self.class_index.children_by_symbol.get(symbol))), incompletely_resolved_symbols=tuple(sorted((symbol for symbol in relevant_symbols if (indexed_class := self.class_index.class_for(symbol)) is not None and (not indexed_class.base_resolution_is_complete)))), method_ownership_sensitive_symbols=tuple(sorted((symbol for symbol in relevant_symbols if (indexed_class := self.class_index.class_for(symbol)) is not None and (indexed_class.class_keyword_names or indexed_class.declares_autoregister_meta or bool(self._declared_member_names(indexed_class) & CLASS_METHOD_OWNERSHIP_HOOK_NAMES) or (symbol in directly_rewritten_symbols and (not indexed_class.class_decorators_are_promotion_safe)))))), authority_lineage_member_names=tuple(sorted({member_name for symbol in authority_lineage_symbols if (indexed_class := self.class_index.class_for(symbol)) is not None for member_name in self._declared_member_names(indexed_class)})), competing_ancestor_member_names=tuple(sorted({member_name for symbol in participant_ancestor_symbols - authority_lineage_symbols if (indexed_class := self.class_index.class_for(symbol)) is not None for member_name in self._declared_member_names(indexed_class)})), promoted_method_names=promoted_method_names, receiver_member_names=receiver_member_names)
+        return ClosedLeafMethodAuthorityProof(authority_symbol=authority_symbol, authority_simple_name=authority.simple_name, participant_symbols=participant_symbols, common_direct_base_symbols=common_direct_base_symbols, common_declared_nominal_base_names=common_declared_nominal_base_names, authority_direct_child_symbols=self.class_index.children_by_symbol.get(authority_symbol, ()), non_leaf_participant_symbols=tuple((symbol for symbol in participant_symbols if self.class_index.children_by_symbol.get(symbol))), incompletely_resolved_symbols=tuple(sorted((symbol for symbol in relevant_symbols if (indexed_class := self.class_index.class_for(symbol)) is not None and (not indexed_class.base_resolution_is_complete)))), method_ownership_sensitive_symbols=tuple(sorted((symbol for symbol in relevant_symbols if (indexed_class := self.class_index.class_for(symbol)) is not None and (indexed_class.class_keyword_names or indexed_class.declares_autoregister_meta or bool(self._declared_member_names(indexed_class) & CLASS_METHOD_OWNERSHIP_HOOK_NAMES) or (symbol in directly_rewritten_symbols and (not indexed_class.class_decorators_are_promotion_safe)))))), authority_lineage_member_names=tuple(sorted({member_name for symbol in authority_lineage_symbols if (indexed_class := self.class_index.class_for(symbol)) is not None for member_name in self._declared_member_names(indexed_class)})), competing_ancestor_member_names=tuple(sorted({member_name for symbol in participant_ancestor_symbols - authority_lineage_symbols if (indexed_class := self.class_index.class_for(symbol)) is not None for member_name in self._declared_member_names(indexed_class)})), promoted_method_names=tuple((orbit.method_name for orbit in orbits)), receiver_member_names=tuple(sorted({member_name for orbit in orbits for method in orbit.methods for member_name in method.receiver_member_names})))
     @staticmethod
     def _declared_member_names(indexed_class: CompactIndexedClass) -> frozenset[str]: return frozenset((*indexed_class.method_names, *indexed_class.direct_declared_member_names))
 
 def receiver_closed_exact_method_orbits(orbits: tuple[CompactExactMethodOrbit, ...]) -> tuple[CompactExactMethodOrbit, ...]:
-    """Keep the greatest method set with no undeclared receiver requirements."""
     orbit_by_name = {orbit.method_name: orbit for orbit in orbits}
     reverse_dependencies: dict[str, set[str]] = defaultdict(set)
     invalid_names: set[str] = set()
@@ -196,15 +177,13 @@ def receiver_closed_exact_method_orbits(orbits: tuple[CompactExactMethodOrbit, .
 
 @dataclass(frozen=True)
 class ExactMethodRoleComponentBuilder:
-    """Prove maximal exact-method roles that still need a nominal authority."""
     exact_method_builder: ExactLeafMethodAncestorPromotionComponentBuilder
     class_index = AliasProperty[CompactClassFamilyIndex]('exact_method_builder.class_index')
     @cached_property
     def proven_components(self) -> tuple[ExactMethodRoleComponent, ...]:
         orbits_by_cohort: dict[tuple[str, tuple[str, ...]], list[CompactExactMethodOrbit]] = defaultdict(list)
         for orbit in self.exact_method_builder.exact_method_orbits:
-            if self._has_existing_or_unsafe_authority(orbit): continue
-            orbits_by_cohort[orbit.file_path, orbit.class_symbols].append(orbit)
+            if not self._has_existing_or_unsafe_authority(orbit): orbits_by_cohort[orbit.file_path, orbit.class_symbols].append(orbit)
         components = tuple((ExactMethodRoleComponent(orbits=closed_orbits) for cohort_orbits in orbits_by_cohort.values() if (closed_orbits := receiver_closed_exact_method_orbits(tuple(sorted(cohort_orbits, key=lambda orbit: orbit.method_name))))))
         return sorted_tuple(components, key=lambda component: (component.file_path, component.line, component.method_names, component.participant_class_names))
     def required_component_for_method(self, *, file_path: str, method_qualname: str) -> ExactMethodRoleComponent:
@@ -219,7 +198,6 @@ class ExactMethodRoleComponentBuilder:
 
 @dataclass(frozen=True)
 class ParallelMirroredLeafFamilyComponentBuilder:
-    """Prove exact reusable role behavior across nominal domain families."""
     minimum_product_role_count: ClassVar[int] = 3
     exact_method_builder: ExactLeafMethodAncestorPromotionComponentBuilder
     class_index = AliasProperty[CompactClassFamilyIndex]('exact_method_builder.class_index')
@@ -232,20 +210,16 @@ class ParallelMirroredLeafFamilyComponentBuilder:
     @cached_property
     def roots(self) -> tuple[CompactIndexedClass, ...]: return sorted_tuple((indexed_class for indexed_class in self.class_index.classes_by_symbol.values() if '_registered_types' in indexed_class.direct_declared_member_names and indexed_class.abstract_method_names), key=lambda indexed_class: indexed_class.symbol)
     def proven_components(self, *, min_shared_roles: int) -> tuple[ParallelMirroredLeafFamilyComponent, ...]:
-        root_graph = self.root_compatibility_graph(min_shared_roles=min_shared_roles)
-        components = tuple((component for roots in root_graph.clique_components if len(roots) > 1 if (component := self._component_for_roots(roots, min_shared_roles=min_shared_roles)) is not None))
+        components = tuple((component for roots in self.root_compatibility_graph(min_shared_roles=min_shared_roles).clique_components if len(roots) > 1 if (component := self._component_for_roots(roots, min_shared_roles=min_shared_roles)) is not None))
         return sorted_tuple(components, key=lambda component: component.root_symbols)
     def root_compatibility_graph(self, *, min_shared_roles: int) -> UndirectedGraph[CompactIndexedClass]:
-        """Derive exact pair compatibility before choosing maximal products."""
         return UndirectedGraph(vertices=self.roots, edges=tuple((VertexIndexEdge.from_indices(left_index, right_index) for left_index, right_index in combinations(range(len(self.roots)), 2) if self._component_for_roots((self.roots[left_index], self.roots[right_index]), min_shared_roles=min_shared_roles) is not None)))
     def required_proven_component(self, root_symbol: str) -> ParallelMirroredLeafFamilyComponent:
         if len((components := tuple((component for component in self.default_proven_components if root_symbol in component.root_symbols)))) != 1:
             raise ValueError(f'Root {root_symbol!r} has {len(components)} current exact parallel leaf-family components')
         return components[0]
     @cached_property
-    def default_proven_components(self) -> tuple[ParallelMirroredLeafFamilyComponent, ...]:
-        """Cache the production-threshold proof set for source reproof consumers."""
-        return self.proven_components(min_shared_roles=self.minimum_product_role_count)
+    def default_proven_components(self) -> tuple[ParallelMirroredLeafFamilyComponent, ...]: return self.proven_components(min_shared_roles=self.minimum_product_role_count)
     def _component_for_roots(self, roots: tuple[CompactIndexedClass, ...], *, min_shared_roles: int) -> ParallelMirroredLeafFamilyComponent | None:
         if len(roots) < 2 or len(frozenset((root.file_path for root in roots))) != 1 or any(('.' in root.qualname for root in roots)) or (not (shared_contract := sorted_tuple(set.intersection(*(set(root.abstract_method_names) for root in roots))))):
             return None

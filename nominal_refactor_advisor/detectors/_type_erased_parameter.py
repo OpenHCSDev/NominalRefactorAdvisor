@@ -1,4 +1,3 @@
-"""Detector for type-erased `object`/`Any` parameters immediately narrowed by `assert isinstance`."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -10,27 +9,22 @@ from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProje
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.type_erased_parameter import _function_erased_parameters, _is_dunder_name, _leading_narrowing_asserts
+from nominal_refactor_advisor.refactors.type_erased_parameter import _function_erased_parameters, _is_dunder_name, _leading_narrowing_asserts, TightenTypeErasedParameterOperation, TightenTypeErasedParameterProof
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.refactors.type_erased_parameter import TightenTypeErasedParameterOperation
-from nominal_refactor_advisor.refactors.type_erased_parameter import TightenTypeErasedParameterProof
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
+from typing import ClassVar
 CompactTypeErasedParamSite = declare_record('CompactTypeErasedParamSite', [('module_name', 'str'), ('param_name', 'str'), ('annotation_name', 'str'), ('assert_line', 'int'), ('asserted_type_source', 'str')], _bases=(RestatingSite,))
 CompactTypeErasedParamModule = declare_record('CompactTypeErasedParamModule', [('sites', 'tuple[CompactTypeErasedParamSite, ...]')], _bases=(RestatingSiteModule,))
 
 class _TypeErasedParamCollector(ShallowMethodVisitor):
-    """Collect erased-parameter narrowing asserts from one module without retaining AST nodes."""
     def __init__(self, parsed_module: ParsedModule) -> None:
         self._module = parsed_module
         self._prefix_stack: list[str] = []
@@ -53,7 +47,6 @@ class _TypeErasedParamCollector(ShallowMethodVisitor):
         self._prefix_stack.pop()
 
 class TypeErasedParameterProjectionFamily(RestatingSiteFamily[CompactTypeErasedParamModule]):
-    """Per-module compact projection for type-erased parameter narrowing asserts."""
     item_type = CompactTypeErasedParamModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactTypeErasedParamSite]:
@@ -62,8 +55,7 @@ class TypeErasedParameterProjectionFamily(RestatingSiteFamily[CompactTypeErasedP
         collector.visit(parsed_module.module)
         yield from collector.sites
 
-class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, FindingRecipeSynthesizer, NominalBoundaryConcept, CompactClassIndexMultiProjectionDetector, IssueDetector):
-    """Detect `param: object|Any` parameters immediately narrowed by `assert isinstance(p, OwnClass)`."""
+class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept, CompactClassIndexMultiProjectionDetector, IssueDetector):
     supports_focused_report_scope = True
     module_projection_families = (TypeErasedParameterProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.TYPE_ERASED_PARAMETER, 'Parameter erases its nominal type to object/Any then narrows with assert isinstance (BOUND-1)', 'Declaring a parameter as `object` or `Any` and immediately asserting `isinstance(param, OwnClass)` hides the real contract from callers and static analysis.', 'a parameter annotated directly with its declared nominal class and no narrowing assert', 'non-dunder, non-override function parameter annotated `object`/`Any` narrowed at entry by `assert isinstance(..., OwnClass)`', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.BRANCH_DISPATCH,))
@@ -78,8 +70,10 @@ class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeChe
         if not (target_modules := [module for module in modules if includes_path(module.path)]): return []
         param_modules = tuple((projection for module in target_modules for projection in collect_family_items(module, TypeErasedParameterProjectionFamily)))
         return [] if not any((mod.sites for mod in param_modules)) else self._normalize_findings(self._findings_from_param_modules(param_modules, tuple((projection for module in target_modules for projection in collect_family_items(module, CompactModuleClassProjectionFamily))), CompactClassFamilyIndex.from_modules(tuple(modules))), config)
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2: return self.rejected_evaluation('type-erased parameter synthesis needs source context and signature/assert locations', (NeededInput.PROOF,))
+    missing_context_reason: ClassVar[str] = 'type-erased parameter synthesis needs source context and signature/assert locations'
+    min_evidence_count = 2
+    missing_evidence_reason = 'type-erased parameter synthesis needs source context and signature/assert locations'
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         param_loc = finding.evidence[0]
         assert_loc = finding.evidence[1]
         file_path = param_loc.file_path

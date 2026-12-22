@@ -1,4 +1,3 @@
-"""Fold a keyword bundle copied from one source at every construction into a factory."""
 from __future__ import annotations
 import ast
 from dataclasses import dataclass
@@ -21,13 +20,11 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 @dataclass(frozen=True)
 class _Construction:
-    """One call that constructs the class, with the keywords it copies from the source."""
     parsed: ParsedModule
     call: ast.Call
     copied: frozenset[str]
     @property
     def statement(self) -> ast.stmt:
-        """The statement the construction is part of."""
         parents = self.parsed.fact(ModuleNodeIndex).parents
         ancestors: list[ast.AST] = [self.call]
         while (parent := parents.get(ancestors[-1])) is not None:
@@ -36,11 +33,8 @@ class _Construction:
         return cast(ast.stmt, statement)
     @property
     def where(self) -> str: return f'{self.parsed.file_path}:{self.call.lineno}'
-    def source_reads(self, source_name: str) -> tuple[ast.expr, ...]:
-        """The `source.field` values of the copied keywords."""
-        return tuple((keyword.value for keyword in CallKeywords.of(self.call.keywords).named if keyword.name in self.copied))
+    def source_reads(self, source_name: str) -> tuple[ast.expr, ...]: return tuple((keyword.value for keyword in CallKeywords.of(self.call.keywords).named if keyword.name in self.copied))
     def replacement(self, class_text: str, factory: str, source_name: str, bundle: frozenset[str], required: frozenset[str]) -> str:
-        """`Class.factory(source, required...)`, or `replace(Class.factory(...), rest...)`, each kept keyword spelled as the source spells it."""
         entries = CallKeywords.of(self.call.keywords).entries
         segments = self.parsed.source_segments
         spelled = {keyword.names[0] if keyword.names else '': segments.segment_for_node(keyword.node) or keyword.source() for keyword in entries}
@@ -52,35 +46,20 @@ class _Construction:
         line = segments.lines[self.call.lineno - 1]
         base = line[:len(line) - len(line.lstrip())]
         return _wrapped(f'{class_text}.{factory}', arguments, base) if not rest else _wrapped('replace', (_wrapped(f'{class_text}.{factory}', arguments, base + '    '), *rest), base)
-    def passes(self) -> frozenset[str]:
-        """The fields the construction names by keyword."""
-        return frozenset((keyword.name for keyword in CallKeywords.of(self.call.keywords).named))
+    def passes(self) -> frozenset[str]: return frozenset((keyword.name for keyword in CallKeywords.of(self.call.keywords).named))
 LINE_WIDTH = 88
 
 def _wrapped(callee: str, arguments: Sequence[str], base: str, suffix: str='') -> str:
-    """`callee(arguments)suffix` on one line when it fits beside `base`; otherwise one argument per line under `base` indentation, then `)suffix`."""
     if '\n' not in (flat := f"{callee}({', '.join(arguments)}){suffix}") and len(base) + len(flat) <= LINE_WIDTH: return flat
     inner = base + '    '
     return f'{callee}(\n' + ''.join((f'{inner}{argument},\n' for argument in arguments)) + f'{base}){suffix}'
 
 @dataclass(frozen=True, kw_only=True)
 class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
-    """Every construction of the target class that copies at least two `field=source.field`
-    keywords from a source of one class becomes `Class.from_<source>(source)`, with any other
-    keywords applied through `dataclasses.replace`; the factory is declared once on
-    the class.
-
-    A construction copying one field has no bundle and stays as written. Proved before
-    writing: every folded construction's source is one class the checker names (the
-    class `source_type` picks when sources differ), the bundle (the fields they all
-    copy) has at least two fields, at least two constructions share it, the class is a dataclass whose other fields
-    are keyword-only at every folded construction, and the factory name is free on the class. Fields without a default become keyword parameters of the factory."""
     source_name: str
     factory_name: str = ''
     source_type: str = ''
-    def parameter(self, source_type: str) -> str:
-        """The factory's parameter: the source's own name, or, for a receiver such as `self`, the snake-case name of its class."""
-        return snake_case(source_type.rpartition('.')[2].lstrip('_')) if self.source_name in {kind.receiver for kind in DispatchKind.__subclasses__()} else self.source_name
+    def parameter(self, source_type: str) -> str: return snake_case(source_type.rpartition('.')[2].lstrip('_')) if self.source_name in {kind.receiver for kind in DispatchKind.__subclasses__()} else self.source_name
     def factory(self, source_type: str) -> str: return self.factory_name or f'from_{self.parameter(source_type)}'
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         target = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
@@ -115,8 +94,7 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
                 continue
             segments = site.parsed.source_segments
             span = SourceTextGeometry(site.parsed.source).node_line_span(SourceNodeSpan(site.statement, Include))
-            text = ''.join(segments.lines[span.start_line - 1:span.end_line])
-            if (call_text := segments.segment_for_node(site.call)) is None or text.count(call_text) != 1:
+            if (call_text := segments.segment_for_node(site.call)) is None or (text := ''.join(segments.lines[span.start_line - 1:span.end_line])).count(call_text) != 1:
                 refused.append(NeedsInput(f'{site.where} needs its construction on lines of its own', NeededInput.SOURCE_CHANGE))
                 continue
             replaced = text.replace(call_text, site.replacement(segments.segment_for_node(site.call.func) or ast.unparse(site.call.func), self.factory(source_type), self.source_name, bundle, frozenset(required)))
@@ -131,20 +109,16 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
         if len(found) < 2: raise NeedsInput(f'Folding {symbol!r} needs at least two constructions copying fields from `{self.source_name}`; found {len(found)}', NeededInput.SOURCE_CHANGE)
         return tuple(found)
     def _chosen_group(self, snapshot: CodemodSourceSnapshot, sites: tuple[_Construction, ...], symbol: str) -> tuple[str, tuple[_Construction, ...]]:
-        """The constructions whose source is one class: the one `source_type` names, or the only class the sources are. Constructions over another class keep their keywords; each class would need its own factory."""
         groups: dict[str, list[_Construction]] = {}
         for site, name in zip(sites, self._source_types(snapshot, sites), strict=True): groups.setdefault(name, []).append(site)
         if self.source_type:
             if (chosen := groups.get(self.source_type)) is None: raise NeedsInput(f'Folding {symbol!r} finds no construction copying from a `{self.source_type}`; sources are {sorted(groups)}', NeededInput.SOURCE_CHANGE)
             name = self.source_type
         elif len(groups) == 1: name, chosen = next(iter(groups.items()))
-        else:
-            counts = ', '.join((f'{one} ({len(group)})' for one, group in sorted(groups.items())))
-            raise NeedsInput(f'Folding {symbol!r} needs a source class to fold: `{self.source_name}` is {counts}', NeededInput.SOURCE_CHANGE)
+        else: raise NeedsInput(f"Folding {symbol!r} needs a source class to fold: `{self.source_name}` is {', '.join((f'{one} ({len(group)})' for one, group in sorted(groups.items())))}", NeededInput.SOURCE_CHANGE)
         if len(chosen) < 2: raise NeedsInput(f'Folding {symbol!r} needs at least two constructions copying from a `{name}`; found {len(chosen)}', NeededInput.SOURCE_CHANGE)
         return (name, tuple(chosen))
     def _source_types(self, snapshot: CodemodSourceSnapshot, sites: tuple[_Construction, ...]) -> tuple[str, ...]:
-        """The class each construction's source is, as the type checker names it."""
         reads = {ReceiverSpan.of(site.parsed.file_path, read.value): site for site in sites for read in AttributeAccess.within(site.source_reads(self.source_name))}
         answers = snapshot.type_checker.receiver_types(tuple(reads))
         named: dict[_Construction, set[tuple[str, ...]]] = {site: set() for site in sites}
@@ -155,9 +129,7 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
     def _source_type_import(self, snapshot: CodemodSourceSnapshot, target: ResolvedClassTarget, source_type: str) -> tuple[NominalSourceEdit, ...]:
         module, _dot, name = source_type.rpartition('.')
         table = ModuleSymbolTable.indexed(snapshot, target.file_path)
-        here = snapshot.module_import_graph.required_module_name_for_file_path(target.file_path)
-        bound = table.import_sources_by_name.get(name, '').strip()
-        if module == here or bound == f'from {module} import {name}': return ()
+        if module == (here := snapshot.module_import_graph.required_module_name_for_file_path(target.file_path)) or table.import_sources_by_name.get(name, '').strip() == f'from {module} import {name}': return ()
         if (cycle := snapshot.module_import_graph.runtime_cycle_for_added_edge(here, module)) is not None:
             raise NeedsInput(f"Folding needs `{name}` importable from {here!r} to annotate the factory; importing it closes the runtime cycle {' -> '.join(cycle)}", NeededInput.SOURCE_CHANGE)
         if table.binding_statements(name) or name in table.import_sources_by_name: raise NeedsInput(f'Folding needs the name {name!r} free in {target.file_path!r} to annotate the factory', NeededInput.SOURCE_CHANGE)

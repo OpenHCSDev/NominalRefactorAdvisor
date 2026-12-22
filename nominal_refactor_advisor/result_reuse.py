@@ -1,21 +1,5 @@
-"""Results a warm process keeps between heavy runs, by what decides them.
-
-The host's heavy-run server (`heavy_run_server.HeavyRunServer`) answers every agent's heavy `nra`
-from one warm zygote. Two kinds of work repeat there (Tristan, #nra 30924/30982): the same gate
-asked again before anything changed, and the base side of `--diff-base` at a fork point several
-branches share. Each is kept under a `ReuseKey`: a record of everything that decides the result
-(commits, uncommitted content, arguments, NRA's code), never of how it was spelled. A second
-request for a key being computed waits for that computation instead of starting its own.
-
-Because each heavy job runs in a worker forked from the zygote, a worker records the entries it
-newly computed (`produced`) and hands them back to the zygote (`absorb`) when it finishes, so later
-workers inherit them copy-on-write.
-
-Only that zygote keeps anything, a few results deep, in memory: a one-shot `nra` exits after one
-answer, and the host has 16 GB for every agent's work.
-"""
-
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict
@@ -25,36 +9,13 @@ from dataclasses import dataclass
 from typing import ClassVar, cast
 
 class ReuseKey[Value](ABC):
-    """Everything that decides one result, as a hashable record (a frozen dataclass)."""
     @abstractmethod
-    def reused(self, value: Value) -> Value: """`value`, served again under this key: say so where the requester reads, return it."""
-    def matches_diff_sources(self, repo_root: str, fork_point: str, module_sources: str) -> bool:
-        """Whether this key represents a cached diff report for the exact same source state."""
-        return False
+    def reused(self, value: Value) -> Value: pass
+    def matches_diff_sources(self, repo_root: str, fork_point: str, module_sources: str) -> bool: return False
 
-class ResultMemo(ABC):
-    """What one process does with a result it computed: forget it, or keep it for its key."""
-    @abstractmethod
-    def has_matching(self, predicate: Callable[[ReuseKey[object]], bool]) -> bool: """Whether any retained key satisfies `predicate`, without computing anything."""
-    @abstractmethod
-    def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value: """The result for `key`: computed by `compute`, or one this memo already has."""
-    @abstractmethod
-    def peek_many[Value](self, keys: Sequence[ReuseKey[Value]]) -> dict[ReuseKey[Value], Value]: """Return already-completed cached values for `keys`, without computing or waiting."""
-    @abstractmethod
-    def recall_many[Value](self, keys: Sequence[ReuseKey[Value]], compute_missing: Callable[[tuple[ReuseKey[Value], ...]], Mapping[ReuseKey[Value], Value]]) -> dict[ReuseKey[Value], Value]: """Return cached values for `keys`, invoking `compute_missing` once for any uncached keys."""
-    @abstractmethod
-    def produced(self) -> tuple[tuple[ReuseKey[object], object], ...]: """Entries newly computed in this process since the last drain, to carry back to a parent."""
-    @abstractmethod
-    def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None: """Keep `entries` computed in a child worker so later forks inherit them."""
-    @abstractmethod
-    def remember(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None: """Keep `entries` loaded or derived in this worker and report new ones in `produced()`."""
-    @abstractmethod
-    def clear(self) -> int: """Release completed cached entries under host memory pressure; return evicted count."""
-    @abstractmethod
-    def resized(self, capacity: int) -> ResultMemo: """Return a memo with at least `capacity` slots while preserving existing entries."""
+ResultMemo = declare_member('ResultMemo', (ABC,), has_matching=abstractmethod(lambda self, predicate: None), recall=abstractmethod(lambda self, key, compute: None), peek_many=abstractmethod(lambda self, keys: None), recall_many=abstractmethod(lambda self, keys, compute_missing: None), produced=abstractmethod(lambda self: None), absorb=abstractmethod(lambda self, entries: None), remember=abstractmethod(lambda self, entries: None), clear=abstractmethod(lambda self: None), resized=abstractmethod(lambda self, capacity: None))
 
 class ForgottenResults(ResultMemo):
-    """A one-shot `nra` process: it answers once and exits, so it keeps nothing."""
     def has_matching(self, predicate: Callable[[ReuseKey[object]], bool]) -> bool: return False
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value: return compute()
     def peek_many[Value](self, keys: Sequence[ReuseKey[Value]]) -> dict[ReuseKey[Value], Value]: return {}
@@ -69,7 +30,6 @@ class ForgottenResults(ResultMemo):
     def resized(self, capacity: int) -> ResultMemo: return KeptResults(capacity)
 
 class KeptResults(ResultMemo):
-    """The newest `capacity` finished results by key, plus the ones being computed. A request for a key being computed waits for that computation's result; a failed computation is not kept, and every request waiting on it sees its error."""
     def __init__(self, capacity: int) -> None:
         self.capacity = capacity
         self._lock = threading.Lock()
@@ -136,7 +96,7 @@ class KeptResults(ResultMemo):
                 future.set_result(value)
                 results[key] = value
             with self._lock:
-                for _, stored, _, value in claimed_values: self._produced.append((stored, value))
+                self._produced.extend(((stored, value) for _, stored, _, value in claimed_values))
                 self._trim_locked()
         for key, future in waiting: results[key] = key.reused(future.result())
         return {key: results[key] for key in unique_keys}
@@ -175,7 +135,6 @@ class KeptResults(ResultMemo):
 
 @dataclass(frozen=True)
 class ProducedReuse:
-    """Entries newly computed by one child worker across every result memo."""
     reports: tuple[tuple[ReuseKey[object], object], ...] = ()
     baselines: tuple[tuple[ReuseKey[object], object], ...] = ()
     def absorb(self) -> None:
@@ -183,7 +142,6 @@ class ProducedReuse:
         ResultReuse.baselines.absorb(self.baselines)
 
 class ResultReuse:
-    """What this process keeps between heavy runs: nothing, until the heavy-run zygote declares itself (`keep`) and keeps recent gate reports and merge-base baseline findings."""
     reports: ClassVar[ResultMemo] = ForgottenResults()
     baselines: ClassVar[ResultMemo] = ForgottenResults()
     @classmethod
@@ -192,7 +150,6 @@ class ResultReuse:
         cls.baselines = KeptResults(baselines)
     @classmethod
     def expand(cls, *, reports: int, baselines: int=256) -> None:
-        """Raise reuse capacities while preserving entries inherited across `fork()`."""
         cls.reports = cls.reports.resized(reports)
         cls.baselines = cls.baselines.resized(baselines)
     @classmethod

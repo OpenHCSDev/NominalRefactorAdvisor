@@ -1,29 +1,3 @@
-"""`nra-hook`: when an agent reads, greps or edits Python, put the NRA command for it in view.
-
-Tristan (#model 29972): every session working on Python should be reminded of NRA at the
-moment it reaches for `Read`, `grep` or `Edit`, and NRA ships the reminder itself. Claude Code
-runs `nra-hook` before each tool call with the call as JSON on stdin; for a Python target it
-answers one line of `additionalContext` naming the commands from the shared task table
-(`agent_tasks`, the rows `nra --help` prints), with the file or the grepped name filled in,
-and says each target once per session.
-
-Two calls it refuses. A text search whose pattern is nothing but Python names (`X`, `def X`,
-`class X`, `a.b`, alternations of them) over Python sources: a `.py` path, include, glob or type,
-a directory holding a package, a git grep over a tree holding one, or a pipeline whose earlier
-stage reads Python (`find ... -name '*.py' | xargs grep X`). And paging a Python file with
-`sed -n 'a,bp'`. Tristan (#model 31016-31028): agents read the hint, ignored it and grepped again;
-grep sees characters, not the MRO, overrides, inherited callers or receivers. So the refusal runs
-the `nra query` itself and carries its answer. A pattern with quotes in it searches a string
-literal or comment and goes through.
-
-`nra-hook install` registers it in `~/.claude/settings.json` (replacing an earlier `nra-hook`
-entry, so it is idempotent). Another runtime runs `nra-hook` from its own tool-call hook with
-the same JSON on stdin.
-
-Once per session the line also says when the installed NRA is behind the main it was installed
-from, read from the install's `direct_url.json` and `git ls-remote`.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
@@ -69,7 +43,6 @@ Hint = declare_record('Hint', [('target', 'str'), ('tasks', 'tuple[tuple[AgentTa
 
 @dataclass(frozen=True)
 class IdentifierSearch(Hint):
-    """A text search for Python names over Python sources: refused every time, with the `nra query` that answers it, because a hint was read and walked past."""
     names: tuple[str, ...] = ()
     cwd: Path = Path('.')
     def line(self) -> str:
@@ -81,29 +54,22 @@ class IdentifierSearch(Hint):
         if members:
             commands.append(f"`nra query calls {','.join(members)}` (call sites)")
             commands.append(f'`nra query field {members[0]}` (reads and writes)')
-        asked = sorted(set(bare), key=len, reverse=True)[:2]
-        return f"Refused: text search for Python names {', '.join(self.names)} in {self.target}. Grep sees characters, not the MRO, overrides, inherited callers or receivers. NRA (static, cached, sub-second): {'; '.join(commands)}. Searching a string literal or a comment? Put its quotes in the pattern.\n" + _nra_answer(('query', 'symbol', *asked), self.cwd)
+        return f"Refused: text search for Python names {', '.join(self.names)} in {self.target}. Grep sees characters, not the MRO, overrides, inherited callers or receivers. NRA (static, cached, sub-second): {'; '.join(commands)}. Searching a string literal or a comment? Put its quotes in the pattern.\n" + _nra_answer(('query', 'symbol', *sorted(set(bare), key=len, reverse=True)[:2]), self.cwd)
     def decision(self, text: str) -> dict[str, str]: return {'permissionDecision': 'deny', 'permissionDecisionReason': text}
-    def already_said(self, seen: frozenset[str]) -> bool:
-        """A refusal is never a repeat: every identifier search is refused."""
-        return False
+    def already_said(self, seen: frozenset[str]) -> bool: return False
     def combined(self, later: Hint) -> Hint: return self
     def overriding(self, earlier: Hint) -> Hint: return self
 
 PagedRead = declare_record('PagedRead', _bases=(IdentifierSearch,), namespace={'line': lambda self: f"Refused: paging {self.target} with sed. NRA (static, cached, sub-second): `nra query symbol NAME --source` for one declaration's exact source; `nra query file-context {self.target}` for every class, its MRO and peers. To see exact lines before an edit, use the Read tool with offset and limit.\n" + _nra_answer(('query', 'file-context', self.target), self.cwd)})
 
 def _nra_answer(arguments: Sequence[str], cwd: Path) -> str:
-    """The first lines of what `nra ARGUMENTS` prints in `cwd`, so a refusal arrives with its answer; empty when NRA cannot answer within a few seconds."""
     if (executable := (str(nra) if (nra := Path(sys.argv[0]).with_name('nra')).exists() else shutil.which('nra'))) is None: return ''
     try: printed = subprocess.run((executable, *arguments), cwd=cwd, capture_output=True, text=True, timeout=_ANSWER_SECONDS, check=False).stdout
     except subprocess.TimeoutExpired: return f"(`nra {' '.join(arguments)}` took over {_ANSWER_SECONDS}s; run it yourself.)"
     lines = printed.splitlines()
-    shown = '\n'.join(lines[:_ANSWER_LINES])
-    more = f'\n... {len(lines) - _ANSWER_LINES} more lines' if len(lines) > _ANSWER_LINES else ''
-    return f"`nra {' '.join(arguments)}`:\n{shown}{more}"
+    return f"`nra {' '.join(arguments)}`:\n{'\n'.join(lines[:_ANSWER_LINES])}{(f'\n... {len(lines) - _ANSWER_LINES} more lines' if len(lines) > _ANSWER_LINES else '')}"
 
 def _searched_names(pattern: str) -> tuple[str, ...]:
-    """The Python names a pattern made only of names searches for (`X`, `def X`, `a.b`, alternations, regex anchors and groups around them), else ()."""
     text = _REGEX_GROUPING.sub('', _REGEX_SPACE.sub(' ', pattern.replace('\\|', '|').replace('\\.', '.')))
     names: list[str] = []
     for alternative in text.split('|'):
@@ -113,14 +79,7 @@ def _searched_names(pattern: str) -> tuple[str, ...]:
         names.append(name)
     return tuple(names)
 
-class ToolUse(ABC):
-    """A tool an agent uses on source, and how its input names a Python target."""
-    tools: ClassVar[frozenset[str]]
-    @staticmethod
-    @abstractmethod
-    def hint(tool_input: Mapping[str, object], cwd: Path) -> Hint | None: ...
-    @staticmethod
-    def of(tool_name: str) -> type[ToolUse] | None: return next((use for use in ToolUse.__subclasses__() if tool_name in use.tools), None)
+ToolUse = declare_member('ToolUse', (ABC,), _annotations={'tools': 'ClassVar[frozenset[str]]'}, hint=staticmethod(abstractmethod(lambda tool_input, cwd: None)), of=staticmethod(lambda tool_name: next((use for use in ToolUse.__subclasses__() if tool_name in use.tools), None)))
 
 def _python_file(value: object) -> str: return text if (text := str(value or '')).endswith('.py') else ''
 def _read_hint(path: str) -> Hint: return Hint(path, ((FILE_CONTEXT, FILE_CONTEXT.command.replace('path/to/file.py', path)), (FIND_SYMBOL, FIND_SYMBOL.command), (CLASS_SHAPE, CLASS_SHAPE.command)))
@@ -136,7 +95,6 @@ EditUse = declare_member('EditUse', (ToolUse,), tools=frozenset({'Edit', 'Write'
 
 @dataclass(frozen=True)
 class GrepInput:
-    """The Grep tool's arguments the hook reads; other keys are ignored."""
     pattern: str = ''
     path: str = ''
     glob: str = ''
@@ -146,9 +104,7 @@ class GrepInput:
         declared = {member.name for member in fields(cls)}
         return cls(**{key: str(value or '') for key, value in tool_input.items() if key in declared})
     def where(self) -> str: return ' '.join((part for part in (self.path, self.glob, self.type) if part)) or '.'
-    def over_python(self, cwd: Path) -> bool:
-        """A `.py` path or glob, the Python type, or no filter over a directory holding a package."""
-        return True if '.py' in self.where() or self.type == 'py' else not (self.glob or self.type) and _holds_package(cwd / (self.path or '.'))
+    def over_python(self, cwd: Path) -> bool: return True if '.py' in self.where() or self.type == 'py' else not (self.glob or self.type) and _holds_package(cwd / (self.path or '.'))
 
 GrepUse = declare_member('GrepUse', (ToolUse,), tools=frozenset({'Grep'}), hint=staticmethod(lambda tool_input, cwd: _search_hint(grep.pattern, grep.where(), cwd) if (grep := GrepInput.decode(tool_input)).over_python(cwd) else None))
 
@@ -166,19 +122,14 @@ class BashUse(ToolUse):
                 if program in _SHELL_SEARCHERS | {'git grep'} and arguments.operands:
                     pattern, *paths = arguments.operands
                     if _searches_python(words[1:], pattern, paths, cwd, git=program == 'git grep') or (upstream_python and (not paths)):
-                        source = 'the repository' if program == 'git grep' else "the pipeline's input"
-                        hints.append(_search_hint(pattern, ' '.join(paths) or source, cwd))
-                if (files := [path for path in arguments.operands if path.endswith('.py')]) and _pages_by_line(words): hints.append(PagedRead(files[0], (), (), cwd))
+                        hints.append(_search_hint(pattern, ' '.join(paths) or ('the repository' if program == 'git grep' else "the pipeline's input"), cwd))
+                if (files := [path for path in arguments.operands if path.endswith('.py')]) and (words[0] == 'sed' and any((_SED_PAGE.fullmatch(word) for word in words[1:]))):
+                    hints.append(PagedRead(files[0], (), (), cwd))
                 elif program in _SHELL_READERS and files: hints.append(_read_hint(files[0]))
                 upstream_python = upstream_python or (Path(raw[0]).name in _PIPELINE_READERS and any((word.endswith('.py') for word in raw[1:])))
         return functools.reduce(Hint.combined, hints) if hints else None
 
-def _pages_by_line(words: Sequence[str]) -> bool:
-    """`sed -n 'a,bp'`: printing a file by line numbers."""
-    return words[0] == 'sed' and any((_SED_PAGE.fullmatch(word) for word in words[1:]))
-
 def _shell_pipelines(command: str) -> list[list[list[str]]]:
-    """The pipelines of a shell line, each a list of simple commands, split on operators outside quotes, so a `|` inside a quoted grep pattern stays in the pattern. An unparsable line has none."""
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     pipelines: list[list[list[str]]] = [[[]]]
@@ -191,7 +142,6 @@ def _shell_pipelines(command: str) -> list[list[list[str]]]:
     return [[words for words in pipeline if words] for pipeline in pipelines if any(pipeline)]
 
 def _unwrapped(words: Sequence[str]) -> list[str]:
-    """A command with `xargs [flags]` and `git [-C dir] grep` unwrapped to the search it runs, the program reduced to its name (`git grep` for git's)."""
     if (rest := [Path(words[0]).name, *words[1:]])[0] == 'xargs':
         tail = rest[1:]
         for _ in range(len(tail)):
@@ -207,17 +157,11 @@ def _unwrapped(words: Sequence[str]) -> list[str]:
     return rest
 
 def _searches_python(arguments: Sequence[str], pattern: str, paths: Sequence[str], cwd: Path, *, git: bool) -> bool:
-    """Whether a search runs over Python sources: a `.py` path, include, glob or type; or, with no filter narrowing it to other files, a searched directory (a git grep's whole tree) holding a package."""
     words = list(arguments)
     filters = [word.partition('=')[2] or following for word, following in zip(words, [*words[1:], '']) if word.partition('=')[0] in _SEARCH_FILTERS or (word.startswith('-t') and len(word) > 2)]
-    named = [word for word in [*paths, *filters] if word != pattern]
-    if any((word.endswith('.py') or word in ('py', '-tpy') for word in named)): return True
-    if filters: return False
-    roots = paths if paths else ['.'] if git else []
-    return any((_holds_package(cwd / root) for root in roots))
+    return True if any((word.endswith('.py') or word in ('py', '-tpy') for word in [word for word in [*paths, *filters] if word != pattern])) else False if filters else any((_holds_package(cwd / root) for root in (paths if paths else ['.'] if git else [])))
 
 def _holds_package(directory: Path) -> bool:
-    """Whether a directory has an `__init__.py` at or below it, skipping environments and VCS metadata; a file or a missing path holds none."""
     if not directory.is_dir(): return False
     for _root, dirs, files in os.walk(directory):
         if '__init__.py' in files: return True
@@ -226,7 +170,6 @@ def _holds_package(directory: Path) -> bool:
 
 @dataclass(frozen=True)
 class _ShellArguments:
-    """A command's operands: its words minus flags and the targets of `>`/`>>` redirects, so `cat > new.py <<EOF` writes a file rather than reading one."""
     operands: tuple[str, ...]
     @classmethod
     def of(cls, words: Sequence[str]) -> _ShellArguments:
@@ -240,11 +183,9 @@ class _ShellArguments:
 
 @dataclass(frozen=True)
 class SessionMemory:
-    """The targets a session was already told about, so each is said once."""
     path: Path
     @classmethod
     def of(cls, session_id: str) -> SessionMemory:
-        """The session's memory, created empty the first time the session calls the hook."""
         safe = re.sub('[^A-Za-z0-9_.-]', '_', session_id or 'no-session')
         memory = cls(default_query_index_cache_dir().parent / 'hook-sessions' / f'{safe}.txt')
         memory.path.parent.mkdir(parents=True, exist_ok=True)
@@ -255,17 +196,13 @@ class SessionMemory:
         with self.path.open('a') as handle: handle.write(f'{key}\n')
 
 def staleness_note() -> str:
-    """`installed NRA abc1234 is behind main def5678` when it is, else ""."""
     origin = json.loads(metadata.distribution('nominal-refactor-advisor').read_text('direct_url.json') or '{}')
-    installed = origin.get('vcs_info', {}).get('commit_id', '')
-    revision = origin.get('vcs_info', {}).get('requested_revision', '')
-    if not installed or not revision: return ''
+    if not (installed := origin.get('vcs_info', {}).get('commit_id', '')) or not (revision := origin.get('vcs_info', {}).get('requested_revision', '')): return ''
     listed = subprocess.run(('git', 'ls-remote', origin['url'], revision), capture_output=True, text=True, timeout=5, check=False).stdout.split()
     return '' if (latest := (listed[0] if listed else installed)) == installed else f' Installed NRA {installed[:8]} is behind {revision} {latest[:8]}: newer verbs and gates exist; reinstall to get them.'
 
 @dataclass(frozen=True)
 class HookEvent:
-    """The part of a Claude Code tool-hook event the hook reads; other keys are ignored."""
     tool_name: str = ""
     tool_input: Mapping[str, object] = field(default_factory=dict)
     session_id: str = ""
@@ -277,7 +214,6 @@ class HookEvent:
         return cls(**{key: value for key, value in payload.items() if key in declared})  # type: ignore[arg-type]
 
 def answer(event: HookEvent, memory: SessionMemory) -> str:
-    """The hook's stdout for one tool call: one `additionalContext` line, or nothing."""
     if (use := ToolUse.of(event.tool_name)) is None: return ''
     hint = use.hint(event.tool_input, Path(event.cwd or '.'))
     seen = memory.seen()
@@ -290,7 +226,6 @@ def answer(event: HookEvent, memory: SessionMemory) -> str:
     return json.dumps({'hookSpecificOutput': {'hookEventName': event.hook_event_name, **hint.decision(text)}})
 
 def install(settings: Path, command: str) -> str:
-    """Register `command` as a PreToolUse hook for the source tools, replacing an earlier one."""
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.touch()
     current = json.loads(settings.read_text() or '{}')
@@ -307,8 +242,7 @@ def main(argv: Sequence[str] | None=None) -> int:
     parser.add_argument('action', nargs='?', default='answer', choices=('answer', 'install'), help='answer: read one hook event on stdin (default); install: register in settings')
     parser.add_argument('--settings', type=Path, default=SETTINGS)
     if (args := parser.parse_args(argv)).action == 'install':
-        executable = shutil.which(HOOK_COMMAND) or str(Path(sys.argv[0]).absolute())
-        print(install(args.settings, executable))
+        print(install(args.settings, shutil.which(HOOK_COMMAND) or str(Path(sys.argv[0]).absolute())))
         return 0
     if (output := answer((event := HookEvent.decode(json.loads(sys.stdin.read() or '{}'))), SessionMemory.of(event.session_id))): print(output)
     return 0

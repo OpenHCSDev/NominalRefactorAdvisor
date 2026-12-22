@@ -1,4 +1,3 @@
-"""Bind a parameter every family method takes first into a copy of the receiver."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -28,10 +27,9 @@ from nominal_refactor_advisor.refactors.zero_one_tuple import _SIGNATURE_PRESERV
 from nominal_refactor_advisor.source_execution import SourceDefinitionResultABC
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 BINDER = 'at'
-"""The method the base gains: `h.at(root)` is a copy of `h` carrying the root."""
+'The method the base gains: `h.at(root)` is a copy of `h` carrying the root.'
 
 class _Parameters(ForeignFamily):
-    """The parameter list of a function or lambda nested in a method."""
     members = (ast.arguments,)
     posonlyargs: list[ast.arg]
     args: list[ast.arg]
@@ -40,21 +38,20 @@ class _Parameters(ForeignFamily):
     kwarg: ast.arg | None
     @staticmethod
     def parameter_names(parameters: _Parameters) -> frozenset[str]: return frozenset((argument.arg for argument in (*parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs, parameters.vararg, parameters.kwarg) if argument is not None))
-
 Method = ast.FunctionDef | ast.AsyncFunctionDef
+
 def _names(nodes: Iterable[ast.AST]) -> Iterator[ast.Name]: return cast(Iterator[ast.Name], NameExpression.within(nodes))
+
 def _methods(body: Iterable[ast.AST]) -> Iterator[Method]: return cast(Iterator[Method], FunctionDefinition.within(body))
 
 @dataclass(frozen=True)
 class _BinderSlot(ABC):
-    """Where the base's new `at` method and its field go, and the blank line that separates them from what is already there."""
     offset: int
     indent: str
     @abstractmethod
     def placed(self, block: str) -> str: ...
     @staticmethod
     def of(source: str, class_node: ast.ClassDef) -> _BinderSlot:
-        """After the class docstring, or above the first body statement and its decorators, with the body's indent."""
         geometry = SourceTextGeometry(source)
         first = class_node.body[0]
         indent = ' ' * first.col_offset
@@ -62,14 +59,12 @@ class _BinderSlot(ABC):
             _, end = geometry.required_node_offsets(first)
             return _AfterDocstring(len(source) if (line_end := source.find('\n', end)) == -1 else line_end + 1, indent)
         return _AboveFirstStatement(geometry.line_offsets[Include.start_line(first) - 1], indent)
-
 _AfterDocstring = declare_member('_AfterDocstring', (_BinderSlot,), placed=lambda self, block: '\n' + block)
 _AboveFirstStatement = declare_member('_AboveFirstStatement', (_BinderSlot,), placed=lambda self, block: block + '\n')
 _Span = declare_record('_Span', [('start', 'int'), ('end', 'int'), ('text', 'str')])
 
 @dataclass
 class _FileEdits:
-    """The replacements one file receives: renames of the bound name, and the argument removals and `.at(...)` insertions of rewritten calls. A removed argument takes the renames inside it with it (its value moved into `.at(...)` already rewritten)."""
     source: str
     renames: dict[int, _Span] = field(default_factory=dict)
     spans: list[_Span] = field(default_factory=list)
@@ -77,9 +72,8 @@ class _FileEdits:
     def rename(self, start: int, end: int, text: str) -> None:
         if end <= start: raise ValueError('A name rewrite needs a nonempty source range')
         rename = _Span(start, end, text)
-        if self.renames.setdefault(start, rename) != rename: raise NeedsInput(f'two name rewrites disagree at offset {start}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(self.renames.setdefault(start, rename) != rename, f'two name rewrites disagree at offset {start}', NeededInput.SOURCE_CHANGE)
     def renamed(self, start: int, end: int) -> str:
-        """Render this source range without rescanning every other method's renames."""
         parts: list[str] = []
         position = start
         while position < end:
@@ -107,37 +101,29 @@ class _FileEdits:
 
 @dataclass(frozen=True)
 class _BoundMethod:
-    """One family declaration of a method whose first parameter after the receiver is the bound one: the parameter goes, and its reads become `self.<param>`."""
     file_path: str
     method: Method
     parameter: ast.arg
     normalized: ast.expr | None
-    'The value of a first statement `param = f(param)`: only it reads the bound value,\n    and every later read keeps the local it binds.'
     discards: tuple[ast.Delete, ...] = ()
-    'Top-level `del param, ...` statements marking it unused: the name leaves them.'
     localized: bool = False
-    'The method rebinds the name past its first statement: it starts from a local copy,\n    `param = self.param`, and keeps every read as written.'
     @property
-    def keeps_local(self) -> bool:
-        """Whether the method's reads are of a local, not of the bound value: a call it makes passing the name passes that local, so the call is bound to it explicitly."""
-        return self.localized or self.normalized is not None
+    def keeps_local(self) -> bool: return self.localized or self.normalized is not None
     @property
     def where(self) -> str: return f'{self.file_path}:{self.method.lineno}'
     @property
     def original_receiver_name(self) -> str: return (*self.method.args.posonlyargs, *self.method.args.args)[0].arg
     receiver_name = AliasProperty[str]('original_receiver_name')
     def owns_receiver(self, expression: ast.expr) -> bool: return ast.unparse(expression) in {self.original_receiver_name, 'super()'}
-    def edit_receiver_uses(self, edits: _FileEdits, geometry: SourceTextGeometry, instance_nodes: frozenset[ast.Name]) -> None: """Instance methods already retain their original receiver binding."""
+    def edit_receiver_uses(self, edits: _FileEdits, geometry: SourceTextGeometry, instance_nodes: frozenset[ast.Name]) -> None: pass
     @property
     def bound_value(self) -> str: return f'{self.receiver_name}.{self.parameter.arg}'
     @classmethod
     def of(cls, file_path: str, method: Method, name: str) -> _BoundMethod | None:
-        """The declaration if it takes `name` right after its receiver; None if it does not (a method taking it elsewhere keeps it, and its bound callers pass `self.name`); refusal if a nested scope shadows it."""
         positional = [*method.args.posonlyargs, *method.args.args]
         return None if name not in [argument.arg for argument in (*positional, *method.args.kwonlyargs)] or len(positional) < 2 or positional[1].arg != name else None if any((ExpressionReference.decoded(decorator).attribute_chain in {('staticmethod',), ('classmethod',)} for decorator in method.decorator_list)) else cls.from_parameter(file_path, method, positional[1])
     @classmethod
     def from_parameter(cls, file_path: str, method: Method, parameter: ast.arg) -> Self:
-        """Retain body bindings independently of the descriptor's parameter position."""
         name = parameter.arg
         where = f'{file_path}:{method.lineno} `{method.name}`'
         if (positional := (*method.args.posonlyargs, *method.args.args)).index(parameter) >= len(positional) - len(method.args.defaults): raise NeedsInput(f'{where} gives `{name}` a default', NeededInput.SOURCE_CHANGE)
@@ -148,13 +134,11 @@ class _BoundMethod:
         discarded = {target for statement in discards for target in statement.targets}
         scope = ScopeBindingCollector()
         for statement in method.body: scope.visit(statement)
-        stores = [node for node in scope.binding_nodes.get(name, ()) if node not in discarded]
-        localized = any((normalizing is None or node is not normalizing.targets[0] for node in stores))
+        localized = any((normalizing is None or node is not normalizing.targets[0] for node in [node for node in scope.binding_nodes.get(name, ()) if node not in discarded]))
         for parameters in _Parameters.within((node for statement in method.body for node in ast.walk(statement))):
-            if name in _Parameters.parameter_names(parameters): raise NeedsInput(f'{where} has a nested scope taking its own `{name}`', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(name in _Parameters.parameter_names(parameters), f'{where} has a nested scope taking its own `{name}`', NeededInput.SOURCE_CHANGE)
         return cls(file_path, method, parameter, None, discards, localized=True) if localized else cls(file_path, method, parameter, None if normalizing is None else normalizing.value, discards)
     def edit(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
-        """Edit the signature and its body using the same retained parameter binding."""
         self.edit_signature(edits, geometry)
         self.edit_body(edits, geometry)
     def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
@@ -190,7 +174,6 @@ class _BoundMethod:
                 edits.rename(node_start, node_end, self.bound_value)
 
 class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
-    """A namespace method gaining an instance bound by the new constructor."""
     __registry__: ClassVar[dict[NativeDeclaration, type[_ConstructorBoundMethod]]] = {}
     __registry_key__ = 'native_constructor'
     __skip_if_no_key__ = True
@@ -198,31 +181,17 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
     binding_kind: ClassVar[CompactFunctionBindingKind]
     @classmethod
     def of_native(cls, file_path: str, method: Method, name: str, descriptor: SourceDefinitionResultABC) -> _ConstructorBoundMethod | None:
-        """Select a body editor from the original raw-function descriptor proof.
-
-                    This does not admit callers, remove decorators or prove a constructor.
-                    """
         if (application := descriptor.native_method_descriptor()).creation.node is not method: raise NeedsInput('Descriptor belongs to another original method', NeededInput.SOURCE_CHANGE)
         constructor = application.native_descriptor_constructor()
-        if (variant := cls.__registry__.get(constructor)) is None: raise NeedsInput('Native descriptor method binding remains unproved', NeededInput.SOURCE_CHANGE)
-        positional = (*method.args.posonlyargs, *method.args.args)
-        parameter_index = variant.binding_kind.implicit_parameter_count
-        if len(positional) <= parameter_index: return None
-        return None if (parameter := positional[parameter_index]).arg != name else variant.from_parameter(file_path, method, parameter)
+        variant = NeedsInput.require_some(cls.__registry__.get(constructor), 'Native descriptor method binding remains unproved', NeededInput.SOURCE_CHANGE)
+        return None if len((positional := (*method.args.posonlyargs, *method.args.args))) <= (parameter_index := variant.binding_kind.implicit_parameter_count) else None if (parameter := positional[parameter_index]).arg != name else variant.from_parameter(file_path, method, parameter)
     def edit_constructor(self, edits: _FileEdits, geometry: SourceTextGeometry, class_node: ast.ClassDef) -> None:
-        """Render the new initializer from this original parameter declaration.
-
-            This source edit does not admit allocation, lifetime, other declarations'
-            annotation contracts, or callers. Those belong to namespace admission.
-            """
-        if self.method not in class_node.body: raise NeedsInput('Constructor parameter belongs to another class', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(self.method not in class_node.body, 'Constructor parameter belongs to another class', NeededInput.SOURCE_CHANGE)
         self.require_free_receiver()
         start, end = geometry.required_node_offsets(self.parameter)
-        parameter = edits.source[start:end]
         slot = _BinderSlot.of(edits.source, class_node)
-        edits.add(slot.offset, slot.offset, slot.placed(f'{slot.indent}def __init__({self.receiver_name}, {parameter}):\n{slot.indent}    {self.bound_value} = {self.parameter.arg}\n\n'))
+        edits.add(slot.offset, slot.offset, slot.placed(f'{slot.indent}def __init__({self.receiver_name}, {edits.source[start:end]}):\n{slot.indent}    {self.bound_value} = {self.parameter.arg}\n\n'))
     def edit_native(self, edits: _FileEdits, geometry: SourceTextGeometry, descriptor: SourceDefinitionResultABC, instance_nodes: frozenset[ast.Name]) -> None:
-        """Remove the proved wrapper and edit its original function, not a name match."""
         if (application := descriptor.native_method_descriptor()).creation.node is not self.method or application.native_descriptor_constructor() != self.native_constructor:
             raise NeedsInput('Descriptor differs from the selected method binding', NeededInput.SOURCE_CHANGE)
         start, end = geometry.required_node_offsets(application.creation.decorator_nodes[-1 - application.index])
@@ -234,8 +203,8 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
     receiver_name = ConstantProperty[str]('self')
     def require_free_receiver(self) -> None:
         for parameters in _Parameters.within(ast.walk(self.method)):
-            if self.receiver_name in _Parameters.parameter_names(parameters): raise NeedsInput(f'{self.where} already declares `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
-        if any((node.id == self.receiver_name for node in _names(ast.walk(self.method)))): raise NeedsInput(f'{self.where} already uses `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(self.receiver_name in _Parameters.parameter_names(parameters), f'{self.where} already declares `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(any((node.id == self.receiver_name for node in _names(ast.walk(self.method)))), f'{self.where} already uses `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
 
 class _StaticBoundMethod(_ConstructorBoundMethod):
     native_constructor = NativeDeclaration(staticmethod)
@@ -257,18 +226,16 @@ class _ClassBoundMethod(_ConstructorBoundMethod):
     def edit_receiver_uses(self, edits: _FileEdits, geometry: SourceTextGeometry, instance_nodes: frozenset[ast.Name]) -> None:
         scope = ScopeBindingCollector()
         for statement in self.method.body: scope.visit(statement)
-        if scope.binding_nodes.get(self.original_receiver_name): raise NeedsInput(f'{self.where} rebinds its class receiver', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(scope.binding_nodes.get(self.original_receiver_name), f'{self.where} rebinds its class receiver', NeededInput.SOURCE_CHANGE)
         for parameters in _Parameters.within((node for statement in self.method.body for node in ast.walk(statement))):
-            if self.original_receiver_name in _Parameters.parameter_names(parameters): raise NeedsInput(f'{self.where} shadows its class receiver in a nested scope', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(self.original_receiver_name in _Parameters.parameter_names(parameters), f'{self.where} shadows its class receiver in a nested scope', NeededInput.SOURCE_CHANGE)
         for node in _names((node for statement in self.method.body for node in ast.walk(statement))):
             if node.id != self.original_receiver_name: continue
-            replacement = self.receiver_name if node in instance_nodes else f'type({self.receiver_name})'
             start, end = geometry.required_node_offsets(node)
-            edits.rename(start, end, replacement)
+            edits.rename(start, end, self.receiver_name if node in instance_nodes else f'type({self.receiver_name})')
 
 @dataclass(frozen=True)
 class _AboveTheBase:
-    """What a family method may override above the family base: a scanned ancestor that declares it (its receivers keep passing the parameter), or a base outside the scanned roots that the proof cannot read."""
     snapshot: CodemodSourceSnapshot
     member: _Member
     method: ast.FunctionDef | ast.AsyncFunctionDef
@@ -281,10 +248,8 @@ class _AboveTheBase:
         if (declared := index.declaring_ancestors(symbol, self.method.name)):
             raise NeedsInput(f'{where} overrides {declared!r}, above the family base; its receivers there keep passing `{self.parameter}`', NeededInput.SOURCE_CHANGE)
         if (unread := self.snapshot.compact_class_index.unscanned_bases_that_may_declare(symbol, self.method.name)):
-            bases = ', '.join((f'`{spelled}` (a base of `{owner}`)' for owner, spelled in unread))
-            raise NeedsInput(f'{where}: {bases} lies outside the scanned roots, so whether it declares `{self.method.name}` is unread{self._root_hint(unread)}', NeededInput.SOURCE_CHANGE)
+            raise NeedsInput(f"{where}: {', '.join((f'`{spelled}` (a base of `{owner}`)' for owner, spelled in unread))} lies outside the scanned roots, so whether it declares `{self.method.name}` is unread{self._root_hint(unread)}", NeededInput.SOURCE_CHANGE)
     def _root_hint(self, unread: tuple[tuple[str, str], ...]) -> str:
-        """`; add --root DIR` for each unread base whose package has a source checkout in this repository; never an installed copy or the standard library."""
         roots = tuple(dict.fromkeys((root for owner, spelled in unread for root in self._import_root(owner, spelled))))
         return ''.join((f'; add `--root {root}` to read it' for root in roots))
     def _import_root(self, owner: str, spelled: str) -> tuple[str, ...]:
@@ -297,39 +262,21 @@ class _AboveTheBase:
 
 @dataclass(frozen=True)
 class _BindingShapeReads(FamilySuperReads):
-    """Only skip a homonym when every old and new declaration rejects its call.
-
-    Unknown decorators or unpacking keep the receiver proof: neither supplies an
-    exact signature. Check both bound and unbound lookup forms conservatively.
-    """
     signatures: tuple[CompactFunctionSignature, ...] = ()
     def references(self) -> list[TypedReceiver]: return [receiver for receiver in super().references() if receiver.may_bind_signatures(self.signatures)]
 
 @dataclass(frozen=True, kw_only=True)
 class BindLeadingArgOperation(RepositorySourceReprovedOperation):
-    """A family whose methods take one value right after their receiver (`dataset_root`)
-    re-derives each fact from a value every caller threads in. Bind it into the receiver:
-    the base gains `param: T` and `at(param)`, a copy carrying it; every family method
-    taking it drops the parameter and reads `self.param`; every call `h.m(v, ...)` on a
-    family receiver becomes `h.at(v).m(...)`, and a family method calling one on `self`
-    with its own parameter calls it plainly.
-
-    A method taking it anywhere else, or a static or class method (no instance to bind
-    into), keeps it. A first statement `param = f(param)` keeps
-    its local: only `f(param)` reads `self.param`; a method rebinding it anywhere else
-    starts from `param = self.param`; a `del param` marking it unused loses the name.
-    Refuses: a bound parameter given a default or shadowed by a nested scope; a call passing it
-    by `*`/`**`; a method overriding one above the base; a base that is a dataclass."""
     parameter: str
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if (class_name := self.target.qualname) is None: raise NeedsInput("bind_leading_arg needs the family base's class", NeededInput.OPERATION)
+        class_name = NeedsInput.require_some(self.target.qualname, "bind_leading_arg needs the family base's class", NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
         if any((ast.unparse(decorator).rpartition('.')[2].startswith('dataclass') for decorator in base.node.decorator_list)):
             raise NeedsInput(f'{source_path}:{base.node.lineno} `{class_name}` is a dataclass; `{self.parameter}` would become a field', NeededInput.SOURCE_CHANGE)
         members = self._members(snapshot, base)
         bound = {method: declaration for member in members for method in _methods(member.node.body) if (declaration := _BoundMethod.of(member.file_path, method, self.parameter)) is not None}
-        if not bound: raise NeedsInput(f'no method of `{class_name}` or its descendants takes `{self.parameter}` after its receiver', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not bound, f'no method of `{class_name}` or its descendants takes `{self.parameter}` after its receiver', NeededInput.SOURCE_CHANGE)
         files: dict[str, _FileEdits] = {}
         def edits_for(file_path: str) -> _FileEdits: return files.setdefault(file_path, _FileEdits(snapshot.sources_by_file_path[file_path]))
         for declaration in bound.values(): declaration.edit(edits_for(declaration.file_path), SourceTextGeometry(snapshot.sources_by_file_path[declaration.file_path]))
@@ -354,7 +301,6 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         descendants = sorted(snapshot.required_class_family_index.descendant_symbols(symbol))
         return (_Member(base, base.node, classes[symbol].file_path),) + tuple((_Member(target, target.node, classes[descendant].file_path) for descendant in descendants for target in (ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(classes[descendant].file_path, classes[descendant].qualname)),)))
     def _topmost(self, snapshot: CodemodSourceSnapshot, members: tuple[_Member, ...], bound: Mapping[Method, _BoundMethod]) -> Iterator[tuple[_AboveTheBase, AnsweredMethod]]:
-        """For each bound name, the declarations no family ancestor also declares: their families' calls are every call that reaches the name. Each comes with what it may override above the base, for the caller to check beside every other declaration."""
         names = {method.name for method in bound}
         signatures: dict[str, list[CompactFunctionSignature]] = {name: [] for name in names}
         uncertain: set[str] = set()
@@ -368,8 +314,8 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         for member in members:
             ancestors = set(snapshot.required_class_family_index.ancestor_symbols(member.target.required_symbol(snapshot)))
             for method in _methods(member.node.body):
-                if method.name not in names or any((method.name in other.node_names for other in members if other.target.required_symbol(snapshot) in ancestors)): continue
-                yield (_AboveTheBase(snapshot, member, method, self.parameter), _BindingShapeReads(snapshot, member.target, method, () if method.name in uncertain else tuple(signatures[method.name])))
+                if not (method.name not in names or any((method.name in other.node_names for other in members if other.target.required_symbol(snapshot) in ancestors))):
+                    yield (_AboveTheBase(snapshot, member, method, self.parameter), _BindingShapeReads(snapshot, member.target, method, () if method.name in uncertain else tuple(signatures[method.name])))
     def _rewrite_call(self, snapshot: CodemodSourceSnapshot, file_path: str, call_node: ast.expr, attribute: ast.Attribute, bound_methods: Mapping[Method, _BoundMethod], edits: _FileEdits) -> None:
         where = f'{file_path}:{call_node.lineno}'
         if next(StarredArgument.within((call := ExpressionReference.decoded(call_node)).arguments), None) is not None or call.keywords.splats:
@@ -400,12 +346,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
             current = parents.get(current)
         return None
     def _passes_own_parameter(self, snapshot: CodemodSourceSnapshot, file_path: str, call: ast.expr, attribute: ast.Attribute, argument: ast.expr, bound_methods: Mapping[Method, _BoundMethod]) -> bool:
-        """A bound method calling another on `self` (or `super()`) with its own parameter: both are bound to the same value, so the call just drops it."""
         passed = next(_names((argument,)), None)
         return (enclosing := self._enclosing_bound(snapshot, file_path, call, bound_methods)) is not None and bound_methods[enclosing].owns_receiver(attribute.value) and (passed is not None) and (passed.id == self.parameter) and (not bound_methods[enclosing].keeps_local)
     def _binder(self, indent: str, type_text: str, class_name: str) -> str:
         name = self.parameter
         body = indent + '    '
         return f'{indent}{name}: {type_text}\n\n{indent}def {BINDER}(self, {name}: {type_text}) -> Self:\n{body}"""A copy of this {class_name} bound to one `{name}`."""\n\n{body}bound = copy.copy(self)\n{body}bound.{name} = {name}\n{body}return bound\n'
-
 _Member = declare_record('_Member', [('target', 'ResolvedClassTarget'), ('node', 'ast.ClassDef'), ('file_path', 'str')], namespace={'node_names': property(lambda self: frozenset((method.name for method in _methods(self.node.body))))})

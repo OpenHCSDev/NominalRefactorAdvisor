@@ -7,9 +7,8 @@
 Changes are measured per touched file as after minus before, so code moved between files
 nets to zero and deleted code counts as negative. Run with the project's Python.
 """
-
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
 import json
 from abc import ABC, abstractmethod
@@ -20,15 +19,10 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_repo
 from nominal_refactor_advisor.audit.census import Census, CensusRun, DensityTable, Undeclared
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.repository import Repository
-from nominal_refactor_advisor.audit.measures import NodeCount
-from nominal_refactor_advisor.audit.measures import Tally
+from nominal_refactor_advisor.audit.measures import NodeCount, Tally
 Scope = declare_record('Scope', [('census', 'CensusRun'), ('root', 'str'), ('rev', 'str'), ('excluded', 'tuple[str, ...]')], namespace={'includes': lambda self, path: not path.startswith(self.excluded), 'snapshot': lambda self, rev: Census.of(self.census.table, (self.census.measure(rev, p) for p in sorted(self.census.repo.python_paths(rev, self.root)) if self.includes(p))), 'changes_since': lambda self, base: Census.of(self.census.table, (c.delta(self.census, base, self.rev) for c in self.census.repo.python_changes(base, self.rev, self.root) if self.includes(c.path)))})
 
-class Report(DataclassJsonReport, ABC):
-    """What a mode measured: rendered for a reader, and written as JSON from its fields."""
-    @abstractmethod
-    def render(self, top: int) -> str: ...
-
+Report = declare_member('Report', (DataclassJsonReport, ABC), render=abstractmethod(lambda self, top: None))
 SnapshotReport = declare_record('SnapshotReport', [('rev', 'str', json_report_field(included=False)), ('census', 'Census', json_report_field(field_name='snapshot'))], _bases=(Report,), namespace={'render': lambda self, top: '\n\n'.join((part for part in (f'snapshot at {self.rev}', DensityTable((('snapshot', self.census.tally),)).render(), self.census.render_coverage(), self.census.render_top(top)) if part))})
 
 @dataclass(frozen=True)
@@ -49,13 +43,7 @@ class ForkReport(Report):
         table = DensityTable((('upstream', self.upstream.tally), ('fork adds', self.fork.tally))).render()
         return '\n\n'.join((part for part in (f'upstream measured at merge-base {self.merge_base[:10]}; fork = everything changed since', table, self.upstream.render_coverage(), self.fork.render_coverage(), self.fork.render_top(top)) if part))
 
-class Mode(Family, ABC, root=True, affix='Mode'):
-    """What to measure. Each mode declares the option that selects it."""
-    option: ClassVar[str]
-    help: ClassVar[str]
-    @abstractmethod
-    def report(self, scope: Scope) -> Report: ...
-
+Mode = declare_member('Mode', (Family, ABC), _kwds={'root': True, 'affix': 'Mode'}, _annotations={'option': 'ClassVar[str]', 'help': 'ClassVar[str]'}, report=abstractmethod(lambda self, scope: None))
 SnapshotMode = declare_record('SnapshotMode', _bases=(Mode,), namespace={'option': '', 'help': 'the tree at --rev (the default)', 'report': lambda self, scope: SnapshotReport(scope.rev, scope.snapshot(scope.rev))})
 ChangeMode = declare_record('ChangeMode', [('base', 'str')], _bases=(Mode,), namespace={'option': '--base', 'help': 'measure what changed between this revision and --rev', 'report': lambda self, scope: ChangeReport(self.base, scope.rev, scope.changes_since(self.base))})
 ForkMode = declare_record('ForkMode', [('upstream', 'str')], _bases=(Mode,), namespace={'option': '--upstream', 'help': 'compare upstream at the merge-base with everything the fork changed since', 'report': lambda self, scope: ForkReport((merge_base := scope.census.repo.merge_base(scope.rev, self.upstream)), scope.snapshot(merge_base), scope.changes_since(merge_base))})
@@ -84,7 +72,6 @@ def main() -> int:
     print(report.render(args.top))
     if args.json: args.json.write_text(json.dumps(json_report_object(report), indent=1))
     return 0
-
 if __name__ == '__main__': raise SystemExit(main())
 
 def count_table_render(label: str, tally: Tally) -> str: return '\n'.join([f'change in counts ({label}): read these first when code was deleted as well as added', *[f'  {measure.family_name:<24}{tally[measure]:>+8}' for measure in NodeCount.members()], f"  {'code lines':<24}{tally.code_lines:>+8}"])

@@ -1,14 +1,3 @@
-"""Replace a 0/1 tuple return (`()` or `(x,)`) with a `Held` / `Absent` nominal family.
-
-When a function or method returns only `()` or `(x,)` (with both arities) and all
-callers are proved closed to iteration or `for`-loop dispatch, introducing a nominal
-family (`Base`, `AbsentBase`, `HeldBase(value: T)`) replaces the 0/1 tuple with an
-explicit present/absent type, pushes clean `for x in fn(...):` consumer bodies onto
-the family as polymorphic methods (leaving `AbsentBase` empty), and implements
-`__iter__` (`iter(())` on `Base`, `yield self.value` on `HeldBase`) whenever
-unpacking/comprehension/iterable consumers remain.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -39,7 +28,6 @@ _PURE_ITER_BUILTINS = frozenset(('tuple', 'list', 'set', 'frozenset', 'iter'))
 _SINGLE_ELEM_CONTAINER_NAMES = frozenset(('Iterable', 'Sequence', 'Collection'))
 
 def _extract_zero_one_element_type(returns: ast.expr) -> ast.expr:
-    """Extract `T` from `tuple[T, ...]` or `Iterable[T]`/`Sequence[T]`/`Collection[T]`."""
     match returns:
         case ast.Subscript(value=wrapper, slice=ast.Tuple(elts=[elem_type, ast.Constant(value=val)])) if ExpressionReference.decoded(wrapper).terminal_name in ('tuple', 'Tuple') and val is Ellipsis: return elem_type
         case ast.Subscript(value=wrapper, slice=slice_expr) if ExpressionReference.decoded(wrapper).terminal_name in _SINGLE_ELEM_CONTAINER_NAMES and (not isinstance(slice_expr, ast.Tuple)): return slice_expr
@@ -47,7 +35,6 @@ def _extract_zero_one_element_type(returns: ast.expr) -> ast.expr:
 
 @dataclass(frozen=True)
 class _ZeroOneReturnRewrite(ABC):
-    """One `return ()` or `return (expr,)` rewrite inside the producer function."""
     node: ast.Tuple
     @abstractmethod
     def replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str: raise NotImplementedError
@@ -58,7 +45,6 @@ _AbsentTupleReturn = declare_record('_AbsentTupleReturn', _bases=(_ZeroOneReturn
 
 @dataclass(frozen=True)
 class _HeldTupleReturn(_ZeroOneReturnRewrite):
-    """`return (expr,)` -> `return HeldFamily(expr)`."""
     item_expr: ast.expr
     def replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str:
         item_start, item_end = source_geometry.required_node_offsets(self.item_expr)
@@ -68,7 +54,6 @@ class _HeldTupleReturn(_ZeroOneReturnRewrite):
     def arity(self) -> int: return 1
 
 def _collect_override_zero_one_returns(function: FunctionNode, qualname: str) -> tuple[_ZeroOneReturnRewrite, ...]:
-    """Prove every `return` of one hierarchy override returns `()` or `(x,)` (or stub)."""
     if _is_abstract_or_stub_body(function): return ()
     rewrites: list[_ZeroOneReturnRewrite] = []
     for child in function_nodes(function):
@@ -77,12 +62,11 @@ def _collect_override_zero_one_returns(function: FunctionNode, qualname: str) ->
                 if not elements: rewrites.append(_AbsentTupleReturn(node=tup))
                 else: rewrites.append(_HeldTupleReturn(node=tup, item_expr=elements[0]))
             case ast.Return(): raise NeedsInput(f'override `{qualname}` at line {child.lineno} returns a non-0/1 value; overriding hierarchy is not pure 0/1', NeededInput.PROOF)
-    if not rewrites: raise NeedsInput(f'override `{qualname}` has no return statement; overriding hierarchy is not pure 0/1', NeededInput.PROOF)
+    NeedsInput.fail_if(not rewrites, f'override `{qualname}` has no return statement; overriding hierarchy is not pure 0/1', NeededInput.PROOF)
     return tuple(rewrites)
 
 @dataclass(frozen=True)
 class _HierarchyOverrideMember:
-    """One function or method declaration participating in a 0/1-tuple family rewrite."""
     file_path: str
     class_symbol: str
     function: FunctionNode
@@ -116,7 +100,6 @@ def _quoted_annotation_unwrapper_fn(expr: ast.expr) -> ast.expr:
     return expr if unwrapped is None else unwrapped
 
 def _element_type_assignable(snapshot: CodemodSourceSnapshot, sub_mod: ParsedModule, sub_elem: ast.expr, sub_line: int, root_mod: ParsedModule, root_elem: ast.expr, root_line: int) -> bool:
-    """Whether `sub_elem` matches or is a scanned subclass of `root_elem`."""
     sub_expr = _quoted_annotation_unwrapper_fn(sub_elem)
     root_expr = _quoted_annotation_unwrapper_fn(root_elem)
     if ast.unparse(sub_expr) == ast.unparse(root_expr): return True
@@ -126,7 +109,6 @@ def _element_type_assignable(snapshot: CodemodSourceSnapshot, sub_mod: ParsedMod
     return False if sub_w is None or root_w is None else True if sub_w.qualified_name == root_w.qualified_name else root_w.qualified_name in snapshot.compact_class_index.ancestor_symbols(sub_w.qualified_name)
 
 def _resolve_zero_one_hierarchy(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, primary_return_annotation: ast.expr, primary_element_type: ast.expr) -> _ResolvedZeroOneHierarchy:
-    """Resolve either a standalone function or an entire pure-0/1 overriding hierarchy."""
     if (owner_symbol := enclosure.declaring_class_symbol(snapshot)) is None:
         return _ResolvedZeroOneHierarchy(family_file_path=source_path, family_anchor_line=function.lineno, element_type=primary_element_type, members=(_HierarchyOverrideMember(file_path=source_path, class_symbol='', function=function, return_annotations=(primary_return_annotation,), return_rewrites=_collect_zero_one_returns(function)),), reaching_symbols=frozenset(), owner_qualnames_by_file={})
     if owner_symbol not in (classes := (index := snapshot.compact_class_index).classes_by_symbol): raise NeedsInput(f'`{owner_symbol}` is not in the scanned class index', NeededInput.PROOF)
@@ -135,8 +117,7 @@ def _resolve_zero_one_hierarchy(snapshot: CodemodSourceSnapshot, source_path: st
     while queue:
         sym = queue.pop()
         for other_sym in (*index.ancestor_symbols(sym), *index.descendant_symbols(sym)):
-            if other_sym in declared_syms: continue
-            if (decl := classes.get(other_sym)) is not None and function.name in decl.member_binding_names:
+            if other_sym not in declared_syms and (decl := classes.get(other_sym)) is not None and (function.name in decl.member_binding_names):
                 declared_syms.add(other_sym)
                 queue.append(other_sym)
     sorted_syms = tuple(sorted(declared_syms))
@@ -157,8 +138,7 @@ def _resolve_zero_one_hierarchy(snapshot: CodemodSourceSnapshot, source_path: st
     family_element_line: int = function.lineno
     root_set = frozenset(roots)
     for sym, _fp, _cls_node, method_fn in located:
-        if sym not in root_set: continue
-        if (ret_anns := declared_annotations(method_fn)):
+        if sym in root_set and (ret_anns := declared_annotations(method_fn)):
             family_element_type = _extract_zero_one_element_type(ret_anns[0])
             family_element_line = method_fn.lineno
             break
@@ -179,11 +159,9 @@ def _resolve_zero_one_hierarchy(snapshot: CodemodSourceSnapshot, source_path: st
                 raise NeedsInput(f'override `{decl.qualname}.{function.name}` element type `{ast.unparse(member_elem)}` is not compatible with `{ast.unparse(family_element_type)}`', NeededInput.PROOF)
         members.append(_HierarchyOverrideMember(file_path=file_path, class_symbol=sym, function=method_fn, return_annotations=ret_anns, return_rewrites=_collect_override_zero_one_returns(method_fn, f'{decl.qualname}.{function.name}')))
     if {rw.arity() for m in members for rw in m.return_rewrites} != {0, 1}: raise NeedsInput(f'`{function.name}` hierarchy does not return both `()` and `(x,)`', NeededInput.PROOF)
-    reaching_symbols = frozenset().union(*(frozenset((sym, *index.descendant_symbols(sym))) for sym in declared_syms))
-    return _ResolvedZeroOneHierarchy(family_file_path=family_file_path, family_anchor_line=min(root_anchor_lines), element_type=family_element_type, members=tuple(members), reaching_symbols=reaching_symbols, owner_qualnames_by_file={fp: frozenset(names) for fp, names in qualnames_by_file.items()})
+    return _ResolvedZeroOneHierarchy(family_file_path=family_file_path, family_anchor_line=min(root_anchor_lines), element_type=family_element_type, members=tuple(members), reaching_symbols=frozenset().union(*(frozenset((sym, *index.descendant_symbols(sym))) for sym in declared_syms)), owner_qualnames_by_file={fp: frozenset(names) for fp, names in qualnames_by_file.items()})
 
 def _collect_zero_one_returns(function: FunctionNode) -> tuple[_ZeroOneReturnRewrite, ...]:
-    """Prove every `return` of `function` returns `()` or `(x,)` with both arities."""
     rewrites: list[_ZeroOneReturnRewrite] = []
     for child in function_nodes(function):
         match child:
@@ -195,7 +173,6 @@ def _collect_zero_one_returns(function: FunctionNode) -> tuple[_ZeroOneReturnRew
     return tuple(rewrites)
 
 class _ZeroOneConsumer(ABC):
-    """How one closed call site consumes the 0/1 tuple result."""
     @abstractmethod
     def requires_iter(self) -> bool: raise NotImplementedError
     @abstractmethod
@@ -206,14 +183,11 @@ _PushedForLoopConsumer = declare_record('_PushedForLoopConsumer', [('file_path',
 
 @dataclass(frozen=True)
 class _ActivePushedLoop:
-    """One pushed `for x in fn(...): <body>` consumer rewritten to `fn(...).<method>(...)`."""
     consumer: _PushedForLoopConsumer
     def render_base_methods(self, method_name: str, method_docstring: str | None) -> tuple[str, ...]:
-        base_method = _render_method(InstanceDispatchKind(), method_name, self.consumer.param_names, (ast.Return(value=ast.Constant(value=None)),), is_async=False, docstring=method_docstring, param_annotations=self.consumer.param_annotations, return_annotation=ast.Constant(value=None))
-        return ('', *(f'    {line}' if line else '' for line in base_method.splitlines()))
+        return ('', *(f'    {line}' if line else '' for line in _render_method(InstanceDispatchKind(), method_name, self.consumer.param_names, (ast.Return(value=ast.Constant(value=None)),), is_async=False, docstring=method_docstring, param_annotations=self.consumer.param_annotations, return_annotation=ast.Constant(value=None)).splitlines()))
     def render_held_methods(self, method_name: str) -> tuple[str, ...]:
-        held_method = _render_method(InstanceDispatchKind(), method_name, self.consumer.param_names, self.consumer.rewritten_body, is_async=False, docstring=None, param_annotations=self.consumer.param_annotations, return_annotation=ast.Constant(value=None))
-        return ('', *(f'    {line}' if line else '' for line in held_method.splitlines()))
+        return ('', *(f'    {line}' if line else '' for line in _render_method(InstanceDispatchKind(), method_name, self.consumer.param_names, self.consumer.rewritten_body, is_async=False, docstring=None, param_annotations=self.consumer.param_annotations, return_annotation=ast.Constant(value=None)).splitlines()))
     def call_site_replacements(self, snapshot: CodemodSourceSnapshot, method_name: str) -> tuple[tuple[str, SourceTextSpanReplacement], ...]:
         geom = SourceTextGeometry(snapshot.sources_by_file_path[self.consumer.file_path])
         call_start, call_end = geom.required_node_offsets(self.consumer.call_expr)
@@ -231,7 +205,6 @@ def _enclosing_function_of(node: ast.AST, parents: AstParentIndex) -> FunctionNo
     return None
 
 def _loop_body_escapes_or_suspends(stmts: Sequence[ast.stmt]) -> bool:
-    """True when `stmts` contains `return`/`break`/`continue`/`yield`/`await`/`global`/`nonlocal` or `super()`."""
     stack: list[ast.AST] = list(stmts)
     while stack:
         if isinstance((node := stack.pop()), (ast.Return, ast.Break, ast.Continue, ast.Yield, ast.YieldFrom, ast.Await, ast.Global, ast.Nonlocal)) or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -239,14 +212,7 @@ def _loop_body_escapes_or_suspends(stmts: Sequence[ast.stmt]) -> bool:
         stack.extend(ast.iter_child_nodes(node))
     return _contains_super_call(stmts)
 
-def _function_param_and_local_annotations(fn: FunctionNode) -> dict[str, ast.expr]:
-    anns: dict[str, ast.expr] = {param.arg: param.annotation for param in ParameterAnnotations.of((*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)).annotated}
-    for child in function_nodes(fn):
-        if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name): anns.setdefault(child.target.id, child.annotation)
-    return anns
-
 def _rewrite_loop_body_names(stmts: Sequence[ast.stmt], loop_var: str, self_alias: str | None) -> tuple[ast.stmt, ...]:
-    """Rewrite `loop_var` -> `self.value` and optional outer `self` -> `self_alias`."""
     class _Rewriter(ast.NodeTransformer):
         def visit_Name(self, node: ast.Name) -> ast.AST:
             if isinstance(node.ctx, ast.Load):
@@ -261,39 +227,7 @@ def _rewrite_loop_body_names(stmts: Sequence[ast.stmt], loop_var: str, self_alia
         rewritten.append(transformed)
     return tuple(rewritten)
 
-def _try_build_pushed_for_loop(caller_mod: ParsedModule, caller_node_index: ModuleNodeIndex, for_stmt: ast.For, call_expr: ast.expr, source_path: str) -> _ZeroOneConsumer:
-    """Push `for x in fn(...): <body>` onto the family when sound; otherwise fall back to `__iter__`."""
-    fallback = _IterableProtocolConsumer.for_node(caller_mod, for_stmt)
-    if for_stmt.orelse or not isinstance(for_stmt.target, ast.Name) or caller_mod.file_path != source_path: return fallback
-    if (caller_fn := _enclosing_function_of(for_stmt, caller_node_index.parents)) is None or _loop_body_escapes_or_suspends(for_stmt.body): return fallback
-    loop_var = for_stmt.target.id
-    for_node_ids = {id(n) for n in ast.walk(for_stmt)}
-    outer_bound: set[str] = set({arg.arg for arg in (*caller_fn.args.posonlyargs, *caller_fn.args.args, *caller_fn.args.kwonlyargs, *variadic_parameters(caller_fn.args))})
-    outer_reads: set[str] = set()
-    for node in function_nodes(caller_fn):
-        if id(node) in for_node_ids: continue
-        if isinstance(node, ast.Name):
-            if isinstance(node.ctx, (ast.Store, ast.Del)): outer_bound.add(node.id)
-            elif isinstance(node.ctx, ast.Load): outer_reads.add(node.id)
-    body_stores: set[str] = set()
-    body_loads_ordered: list[str] = []
-    for stmt in for_stmt.body:
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.Name):
-                if isinstance(node.ctx, (ast.Store, ast.Del)): body_stores.add(node.id)
-                elif isinstance(node.ctx, ast.Load) and node.id not in body_loads_ordered: body_loads_ordered.append(node.id)
-    if loop_var in body_stores: return fallback
-    if body_stores & (outer_bound | outer_reads): return fallback
-    captured_raw = tuple((name for name in body_loads_ordered if name != loop_var and name not in body_stores and (name in outer_bound)))
-    self_alias: str | None = None
-    if 'self' in captured_raw: self_alias = require_fresh_declaration_name('owner', set(captured_raw) | body_stores | {loop_var, 'self'}, kind='parameter', alternatives=('caller', 'host', 'context', 'receiver'))
-    param_names = tuple((self_alias if name == 'self' and self_alias is not None else name for name in captured_raw))
-    all_anns = _function_param_and_local_annotations(caller_fn)
-    param_anns: dict[str, ast.expr] = {param_name: all_anns[raw_name] for raw_name, param_name in zip(captured_raw, param_names, strict=True) if raw_name in all_anns}
-    return _PushedForLoopConsumer(file_path=caller_mod.file_path, for_stmt=for_stmt, call_expr=call_expr, loop_var=loop_var, rewritten_body=_rewrite_loop_body_names(for_stmt.body, loop_var, self_alias), param_names=param_names, call_arg_exprs=captured_raw, param_annotations=param_anns)
-
 def _is_iterable_protocol_context(caller_node_index: ModuleNodeIndex, parent: ast.AST | None, consumer_expr: ast.expr) -> bool:
-    """Whether `parent` consumes `consumer_expr` purely via Python's iteration protocol."""
     if isinstance(parent, ast.Starred) and parent.value is consumer_expr or (isinstance(parent, ast.comprehension) and parent.iter is consumer_expr) or (isinstance(parent, ast.YieldFrom) and parent.value is consumer_expr):
         return True
     if isinstance(parent, ast.IfExp) and (parent.body is consumer_expr or parent.orelse is consumer_expr):
@@ -305,22 +239,50 @@ def _is_iterable_protocol_context(caller_node_index: ModuleNodeIndex, parent: as
     return False
 
 def _classify_consumer_use(caller_mod: ParsedModule, caller_node_index: ModuleNodeIndex, call_node: ast.Call, *, is_async: bool, function_name: str, source_path: str) -> _ZeroOneConsumer:
-    """Prove one call site only uses iteration or a pushable `for` loop."""
     parent = caller_node_index.parents.get(call_node)
     consumer_expr: ast.expr = call_node
     if is_async:
         if not (isinstance(parent, ast.Await) and parent.value is call_node): raise NeedsInput(f'{caller_mod.file_path}:{call_node.lineno} does not await `{function_name}(...)` directly', NeededInput.PROOF)
         consumer_expr = parent
         parent = caller_node_index.parents.get(consumer_expr)
-    if isinstance(parent, ast.For) and parent.iter is consumer_expr: return _try_build_pushed_for_loop(caller_mod, caller_node_index, parent, consumer_expr, source_path)
+    if isinstance(parent, ast.For) and parent.iter is consumer_expr:
+        for_stmt, call_expr = (parent, consumer_expr)
+        fallback = _IterableProtocolConsumer.for_node(caller_mod, for_stmt)
+        if for_stmt.orelse or not isinstance(for_stmt.target, ast.Name) or caller_mod.file_path != source_path or ((caller_fn := _enclosing_function_of(for_stmt, caller_node_index.parents)) is None) or _loop_body_escapes_or_suspends(for_stmt.body):
+            return fallback
+        loop_var = for_stmt.target.id
+        for_node_ids = {id(n) for n in ast.walk(for_stmt)}
+        outer_bound: set[str] = set({arg.arg for arg in (*caller_fn.args.posonlyargs, *caller_fn.args.args, *caller_fn.args.kwonlyargs, *variadic_parameters(caller_fn.args))})
+        outer_reads: set[str] = set()
+        for node in function_nodes(caller_fn):
+            if id(node) not in for_node_ids and isinstance(node, ast.Name):
+                if isinstance(node.ctx, (ast.Store, ast.Del)): outer_bound.add(node.id)
+                elif isinstance(node.ctx, ast.Load): outer_reads.add(node.id)
+        body_stores: set[str] = set()
+        body_loads_ordered: list[str] = []
+        for stmt in for_stmt.body:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Name):
+                    if isinstance(node.ctx, (ast.Store, ast.Del)): body_stores.add(node.id)
+                    elif isinstance(node.ctx, ast.Load) and node.id not in body_loads_ordered: body_loads_ordered.append(node.id)
+        if loop_var in body_stores or body_stores & (outer_bound | outer_reads): return fallback
+        captured_raw = tuple((name for name in body_loads_ordered if name != loop_var and name not in body_stores and (name in outer_bound)))
+        self_alias: str | None = None
+        if 'self' in captured_raw: self_alias = require_fresh_declaration_name('owner', set(captured_raw) | body_stores | {loop_var, 'self'}, kind='parameter', alternatives=('caller', 'host', 'context', 'receiver'))
+        param_names = tuple((self_alias if name == 'self' and self_alias is not None else name for name in captured_raw))
+        fn = caller_fn
+        anns: dict[str, ast.expr] = {param.arg: param.annotation for param in ParameterAnnotations.of((*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)).annotated}
+        for child in function_nodes(fn):
+            if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name): anns.setdefault(child.target.id, child.annotation)
+        all_anns = anns
+        param_anns: dict[str, ast.expr] = {param_name: all_anns[raw_name] for raw_name, param_name in zip(captured_raw, param_names, strict=True) if raw_name in all_anns}
+        return _PushedForLoopConsumer(file_path=caller_mod.file_path, for_stmt=for_stmt, call_expr=call_expr, loop_var=loop_var, rewritten_body=_rewrite_loop_body_names(for_stmt.body, loop_var, self_alias), param_names=param_names, call_arg_exprs=captured_raw, param_annotations=param_anns)
     if _is_iterable_protocol_context(caller_node_index, parent, consumer_expr): return _IterableProtocolConsumer.for_node(caller_mod, call_node)
-    parent_name = type(parent).__name__ if parent is not None else 'None'
-    raise NeedsInput(f'{caller_mod.file_path}:{call_node.lineno} uses `{function_name}(...)` in a non-iterable context ({parent_name}); callers are not closed to iteration', NeededInput.PROOF)
+    raise NeedsInput(f"{caller_mod.file_path}:{call_node.lineno} uses `{function_name}(...)` in a non-iterable context ({(type(parent).__name__ if parent is not None else 'None')}); callers are not closed to iteration", NeededInput.PROOF)
 
 _SIGNATURE_PRESERVING_DECORATORS: frozenset[str] = frozenset({'classmethod', 'staticmethod', 'abstractmethod', 'override', 'final'})
 
 def _call_compatible_with_function(call: ast.Call, fn: FunctionNode) -> bool:
-    """Whether `call` can bind statically to `fn` without raising TypeError on argument shape."""
     if (kw := CallKeywords.of(call.keywords)).splats or any((isinstance(arg, ast.Starred) for arg in call.args)): return True
     dec_names = tuple((ExpressionReference.decoded(dec).terminal_name for dec in fn.decorator_list))
     if any((name not in _SIGNATURE_PRESERVING_DECORATORS for name in dec_names)): return True
@@ -340,15 +302,9 @@ def _call_compatible_with_function(call: ast.Call, fn: FunctionNode) -> bool:
         if bound > len(all_pos) and (not has_vararg) or (pos_count > len((rem_pos := all_pos[bound:])) and (not has_vararg)): continue
         rem_posonly_len = max(0, len(args.posonlyargs) - bound)
         if kw_names & (filled_regular := {arg.arg for idx, arg in enumerate(rem_pos[:min(pos_count, len(rem_pos))]) if idx >= rem_posonly_len}): continue
-        available_regular = {arg.arg for idx, arg in enumerate(rem_pos) if idx >= rem_posonly_len and arg.arg not in filled_regular}
-        if not has_kwarg and (not kw_names.issubset(available_regular | kwonly_names)) or not required_kwonly.issubset(kw_names): continue
-        missing_required_pos = False
-        for idx in range(pos_count, len(rem_pos)):
-            if bound + idx >= pos_defaults_start: continue
-            if idx < rem_posonly_len or rem_pos[idx].arg not in kw_names:
-                missing_required_pos = True
-                break
-        if not missing_required_pos: return True
+        if not has_kwarg and (not kw_names.issubset({arg.arg for idx, arg in enumerate(rem_pos) if idx >= rem_posonly_len and arg.arg not in filled_regular} | kwonly_names)) or not required_kwonly.issubset(kw_names):
+            continue
+        if not any((not bound + idx >= pos_defaults_start and (idx < rem_posonly_len or rem_pos[idx].arg not in kw_names) for idx in range(pos_count, len(rem_pos)))): return True
     return False
 
 def _dotted_expr_parts(expression: ast.AST) -> tuple[str, ...] | None:
@@ -368,20 +324,17 @@ def _import_binding_qualified_name(binding_node: ast.AST, bound_name: str) -> st
             if (local := (alias.asname or alias.name.split('.', 1)[0])) == bound_name: return alias.name if alias.asname else alias.name.split('.', 1)[0]
     if isinstance(binding_node, ast.ImportFrom) and binding_node.level == 0 and binding_node.module:
         for alias in binding_node.names:
-            if alias.name == '*': continue
-            if (local := (alias.asname or alias.name)) == bound_name: return f'{binding_node.module}.{alias.name}'
+            if alias.name != '*' and (local := (alias.asname or alias.name)) == bound_name: return f'{binding_node.module}.{alias.name}'
     return None
 
 def _local_import_or_shadow_status(root_name: str, expression: ast.AST, parents: AstParentIndex) -> tuple[bool, str | None]:
-    """Return `(is_bound_locally, imported_qualified_name_if_unambiguous_import)`."""
     node = parents.get(expression)
     while node is not None:
         match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
                 if root_name in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node): return (True, None)
-                body = node.body if isinstance(node.body, list) else [node.body]
                 collector = ScopeBindingCollector()
-                for statement in body: collector.visit(statement)
+                for statement in node.body if isinstance(node.body, list) else [node.body]: collector.visit(statement)
                 if (nodes := collector.binding_nodes.get(root_name)):
                     return (True, only) if len((resolved := {_import_binding_qualified_name(binding, root_name) for binding in nodes})) == 1 and (only := next(iter(resolved))) is not None else (True, None)
             case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
@@ -404,7 +357,6 @@ def _resolved_non_reaching_receiver(
     scanned_module_names: frozenset[str],
     scanned_top_level_packages: frozenset[str],
 ) -> bool:
-    """Whether `expression` provably resolves to a known non-reaching class, module, or external import."""
     parts = _dotted_expr_parts(expression)
     if parts is None: return False
     is_local, local_import_base = _local_import_or_shadow_status(parts[0], expression, parents)
@@ -422,7 +374,6 @@ def _resolved_non_reaching_receiver(
     )
 
 def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, hierarchy: _ResolvedZeroOneHierarchy) -> tuple[_ZeroOneConsumer, ...]:
-    """Prove every reference to `function` (or its overriding hierarchy) is a closed iterable/loop call."""
     is_private = function.name.startswith('_')
     is_async = isinstance(function, ast.AsyncFunctionDef)
     bindings = snapshot.module_binding_proof
@@ -452,12 +403,10 @@ def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str,
     definite_hits: list[tuple[ParsedModule, ModuleNodeIndex, ast.Attribute, ast.Call | None]] = []
     deferred_checks: list[tuple[ParsedModule, ModuleNodeIndex, ast.Attribute, ast.Call | None, ReceiverSpan]] = []
     for mod in snapshot.parsed_modules:
-        if function.name not in mod.source: continue
-        if not (attr_nodes := (node_index := mod.fact(ModuleNodeIndex)).attributes_by_attr.get(function.name, ())): continue
+        if function.name not in mod.source or not (attr_nodes := (node_index := mod.fact(ModuleNodeIndex)).attributes_by_attr.get(function.name, ())): continue
         reaching_class_ranges: list[tuple[int, int]] = []
         if mod.file_path in reaching_files:
-            for _cls_idx, cls_node in mod.syntax_index.indexed_nodes_of_type(ast.ClassDef):
-                if (sym := f'{mod.module_name}.{cls_node.name}') in reaching_symbols: reaching_class_ranges.append((cls_node.lineno, cls_node.end_lineno or cls_node.lineno))
+            reaching_class_ranges.extend(((cls_node.lineno, cls_node.end_lineno or cls_node.lineno) for _cls_idx, cls_node in mod.syntax_index.indexed_nodes_of_type(ast.ClassDef) if (sym := f'{mod.module_name}.{cls_node.name}') in reaching_symbols))
         local_owner_qualnames = hierarchy.owner_qualnames_by_file.get(mod.file_path, frozenset())
         for node in attr_nodes:
             parent = node_index.parents.get(node)
@@ -477,8 +426,7 @@ def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str,
     inferred_receivers = snapshot.type_checker.receiver_types(tuple(dict.fromkeys((span for _, _, _, _, span in deferred_checks)))) if deferred_checks else {}
     receiver_proof = MethodOwnerReceiverProof(snapshot.compact_class_index, snapshot.declared_receiver_typing, reaching_symbols)
     all_hits = list(definite_hits)
-    for mod, node_index, node, parent_call, span in deferred_checks:
-        if receiver_proof.reaches(inferred_receivers.get(span), mod, node.value, method_name=function.name, line=node.lineno): all_hits.append((mod, node_index, node, parent_call))
+    all_hits.extend(((mod, node_index, node, parent_call) for mod, node_index, node, parent_call, span in deferred_checks if receiver_proof.reaches(inferred_receivers.get(span), mod, node.value, method_name=function.name, line=node.lineno)))
     for mod, node_index, node, parent_call in all_hits:
         if parent_call is None: raise NeedsInput(f'{mod.file_path}:{node.lineno} references `.{function.name}` as a value; callers are not closed', NeededInput.PROOF)
         consumers.append(_classify_consumer_use(mod, node_index, parent_call, is_async=is_async, function_name=function.name, source_path=hierarchy.family_file_path))
@@ -487,7 +435,6 @@ def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str,
 
 @dataclass(frozen=True, kw_only=True)
 class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHierarchySpecMixin, NewNominalFamilyMethodSpecMixin):
-    """A 0/1 tuple producer (or overriding hierarchy) proved safe to replace with a Held/Absent family."""
     cross_module_imports: tuple[tuple[str, str], ...]
     pushed_loop_plan: _ActivePushedLoop
     needs_iter: bool
@@ -508,7 +455,7 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
         absent_name = f'Absent{family_name}'
         held_name = f'Held{family_name}'
         for candidate_name in (family_name, absent_name, held_name):
-            if candidate_name in existing_names: raise NeedsInput(f'`{candidate_name}` is already bound in `{family_file_path}`; pick another family name', NeededInput.OWNER_PICK)
+            NeedsInput.fail_if(candidate_name in existing_names, f'`{candidate_name}` is already bound in `{family_file_path}`; pick another family name', NeededInput.OWNER_PICK)
         import_graph = snapshot.module_import_graph
         needed_by_ext_file: dict[str, list[str]] = {}
         for member in hierarchy.members:
@@ -520,7 +467,7 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
         for ext_file, needed_names in sorted(needed_by_ext_file.items()):
             ext_bound = _module_top_level_bound_names(snapshot.parsed_module_for_source_path(ext_file).module)
             for name in needed_names:
-                if name in ext_bound: raise NeedsInput(f'`{name}` is already bound in override module `{ext_file}`; pick another family name', NeededInput.OWNER_PICK)
+                NeedsInput.fail_if(name in ext_bound, f'`{name}` is already bound in override module `{ext_file}`; pick another family name', NeededInput.OWNER_PICK)
                 try: import_src = import_graph.required_import_source(importing_file_path=ext_file, imported_file_path=family_file_path, imported_name=name)
                 except ValueError as error: raise NeedsInput(str(error), NeededInput.SOURCE_CHANGE) from error
                 cross_module_imports.append((ext_file, import_src))
@@ -531,9 +478,7 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
             if not pushed_candidates:
                 raise NeedsInput(f'`{target.qualname}` has no pushable consumer `for`-loop; generating a bare `__iter__`-only 3-class wrapper owns no domain behavior and duplicates sibling presence wrappers (`duplicate_class`)', NeededInput.SOURCE_CHANGE)
             raise NeedsInput(f'`{target.qualname}` has {len(pushed_candidates)} pushable consumer `for`-loops; push one domain behavior onto the family explicitly instead of emitting a bare `__iter__` wrapper', NeededInput.SOURCE_CHANGE)
-        pushed_loop_plan = _ActivePushedLoop(consumer=pushed_candidates[0])
-        needs_iter = any((consumer.requires_iter() for consumer in consumers))
-        return cls(family_file_path=family_file_path, function=function, enclosure=enclosure, element_type=hierarchy.element_type, members=hierarchy.members, cross_module_imports=tuple(cross_module_imports), pushed_loop_plan=pushed_loop_plan, needs_iter=needs_iter, family_name=family_name, family_docstring=family_docstring, method_name=method_name, method_docstring=method_docstring, insert_before_stmt=insert_before)
+        return cls(family_file_path=family_file_path, function=function, enclosure=enclosure, element_type=hierarchy.element_type, members=hierarchy.members, cross_module_imports=tuple(cross_module_imports), pushed_loop_plan=_ActivePushedLoop(consumer=pushed_candidates[0]), needs_iter=any((consumer.requires_iter() for consumer in consumers)), family_name=family_name, family_docstring=family_docstring, method_name=method_name, method_docstring=method_docstring, insert_before_stmt=insert_before)
     def rationale(self) -> str: return f'Replace 0/1 tuple returns in `{self.function.name}` with nominal family `{self.family_name}` (`Absent{self.family_name}` / `Held{self.family_name}`)'
     def _render_family_classes(self) -> str:
         elem_src = ast.unparse(self.element_type)
@@ -568,12 +513,11 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
             if (witness := bindings.reference_or_builtin_witness_at(family_module, ast.Name(id=name, ctx=ast.Load()), line=self.insert_before_stmt.lineno)) is None:
                 extra_edits.append(ModuleImportMutation.from_source(file_path=self.family_file_path, import_source=import_src, rationale=rationale))
             elif witness.qualified_name not in expected_qnames: raise NeedsInput(f'`{name}` is bound to `{witness.qualified_name}` in `{self.family_file_path}`', NeededInput.SOURCE_CHANGE)
-        for ext_file, import_src in self.cross_module_imports: extra_edits.append(ModuleImportMutation.from_source(file_path=ext_file, import_source=import_src, rationale=rationale))
+        extra_edits.extend((ModuleImportMutation.from_source(file_path=ext_file, import_source=import_src, rationale=rationale) for ext_file, import_src in self.cross_module_imports))
         return (*extra_edits, *tuple((SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(sorted(reps, key=lambda item: (item.start_offset, item.end_offset))), rationale=rationale) for file_path, reps in replacements_by_file.items())))
 
 @dataclass(frozen=True, kw_only=True)
 class ZeroOneTupleToFamilyOperation(NewNominalFamilyOperationABC):
-    """Replace a 0/1 tuple returning function with a Held/Absent nominal family."""
     method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default='apply')
     def __post_init__(self) -> None:
         for label, ident in (('family_name', self.family_name), ('method_name', self.method_name)):

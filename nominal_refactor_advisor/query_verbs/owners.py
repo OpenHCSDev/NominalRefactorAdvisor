@@ -1,17 +1,3 @@
-"""Who already owns this: existing functions, methods and classes ranked against an intent.
-
-pm-trainer-b-chat was about to write a tensor fingerprint for a cache key while
-`LaunchDigests.module_state` already owned version-stamped weight digests, and wrote a
-union-find beside `split_sft_train_eval`'s own. Before writing a function, ask
-`nra query owners "digest of tensors"`: every function and method is scored on the intent's
-words, matched against its own name (strongest), its docstring's first line, and the names it
-calls, then rolled up to the classes that hold the matches.
-
-A word matches a term when one contains the other after a light plural trim (`tensors` matches
-`_digest_tensors`, `digest` matches `hexdigest`). Words shorter than three letters and stop
-words are ignored. A candidate lists which word matched where, so the ranking can be checked.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -26,16 +12,13 @@ from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 _STOP_WORDS = frozenset({'the', 'and', 'for', 'with', 'from', 'into', 'that', 'this', 'its', 'per', 'each', 'any'})
 _IDENTIFIER_PARTS = re.compile('[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\\d+')
 
-def terms(text: str) -> frozenset[str]:
-    """Lower-case words of identifiers and prose: `_digest_tensors` gives `digest`, `tensor`."""
-    return frozenset((_trimmed(part.lower()) for part in _IDENTIFIER_PARTS.findall(text) if len(part) >= 3 and part.lower() not in _STOP_WORDS))
+def terms(text: str) -> frozenset[str]: return frozenset((_trimmed(part.lower()) for part in _IDENTIFIER_PARTS.findall(text) if len(part) >= 3 and part.lower() not in _STOP_WORDS))
 
 def _trimmed(word: str) -> str: return word[:-1] if len(word) > 3 and word.endswith('s') else word
 _Evidence = declare_record('_Evidence', [('weight', 'int'), ('where', 'str')])
 
 @dataclass
 class OwnerCandidate:
-    """One function or method, the words it answers, and the class that holds it."""
     fqn: str
     location: str
     owner_class: str
@@ -56,7 +39,6 @@ class OwnerCandidate:
     def explanation(self) -> str: return '; '.join((f'{word}: {e.where}' for word, e in sorted(self.evidence.items())))
 
 def owner_candidates(index: RepositoryQueryIndex) -> list[OwnerCandidate]:
-    """Every function and method the index holds, with its docstring line and the calls it makes."""
     calls_by_scope: dict[str, set[str]] = defaultdict(set)
     for sites in index.call_sites_by_path.values():
         for leaf, dotted, _line, scope, _depth, _expr in sites: calls_by_scope[scope].add(dotted or leaf)
@@ -64,9 +46,7 @@ def owner_candidates(index: RepositoryQueryIndex) -> list[OwnerCandidate]:
     for module in index.modules:
         docs: Mapping[str, str] = dict(module.docstrings)
         location = index.relpath(module.source_path)
-        for symbol in module.symbols:
-            if symbol.declares(CallableDecl):
-                candidates.append(OwnerCandidate(symbol.fqn, f'{location}:{symbol.start_line}', '', terms(symbol.local_qualname), symbol.doc_summary, frozenset(calls_by_scope.get(symbol.fqn, ()))))
+        candidates.extend((OwnerCandidate(symbol.fqn, f'{location}:{symbol.start_line}', '', terms(symbol.local_qualname), symbol.doc_summary, frozenset(calls_by_scope.get(symbol.fqn, ()))) for symbol in module.symbols if symbol.declares(CallableDecl)))
         for cls in module.classes:
             for name, kind, line, _signature, _abstract, is_function in cls.members:
                 if not is_function: continue

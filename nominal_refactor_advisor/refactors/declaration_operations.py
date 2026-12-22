@@ -12,13 +12,10 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True, kw_only=True)
 class DeclarationMutationOperationABC(SourceReprovedOperation):
-    """Source-proved mutation of one named declaration's source region."""
     source_authority: ClassVar[type[DeclarationRegionSourceAuthority]]
     @property
     @abstractmethod
-    def replacement_source(self) -> str:
-        """Project the leaf operation's declared replacement payload."""
-        raise NotImplementedError
+    def replacement_source(self) -> str: raise NotImplementedError
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         _target_identifier, target, node = self.target_node_from_context(snapshot)
         authority = type(self).source_authority(node=node, source=snapshot.sources_by_file_path[target.file_path])

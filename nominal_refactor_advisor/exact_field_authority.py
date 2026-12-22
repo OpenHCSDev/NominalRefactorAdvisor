@@ -1,12 +1,11 @@
-"""Source proof for factoring repeated dataclass fields into one authority."""
 from __future__ import annotations
+from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import combinations
-from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_projection import CallKeywords, NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
+from nominal_refactor_advisor.ast_projection import ExpressionReference, CallKeywords, NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, ParsedModule
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, build_class_family_index
 from nominal_refactor_advisor.class_index import ClassBodyModuleScope, ClassBodyNormalForm, ModuleNominalBindingSnapshot
@@ -18,7 +17,6 @@ from nominal_refactor_advisor.source_geometry import ClassHeaderSourceSpan, Sour
 
 @dataclass(frozen=True)
 class ExactDataclassDecorator:
-    """One resolved dataclass decorator and its reusable source spelling."""
     frozen: bool
     source: str
     @classmethod
@@ -39,14 +37,12 @@ class ExactDataclassDecorator:
         return cls(frozen, source)
 
 class DefaultFreeField(StatementValueQuestion[None]):
-    """A promoted field moves without a default: one with a value stays put."""
     def supplied(self, value: SuppliedValue) -> None: raise ValueError('Promoted dataclass fields must be default-free names')
-    def bare(self, value: NoStatementValue) -> None: """A bare annotation is the default-free field the promotion moves."""
+    def bare(self, value: NoStatementValue) -> None: pass
 DEFAULT_FREE_FIELD = DefaultFreeField()
 
 @dataclass(frozen=True)
 class ExactDataclassFieldSemantics:
-    """One default-free field's class-body normal form, bound only outside the class."""
     name: str
     digest: str
     normal_form: ClassBodyNormalForm = field(compare=False)
@@ -64,7 +60,6 @@ ExactDataclassFieldParticipant = declare_record('ExactDataclassFieldParticipant'
 
 @dataclass(frozen=True)
 class ExactDataclassFieldAuthorityComponent:
-    """One source-proved repeated field prefix without an existing owner."""
     participants: tuple[ExactDataclassFieldParticipant, ...]
     fields: tuple[ExactDataclassFieldSemantics, ...]
     def __post_init__(self) -> None:
@@ -73,10 +68,8 @@ class ExactDataclassFieldAuthorityComponent:
         if any((participant.fields[:len(self.fields)] != self.fields for participant in self.participants)): raise ValueError('Exact dataclass field authority has a divergent prefix')
     @property
     def file_path(self) -> str: return self.participants[0].indexed_class.file_path
-    @property
-    def participant_class_names(self) -> tuple[str, ...]: return tuple((item.indexed_class.qualname for item in self.participants))
-    @property
-    def field_names(self) -> tuple[str, ...]: return tuple((field.name for field in self.fields))
+    participant_class_names = CollectionAttributeProjection('participants', 'indexed_class.qualname')
+    field_names = CollectionAttributeProjection('fields', 'name')
     @property
     def evidence_field_name(self) -> str: return self.fields[-1].name
     @property
@@ -84,7 +77,6 @@ class ExactDataclassFieldAuthorityComponent:
 
 @dataclass(frozen=True)
 class ExactDataclassFieldAuthorityComponentBuilder:
-    """Derive repeated leading-field components from current source."""
     parsed_modules: tuple[ParsedModule, ...]
     class_index: ClassFamilyIndex
     @classmethod
@@ -101,7 +93,28 @@ class ExactDataclassFieldAuthorityComponentBuilder:
             comment_lines = SourceCommentLineIndex.from_source(parsed_module.source)
             annotation_mode = ModuleAnnotationEvaluationMode.from_module(parsed_module.module)
             for indexed_class in indexed_classes:
-                try: participant = self._participant(indexed_class, scopes[indexed_class.line], source_segments, comment_lines, annotation_mode)
+                try:
+                    scope = scopes[indexed_class.line]
+                    node = indexed_class.node
+                    refusal = 'Dataclass is not a base-free promotion participant'
+                    declaration = indexed_class.dataclass_declaration.require_standard(refusal)
+                    if '.' in indexed_class.qualname or node.bases or node.keywords or declaration.failures or (not ClassHeaderSourceSpan(node, source_segments.lines).is_reconstructible): raise ValueError(refusal)
+                    if any((isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and (child.id in {'super', '__class__'}) for statement in FunctionDefinition.within(node.body) for child in ast.walk(statement))):
+                        raise ValueError('Dataclass methods depend on the current MRO')
+                    if not declaration.fields or any((not field.role.contributes_stored_init_field for field in declaration.fields)): raise ValueError('Dataclass fields do not form a stored-init product')
+                    direct_fields: list[ast.AnnAssign] = []
+                    field_phase = True
+                    for index, statement in enumerate(node.body):
+                        if index == 0 and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str): continue
+                        if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+                            if not field_phase: raise ValueError('Dataclass fields are not one leading run')
+                            direct_fields.append(statement)
+                            continue
+                        field_phase = False
+                    if tuple((field.name for field in declaration.fields)) != tuple((statement.target.id for statement in direct_fields)): raise ValueError('Dataclass field declarations are not source-complete')
+                    decorator = ExactDataclassDecorator.from_class(indexed_class, scope.declaration, source_segments, comment_lines)
+                    class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
+                    participant = ExactDataclassFieldParticipant(indexed_class, decorator, tuple((ExactDataclassFieldSemantics.from_statement(statement, scope, class_bound_names, comment_lines, annotation_mode) for statement in direct_fields)))
                 except ValueError: continue
                 participants.append(participant)
         return sorted_tuple(participants, key=lambda item: (item.indexed_class.file_path, item.indexed_class.line, item.indexed_class.qualname))
@@ -114,27 +127,6 @@ class ExactDataclassFieldAuthorityComponentBuilder:
         if len((components := tuple((component for component in self.proven_components if component.file_path == file_path and class_qualname in component.participant_class_names and (component.evidence_field_name == field_name))))) != 1:
             raise ValueError(f'Field {class_qualname}.{field_name} belongs to {len(components)} current exact dataclass field authority components')
         return components[0]
-    def _participant(self, indexed_class: IndexedClass, scope: ClassBodyModuleScope, source_segments: SourceLineSegmentAuthority, comment_lines: SourceCommentLineIndex, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> ExactDataclassFieldParticipant:
-        node = indexed_class.node
-        refusal = 'Dataclass is not a base-free promotion participant'
-        declaration = indexed_class.dataclass_declaration.require_standard(refusal)
-        if '.' in indexed_class.qualname or node.bases or node.keywords or declaration.failures or (not ClassHeaderSourceSpan(node, source_segments.lines).is_reconstructible): raise ValueError(refusal)
-        if any((isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and (child.id in {'super', '__class__'}) for statement in FunctionDefinition.within(node.body) for child in ast.walk(statement))):
-            raise ValueError('Dataclass methods depend on the current MRO')
-        if not declaration.fields or any((not field.role.contributes_stored_init_field for field in declaration.fields)): raise ValueError('Dataclass fields do not form a stored-init product')
-        direct_fields: list[ast.AnnAssign] = []
-        field_phase = True
-        for index, statement in enumerate(node.body):
-            if index == 0 and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str): continue
-            if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
-                if not field_phase: raise ValueError('Dataclass fields are not one leading run')
-                direct_fields.append(statement)
-                continue
-            field_phase = False
-        if tuple((field.name for field in declaration.fields)) != tuple((statement.target.id for statement in direct_fields)): raise ValueError('Dataclass field declarations are not source-complete')
-        decorator = ExactDataclassDecorator.from_class(indexed_class, scope.declaration, source_segments, comment_lines)
-        class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-        return ExactDataclassFieldParticipant(indexed_class, decorator, tuple((ExactDataclassFieldSemantics.from_statement(statement, scope, class_bound_names, comment_lines, annotation_mode) for statement in direct_fields)))
 
 def _common_prefix(left: tuple[ExactDataclassFieldSemantics, ...], right: tuple[ExactDataclassFieldSemantics, ...]) -> tuple[ExactDataclassFieldSemantics, ...]:
     prefix = []

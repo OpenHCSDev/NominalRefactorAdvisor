@@ -1,11 +1,3 @@
-"""Detector for repeated consumer raw-extraction + dict-assembly boilerplate (IMPL-12 / BOUND-2).
-
-When three or more consumer functions across multiple modules outside an owned class family
-extract values through the same zero-argument method on that family (e.g. ``obj.parameters()``)
-and hand-assemble dictionaries sharing the same multi-key string schema (e.g.
-``{"params": ..., "lr": ..., "weight_decay": ...}``), the consumers are restating an
-assembly contract that belongs on one method of the owning family (Paper1 Thm 4.6 / IMPL-12).
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -28,7 +20,6 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.semantic_match import as_ast, name_id
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 _ZERO_ARG_PUBLIC_METHOD_CALL_RE = re.compile('\\.\\s*[A-Za-z]\\w*\\s*\\(\\s*\\)')
 _COLLECTION_WRAPPERS = frozenset({'list', 'tuple', 'set', 'frozenset'})
 _MUTATING_COLLECTION_METHODS = frozenset({'append', 'extend'})
@@ -97,7 +88,6 @@ def _binding_target_key_visitor_fn(node: ast.AST, self_param: str) -> tuple[str,
     return (_key, _self_attr)
 
 class _FunctionHasSchemaDictProbe(NonNestedScopeVisitor):
-    """Fast precheck: True iff a function body contains a >=2-string-key Dict literal."""
     def __init__(self) -> None: self.found = False
     def visit_Dict(self, node: ast.Dict) -> None:
         if self.found: return
@@ -180,60 +170,58 @@ def _function_dict_assembly_visitor(_roots, parsed_module: ParsedModule, resolve
     for _item in _roots: _visit(_item)
     return sites
 
-class _ModuleFunctionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Walk classes and functions in one module to run ``_FunctionDictAssemblyVisitor`` per scope."""
-    def __init__(self, parsed_module: ParsedModule) -> None:
-        self._parsed_module = parsed_module
-        self._resolver: ProbeOwnerResolver | None = None
-        self._imported: frozenset[str] | None = None
-        self._class_stack: list[str] = []
-        self._fn_stack: list[str] = []
-        self.sites: list[ConsumerDictAssemblySite] = []
-    def _get_resolver(self) -> ProbeOwnerResolver:
-        if self._resolver is None: self._resolver = ProbeOwnerResolver.of(self._parsed_module)
-        return self._resolver
-    def _get_imported(self) -> frozenset[str]:
-        if self._imported is None: self._imported = frozenset(imported_module_names(self._parsed_module))
-        return self._imported
-    def _scan_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._fn_stack.append(node.name)
+def _module_function_collector(_root, parsed_module: ParsedModule):
+    _parsed_module = parsed_module
+    (_resolver): ProbeOwnerResolver | None = None
+    (_imported): frozenset[str] | None = None
+    (_class_stack): list[str] = []
+    (_fn_stack): list[str] = []
+    (sites): list[ConsumerDictAssemblySite] = []
+    def _get_resolver() -> ProbeOwnerResolver:
+        nonlocal _resolver
+        if _resolver is None: _resolver = ProbeOwnerResolver.of(_parsed_module)
+        return _resolver
+    def _get_imported() -> frozenset[str]:
+        nonlocal _imported
+        if _imported is None: _imported = frozenset(imported_module_names(_parsed_module))
+        return _imported
+    def _scan_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        _fn_stack.append(node.name)
         dict_probe = _FunctionHasSchemaDictProbe()
         for statement in node.body:
             dict_probe.visit(statement)
             if dict_probe.found: break
         if dict_probe.found:
-            qual_parts = [*self._class_stack, *self._fn_stack]
-            symbol = f"{self._parsed_module.module_name}.{'.'.join(qual_parts)}"
-            enclosing_class = f"{self._parsed_module.module_name}.{'.'.join(self._class_stack)}" if self._class_stack else ''
+            symbol = f"{_parsed_module.module_name}.{'.'.join([*_class_stack, *_fn_stack])}"
+            enclosing_class = f"{_parsed_module.module_name}.{'.'.join(_class_stack)}" if _class_stack else ''
             params = (*node.args.posonlyargs, *node.args.args)
-            _body_visitor_sites = _function_dict_assembly_visitor(node.body, parsed_module=self._parsed_module, resolver_factory=self._get_resolver, imported=self._get_imported(), symbol=symbol, enclosing_class_symbol=enclosing_class, self_param=params[0].arg if self._class_stack and params else '')
-            self.sites.extend(_body_visitor_sites)
-        for statement in node.body: self.visit(statement)
-        self._fn_stack.pop()
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_stack.append(node.name)
-        self.generic_visit(node)
-        self._class_stack.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._scan_function(node)
+            _body_visitor_sites = _function_dict_assembly_visitor(node.body, parsed_module=_parsed_module, resolver_factory=_get_resolver, imported=_get_imported(), symbol=symbol, enclosing_class_symbol=enclosing_class, self_param=params[0].arg if _class_stack and params else '')
+            sites.extend(_body_visitor_sites)
+        for statement in node.body: _visit(statement)
+        _fn_stack.pop()
+    def _visit(_node):
+        match _node:
+            case ast.ClassDef() as node:
+                _class_stack.append(node.name)
+                visit_children(node, _visit)
+                _class_stack.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _scan_function(node)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return sites
 
 class ConsumerDictAssemblyFamily(RestatingSiteFamily[ConsumerDictAssemblyModule]):
-    """Per-module projection collecting consumer raw-extraction + dict-assembly sites."""
     item_type = ConsumerDictAssemblyModule
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ConsumerDictAssemblySite]:
         if PythonSourcePathPolicy.is_test_path(parsed_module.path) or '{' not in (source := parsed_module.source) or ':' not in source or ('(' not in source) or ('.' not in source): return
-        collector = _ModuleFunctionCollector(parsed_module)
-        collector.visit(parsed_module.module)
-        yield from collector.sites
+        _collector_sites = _module_function_collector(parsed_module.module, parsed_module)
+        yield from _collector_sites
 
-def _owning_family_root(symbol: str, index: CompactClassFamilyIndex) -> str:
-    """Return the highest scanned ancestor of ``symbol`` when unique, else ``symbol``."""
-    ancestors = [anc for anc in index.ancestor_symbols(symbol) if anc in index.classes_by_symbol]
-    return roots[0] if len((roots := [anc for anc in ancestors if not any((parent in index.classes_by_symbol for parent in index.ancestor_symbols(anc)))])) == 1 else symbol
+def _owning_family_root(symbol: str, index: CompactClassFamilyIndex) -> str: return roots[0] if len((roots := [anc for anc in [anc for anc in index.ancestor_symbols(symbol) if anc in index.classes_by_symbol] if not any((parent in index.classes_by_symbol for parent in index.ancestor_symbols(anc)))])) == 1 else symbol
 
 class RepeatedConsumerDictAssemblyDetector(CompactClassIndexMultiProjectionDetector, IssueDetector):
-    """Detect repeated consumer extraction + multi-key dict assembly outside one owned family."""
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
@@ -257,26 +245,24 @@ class RepeatedConsumerDictAssemblyDetector(CompactClassIndexMultiProjectionDetec
                             needs_full_scan = True
                             break
                         continue
-                    for method_name in anc_indexed.method_names:
-                        if not method_name.startswith('_') and method_name not in _GENERIC_EXTRACTION_METHODS: target_methods.add(method_name)
+                    target_methods.update((method_name for method_name in anc_indexed.method_names if not method_name.startswith('_') and method_name not in _GENERIC_EXTRACTION_METHODS))
                 if needs_full_scan: break
-                for method_name in indexed.method_names:
-                    if not method_name.startswith('_') and method_name not in _GENERIC_EXTRACTION_METHODS: target_methods.add(method_name)
+                target_methods.update((method_name for method_name in indexed.method_names if not method_name.startswith('_') and method_name not in _GENERIC_EXTRACTION_METHODS))
             if needs_full_scan: break
         if needs_full_scan:
             req_mods = set(scope_context.target_module_names)
             file_path_by_mod = scope_context.file_path_by_mod
             for mod_name, source in scope_context.sources_by_mod.items():
-                if mod_name in req_mods or '{' not in source or ':' not in source or ((file_path := file_path_by_mod.get(mod_name, '')) and PythonSourcePathPolicy.is_test_path(Path(file_path))): continue
-                if _ZERO_ARG_PUBLIC_METHOD_CALL_RE.search(source) is not None: req_mods.add(mod_name)
+                if not (mod_name in req_mods or '{' not in source or ':' not in source or ((file_path := file_path_by_mod.get(mod_name, '')) and PythonSourcePathPolicy.is_test_path(Path(file_path)))) and _ZERO_ARG_PUBLIC_METHOD_CALL_RE.search(source) is not None:
+                    req_mods.add(mod_name)
             return {ConsumerDictAssemblyFamily: frozenset(req_mods)}
         if not target_methods: return {}
         call_tokens = tuple((f'.{method}' for method in target_methods))
         req_mods = set(scope_context.target_module_names)
         file_path_by_mod = scope_context.file_path_by_mod
         for mod_name, source in scope_context.sources_by_mod.items():
-            if mod_name in req_mods or '{' not in source or ':' not in source or ((file_path := file_path_by_mod.get(mod_name, '')) and PythonSourcePathPolicy.is_test_path(Path(file_path))): continue
-            if any((token in source for token in call_tokens)): req_mods.add(mod_name)
+            if not (mod_name in req_mods or '{' not in source or ':' not in source or ((file_path := file_path_by_mod.get(mod_name, '')) and PythonSourcePathPolicy.is_test_path(Path(file_path)))) and any((token in source for token in call_tokens)):
+                req_mods.add(mod_name)
         return {ConsumerDictAssemblyFamily: frozenset(req_mods)}
     module_projection_families = (ConsumerDictAssemblyFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.REPEATED_CONSUMER_DICT_ASSEMBLY, 'Consumers repeatedly extract raw state from one family and assemble identical dicts (IMPL-12)', 'Three or more consumer functions across multiple modules outside an owned class family call the same zero-argument extraction method on that family and hand-assemble dictionaries with the same multi-key literal schema. Policy changes to that assembled schema then require editing every consumer in lockstep (Paper1 Theorem 4.6 / IMPL-12 / BOUND-2).', 'one assembly method on the owning class family replacing every consumer dict literal', "three or more external consumers across at least two modules assembling the same multi-key dict schema from one family's extraction method", (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
@@ -287,9 +273,8 @@ class RepeatedConsumerDictAssemblyDetector(CompactClassIndexMultiProjectionDetec
         grouped: dict[tuple[str, str, tuple[str, ...], str], dict[tuple[str, str], SourceLocation]] = defaultdict(dict)
         for mod in modules:
             for site in mod.sites:
-                if not (resolved_symbols := {sym for owner in site.owners for sym in owner.instance_class_symbols(typing) if sym in scanned}) or len((family_roots := {_owning_family_root(sym, context) for sym in resolved_symbols})) != 1:
+                if not (resolved_symbols := {sym for owner in site.owners for sym in owner.instance_class_symbols(typing) if sym in scanned}) or len((family_roots := {_owning_family_root(sym, context) for sym in resolved_symbols})) != 1 or site.enclosing_class_symbol in frozenset(((family_root := next(iter(family_roots))), *context.descendant_symbols(family_root), *context.ancestor_symbols(family_root))):
                     continue
-                if site.enclosing_class_symbol in frozenset(((family_root := next(iter(family_roots))), *context.descendant_symbols(family_root), *context.ancestor_symbols(family_root))): continue
                 group_key = (family_root, site.group, site.detail, site.target_key)
                 fn_key = (site.file_path, site.symbol)
                 loc = site.location

@@ -1,17 +1,3 @@
-"""Behaviour-preserving typing fold for single-site erased decode records (BOUND-1 / IDEN-3).
-
-An erased decode record is a module-private `@dataclass` whose every field is
-typed `object` or `Any` and which is constructed at one call site from literal
-key reads on one mapping.  When the sole consumer unconditionally coerces every
-field through a typed single-argument decoder in the straight-line prefix
-immediately after construction (without escaping the record or reordering
-side-effecting calls or `KeyError`-raising subscripts), this operation moves
-each coercion onto the construction boundary and replaces the erased `object`
-annotations with the proved concrete types.  When a `DeclaredFamily` decoder
-exists for the mapping's tag comparisons, its members' `_decode` methods are
-also checked for absent-key `KeyError` divergence and reported as an explicit
-`NeededInput.PROOF` obstruction.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -43,12 +29,6 @@ _ERASED_TYPE_NAMES: frozenset[str] = frozenset({'object', 'Any', 'None'})
 _CoercedFieldPlan = declare_record('_CoercedFieldPlan', [('field_name', 'str'), ('type_source', 'str'), ('decoder_name', 'str'), ('call_node', 'ast.Call'), ('attr_node', 'ast.Attribute'), ('or_default_source', 'str', '')], namespace={'wrap_raw_expression': lambda self, raw_source: f'{self.decoder_name}({raw_source} or {self.or_default_source})' if self.or_default_source else f'{self.decoder_name}({raw_source})'})
 
 class _RecordVariableAudit(AsyncCompoundStatementVisitor):
-    """Verify every occurrence of `var_name` inside one function body.
-
-    Proves that `var_name` is assigned once (at `assign_stmt`), never
-    reassigned or deleted, never captured by a nested scope, and only ever read
-    through `var_name.<field>` where `<field>` is a declared record field.
-    """
     def __init__(self, var_name: str, assign_stmt: ast.Assign, field_names: frozenset[str]) -> None:
         self._var_name = var_name
         self._assign_stmt = assign_stmt
@@ -95,7 +75,6 @@ class _RecordVariableAudit(AsyncCompoundStatementVisitor):
     def visit_Lambda(self, node: ast.Lambda) -> None: self._visit_nested(node)
 
 class _PurePrefixExpressionVisitor(ast.NodeVisitor):
-    """Check whether an expression has no unproved side effects before folded coercions."""
     def __init__(self, folded_call_ids: frozenset[int], *, allow_outer_call_id: int=-1) -> None:
         self._folded_call_ids = folded_call_ids
         self._allow_outer_call_id = allow_outer_call_id
@@ -148,7 +127,6 @@ def _coercion_call_collector(expr: ast.AST, var_name: str, field_names: frozense
     return tuple(plans)
 
 def _typed_decoders_for_module(parsed: ParsedModule) -> dict[str, str]:
-    """Single-argument typed decoders bound at top level of `parsed`."""
     decoders: dict[str, str] = dict(_BUILTIN_SINGLE_ARG_DECODERS)
     for stmt in parsed.module.body:
         match stmt:
@@ -163,7 +141,6 @@ def _typed_decoders_for_module(parsed: ParsedModule) -> dict[str, str]:
     return decoders
 
 def _statement_blocks_of(container: ast.AST) -> tuple[list[ast.stmt], ...]:
-    """Return every statement block owned by `container` without attribute probing."""
     match container:
         case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body) | ast.ClassDef(body=body) | ast.With(body=body) | ast.AsyncWith(body=body) | ast.ExceptHandler(body=body) | ast.match_case(body=body):
             return (body,)
@@ -172,7 +149,6 @@ def _statement_blocks_of(container: ast.AST) -> tuple[list[ast.stmt], ...]:
     return ()
 
 def _locate_sole_construction(parsed: ParsedModule, class_name: str) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.stmt], int, ast.Assign, ast.Call]:
-    """Return `(enclosing_fn, block, stmt_index, assign_stmt, call_node)` for the one construction."""
     index = parsed.syntax_index
     calls: list[tuple[int, ast.Call]] = []
     for node_index, call in index.indexed_nodes_of_type(ast.Call):
@@ -188,45 +164,39 @@ def _locate_sole_construction(parsed: ParsedModule, class_name: str) -> tuple[as
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 enclosing_fn = ancestor
                 break
-    if enclosing_fn is None: raise NeedsInput(f'`{class_name}` is not constructed inside a function body', NeededInput.PROOF)
+    NeedsInput.fail_if(enclosing_fn is None, f'`{class_name}` is not constructed inside a function body', NeededInput.PROOF)
     for block in _statement_blocks_of(ancestors[-2]):
         for idx, stmt in enumerate(block):
             if stmt is assign_stmt: return (enclosing_fn, block, idx, assign_stmt, call_node)
     raise NeedsInput(f'`{class_name}` construction statement was not located in an enclosing block', NeededInput.PROOF)
 
 def _family_decoder_absent_key_obstruction(snapshot: CodemodSourceSnapshot, parsed: ParsedModule, class_name: str, call_node: ast.Call, field_names: frozenset[str]) -> str:
-    """When `parsed` compares against a `DeclaredFamily`'s `declared_name` and the erased record carries a tag key, check whether that family's `_decode` methods raise `KeyError` on keys the erased record read via `.get()`."""
     if not field_names & {'type', 'kind'} or not any((isinstance(kw.value, ast.Call) and isinstance(kw.value.func, ast.Attribute) and (kw.value.func.attr == 'get') for kw in call_node.keywords)): return ''
     resolver = TypeArgumentResolver(parsed)
     index = parsed.syntax_index
-    compared_symbols: set[str] = set()
-    for node_index, attr in index.indexed_nodes_of_type(ast.Attribute):
-        if attr.attr != DECLARED_NAME: continue
-        if (names := resolver.qualified_names(attr.value, resolver.scope_at(index.ancestor_nodes(node_index)))) and len(names) == 1: compared_symbols.add(names[0])
+    compared_symbols: set[str] = {names[0] for node_index, attr in index.indexed_nodes_of_type(ast.Attribute) if attr.attr == DECLARED_NAME if (names := resolver.qualified_names(attr.value, resolver.scope_at(index.ancestor_nodes(node_index)))) and len(names) == 1}
     if not compared_symbols: return ''
     class_index = snapshot.compact_class_index
     for family_sym in sorted({ancestor for sym in compared_symbols for ancestor in class_index.ancestor_symbols(sym) if ancestor in class_index.classes_by_symbol and class_index.classes_by_symbol[ancestor].is_abstract}):
         for member_sym in sorted(class_index.descendant_symbols(family_sym)):
-            if (member_cls := class_index.classes_by_symbol.get(member_sym)) is None: continue
-            for stmt in ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=member_cls.file_path, qualname=member_cls.qualname)).node.body:
-                if isinstance(stmt, ast.FunctionDef) and stmt.name == '_decode' and (len(stmt.args.args) >= 2):
-                    raw_param = stmt.args.args[1].arg
-                    for sub in ast.walk(stmt):
-                        match sub:
-                            case ast.Subscript(value=ast.Name(id=target_name), slice=key_expr) if target_name == raw_param:
-                                if (key := CompactValueExpression.project(key_expr).constant_string) is not None:
-                                    return f'decoding through `{family_sym}` changes absent-key behaviour: `{member_cls.simple_name}._decode` subscripts `{raw_param}[{key!r}]` while `{class_name}` reads via `.get()`'
+            if (member_cls := class_index.classes_by_symbol.get(member_sym)) is not None:
+                for stmt in ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=member_cls.file_path, qualname=member_cls.qualname)).node.body:
+                    if isinstance(stmt, ast.FunctionDef) and stmt.name == '_decode' and (len(stmt.args.args) >= 2):
+                        raw_param = stmt.args.args[1].arg
+                        for sub in ast.walk(stmt):
+                            match sub:
+                                case ast.Subscript(value=ast.Name(id=target_name), slice=key_expr) if target_name == raw_param:
+                                    if (key := CompactValueExpression.project(key_expr).constant_string) is not None:
+                                        return f'decoding through `{family_sym}` changes absent-key behaviour: `{member_cls.simple_name}._decode` subscripts `{raw_param}[{key!r}]` while `{class_name}` reads via `.get()`'
     return ''
 
 def _non_pure_outer_call_id(expr: ast.expr, folded_ids: frozenset[int]) -> int:
-    """Return `id(expr)` if `expr` is an outer non-folded, non-pure call, else `-1`."""
     if not isinstance(expr, ast.Call) or id(expr) in folded_ids: return -1
     match expr.func:
         case ast.Name(id=name) if name in _PURE_BUILTIN_CALLS: return -1
     return id(expr)
 
 def _collect_straight_line_coercions(block: list[ast.stmt], start_index: int, var_name: str, field_names: frozenset[str], decoder_types: Mapping[str, str], attr_reads_by_field: Mapping[str, list[ast.Attribute]]) -> tuple[_CoercedFieldPlan, ...]:
-    """Collect single-use field coercions from the straight-line prefix after construction."""
     collected: list[_CoercedFieldPlan] = []
     seen_fields: set[str] = set()
     for stmt in block[start_index + 1:]:
@@ -251,7 +221,6 @@ def _collect_straight_line_coercions(block: list[ast.stmt], start_index: int, va
     return tuple(collected)
 
 def _matching_existing_dataclasses(snapshot: CodemodSourceSnapshot, erased_symbol: str, field_names: frozenset[str]) -> tuple[CompactIndexedClass, ...]:
-    """Find non-private scanned `@dataclass` records declaring the exact same fields."""
     if len(field_names) < 2: return ()
     index = snapshot.compact_class_index
     matches: list[CompactIndexedClass] = []
@@ -265,12 +234,6 @@ def _matching_existing_dataclasses(snapshot: CodemodSourceSnapshot, erased_symbo
     return tuple(matches)
 
 def _check_evaluation_order_safety(call_node: ast.Call, ordered_plans: Sequence[_CoercedFieldPlan]) -> None:
-    """Ensure hoisting coercions into `call_node` preserves `KeyError` vs coercion order.
-
-    If any raw mapping read is a subscript `m[k]` (which can raise `KeyError`),
-    a non-total coercion (like `int(...)` or `text(...)`) must not run *before*
-    a later subscript `m[k]` that originally ran during `_Record(...)`.
-    """
     kw_by_name = {kw.arg: kw.value for kw in call_node.keywords if kw.arg}
     saw_non_total_coercion = False
     for plan in ordered_plans:
@@ -280,13 +243,6 @@ def _check_evaluation_order_safety(call_node: ast.Call, ordered_plans: Sequence[
 
 @dataclass(frozen=True, kw_only=True)
 class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
-    """Fold proved straight-line consumer coercions onto an erased decode record.
-
-    Replaces every erased `object`/`Any` field annotation on the private
-    `@dataclass` with its proved concrete consumer type, wraps each sole-site
-    mapping read in its decoder in exact consumer evaluation order, and reads
-    the already-typed field at each consumer site.
-    """
     operation_key_value: ClassVar[str] = 'type_erased_decode_record'
     target: SourceRewriteTarget
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
@@ -298,16 +254,14 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
         if cls_node.bases: raise NeedsInput(f'`{cls_node.name}` declares base classes; typing fold requires a standalone record', NeededInput.PROOF)
         field_stmts: list[ast.AnnAssign] = []
         for stmt in cls_node.body:
-            if is_docstring_statement(stmt): continue
-            match stmt:
-                case ast.AnnAssign(target=ast.Name()): field_stmts.append(stmt)
-                case _: raise NeedsInput(f'`{cls_node.name}` declares non-field body statement(s) that need manual typing', NeededInput.PROOF)
+            if not is_docstring_statement(stmt):
+                match stmt:
+                    case ast.AnnAssign(target=ast.Name()): field_stmts.append(stmt)
+                    case _: raise NeedsInput(f'`{cls_node.name}` declares non-field body statement(s) that need manual typing', NeededInput.PROOF)
         if not field_stmts: raise NeedsInput(f'`{cls_node.name}` declares no annotated fields', NeededInput.PROOF)
         field_names = frozenset((stmt.target.id for stmt in field_stmts if isinstance(stmt.target, ast.Name)))
         if (existing_matches := _matching_existing_dataclasses(snapshot, resolved.required_symbol(snapshot), field_names)):
-            listed = ', '.join((f'`{match.qualname}` ({match.file_path}:{match.line})' for match in existing_matches[:4]))
-            fields_text = ', '.join(sorted(field_names))
-            raise NeedsInput(f'erased record `{cls_node.name}` duplicates the exact field set ({fields_text}) of existing dataclass(es) {listed}; decode directly into the existing domain dataclass and delete `{cls_node.name}` instead of typing a site-local copy in place', NeededInput.OWNER_PICK)
+            raise NeedsInput(f"erased record `{cls_node.name}` duplicates the exact field set ({', '.join(sorted(field_names))}) of existing dataclass(es) {', '.join((f'`{match.qualname}` ({match.file_path}:{match.line})' for match in existing_matches[:4]))}; decode directly into the existing domain dataclass and delete `{cls_node.name}` instead of typing a site-local copy in place", NeededInput.OWNER_PICK)
         enclosing_fn, block, stmt_idx, assign_stmt, call_node = _locate_sole_construction(parsed, cls_node.name)
         if ErasedRecordSiteFamily.read_keys(call_node) is None: raise NeedsInput(f'`{cls_node.name}` construction does not read literal keys from one mapping', NeededInput.PROOF)
         if frozenset((kw_by_name := {kw.arg: kw.value for kw in call_node.keywords if kw.arg})) != field_names:
@@ -338,16 +292,13 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
         line_start = source_text.rfind('\n', 0, call_start) + 1
         call_indent = ' ' * (len(source_text[line_start:call_start]) - len(source_text[line_start:call_start].lstrip(' ')))
         kw_indent = f'{call_indent}    '
-        rendered_keywords = '\n'.join((f'{kw_indent}{plan.field_name}={plan.wrap_raw_expression(source_text[raw_start:raw_end])},' for plan in plans for raw_start, raw_end in (geometry.required_node_offsets(kw_by_name[plan.field_name]),)))
-        replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=call_start, end_offset=call_end, replacement_source=f'{cls_node.name}(\n{rendered_keywords}\n{call_indent})'))
+        replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=call_start, end_offset=call_end, replacement_source=f"{cls_node.name}(\n{'\n'.join((f'{kw_indent}{plan.field_name}={plan.wrap_raw_expression(source_text[raw_start:raw_end])},' for plan in plans for raw_start, raw_end in (geometry.required_node_offsets(kw_by_name[plan.field_name]),)))}\n{call_indent})"))
         for plan in plans:
             c_start, c_end = geometry.required_node_offsets(plan.call_node)
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=c_start, end_offset=c_end, replacement_source=f'{var_name}.{plan.field_name}'))
-        rationale = self.rationale_text(f'Fold proved consumer coercions onto `{cls_node.name}` and type all {len(plans)} field(s) concretely.')
-        return (geometry.nominal_edit(file_path=source_path, replacements=tuple(replacements), rationale=rationale),)
+        return (geometry.nominal_edit(file_path=source_path, replacements=tuple(replacements), rationale=self.rationale_text(f'Fold proved consumer coercions onto `{cls_node.name}` and type all {len(plans)} field(s) concretely.')),)
 
 class ErasedDecodeRecordFindingRecipeSynthesizer(SingleEvidenceSiteFindingRecipeSynthesizer, NominalBoundaryConcept):
-    """Offer `type_erased_decode_record` when every field's consumer coercion is provably behaviour-preserving."""
     missing_context_reason: ClassVar[str] = 'typing an erased decode record needs source context and the record location'
     def _recipe_for_evidence_site(self, finding: RefactorFinding, site: SourceLocation, snapshot: CodemodSourceSnapshot) -> RefactorRecipe:
         operation = TypeErasedDecodeRecordOperation(target=SourceRewriteTarget(file_path=site.file_path, qualname=site.symbol))

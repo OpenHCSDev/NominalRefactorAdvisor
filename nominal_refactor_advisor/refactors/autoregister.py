@@ -8,7 +8,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.assignment_projection import AssignmentStatementNameProjection, SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.refactors.class_member_authority import ClassDeclarationPromotionStatement, ClassMemberPromotionTargets
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.function_projection_targets import ResolvedFunctionProjectionTarget
 from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSemanticMirrorRecipeBuilder, SemanticMirrorFindingRecipeStrategy, SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.refactors.source_insertion import InsertAfterTargetOperation
@@ -40,7 +40,6 @@ from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
 class RegistryKeyDeclarationRewriteMixin:
-    """Reuse exact class-key declaration rewrites across registry operations."""
     def registry_key_declaration_replacements(self, targets: ClassMemberPromotionTargets, entries: tuple[SourceClassKeyEntry, ...], registry_key_attribute: str) -> tuple[SourceTextMutation, ...]:
         entries_by_class = {entry.class_name: entry for entry in entries}
         replacements = []
@@ -59,7 +58,6 @@ class RegistryKeyDeclarationRewriteMixin:
 
 @dataclass(frozen=True, kw_only=True)
 class DeriveAutoregisterInstanceViewOperation(RegistryKeyDeclarationRewriteMixin, SourceReprovedOperation):
-    """Derive an instance-valued module view from an AutoRegisterMeta family."""
     instance_view_method_name: ClassVar[str] = 'instances_by_registry_key'
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _target_id, authority_digest, authority_node = self.target_node_from_context(snapshot)
@@ -88,7 +86,6 @@ class DeriveAutoregisterInstanceViewOperation(RegistryKeyDeclarationRewriteMixin
 
 @dataclass(frozen=True)
 class ManualRegistryConversionTargets:
-    """Current component and physical targets for one registry conversion."""
     component: DirectManualRegistryComponent
     registered_classes: ClassMemberPromotionTargets
     authority: ResolvedClassTarget | None
@@ -109,11 +106,8 @@ class ManualRegistryConversionTargets:
 
 @dataclass(frozen=True, kw_only=True)
 class ConvertManualRegistryToAutoregisterOperation(RegistryKeyDeclarationRewriteMixin, SourceReprovedOperation):
-    """Derive and convert one direct registry component from an anchor class."""
     supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(PayloadRecordValueCodec(DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
-    def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
-        """Keep rendered candidates with unproved creator uses out of application."""
-        return tuple((resolution.preflight_report() for resolution in self.supported_execution.resolve(self.candidate_native_use_requirements(simulation))))
+    def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]: return tuple((resolution.preflight_report() for resolution in self.supported_execution.resolve(self.candidate_native_use_requirements(simulation))))
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         targets = self.required_targets(context.execution_snapshot())
         return (ast_target_authority_claim_from_target(targets.authority, authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY),) if targets.authority is not None else (AuthorityClaim(claimed_symbol=targets.component.authority_name, authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY, file_path=targets.file_path, qualname=targets.component.authority_name),)
@@ -121,17 +115,10 @@ class ConvertManualRegistryToAutoregisterOperation(RegistryKeyDeclarationRewrite
         _target_id, anchor_target, anchor_node = self.target_node_from_context(snapshot)
         return ManualRegistryConversionTargets.required_for_anchor(snapshot, anchor_target, anchor_node)
     def candidate_native_use_requirements(self, simulation: CodemodPlanDocumentSimulation) -> tuple[NativeUseRequirement, ...]:
-        """Expose candidate creator operands, not assert registration equivalence.
-
-            Requirements retain the actual after revision and native-use provenance.
-            Import execution, construction effects and selected observation relations
-            remain separate obligations; inspecting these does not admit those effects.
-            """
         targets = self.required_targets(simulation.after_snapshot_projection.base_snapshot)
         snapshot = simulation.required_after_snapshot
         authority = AutoRegisterClassAuthority(ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=targets.file_path, qualname=targets.component.authority_name)).node)
-        environment = snapshot.product_flow_repository.native_reference_environment(snapshot.parsed_module_for_source_path(targets.file_path))
-        return (NativeDefinitionUseRequirement(type(self), authority.metaclass_operand, (authority.native_metaclass,), environment, source_state=snapshot.product_flow_repository),)
+        return (NativeDefinitionUseRequirement(type(self), authority.metaclass_operand, (authority.native_metaclass,), snapshot.product_flow_repository.native_reference_environment(snapshot.parsed_module_for_source_path(targets.file_path)), source_state=snapshot.product_flow_repository),)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         targets = self.required_targets(snapshot)
         return (*self.required_import_mutations(targets.file_path, import_source=f'from metaclass_registry import {AUTOREGISTER_META_NAME}\n', default_rationale='Import AutoRegisterMeta for class-time registration.'), *self.authority_replacements(targets.file_path, snapshot.sources_by_file_path[targets.file_path], targets.component, targets.authority, targets.registered_classes), *self.registry_key_declaration_replacements(targets.registered_classes, targets.component.entries, DEFAULT_REGISTRY_KEY_ATTRIBUTE), *self.registration_replacements(targets.file_path, targets.component))
@@ -171,7 +158,6 @@ class ConvertManualRegistryToAutoregisterOperation(RegistryKeyDeclarationRewrite
 
 @dataclass(frozen=True)
 class AutoRegisterMroOrderingDerivation:
-    """Current-source proof that one registered family can own ordering in its MRO."""
     context: CodemodSelectorContext = field(repr=False, compare=False)
     root: ResolvedClassTarget
     registered_leaves: tuple[tuple[int, ResolvedClassTarget], ...]
@@ -185,19 +171,15 @@ class AutoRegisterMroOrderingDerivation:
         root_registry_authority = AutoRegisterClassAuthority(root.node)
         if (registry_key_name := root_registry_authority.registry_key_attribute) is None or not root_registry_authority.skips_missing_keys or root_registry_authority.declares_key_extractor or (not cls.has_plain_root_bases(root.node)):
             raise NeedsInput('MRO ordering derivation requires a plain enum-keyed root without a custom key extractor', NeededInput.OPERATION)
-        if (ordering_projection := cls.ordering_projection(root.node)) is None: raise NeedsInput('MRO ordering derivation requires one registry ordering projection', NeededInput.OPERATION)
+        ordering_projection = NeedsInput.require_some(cls.ordering_projection(root.node), 'MRO ordering derivation requires one registry ordering projection', NeededInput.OPERATION)
         ordering_node, sorted_call, ordering_field_name = ordering_projection
-        if not cls.direct_assignment_declared(root.node, ordering_field_name): raise NeedsInput('MRO ordering derivation requires the root to declare its ordering axis', NeededInput.OPERATION)
-        if (ordering_method := ResolvedFunctionProjectionTarget.from_function_identity(context, source_path=root.file_path, function_qualname=f'{root.qualname}.{ordering_node.name}')) is None:
-            raise NeedsInput('MRO ordering derivation cannot resolve its consumer', NeededInput.PROOF)
-        class_targets = cls.top_level_class_targets(context, root.file_path)
-        class_nodes_by_name = {target.node.name: target for target in class_targets}
+        NeedsInput.fail_if(not cls.direct_assignment_declared(root.node, ordering_field_name), 'MRO ordering derivation requires the root to declare its ordering axis', NeededInput.OPERATION)
+        ordering_method = NeedsInput.require_some(ResolvedFunctionProjectionTarget.from_function_identity(context, source_path=root.file_path, function_qualname=f'{root.qualname}.{ordering_node.name}'), 'MRO ordering derivation cannot resolve its consumer', NeededInput.PROOF)
+        class_nodes_by_name = {target.node.name: target for target in cls.top_level_class_targets(context, root.file_path)}
         if (registered_leaves := cls.registered_leaf_targets(class_nodes_by_name, cls.descendant_names(class_nodes_by_name, root.node.name), root.node.name, registry_key_name, ordering_field_name)) is None or len(registered_leaves) < 2:
             raise NeedsInput('MRO ordering derivation requires incomparable single-inheritance leaves with unique integer ordering values', NeededInput.OPERATION)
-        if not cls.registered_leaves_exhaust_enum_key(root.node, class_nodes_by_name, registered_leaves, registry_key_name):
-            raise NeedsInput('MRO ordering derivation requires registered leaves to exhaust one local enum key', NeededInput.PROOF)
-        if cls.resolution_class_name_for(root.node.name) in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.module_nodes_by_file_path[root.file_path].body):
-            raise NeedsInput('MRO ordering derivation will not overwrite its resolution authority', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(not cls.registered_leaves_exhaust_enum_key(root.node, class_nodes_by_name, registered_leaves, registry_key_name), 'MRO ordering derivation requires registered leaves to exhaust one local enum key', NeededInput.PROOF)
+        NeedsInput.fail_if(cls.resolution_class_name_for(root.node.name) in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.module_nodes_by_file_path[root.file_path].body), 'MRO ordering derivation will not overwrite its resolution authority', NeededInput.OWNER_PICK)
         return cls(context=context, root=root, registered_leaves=registered_leaves, registry_key_name=registry_key_name, ordering_field_name=ordering_field_name, ordering_method=ordering_method, sorted_call=sorted_call)
     @property
     def ordering_axis_targets(self) -> tuple[ResolvedClassTarget, ...]: return (self.root, *(leaf for _priority, leaf in self.registered_leaves))
@@ -240,8 +222,7 @@ class AutoRegisterMroOrderingDerivation:
         child_names_by_parent: dict[str, set[str]] = defaultdict(set)
         for class_name in descendant_names:
             target = class_nodes_by_name[class_name]
-            direct_assignment_names = frozenset((name for statement in target.node.body for name in AssignmentStatementNameProjection(statement).names))
-            if len(target.node.bases) != 1 or direct_assignment_names & AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES or any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == '__init_subclass__' for statement in target.node.body)) or ((base_name := ExpressionReference.decoded(target.node.bases[0]).terminal_name) not in family_names):
+            if len(target.node.bases) != 1 or frozenset((name for statement in target.node.body for name in AssignmentStatementNameProjection(statement).names)) & AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES or any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == '__init_subclass__' for statement in target.node.body)) or ((base_name := ExpressionReference.decoded(target.node.bases[0]).terminal_name) not in family_names):
                 return None
             child_names_by_parent[base_name].add(class_name)
         leaves = []
@@ -289,7 +270,6 @@ class AutoRegisterMroOrderingDerivation:
 
 @dataclass(frozen=True, kw_only=True)
 class DeriveAutoRegisterMroOrderingOperation(DerivationBackedReprovedOperationABC):
-    """Re-prove one registered family and derive its ordering from current source."""
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         _target_identifier, root_target, _root_node = self.target_node_from_context(context)
         if not root_target.node_kind.is_class: raise ValueError('MRO ordering authority target must be a class')
@@ -297,20 +277,17 @@ class DeriveAutoRegisterMroOrderingOperation(DerivationBackedReprovedOperationAB
     def required_derivation(self, context: CodemodSelectorContext) -> AutoRegisterMroOrderingDerivation: return AutoRegisterMroOrderingDerivation.discover(context, self.target)
 ManualRegistryRecipeParts = declare_record('ManualRegistryRecipeParts', [('anchor_target', 'AstTargetDigest')])
 
-class ManualClassRegistrationFindingRecipeSynthesizer(FindingRecipeSynthesizer, AutoRegisterClassRegistryConcept):
-    """Build AutoRegisterMeta conversion recipes for manual class registries."""
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None: return self.rejected_evaluation('manual-registry conversion requires a source selector context', (NeededInput.PROOF,))
+class ManualClassRegistrationFindingRecipeSynthesizer(SourceContextFindingRecipeSynthesizer, AutoRegisterClassRegistryConcept):
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         try: parts = self.recipe_parts_for_finding(finding, context)
         except ValueError as stopped: return self.rejected_evaluation(f'manual-registry conversion: {stopped}', NeedsInput.needs_of(stopped))
         return self.executable_evaluation(self.recipe_from_parts(finding, parts))
     def recipe_parts_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> ManualRegistryRecipeParts:
-        """The proved component and anchor, or a ValueError naming the premise that failed."""
         registry_name = finding.metrics.plan_registry_name
         expected_class_names = frozenset(finding.metrics.plan_class_names)
-        if registry_name is None: raise NeedsInput('the finding exposes no registry name', NeededInput.PROOF)
-        if not expected_class_names: raise NeedsInput('the finding exposes no registered classes', NeededInput.PROOF)
-        if (evidence := finding.primary_evidence) is None: raise NeedsInput('the finding has no primary evidence', NeededInput.PROOF)
+        NeedsInput.fail_if(registry_name is None, 'the finding exposes no registry name', NeededInput.PROOF)
+        NeedsInput.fail_if(not expected_class_names, 'the finding exposes no registered classes', NeededInput.PROOF)
+        evidence = NeedsInput.require_some(finding.primary_evidence, 'the finding has no primary evidence', NeededInput.PROOF)
         if len((source_paths := context.resolve_source_paths((evidence.file_path,)))) != 1: raise NeedsInput(f'`{evidence.file_path}` resolves to {len(source_paths)} source files, not one', NeededInput.PROOF)
         source_path = next(iter(source_paths))
         targets = {class_name: ClassMemberPromotionTargets.optional_class_target(context.source_index, context.ast_target_nodes_by_id, source_path=source_path, class_name=class_name) for class_name in sorted(expected_class_names)}
@@ -319,8 +296,7 @@ class ManualClassRegistrationFindingRecipeSynthesizer(FindingRecipeSynthesizer, 
         resolved_targets = tuple((target for target in targets.values() if target is not None))
         if (nested := sorted((target.qualname for target in resolved_targets if '.' in target.qualname))):
             raise NeedsInput(f"registered class(es) {', '.join((f'`{name}`' for name in nested))} are nested, not module-level", NeededInput.OPERATION)
-        anchor_target = min(resolved_targets, key=lambda target: target.line)
-        if (component := DirectManualRegistryComponent.from_module_anchor(context.module_nodes_by_file_path[source_path], anchor_target.node.name)).registry_name != registry_name:
+        if (component := DirectManualRegistryComponent.from_module_anchor(context.module_nodes_by_file_path[source_path], (anchor_target := min(resolved_targets, key=lambda target: target.line)).node.name)).registry_name != registry_name:
             raise NeedsInput(f"the registry at `{anchor_target.node.name}` is `{component.registry_name}`, not the finding's `{registry_name}`", NeededInput.PROOF)
         if frozenset(component.class_names) != expected_class_names:
             raise NeedsInput(f"the registry's classes ({', '.join(sorted(component.class_names))}) differ from the finding's ({', '.join(sorted(expected_class_names))})", NeededInput.PROOF)
@@ -331,7 +307,6 @@ class ManualClassRegistrationFindingRecipeSynthesizer(FindingRecipeSynthesizer, 
         return () if (evidence := finding.primary_evidence) is None else () if finding.metrics.plan_registry_name is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, class_name) for class_name in finding.metrics.plan_class_names))
 
 class RegistrationSemanticMirrorRecipeStrategy(ManualClassRegistrationFindingRecipeSynthesizer, SemanticMirrorFindingRecipeStrategy):
-    """Route class-family semantic mirrors through AutoRegisterMeta recipes."""
     metric_type = RegistrationMetrics
     @classmethod
     def possible_declaration_types(cls) -> tuple[type[object], ...] | None: return (cls, ManualClassRegistrationFindingRecipeSynthesizer, *loaded_concrete_nominal_descendants(RegistrationSemanticMirrorRecipeBuilder))
@@ -348,16 +323,13 @@ class RegistrationSemanticMirrorRecipeStrategy(ManualClassRegistrationFindingRec
 
 @dataclass(frozen=True, kw_only=True)
 class AutoregisterInstanceViewRecipeBuilder(RegistrationSemanticMirrorRecipeBuilder, AutoRegisterClassRegistryConcept):
-    """Build recipes for constructor-valued views over AutoRegisterMeta families."""
     def recipe(self) -> RefactorRecipe | None:
         authority_target = self.authority_target()
         return None if authority_target is None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-derive-autoregister-instance-view', reason='Derive instance view from existing AutoRegisterMeta registry.').with_authority_claim(ast_target_authority_claim_from_target(authority_target, authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY)).with_operation(DeriveAutoregisterInstanceViewOperation(target=SourceRewriteTarget(target_id=authority_target.target_id), rationale=''))
     def authority_target(self) -> AstTargetDigest | None:
         seed = SemanticMirrorRecipeSeedLocations.from_finding(self.finding)
-        assignment_name = self.finding.metrics.plan_registry_name
-        expected_class_names = frozenset(self.finding.metrics.plan_class_names)
-        if seed is None or assignment_name is None or (not expected_class_names) or (len((projection_paths := self.resolve_source_paths((seed.projection.file_path,)))) != 1): return None
-        if (authority_targets := ClassMemberPromotionTargets.resolve_or_none(self, source_path=(projection_path := next(iter(projection_paths))), class_names=(seed.authority.symbol,))) is None: return None
+        if seed is None or (assignment_name := self.finding.metrics.plan_registry_name) is None or (not (expected_class_names := frozenset(self.finding.metrics.plan_class_names))) or (len((projection_paths := self.resolve_source_paths((seed.projection.file_path,)))) != 1) or ((authority_targets := ClassMemberPromotionTargets.resolve_or_none(self, source_path=(projection_path := next(iter(projection_paths))), class_names=(seed.authority.symbol,))) is None):
+            return None
         authority_target = authority_targets.targets[0]
         try: component = AutoRegisterInstanceViewComponent.from_module_authority(self.module_nodes_by_file_path[projection_path], authority_target.name)
         except ValueError: return None

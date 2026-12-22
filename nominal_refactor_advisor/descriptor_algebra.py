@@ -1,4 +1,3 @@
-"""Reusable descriptor objects for derived structural views."""
 from __future__ import annotations
 from dataclasses import dataclass
 from operator import attrgetter
@@ -8,7 +7,6 @@ MemberValueT = TypeVar('MemberValueT')
 
 @dataclass(frozen=True)
 class AliasProperty(Generic[ValueT]):
-    """Descriptor for properties that are pure aliases of another attribute."""
     source_name: str
     @overload
     def __get__(self, instance: None, owner: type[object] | None=None) -> AliasProperty[ValueT]: ...
@@ -18,14 +16,12 @@ class AliasProperty(Generic[ValueT]):
 
 @dataclass(frozen=True)
 class ClassAliasProperty(AliasProperty[ValueT]):
-    """Project an alias through the owning class for class and instance reads."""
     def __get__(self, instance: object | None, owner: type[object] | None=None) -> ValueT:
         if owner is None: raise TypeError('Class alias access requires an owner')
         return super().__get__(owner)
 
 @dataclass(frozen=True)
 class ConstantProperty(Generic[ValueT]):
-    """Descriptor for properties that always return the same immutable value."""
     value: ValueT
     @overload
     def __get__(self, instance: None, owner: type[object] | None=None) -> ConstantProperty[ValueT]: ...
@@ -35,7 +31,6 @@ class ConstantProperty(Generic[ValueT]):
 
 @dataclass(frozen=True)
 class CollectionAttributeProjection(Generic[MemberValueT]):
-    """Descriptor projecting one member attribute across an owned collection."""
     collection_name: str
     member_attribute_name: str
     @overload

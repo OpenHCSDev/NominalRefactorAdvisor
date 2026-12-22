@@ -1,4 +1,3 @@
-"""Literal strings standing for an identity the code declares, and type tests against the code's own classes: both bind by spelling where a typed reference would bind by declaration."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -30,7 +29,6 @@ IdentitySite = declare_record('IdentitySite', [('line', 'int'), ('spelling', 'st
 ModuleDeclarations = declare_record('ModuleDeclarations', [('functions', 'tuple[str, ...]'), ('classes', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 
 class DeclaredPositions(MroDispatch):
-    """Where a literal is used as a declaration's name, each position declared by its node."""
     def __init__(self) -> None:
         self.found: list[ast.expr] = []
         self.excluded: list[ast.expr] = []
@@ -38,14 +36,12 @@ class DeclaredPositions(MroDispatch):
     def called(node: ast.expr) -> str: return ast.unparse(node).rpartition('.')[2]
     @classmethod
     def literals(cls, tree: ast.AST) -> Iterator[ast.AST]:
-        """The nodes inside a position, so a name spelled there names its declaration."""
         positions = cls()
         for node in ast.walk(tree): positions.dispatch_sync(node)
         excluded = {id(part) for expression in positions.excluded for part in ast.walk(expression)}
         return (part for expression in positions.found for part in ast.walk(expression) if id(part) not in excluded)
 
 class TypePositions(DeclaredPositions):
-    """The expressions where a type is expected, so a one-word class name there names it."""
     type_variable: typing.ClassVar[str] = typing.cast(type, typing.TypeVar).__name__
     annotated: typing.ClassVar[str] = typing.cast(type, Annotated).__name__
     @handles(ast.FunctionDef, ast.AsyncFunctionDef)
@@ -61,13 +57,9 @@ class TypePositions(DeclaredPositions):
         if self.called(node.func) == self.type_variable: self.found.extend((*node.args[1:], *(keyword.value for keyword in node.keywords)))
     @handles(ast.Subscript)
     def annotated_metadata(self, node: ast.Subscript) -> None:
-        """Annotated[T, ...] declares T; what follows it is metadata, not a type."""
         if self.called(node.value) == self.annotated: self.excluded.extend(typing.cast(ast.Tuple, node.slice).elts[1:])
 
 class ModulePositions(DeclaredPositions):
-    """Where a string selects a module: an importer's argument, a key of the module table or
-    the module an interpreter runs. Anywhere else a module's name is a word, a table or a path
-    that happens to share it."""
     importers: typing.ClassVar[frozenset[str]] = frozenset((call.__name__ for call in (importlib.import_module, __import__, importlib.util.find_spec, importlib.resources.files)))
     # CPython's command-line option for running a module by name: another program's contract.
     run_module: typing.ClassVar[str] = ast.dump(ast.Constant("-m"))
@@ -90,18 +82,6 @@ class ModulePositions(DeclaredPositions):
 
 @dataclass(frozen=True)
 class DeclaredSpellings:
-    """Every spelling a revision's production Python declares as a name.
-
-    Classes count under their own name, src modules under their dotted path, and modules and
-    top-level functions under a multi-word name; a one-word module or function name is also an
-    ordinary word, so a literal equal to it is not taken as naming it. A one-word class name
-    (Read, Open, Claimed) is an ordinary word too, so a literal equal to it names the class
-    only where a type is expected: an annotation, a return, a class base or a type variable's
-    bound. A module's name names it only where a string selects a module: an importer's
-    argument or a key of ``sys.modules``; elsewhere it is a word, a table or a path that shares
-    the spelling. Enum members are the declared boundary spellings of another program's
-    contract, so literals in an enum's body are the one place such a spelling may appear.
-    """
     names: dict[str, str]
     enums: frozenset[str]
     unmistakable: dict[str, str]
@@ -119,7 +99,6 @@ class DeclaredSpellings:
     def one_word_class(cls, name: str) -> bool: return len(cls.class_word.findall(name)) == 1
     @staticmethod
     def dotted_name(module: Path, packages: set[Path]) -> str:
-        """The import name of a module inside a package, from the package directories above it."""
         if (top := module.parent) not in packages: return ''
         while top.parent in packages:
             top = top.parent
@@ -127,7 +106,6 @@ class DeclaredSpellings:
         return '.'.join(parts[:-1] if module.name == Path(DeclaredSpellings.package_marker).stem else parts)
     @classmethod
     def import_names(cls, paths: typing.Collection[str]) -> dict[str, str]:
-        """Each path's dotted import name inside a package; empty outside every package."""
         packages = {Path(path).parent for path in paths if Path(path).name == cls.package_marker}
         return {path: cls.dotted_name(Path(path).with_suffix(''), packages) for path in paths}
     @classmethod
@@ -138,7 +116,6 @@ class DeclaredSpellings:
         return ModuleDeclarations(tuple(filter(cls.multiword, functions)), tuple(((node.name, tuple((base.id if isinstance(base, ast.Name) else base.attr for base in node.bases if isinstance(base, (ast.Name, ast.Attribute))))) for node in classes)))
     @classmethod
     def read(cls, modules: dict[str, ModuleDeclarations]) -> DeclaredSpellings:
-        """The spellings declared by the modules, taken in the dictionary's order."""
         names: dict[str, str] = {}
         bases: dict[str, set[str]] = {}
         dotted_names = cls.import_names(modules)
@@ -158,7 +135,6 @@ class DeclaredSpellings:
         positioned = ordinary | selected.keys()
         return cls(names, frozenset(enums), {name: target for name, target in names.items() if name not in positioned}, selected)
     def exempt(self, tree: ast.AST) -> set[int]:
-        """Literals no reader takes as identity: prose, interpolation pieces, class-header options, enum boundary declarations and the interpreter's entry-point guard."""
         exempt: set[int] = set()
         for node in ast.walk(tree):
             match node:
@@ -204,22 +180,12 @@ class DeclaredSpellings:
 ProductionInventoryMeasure = declare_member('ProductionInventoryMeasure', (InventoryMeasure[ModuleDeclarations],), inventory=classmethod(lambda cls, repo, ref, root: repo.production_paths(ref)), reading=DeclaredSpellings.declarations, align=PerFileMeasure.align)
 
 class StringIdentity(ProductionInventoryMeasure):
-    """Literal strings standing for something the code declares, per production file.
-
-    A class, module or function named by its spelling, a kind decided by comparing spellings,
-    and an attribute, module or family member reached by a literal name all bind by text, so a
-    rename or a second writer of the same spelling breaks them silently. The spellings and the
-    measured files are every production Python path, not only --root: the target of a spelling
-    and its use can sit in any tree, as tools/cutover's step predecessors did.
-    """
     @classmethod
     def measured(cls, repo: Project, ref: str, base: str, head: str, readings: dict[str, ModuleDeclarations], root: str) -> Counts:
         spellings = DeclaredSpellings.read(readings)
-        selected = readings.keys() & ChangedPaths.of(repo, base, head).touched
-        return {cls.at(path): len(spellings.sites(repo, source, path)) for path, source in repo.sources(ref, selected)}
+        return {cls.at(path): len(spellings.sites(repo, source, path)) for path, source in repo.sources(ref, readings.keys() & ChangedPaths.of(repo, base, head).touched)}
 
 class OwnTypeTests(TypeTests):
-    """The classes one module tests a value against, each reported by the final name it spells."""
     def __init__(self, foreign: frozenset[str]) -> None:
         self.foreign = foreign
         self.found: list[tuple[int, str]] = []
@@ -229,7 +195,6 @@ class OwnTypeTests(TypeTests):
                 case ast.Name(id=name) | ast.Attribute(attr=name) if ast.unparse(spelled).partition('.')[0] not in self.foreign: self.found.append((at.lineno, name))
     @staticmethod
     def foreign_bindings(tree: ast.Module, ours: frozenset[str]) -> frozenset[str]:
-        """Names this module binds from another program's modules: ``ast`` in ``ast.Import``."""
         bound: set[str] = set()
         for node in ast.walk(tree):
             match node:
@@ -244,14 +209,6 @@ class OwnTypeTests(TypeTests):
         return tests.found
 
 class OwnTypeTest(ProductionInventoryMeasure):
-    """Type tests against a class this repository declares, per changed file under --root.
-
-    A test of our own class re-derives at the call site what the class's method already
-    answers, so every one counts, a single arm included: the fix is a method on the base and an
-    override in the member. Foreign values are dispatched once by MroDispatch at the decoder,
-    which tests their foreign types, never ours. The declared classes are every production
-    file's, since a tested class and its test can sit in different trees.
-    """
     @classmethod
     def measured(cls, repo: Project, ref: str, base: str, head: str,
                  readings: dict[str, ModuleDeclarations], root: str) -> Counts:

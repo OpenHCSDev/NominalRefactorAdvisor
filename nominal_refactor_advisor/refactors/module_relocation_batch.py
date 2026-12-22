@@ -1,4 +1,3 @@
-"""Whole-module relocations proved together against one source state."""
 from __future__ import annotations
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule
@@ -13,13 +12,6 @@ from nominal_refactor_advisor.semantic_descent import AuthorityClaim
 
 @dataclass(frozen=True, kw_only=True)
 class ModuleRelocationBatchOperation(RepositorySourceReprovedOperation):
-    """Prove all relocations with their destination copies present at once.
-
-    Each member still proves its placement, imported names, module-object reads,
-    identity strings and import effects. Only physical edits to deleted originals
-    disappear: their destination copies are separate consumers in this same state.
-    The native compiler checks the combined imports and lexical scopes afterwards.
-    """
     relocations: tuple[WholeModuleRelocationOperationABC, ...]
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
         destinations = frozenset((move.destination_path for move in self.relocations))

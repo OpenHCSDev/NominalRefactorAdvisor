@@ -23,7 +23,6 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 SemanticDescentRecipeEvaluation = declare_record('SemanticDescentRecipeEvaluation', [('strategy_type', 'type[SemanticMirrorFindingRecipeStrategy]')], _bases=(ExecutableRecipeEvaluation,), kw_only=True, namespace={'gated_by_authority_claim': lambda self, context, finding: self.gated_by_recipe_preflight(context).gated_by_effective_claims(context), 'gated_by_effective_claims': lambda self, context: RejectedRecipeEvaluation(reason='semantic-descent recipe requires a source-resolved AuthorityClaim', evaluation_declaration_type=self.evaluation_declaration_type, needs=(NeededInput.PROOF,)) if not self.executable_recipe.effective_authority_claims(context) else self})
 
 class SemanticMirrorFindingRecipeStrategy(ABC, metaclass=AutoRegisterMeta):
-    """Metric-specific recipe strategy for semantic mirror findings."""
     metric_type: ClassVar[type[FindingMetrics]]
     __registry__: ClassVar[dict[type[FindingMetrics], type[SemanticMirrorFindingRecipeStrategy]]] = {}
     __registry_key__ = 'metric_type'
@@ -31,9 +30,7 @@ class SemanticMirrorFindingRecipeStrategy(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def strategy_for(cls, metrics: FindingMetrics) -> SemanticMirrorFindingRecipeStrategy | None: return strategy_type() if (strategy_type := mro_registry_value(cls.__registry__, type(metrics))) is not None else None
     @classmethod
-    def possible_declaration_types(cls) -> tuple[type[object], ...] | None:
-        """Finite superset of evaluation declaration types this strategy can return."""
-        return None
+    def possible_declaration_types(cls) -> tuple[type[object], ...] | None: return None
     @abstractmethod
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]: raise NotImplementedError
     def evaluation_from_recipe(self, finding: RefactorFinding, recipe: RefactorRecipe, declaration_type: type[object]) -> FindingRecipeEvaluation: return SemanticDescentRecipeEvaluation(executable_recipe=recipe, evaluation_declaration_type=declaration_type, strategy_type=type(self))
@@ -49,7 +46,6 @@ class SemanticMirrorFindingRecipeStrategy(ABC, metaclass=AutoRegisterMeta):
 
 @dataclass(frozen=True)
 class SemanticMirrorOperationTargets:
-    """Exact authority class and projection module for a mirror finding."""
     authority: ResolvedClassTarget
     projection_module: AstTargetDigest
     @staticmethod
@@ -61,17 +57,11 @@ class SemanticMirrorOperationTargets:
             projection_paths = context.resolve_source_paths((projection_location.file_path,))
             authority_paths = context.resolve_source_paths((authority_location.file_path,))
         except ValueError: return None
-        if len(projection_paths) != 1 or len(authority_paths) != 1 or len((authority_target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=tuple(authority_paths), qualnames=(authority_location.symbol,)).target_ids(context))) != 1:
-            return None
-        authority_target = context.source_index.target_by_id[authority_target_ids[0]]
-        if not isinstance((authority_node := context.ast_target_nodes_by_id.get(authority_target.target_id)), ast.ClassDef) or (projection_target_id := SourceRewriteTarget(file_path=next(iter(projection_paths))).optional_target_id(context.source_index)) is None:
-            return None
-        return None if not (projection_module := context.source_index.target_by_id[projection_target_id]).node_kind.is_module else SemanticMirrorOperationTargets(authority=ResolvedClassTarget.from_digest(authority_target, authority_node), projection_module=projection_module)
+        return None if len(projection_paths) != 1 or len(authority_paths) != 1 or len((authority_target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=tuple(authority_paths), qualnames=(authority_location.symbol,)).target_ids(context))) != 1 or (not isinstance((authority_node := context.ast_target_nodes_by_id.get((authority_target := context.source_index.target_by_id[authority_target_ids[0]]).target_id)), ast.ClassDef)) or ((projection_target_id := SourceRewriteTarget(file_path=next(iter(projection_paths))).optional_target_id(context.source_index)) is None) else None if not (projection_module := context.source_index.target_by_id[projection_target_id]).node_kind.is_module else SemanticMirrorOperationTargets(authority=ResolvedClassTarget.from_digest(authority_target, authority_node), projection_module=projection_module)
     projection_path = AliasProperty[str]('projection_module.file_path')
 
 @dataclass(frozen=True)
 class SemanticMirrorRecipeSeedLocations:
-    """Declared projection and authority witnesses for a semantic mirror."""
     projection: SourceLocation
     authority: SourceLocation
     @classmethod
@@ -82,7 +72,6 @@ class SemanticMirrorRecipeSeedLocations:
 
 @dataclass(frozen=True)
 class SemanticMirrorImportBoundary:
-    """Resolved source paths for one projection-to-authority descent."""
     projection_path: str
     authority_path: str
     @classmethod
@@ -94,15 +83,9 @@ class SemanticMirrorImportBoundary:
 
 @dataclass(frozen=True, kw_only=True)
 class SemanticMirrorRecipeBuilder(CodemodSourceSnapshot):
-    """Shared source-backed lifecycle for one semantic-mirror recipe domain."""
     finding: RefactorFinding
     @classmethod
     def builder_types(cls) -> tuple[type[Self], ...]:
-        """Derive concrete builders from this nominal domain branch.
-
-        A builder sits beside the operation it builds, so reading the operation
-        registry, which imports its declared package, loads every builder first:
-        a builder's membership never depends on an importer loading its module."""
         RefactorRecipeOperation.__registry__.keys()
         return tuple((cast(type[Self], builder_type) for builder_type in loaded_concrete_nominal_descendants(cls)))
     @classmethod
@@ -113,29 +96,23 @@ class SemanticMirrorRecipeBuilder(CodemodSourceSnapshot):
     def _from_context(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self:
         return cls(source_index=context.source_index, sources_by_file_path=context.sources_by_file_path, class_family_index=context.class_family_index, module_node_cache=context.module_nodes_by_file_path, ast_target_node_cache=context.ast_target_nodes_by_id, module_import_graph_cache=context.module_import_graph, finding=finding)
     @classmethod
-    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None:
-        """Build this declaration when it owns the finding's semantic domain."""
-        return cls._from_context(finding, context)
+    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None: return cls._from_context(finding, context)
     @abstractmethod
     def recipe(self) -> RefactorRecipe | None: raise NotImplementedError
     @abstractmethod
     def rejection_reason(self) -> str: raise NotImplementedError
-    def rejection_needs(self) -> tuple[NeededInput, ...]:
-        """The input that would close this builder's proof; none by default."""
-        return ()
+    def rejection_needs(self) -> tuple[NeededInput, ...]: return ()
     def proof_obstacle(self) -> FindingRecipeProofObstacle: return FindingRecipeProofObstacle(executable_declaration_type=type(self), reason=self.rejection_reason(), needs=self.rejection_needs())
 MappingSemanticMirrorRecipeBuilder = declare_member('MappingSemanticMirrorRecipeBuilder', (SemanticMirrorRecipeBuilder,))
 RegistrationSemanticMirrorRecipeBuilder = declare_member('RegistrationSemanticMirrorRecipeBuilder', (SemanticMirrorRecipeBuilder,))
 
 class FindingRecipeParts(ABC):
-    """Executable recipe facts owned by a recipe builder."""
     @abstractmethod
     def recipe_for(self, finding: RefactorFinding) -> RefactorRecipe: raise NotImplementedError
 RecipePartsT = TypeVar('RecipePartsT', bound=FindingRecipeParts)
 
 @dataclass(frozen=True)
 class SemanticMirrorRecipeSelection:
-    """One unambiguous source-proved builder and its recipe."""
     builder: MappingSemanticMirrorRecipeBuilder
     recipe: RefactorRecipe
     @classmethod
@@ -145,7 +122,6 @@ class SemanticMirrorRecipeSelection:
         return candidates[0] if candidates else None
 
 class MappingSemanticMirrorRecipeStrategy(SemanticMirrorFindingRecipeStrategy):
-    """Represent mapping/schema semantic mirrors as first-class DSL targets."""
     metric_type = MappingMetrics
     @classmethod
     def possible_declaration_types(cls) -> tuple[type[object], ...] | None: return (cls, *loaded_concrete_nominal_descendants(MappingSemanticMirrorRecipeBuilder))

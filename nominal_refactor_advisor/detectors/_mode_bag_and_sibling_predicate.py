@@ -1,16 +1,3 @@
-"""Structural detectors closing mode-bag inlining dodges (P160) and repeated sibling-method predicates (P161).
-
-P160 (`ModeBagParametersDetector`): flags functions/methods taking a `bool` mode switch alongside
-two or more `X | None` optional parameters (including `= None` defaults) when the body branches
-on both the boolean and at least two optionals — or forwards that mode bag to a callee that does.
-Inlining `is not None` checks at a defaulted leaf cannot dodge `threaded_absence` into leaving a
-`(bool, X | None, Y | None)` mode bag behind instead of a polymorphic policy/mode family.
-
-P161 (`RepeatedSiblingPredicateDetector`): flags three or more sibling methods (including
-`@staticmethod` and `@classmethod`) on the same class duplicating the exact same non-trivial
-boolean predicate (e.g. `all(kl == k_lens[0] for kl in k_lens)`).
-"""
-
 from __future__ import annotations
 import ast
 from collections import defaultdict
@@ -31,7 +18,6 @@ _MIN_SIBLING_PREDICATE_METHODS = 3
 _RECEIVER_NAMES = frozenset({'self', 'cls'})
 
 class _ClassDefProbe(_AstMatchProbe):
-    """True iff `node` is an `ast.ClassDef`."""
     def visit_ClassDef(self, node: ast.ClassDef) -> None: self.matched = True
 
 def _referenced_names_collector_fn(expr: ast.AST) -> frozenset[str]:
@@ -43,19 +29,8 @@ def _referenced_names_collector_fn(expr: ast.AST) -> frozenset[str]:
 def _is_bool_annotation(annotation: ast.expr | None=None) -> bool: return False if not annotation else _terminal_name(annotation) == 'bool'
 def _has_bool_default(default_expr: ast.expr | None=None) -> bool: return False if not default_expr else _LiteralKindProbe.is_bool_literal(default_expr)
 
-def _parameter_defaults(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.expr | None]:
-    defaults: dict[str, ast.expr | None] = {}
-    positional = [*fn.args.posonlyargs, *fn.args.args]
-    pos_pad = len(positional) - len(fn.args.defaults)
-    for index, arg in enumerate(positional):
-        default_index = index - pos_pad
-        defaults[arg.arg] = fn.args.defaults[default_index] if default_index >= 0 else None
-    for arg, default in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True): defaults[arg.arg] = default
-    return defaults
-
 @dataclass(frozen=True, slots=True)
 class _ModeBagSignature:
-    """Extracted boolean-switch and optional-parameter sets for one function/method."""
     definition: ScopedDefinition
     bool_params: frozenset[str]
     optional_params: frozenset[str]
@@ -64,12 +39,18 @@ class _ModeBagSignature:
     @classmethod
     def from_definition(cls, definition: ScopedDefinition) -> _ModeBagSignature:
         fn = definition.node
-        defaults = _parameter_defaults(fn)
+        defaults: dict[str, ast.expr | None] = {}
+        positional = [*fn.args.posonlyargs, *fn.args.args]
+        pos_pad = len(positional) - len(fn.args.defaults)
+        for _index, _arg in enumerate(positional):
+            default_index = _index - pos_pad
+            defaults[_arg.arg] = fn.args.defaults[default_index] if default_index >= 0 else None
+        defaults.update({_arg.arg: default for _arg, default in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True)})
+        defaults = defaults
         is_method = _ClassDefProbe.matches_ast(definition.owner)
-        all_args = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
         bool_names: set[str] = set()
         optional_names: set[str] = set()
-        for index, arg in enumerate(all_args):
+        for index, arg in enumerate([*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]):
             param_name = arg.arg
             if is_method and index == 0 and (param_name in _RECEIVER_NAMES): continue
             if optional_annotation(arg.annotation):
@@ -81,8 +62,7 @@ class _ModeBagSignature:
 def _single_param_is_none_probe(node: ast.AST):
     if (node := as_ast(node, ast.Compare)) is None: return ''
     _result = ''
-    if len(node.ops) != 1: return _result
-    if not _IdentityOpProbe.is_exact_is(node.ops[0]): return _result
+    if len(node.ops) != 1 or not _IdentityOpProbe.is_exact_is(node.ops[0]): return _result
     if _LiteralKindProbe.is_none_literal(node.comparators[0]): _result = _NameOnlyProbe.extract(node.left)
     return _result
 
@@ -125,26 +105,19 @@ def _mode_bag_forward_call_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignatu
         match _node:
             case ast.Call():
                 if (callee_name := _terminal_name(_node.func)) not in _leaf_names: continue
-                forwarded: set[str] = set()
-                for arg in _node.args:
-                    if (name := _NameOnlyProbe.extract(arg)): forwarded.add(name)
-                for kw in _node.keywords:
-                    if (name := _NameOnlyProbe.extract(kw.value)): forwarded.add(name)
+                forwarded: set[str] = {name for arg in _node.args if (name := _NameOnlyProbe.extract(arg))}
+                forwarded.update((name for kw in _node.keywords if (name := _NameOnlyProbe.extract(kw.value))))
                 fwd_bools = frozenset(forwarded & _sig.bool_params)
                 fwd_opts = frozenset(forwarded & _sig.optional_params)
                 if fwd_bools and len(fwd_opts) >= _MIN_OPTIONAL_PARAMS: matches.append((_node.lineno, callee_name, fwd_bools, fwd_opts))
     return matches
 
 class ModeBagParametersDetector(PerModuleIssueDetector):
-    """P160: Flag `(bool, X | None, Y | None, ...)` mode bags branched at leaf or forwarded."""
     detector_id = 'mode_bag_parameters'
     finding_spec = finding_spec_template(PatternId.MODE_BAG_PARAMETERS, 'Boolean mode switch and multiple optional parameters form a mode bag', 'A function or method taking a `bool` mode switch alongside two or more `X | None` parameters that select execution branches (even when `is not None` checks are inlined at the leaf instead of passed to a helper) restates a polymorphic policy/mode family across its signature and callers (Paper1 Thm 4.6; IMPL-7, IMPL-9).', 'replace the `(bool, X | None, Y | None, ...)` parameter bag with a single polymorphic policy/mode family member', 'a non-dunder function or method with >= 1 `bool` parameter and >= 2 `X | None` parameters where the body branches on both, or a caller forwarding that mode bag into such a callee', (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.BRANCH_DISPATCH, ObservationTag.ATTRIBUTE_PROBE))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if is_test_module_path(module.file_path) or 'def ' not in module.source: return []
-        candidates: list[_ModeBagSignature] = []
-        for definition in scoped_definitions(module):
-            if _is_dunder(definition.node.name) or _has_skipped_decorator(definition.node): continue
-            if (sig := _ModeBagSignature.from_definition(definition)).is_candidate: candidates.append(sig)
+        candidates: list[_ModeBagSignature] = [sig for definition in scoped_definitions(module) if not (_is_dunder(definition.node.name) or _has_skipped_decorator(definition.node)) if (sig := _ModeBagSignature.from_definition(definition)).is_candidate]
         if not candidates: return []
         findings: list[RefactorFinding] = []
         leaf_names: set[str] = set()
@@ -178,7 +151,6 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
 # ---------------------------------------------------------------------------
 
 class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
-    """P161: Flag >= 3 sibling methods on one class repeating the same non-trivial predicate."""
     detector_id = 'repeated_sibling_predicate'
     finding_spec = finding_spec_template(PatternId.REPEATED_SIBLING_PREDICATE, 'Sibling methods on one class repeat the same non-trivial boolean predicate', 'Three or more sibling methods or staticmethods on the same class duplicate the same non-trivial boolean predicate (such as an `all(...)`/`any(...)` comprehension or compound comparison), restating a shared invariant at every sibling instead of declaring one predicate helper or shared policy method (Paper1 Thm 4.7; IMPL-12).', 'extract the repeated predicate into one shared helper method on the class or policy base', 'three or more distinct non-dunder methods/staticmethods/classmethods on one class evaluating the exact same normalized non-trivial boolean predicate', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.METHOD_ROLE, ObservationTag.BRANCH_DISPATCH))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:

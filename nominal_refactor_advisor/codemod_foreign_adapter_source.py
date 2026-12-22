@@ -1,4 +1,3 @@
-"""Source edits that fold bind chains into one declared adapter family."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -25,7 +24,6 @@ PropertyBody = declare_record('PropertyBody', [('expression', 'ast.expr'), ('rec
 
 @cache
 def property_body(adapter: type[ForeignAdapter], name: str) -> PropertyBody | None:
-    """The body `adapter` runs for property `name`, inherited when not overridden."""
     match (declaring := next((vars(klass)[name] for klass in adapter.__mro__ if name in vars(klass)), None)):
         case property(fget=function) if function is not None: declaration = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
         case _: return None
@@ -51,7 +49,6 @@ def _adapter_families_by_members(families: tuple[type[ForeignAdapter], ...]) -> 
 
 @dataclass(frozen=True)
 class BindArm:
-    """One arm: the classes it tests, what it binds, and any extra conjuncts."""
     classes: tuple[str, ...]
     bindings: tuple[tuple[str, ast.expr], ...]
     residuals: tuple[str, ...]
@@ -73,7 +70,6 @@ class BindArm:
         return (subject, type_argument, tuple(bindings), residuals)
     @classmethod
     def parsed(cls, test: ast.expr, body: list[ast.stmt], resolver: TypeArgumentResolver, ancestors: tuple[FunctionNode, ...] | None=None) -> tuple[str, Self] | None:
-        """(subject, arm) when the arm tests one subject and only binds names."""
         if (parts := cls._structural_parts(test, body, allow_residuals=True)) is None: return None
         subject, type_argument, bindings, residuals = parts
         if ancestors is None:
@@ -90,14 +86,12 @@ class BindArm:
 
 @dataclass(frozen=True)
 class BindChain:
-    """`if isinstance(S, A): binds elif isinstance(S, B): binds [else: guard]`."""
     statement: ast.If
     subject: str
     arms: tuple[BindArm, ...]
     guard: ast.stmt | None
     @classmethod
     def in_scope(cls, function: FunctionNode, resolver: TypeArgumentResolver) -> tuple[Self, ...]:
-        """Every chain headed by a statement of `function`; `elif` tails are no heads."""
         branches = tuple((node for node in ast.walk(function) if isinstance(node, ast.If)))
         tails = {id(tail) for branch in branches for tail in branch.orelse if tail.col_offset == branch.col_offset and len(branch.orelse) == 1}
         return tuple((chain for branch in branches if id(branch) not in tails for chain in (cls.headed_by(branch, resolver),) if chain is not None))
@@ -119,8 +113,7 @@ class BindChain:
                 case [ast.Continue() | ast.Return(value=None | ast.Constant()) as other]: guard = other
                 case _: return None
             break
-        if len(subjects) != 1 or len(arms) < 2: return None
-        return chain if (chain := cls(head, subjects.pop(), tuple(arms), guard)).binds_one_set_of_names else None
+        return None if len(subjects) != 1 or len(arms) < 2 else chain if (chain := cls(head, subjects.pop(), tuple(arms), guard)).binds_one_set_of_names else None
     @cached_property
     def binds_one_set_of_names(self) -> bool: return len(set((first := self.arms[0].names))) == len(first) and self.subject not in first and all((set(arm.names) == set(first) and len(arm.names) == len(first) for arm in self.arms))
     @property
@@ -130,13 +123,11 @@ class BindChain:
 
 @dataclass(frozen=True)
 class AdapterFold:
-    """A bind chain proved to be a property read of one declared adapter family."""
     chain: BindChain
     family: type[ForeignAdapter]
     properties: tuple[tuple[str, str], ...]
     @classmethod
     def proving(cls, chain: BindChain, family: type[ForeignAdapter]) -> Self | None:
-        """The fold when the arms test exactly the family's classes and each bound name is, for every tested class, one property's body."""
         tested = tuple((name for arm in chain.arms for name in arm.classes))
         adapted = family.member_names()
         if set(tested) != adapted or len(tested) != len(adapted): return None
@@ -151,7 +142,6 @@ class AdapterFold:
 
 @dataclass(frozen=True)
 class FreshNames:
-    """Names no binding or read of the function or its module already uses."""
     taken: frozenset[str]
     @classmethod
     def around(cls, function: FunctionNode, parsed_module: ParsedModule) -> Self:
@@ -162,14 +152,10 @@ class FreshNames:
 
 @dataclass(frozen=True)
 class AdapterBindChainAuthority(FunctionRewriteAuthority):
-    """Every foldable bind chain of one function, as source replacements."""
     reference: ForeignFamilyReference
     rewrite_name = 'Adapter folding'
     @cached_property
-    def folds(self) -> tuple[AdapterFold, ...]:
-        resolver = TypeArgumentResolver(self.parsed_module)
-        folds = (AdapterFold.proving(chain, self.reference.family) for chain in BindChain.in_scope(self.function, resolver) if chain.conjunct_free)
-        return tuple((fold for fold in folds if fold is not None))
+    def folds(self) -> tuple[AdapterFold, ...]: return tuple((fold for fold in (AdapterFold.proving(chain, self.reference.family) for chain in BindChain.in_scope(self.function, TypeArgumentResolver(self.parsed_module)) if chain.conjunct_free) if fold is not None))
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         if not self.folds: raise ValueError(f'No bind chain in {self.function.name!r} reads {self.reference.import_path} properties')
         names = FreshNames.around(self.function, self.parsed_module)
@@ -195,7 +181,6 @@ class AdapterBindChainAuthority(FunctionRewriteAuthority):
         return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text + ('\n' if self.geometry.source[start:end].endswith('\n') else ''))
 
 def _structural_conjunct_free_chain(head: ast.If) -> tuple[str, tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...], ast.stmt | None] | None:
-    """Extract structural parts of a conjunct-free multi-arm bind chain without resolving types."""
     arms: list[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]]] = []
     subject = ''
     first_names: tuple[str, ...] = ()
@@ -221,12 +206,11 @@ def _structural_conjunct_free_chain(head: ast.If) -> tuple[str, tuple[tuple[ast.
     return None if len(arms) < 2 else (subject, tuple(arms), guard)
 
 class ForeignAdapterBindChainModuleFamily(FocusedSiteModuleFamilyMixin, ShapeFamily[ForeignFamilySiteModule]):
-    """Bind chains that are property reads of a declared adapter family."""
     item_type = ForeignFamilySiteModule
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
-        if 'isinstance' not in parsed_module.source: return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        if not (families_by_members := _adapter_families_by_members(ForeignAdapter.concrete_families())): return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
+        if 'isinstance' not in parsed_module.source or not (families_by_members := _adapter_families_by_members(ForeignAdapter.concrete_families())):
+            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         candidates: list[tuple[ast.If, str, tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...], ast.stmt | None, tuple[FunctionNode, ...]]] = []
         enclosing: list[FunctionNode] = []
         def _walk_statements(statements: list[ast.stmt]) -> None:
@@ -278,8 +262,7 @@ class ForeignAdapterBindChainModuleFamily(FocusedSiteModuleFamilyMixin, ShapeFam
                 tested_list.extend(classes)
             if not ok or len((tested_set := frozenset(tested_list))) != len(tested_list) or (not (matching_families := families_by_members.get(tested_set))): continue
             chain = BindChain(statement, subject, tuple(resolved_arms), guard)
-            for family in matching_families:
-                if AdapterFold.proving(chain, family) is not None: matched_sites.append((statement, family.import_path()))
+            matched_sites.extend(((statement, family.import_path()) for family in matching_families if AdapterFold.proving(chain, family) is not None))
         if not matched_sites: return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         index = parsed_module.syntax_index
         node_indices = {statement: node_index for node_index, statement in index.indexed_nodes_of_type(ast.If)}

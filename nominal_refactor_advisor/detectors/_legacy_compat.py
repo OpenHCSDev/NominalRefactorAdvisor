@@ -1,32 +1,11 @@
-"""Static legacy/compatibility slop detectors (P162–P163).
-
-Shares one `AstFreeCollectedFamily` per-module projection (`LegacyCompatModuleFamily`) across:
-1. `ReaderWithoutWriterDetector` (`P162`, `reader_without_writer`):
-   Flags first-party dict-key reads (`d["old"]`, `d.get("old")`, `d.pop("old")`, `"old" in d`),
-   multi-arm string variant branches (`if kind == "old": ... elif kind == "new": ...`), and
-   `Literal["old", "new"]` declarations whose peer keys/variants ARE produced in non-test code
-   while the flagged key/variant has zero production writers across the repository and `--with`
-   sibling repos.
-2. `FirstPartyDefensiveShimDetector` (`P163`, `first_party_defensive_shim`):
-   Flags four first-party migration shims:
-   (a) `try: from first_party.new import X except ImportError: from first_party.old import X`,
-   (b) chained fallback lookups (`getattr(x, "new", getattr(x, "old", ...))`,
-       `d.get("new") or d.get("old")`, `d.get("new", d.get("old"))`),
-   (c) `isinstance(x, NewType | OldType)` / `(NewType, OldType)` where `OldType` is a scanned
-       concrete class with zero production producers/subclasses outside tests,
-   (d) pure re-export stub modules (non-`__init__.py` modules containing only first-party
-       imports, `__all__`, and simple `Old = New` aliases).
-"""
-
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
@@ -37,8 +16,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
-from nominal_refactor_advisor.semantic_match import is_ast
-from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.semantic_match import is_ast, as_ast
 _CAMEL_BOUNDARY_RE = re.compile('(?<!^)(?=[A-Z])')
 _SCHEMA_KEY_RE = re.compile('^[A-Za-z_][A-Za-z0-9_.-]*$')
 _DICT_READ_METHODS = frozenset({'get', 'pop'})
@@ -68,7 +46,6 @@ LegacyCompatModuleProjection = declare_record('LegacyCompatModuleProjection', [(
 # ---------------------------------------------------------------------------
 
 class _FallbackCallProbe(ShallowAstNodeProbe):
-    """Shared base for decoding chained `dict.get(...)` and `getattr(...)` fallbacks."""
     matched: bool = False
     receiver_text: str = ''
     key_name: str = ''
@@ -81,7 +58,6 @@ class _FallbackCallProbe(ShallowAstNodeProbe):
         return probe
 
 class _DictGetCallProbe(_FallbackCallProbe):
-    """Decode `recv.get("key"[, default])` calls."""
     def visit_Call(self, node: ast.Call) -> None:
         if not (ref := ExpressionReference.decoded(node.func)).attribute_chain or ref.terminal_name != 'get' or len(node.args) < 1 or (len(node.args) > 2) or (not (key := _extract_str_key(node.args[0]))) or (not (receiver_chain := ref.attribute_chain[:-1])):
             return
@@ -91,7 +67,6 @@ class _DictGetCallProbe(_FallbackCallProbe):
         if len(node.args) == 2: self.default_expr = node.args[1]
 
 class _GetattrCallProbe(_FallbackCallProbe):
-    """Decode 3-arg `getattr(obj, "attr", default)` calls."""
     def visit_Call(self, node: ast.Call) -> None:
         if _bare_identifier(node.func) != 'getattr' or len(node.args) != 3 or (not (attr := _extract_str_key(node.args[1]))): return
         self.matched = True
@@ -137,9 +112,7 @@ def _compare_op_kind_probe(_root):
 
 def _string_collection_probe(_root):
     (values): list[str] = []
-    def _collect_elts(elts: Sequence[ast.expr]) -> None:
-        for elt in elts:
-            if (text := _extract_str_key(elt)): values.append(text)
+    def _collect_elts(elts: Sequence[ast.expr]) -> None: values.extend((text for elt in elts if (text := _extract_str_key(elt))))
     def _visit(_node):
         match _node:
             case ast.Set() as node: _collect_elts(node.elts)
@@ -151,7 +124,6 @@ def _string_collection_probe(_root):
     return values
 
 class _ImportStmtCollector(ShallowAstNodeProbe):
-    """Collect imported module paths and names uniformly across any statement sequence."""
     def __init__(self, current_module: str) -> None:
         self._current_module = current_module
         self.modules: list[str] = []
@@ -160,11 +132,10 @@ class _ImportStmtCollector(ShallowAstNodeProbe):
         base = node.module or ''
         if node.level == 0: return base
         parts = self._current_module.split('.')
-        keep = max(0, len(parts) - node.level)
-        return f'{prefix}.{base}' if (prefix := '.'.join(parts[:keep])) and base else prefix or base
+        return f'{prefix}.{base}' if (prefix := '.'.join(parts[:max(0, len(parts) - node.level)])) and base else prefix or base
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if (mod := self._resolve_from_module(node)): self.modules.append(mod)
-        for alias in node.names: self.names.append(alias.asname or alias.name)
+        self.names.extend((alias.asname or alias.name for alias in node.names))
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             self.modules.append(alias.name)
@@ -175,34 +146,40 @@ class _ImportStmtCollector(ShallowAstNodeProbe):
         for node in nodes: collector.visit(node)
         return collector
 
-class _StubModuleClassifier(ShallowAstNodeProbe):
-    """Determine if every non-docstring statement in a module is purely an import/alias/__all__."""
-    def __init__(self, current_module: str) -> None:
-        self._current_module = current_module
-        self.has_non_stub_stmt = False
-        self.target_modules: list[str] = []
-        self.exported_count = 0
-    def visit_Expr(self, node: ast.Expr) -> None:
-        if _string_constant(node.value) is None: self.has_non_stub_stmt = True
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.module == '__future__': return
-        collected = _ImportStmtCollector.collect(self._current_module, (node,))
-        self.target_modules.extend(collected.modules)
-        self.exported_count += len(collected.names)
-    def visit_Import(self, node: ast.Import) -> None:
-        collected = _ImportStmtCollector.collect(self._current_module, (node,))
-        self.target_modules.extend(collected.modules)
-        self.exported_count += len(collected.names)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            self.has_non_stub_stmt = True
-            return
-        if (target_name := _bare_identifier(node.targets[0])) == '__all__': return
-        if target_name and _bare_identifier(node.value):
-            self.exported_count += 1
-            return
-        self.has_non_stub_stmt = True
-    def generic_visit(self, node: ast.AST) -> None: self.has_non_stub_stmt = True
+def _stub_module_classifier(_roots, current_module: str):
+    _current_module = current_module
+    has_non_stub_stmt = False
+    (target_modules): list[str] = []
+    exported_count = 0
+    def _generic_visit(node: ast.AST) -> None:
+        nonlocal has_non_stub_stmt
+        has_non_stub_stmt = True
+    def _visit(_node):
+        nonlocal exported_count, has_non_stub_stmt
+        match _node:
+            case ast.Expr() as node:
+                if _string_constant(node.value) is None: has_non_stub_stmt = True
+            case ast.ImportFrom() as node:
+                if node.module == '__future__': return
+                collected = _ImportStmtCollector.collect(_current_module, (node,))
+                target_modules.extend(collected.modules)
+                exported_count += len(collected.names)
+            case ast.Import() as node:
+                collected = _ImportStmtCollector.collect(_current_module, (node,))
+                target_modules.extend(collected.modules)
+                exported_count += len(collected.names)
+            case ast.Assign() as node:
+                if len(node.targets) != 1:
+                    has_non_stub_stmt = True
+                    return
+                if (target_name := _bare_identifier(node.targets[0])) == '__all__': return
+                if target_name and _bare_identifier(node.value):
+                    exported_count += 1
+                    return
+                has_non_stub_stmt = True
+            case _: _generic_visit(_node)
+    for _item in _roots: _visit(_item)
+    return (has_non_stub_stmt, target_modules, exported_count)
 
 def _subscript_key_probe(node: ast.AST):
     if (node := as_ast(node, ast.Subscript)) is None: return ('', '')
@@ -239,7 +216,6 @@ def _class_field_probe(node: ast.AST) -> str:
 
 @dataclass(slots=True)
 class _FunctionScopeState:
-    """Mutable per-function accumulator pushed onto `_ModuleCompatCollector`'s stack."""
     symbol: str
     dict_reads: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(dict))
     variant_branches: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(dict))
@@ -316,8 +292,7 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
             case ast.ClassDef() as node:
                 _class_stack.append(node.name)
                 for stmt in node.body: _record_class_field(stmt)
-                for kw in node.keywords:
-                    if kw.arg == 'declared_name' and (val := _extract_str_key(kw.value)): written_variant_values.add(val)
+                written_variant_values.update((val for kw in node.keywords if kw.arg == 'declared_name' and (val := _extract_str_key(kw.value))))
                 visit_children(node, _visit)
                 _class_stack.pop()
             case ast.Dict() as node:
@@ -400,9 +375,7 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
                     for kw in node.keywords:
                         if kw.arg: written_dict_keys.add(kw.arg)
                         if (val_text := _extract_str_key(kw.value)): written_variant_values.add(val_text)
-                    if not (func_name in _NON_WRITER_BUILTINS or (ref.terminal_name or '') in _DICT_READ_METHODS):
-                        for arg in node.args:
-                            if (val_text := _extract_str_key(arg)): written_variant_values.add(val_text)
+                    if not (func_name in _NON_WRITER_BUILTINS or (ref.terminal_name or '') in _DICT_READ_METHODS): written_variant_values.update((val_text for arg in node.args if (val_text := _extract_str_key(arg))))
                 visit_children(node, _visit)
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _scan_function(node)
             case _: visit_children(_node, _visit)
@@ -411,12 +384,10 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
 
 def _detect_reexport_stub(parsed_module: ParsedModule) -> ReexportStubRecord | None:
     if is_test_module_path(parsed_module.file_path) or parsed_module.path.name in _STUB_SKIP_FILENAMES or (not parsed_module.module.body): return None
-    classifier = _StubModuleClassifier(parsed_module.module_name)
-    for stmt in parsed_module.module.body: classifier.visit(stmt)
-    return None if classifier.has_non_stub_stmt or not classifier.target_modules else ReexportStubRecord(location=SourceLocation(parsed_module.file_path, 1, parsed_module.module_name), module_name=parsed_module.module_name, target_modules=tuple(dict.fromkeys(classifier.target_modules)), exported_count=classifier.exported_count)
+    _classifier_has_non_stub_stmt, _classifier_target_modules, _classifier_exported_count = _stub_module_classifier(parsed_module.module.body, parsed_module.module_name)
+    return None if _classifier_has_non_stub_stmt or not _classifier_target_modules else ReexportStubRecord(location=SourceLocation(parsed_module.file_path, 1, parsed_module.module_name), module_name=parsed_module.module_name, target_modules=tuple(dict.fromkeys(_classifier_target_modules)), exported_count=_classifier_exported_count)
 
 class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjection]):
-    """Per-module AST-free projection shared by P162 and P163."""
     item_type = LegacyCompatModuleProjection
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[LegacyCompatModuleProjection]:
@@ -429,23 +400,9 @@ class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjecti
 _LegacyCompatDetector = declare_member('_LegacyCompatDetector', (SingleProjectionSpecDetector[LegacyCompatModuleProjection],), primary_projection_family=LegacyCompatModuleFamily)
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool: return not in_scope_paths or file_path in in_scope_paths
 
-def _has_peer_proof(written_peers: Sequence[str], test_only: Sequence[str]) -> bool:
-    """Require either >= 2 prod-written sibling peers or a test-only writer beside >= 1 prod peer."""
-    return True if len(written_peers) >= 2 else len(written_peers) >= 1 and bool(test_only)
-
-def _derived_class_variant_names(class_index: CompactClassFamilyIndex) -> frozenset[str]:
-    """Snake-case names derived from scanned class declarations (e.g. `DeclaredFamily` members)."""
-    names: set[str] = set()
-    for cls in class_index.classes_by_symbol.values():
-        if is_test_module_path(cls.file_path): continue
-        snake = _camel_to_snake(cls.simple_name)
-        names.add(snake)
-        names.add(cls.simple_name)
-        if len((parts := snake.split('_'))) >= 2: names.add('_'.join(parts[:-1]))
-    return frozenset(names)
+def _has_peer_proof(written_peers: Sequence[str], test_only: Sequence[str]) -> bool: return True if len(written_peers) >= 2 else len(written_peers) >= 1 and bool(test_only)
 
 class ReaderWithoutWriterDetector(_LegacyCompatDetector):
-    """P162: Flag first-party dict-key reads, variant branches, and Literal[] tags with 0 prod writers."""
     detector_id = 'reader_without_writer'
     finding_spec = finding_spec_template(PatternId.READER_WITHOUT_WRITER, 'Reader or variant branch handles a key/tag with zero production writers', 'A parser, loader, `Literal[...]` declaration, or dispatch branch on a first-party record reads a dict key or variant literal that has zero production writers across the repository (and `--with` sibling repos), while sibling keys/variants on the same subject ARE written in production. That branch is a dead legacy/compatibility path (TIME-1, TIME-2).', 'delete the unwritten compatibility key/variant branch and its test-only fixtures', 'a dict variable reading >= 2 schema keys or a subject/Literal comparing >= 2 variant literals where sibling peers have production writers (or unwritten values are written in tests only) and the flagged key/variant has zero production writers', (CapabilityTag.PROVENANCE, CapabilityTag.CLOSED_FAMILY_DISPATCH), (ObservationTag.BRANCH_DISPATCH, ObservationTag.LITERAL_BRANCH_DISPATCH))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[LegacyCompatModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
@@ -460,7 +417,14 @@ class ReaderWithoutWriterDetector(_LegacyCompatDetector):
             else:
                 prod_written_keys.update(proj.written_dict_keys)
                 prod_written_vals.update(proj.written_variant_values)
-        derived_names = _derived_class_variant_names(class_index)
+        names: set[str] = set()
+        for cls in class_index.classes_by_symbol.values():
+            if is_test_module_path(cls.file_path): continue
+            snake = _camel_to_snake(cls.simple_name)
+            names.add(snake)
+            names.add(cls.simple_name)
+            if len((parts := snake.split('_'))) >= 2: names.add('_'.join(parts[:-1]))
+        derived_names = frozenset(names)
         all_prod_keys = prod_written_keys | derived_names
         all_prod_vals = prod_written_vals | prod_written_keys | derived_names
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
@@ -487,7 +451,6 @@ class ReaderWithoutWriterDetector(_LegacyCompatDetector):
         return matches
 
 class FirstPartyDefensiveShimDetector(_LegacyCompatDetector):
-    """P163: Flag first-party ImportError fallbacks, chained lookups, dead union types, and re-export stubs."""
     detector_id = 'first_party_defensive_shim'
     finding_spec = finding_spec_template(PatternId.FIRST_PARTY_DEFENSIVE_SHIM, 'First-party defensive compatibility shim keeps leftover migration glue alive', 'Defensive compatibility glue against your own repository or `--with` sibling packages — `try: from pkg.new ... except ImportError: from pkg.old ...`, chained `getattr`/`dict.get` key fallbacks, `isinstance(x, New | Old)` where `Old` has zero production producers, or pure re-export stub modules — preserves dead migration paths (TIME-1, TIME-2, TIME-3).', 'migrate remaining callers and delete the compatibility shim', 'a first-party ImportError fallback, chained getattr/dict.get fallback across two distinct keys, isinstance union containing an unproduced concrete class, or a pure first-party re-export stub module', (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.BRANCH_DISPATCH, ObservationTag.CLASS_FAMILY))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[LegacyCompatModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:

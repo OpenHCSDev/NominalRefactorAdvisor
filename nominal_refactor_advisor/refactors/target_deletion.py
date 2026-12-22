@@ -1,13 +1,13 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children, LoadContextProbe
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from pathlib import Path
 from abc import abstractmethod
 from dataclasses import dataclass
-from collections.abc import Sequence
+from collections.abc import Sequence, Iterable
 from typing import ClassVar
-from nominal_refactor_advisor.ast_projection import LoadContextProbe
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ForbiddenAttributeArchitectureGuardConstraint, ForbiddenCallArchitectureGuardConstraint
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -25,13 +25,10 @@ from nominal_refactor_advisor.refactors.import_pruning import prune_imports_for_
 from nominal_refactor_advisor.registry_identity import INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.value_expression import CompactValueExpression
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
-from collections.abc import Iterable
 
 @dataclass(frozen=True, kw_only=True)
 class AssignmentDeletionOperationABC(SourceReprovedOperation):
-    """Explicit removal of selected assignments, including their evaluations."""
     assignment_names: tuple[str, ...]
     def __post_init__(self) -> None:
         operation_key = self.operation_key()
@@ -45,7 +42,6 @@ class AssignmentDeletionOperationABC(SourceReprovedOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class NamedScopeAssignmentDeletionOperationABC(AssignmentDeletionOperationABC):
-    """Resolve a named scope using the leaf's existing AST-kind declaration."""
     @property
     @abstractmethod
     def scope_kind(self) -> AstTargetNodeKind: raise NotImplementedError
@@ -58,7 +54,6 @@ DeleteFunctionAssignmentsOperation = declare_record('DeleteFunctionAssignmentsOp
 
 @dataclass(frozen=True, kw_only=True)
 class DeleteInheritedAutoRegisterConfigurationOperation(RepositorySourceReprovedOperation):
-    """Delete only configuration currently proved identical to an inherited value."""
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         _target_id, target, node = self.target_node_from_context(snapshot)
         if not isinstance(node, ast.ClassDef): raise ValueError('Inherited AutoRegister configuration requires a class')
@@ -71,7 +66,6 @@ class DeleteInheritedAutoRegisterConfigurationOperation(RepositorySourceReproved
 DeleteModuleAssignmentsOperation = declare_record('DeleteModuleAssignmentsOperation', _bases=(AssignmentDeletionOperationABC,), kw_only=True, namespace={'source_authority': lambda self, snapshot: AssignmentDeletionSource(source=snapshot.sources_by_file_path[(source_path := self.required_source_path(snapshot, 'delete_module_assignments'))], node=snapshot.module_nodes_by_file_path[source_path], file_path=source_path)})
 
 def deleted_targets_with_their_imports(context: CodemodSelectorContext, target_ids: Sequence[str], *, rationale: str) -> tuple[NominalSourceEdit, ...]:
-    """Delete each source-index target and every import only those targets read."""
     deletions: list[NominalSourceEdit] = []
     removed: list[tuple[str, ast.AST]] = []
     for target_id in target_ids:
@@ -82,33 +76,31 @@ def deleted_targets_with_their_imports(context: CodemodSelectorContext, target_i
 
 @dataclass(frozen=True, kw_only=True)
 class TargetDeletionOperationABC(RefactorRecipeOperation):
-    """Shared target deletion with leaf-owned residual-use policy."""
     def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return deleted_targets_with_their_imports(context, (self.target.required_target_id(context.source_index),), rationale=self.rationale)
     def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return self.deletion_guard_rules(context)
     @abstractmethod
-    def deletion_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
-        """Return the residual-use policy owned by the concrete deletion."""
-        raise NotImplementedError
+    def deletion_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: raise NotImplementedError
 DeleteTargetOperation = declare_record('DeleteTargetOperation', _bases=(TargetDeletionOperationABC,), kw_only=True, namespace={'deletion_guard_rules': lambda self, context: ()})
 _SAFE_DECLARATION_DECORATORS = frozenset({'dataclass', 'final', 'runtime_checkable', 'total_ordering', 'unique', 'verify', 'lru_cache', 'cache', 'overload', 'deprecated', 'override'})
 _SAFE_CLASS_METACLASSES = frozenset({'ABCMeta', 'type'})
 _UNSAFE_REGISTRATION_METACLASSES = frozenset({'AutoRegisterMeta'})
 
-class _SimpleExprTailVisitor(ast.NodeVisitor):
-    """Extract the trailing identifier from a Name, Attribute, Call, or Subscript expression."""
-    def __init__(self) -> None: self.tail: str = ''
-    def visit_Name(self, node: ast.Name) -> None: self.tail = node.id
-    def visit_Attribute(self, node: ast.Attribute) -> None: self.tail = node.attr
-    def visit_Call(self, node: ast.Call) -> None: self.visit(node.func)
-    def visit_Subscript(self, node: ast.Subscript) -> None: self.visit(node.value)
+def _simple_expr_tail_visitor(_root):
+    (tail): str = ''
+    def _visit(_node):
+        nonlocal tail
+        match _node:
+            case ast.Name() as node: tail = node.id
+            case ast.Attribute() as node: tail = node.attr
+            case ast.Call() as node: _visit(node.func)
+            case ast.Subscript() as node: _visit(node.value)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return tail
 
-def _expr_tail_name(expr: ast.expr) -> str:
-    visitor = _SimpleExprTailVisitor()
-    visitor.visit(expr)
-    return visitor.tail
+def _expr_tail_name(expr: ast.expr) -> str: return _simple_expr_tail_visitor(expr)
 
 class _SameModuleSymbolRefVisitor(ast.NodeVisitor):
-    """Find references to `symbol_name` in a module outside `excluded_node`."""
     def __init__(self, symbol_name: str, excluded_node: ast.AST) -> None:
         self._symbol_name = symbol_name
         self._excluded_node = excluded_node
@@ -134,85 +126,68 @@ def _cross_module_symbol_ref_visitor(_root: ast.AST, target_module: str, symbol_
     _symbol_name = symbol_name
     _module_aliases: set[str] = set()
     lines: list[int] = []
-    def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.ImportFrom():
                 if (mod := (_node.module or '')) == _target_module or mod.endswith(f'.{_target_tail}') or (_node.level > 0 and (not mod or mod == _target_tail)):
-                    for alias in _node.names:
-                        if alias.name == _symbol_name or alias.name == '*': lines.append(_node.lineno)
-            case ast.Import():
-                for alias in _node.names:
-                    if alias.name == _target_module: _module_aliases.add(alias.asname or alias.name.split('.', maxsplit=1)[0])
+                    lines.extend((_node.lineno for alias in _node.names if alias.name == _symbol_name or alias.name == '*'))
+            case ast.Import(): _module_aliases.update((alias.asname or alias.name.split('.', maxsplit=1)[0] for alias in _node.names if alias.name == _target_module))
             case ast.Attribute():
                 if _node.attr == _symbol_name and _expr_tail_name(_node.value) in _module_aliases | {_target_tail}: lines.append(_node.lineno)
-                _visit_children(_node)
-            case _: _visit_children(_node)
+                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return lines
 
-class _DeclarationHeaderInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Collect decorators and custom metaclasses on one declaration node without descending."""
-    def __init__(self) -> None:
-        self.unsafe_decorators: list[str] = []
-        self.unsafe_metaclasses: list[str] = []
-    def _record_decorators(self, decorators: Sequence[ast.expr]) -> None:
-        for dec in decorators:
-            if (dec_name := _expr_tail_name(dec)) not in _SAFE_DECLARATION_DECORATORS: self.unsafe_decorators.append(dec_name or ast.unparse(dec))
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._record_decorators(node.decorator_list)
-        for kw in node.keywords:
-            if kw.arg == 'metaclass' and (meta_name := _expr_tail_name(kw.value)) not in _SAFE_CLASS_METACLASSES: self.unsafe_metaclasses.append(meta_name or ast.unparse(kw.value))
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._record_decorators(node.decorator_list)
+def _declaration_header_inspector(_root):
+    (unsafe_decorators): list[str] = []
+    (unsafe_metaclasses): list[str] = []
+    def _record_decorators(decorators: Sequence[ast.expr]) -> None: unsafe_decorators.extend((dec_name or ast.unparse(dec) for dec in decorators if (dec_name := _expr_tail_name(dec)) not in _SAFE_DECLARATION_DECORATORS))
+    def _visit(_node):
+        match _node:
+            case ast.ClassDef() as node:
+                _record_decorators(node.decorator_list)
+                unsafe_metaclasses.extend((meta_name or ast.unparse(kw.value) for kw in node.keywords if kw.arg == 'metaclass' and (meta_name := _expr_tail_name(kw.value)) not in _SAFE_CLASS_METACLASSES))
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _record_decorators(node.decorator_list)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return (unsafe_decorators, unsafe_metaclasses)
 
 def _check_declaration_registration_effects(target_node: ast.AST, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot) -> None:
-    """Refuse deletion when decorators, metaclasses, or `__init_subclass__` may register the symbol."""
-    inspector = _DeclarationHeaderInspector()
-    inspector.visit(target_node)
-    unsafe_decorators = inspector.unsafe_decorators
-    unsafe_metaclasses = inspector.unsafe_metaclasses
+    _inspector_unsafe_decorators, _inspector_unsafe_metaclasses = _declaration_header_inspector(target_node)
+    unsafe_decorators = _inspector_unsafe_decorators
+    unsafe_metaclasses = _inspector_unsafe_metaclasses
     if unsafe_decorators:
-        dec_list = ', '.join((f'@{name}' for name in dict.fromkeys(unsafe_decorators)))
-        raise NeedsInput(f'`{target_qualname}` has decorator(s) {dec_list} that may have registration or runtime side effects; verify no registry depends on it or use `DeleteTargetOperation` explicitly', NeededInput.PROOF)
-    if unsafe_metaclasses:
-        meta_list = ', '.join(dict.fromkeys(unsafe_metaclasses))
-        raise NeedsInput(f'`{target_qualname}` declares custom metaclass `{meta_list}` which may have registration side effects', NeededInput.PROOF)
+        raise NeedsInput(f"`{target_qualname}` has decorator(s) {', '.join((f'@{name}' for name in dict.fromkeys(unsafe_decorators)))} that may have registration or runtime side effects; verify no registry depends on it or use `DeleteTargetOperation` explicitly", NeededInput.PROOF)
+    if unsafe_metaclasses: raise NeedsInput(f"`{target_qualname}` declares custom metaclass `{', '.join(dict.fromkeys(unsafe_metaclasses))}` which may have registration side effects", NeededInput.PROOF)
     if (target_indexed := (overlap_index := snapshot.overlap_class_index).classes_by_symbol.get(target_symbol)) is None: return
     visited: set[str] = set()
     frontier = list(target_indexed.resolved_base_symbols)
     while frontier:
         if (base_sym := frontier.pop()) in visited: continue
         visited.add(base_sym)
-        if base_sym.rsplit('.', maxsplit=1)[-1] in _UNSAFE_REGISTRATION_METACLASSES:
-            raise NeedsInput(f'`{target_qualname}` inherits registration base `{base_sym}` which may register subclasses at class-creation time', NeededInput.PROOF)
+        NeedsInput.fail_if(base_sym.rsplit('.', maxsplit=1)[-1] in _UNSAFE_REGISTRATION_METACLASSES, f'`{target_qualname}` inherits registration base `{base_sym}` which may register subclasses at class-creation time', NeededInput.PROOF)
         if (base_cls := overlap_index.classes_by_symbol.get(base_sym)) is None: continue
-        if base_cls.declares_autoregister_meta or base_cls.is_registration_authority:
-            raise NeedsInput(f'`{target_qualname}` inherits registration authority `{base_sym}` (potential class-creation registration side effect)', NeededInput.PROOF)
-        if '__init_subclass__' in base_cls.method_names:
-            raise NeedsInput(f'`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` (potential class-creation registration side effect)', NeededInput.PROOF)
+        NeedsInput.fail_if(base_cls.declares_autoregister_meta or base_cls.is_registration_authority, f'`{target_qualname}` inherits registration authority `{base_sym}` (potential class-creation registration side effect)', NeededInput.PROOF)
+        NeedsInput.fail_if('__init_subclass__' in base_cls.method_names, f'`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` (potential class-creation registration side effect)', NeededInput.PROOF)
         frontier.extend(base_cls.resolved_base_symbols)
 
 def _find_declaration_references(target_node: ast.AST, target_file: str, target_module: str, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
-    """Collect `file:line` references to `target_symbol` across the repository snapshot."""
     refs: list[str] = []
     if (target_parsed := (parsed_by_path := {mod.file_path: mod for mod in snapshot.parsed_modules}).get(target_file)) is not None:
         same_visitor = _SameModuleSymbolRefVisitor(target_qualname, target_node)
         same_visitor.visit(target_parsed.module)
-        for line in sorted(set(same_visitor.lines)): refs.append(f'{target_file}:{line}')
-    for candidate_symbol, candidate_cls in snapshot.overlap_class_index.classes_by_symbol.items():
-        if candidate_symbol == target_symbol: continue
-        if target_symbol in candidate_cls.resolved_base_symbols: refs.append(f'{candidate_cls.file_path}:{candidate_cls.line} (subclass {candidate_cls.qualname})')
+        refs.extend((f'{target_file}:{line}' for line in sorted(set(same_visitor.lines))))
+    refs.extend((f'{candidate_cls.file_path}:{candidate_cls.line} (subclass {candidate_cls.qualname})' for candidate_symbol, candidate_cls in snapshot.overlap_class_index.classes_by_symbol.items() if not candidate_symbol == target_symbol if target_symbol in candidate_cls.resolved_base_symbols))
     for file_path in sorted(parsed_by_path):
-        if file_path == target_file or target_qualname not in (other_mod := parsed_by_path[file_path]).source: continue
-        for line in sorted(set(_cross_module_symbol_ref_visitor(other_mod.module, target_module, target_qualname))): refs.append(f'{file_path}:{line}')
+        if not (file_path == target_file or target_qualname not in (other_mod := parsed_by_path[file_path]).source):
+            refs.extend((f'{file_path}:{line}' for line in sorted(set(_cross_module_symbol_ref_visitor(other_mod.module, target_module, target_qualname)))))
     return tuple(dict.fromkeys(refs))
 _SAFE_PURE_BINDING_CALLS = frozenset({'frozenset', 'tuple', 'set', 'list', 'dict', 'slice', 'complex', 'bytes', 'range', 'TypeVar', 'ParamSpec', 'TypeVarTuple', 'NewType', 're.compile'})
 
 def _call_dotted_name(func: ast.expr) -> str: return dotted if (dotted := ast.unparse(func)) and all((part.isidentifier() for part in dotted.split('.'))) else ''
 
 class _ModuleBindingPurityVisitor(ast.NodeVisitor):
-    """Reject import-time side effects inside a candidate module-level binding."""
     def __init__(self, qualname: str) -> None: self._qualname = qualname
     def _reject_effect(self, node: ast.AST) -> None: raise NeedsInput(f'`{self._qualname}` initializer contains `{type(node).__name__}` with potential side effects', NeededInput.PROOF)
     def visit_Await(self, node: ast.Await) -> None: self._reject_effect(node)
@@ -221,8 +196,7 @@ class _ModuleBindingPurityVisitor(ast.NodeVisitor):
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None: self._reject_effect(node)
     def visit_Call(self, node: ast.Call) -> None:
         if (callee := _call_dotted_name(node.func)) not in _SAFE_PURE_BINDING_CALLS:
-            label = callee or ast.unparse(node.func)
-            raise NeedsInput(f'`{self._qualname}` initializer calls `{label}(...)` which may have import-time side effects', NeededInput.PROOF)
+            raise NeedsInput(f'`{self._qualname}` initializer calls `{callee or ast.unparse(node.func)}(...)` which may have import-time side effects', NeededInput.PROOF)
         self.generic_visit(node)
 
 def _top_level_binding_collector(_roots: Iterable[ast.AST], target_file: str, qualname: str):
@@ -249,23 +223,19 @@ def _find_module_binding_statement(module_body: Sequence[ast.stmt], target_file:
 
 @dataclass(frozen=True, kw_only=True)
 class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
-    """Delete an unreferenced top-level declaration (class, function, constant, or type alias) after checking indexed refs and side effects."""
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.REPOSITORY
     def _delete_module_level_binding(self, context: CodemodSelectorContext, target_file: str, qualname: str) -> tuple[NominalSourceEdit, ...]:
-        if '.' in qualname: raise NeedsInput(f'delete_unused_declaration requires a module-level declaration; got {qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
+        NeedsInput.fail_if('.' in qualname, f'delete_unused_declaration requires a module-level declaration; got {qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
         snapshot = context.execution_snapshot()
         parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
-        resolved_path = str(Path(target_file).resolve())
-        if (target_parsed := (parsed_by_path.get(target_file) or parsed_by_path.get(resolved_path))) is None:
+        if (target_parsed := (parsed_by_path.get(target_file) or parsed_by_path.get(str(Path(target_file).resolve())))) is None:
             raise ValueError(f'Source rewrite target {qualname!r} in {target_file!r} did not resolve to a parsed module in snapshot')
         if (binding := _find_module_binding_statement(target_parsed.module.body, target_parsed.file_path, qualname)) is None:
             raise ValueError(f'Source rewrite target {qualname!r} in {target_parsed.file_path!r} did not resolve to a top-level class, function, constant, or type alias')
         stmt, value_expr = binding
         if value_expr is not None: _ModuleBindingPurityVisitor(qualname).visit(value_expr)
         if (references := _find_declaration_references(stmt, target_parsed.file_path, target_parsed.module_name, qualname, f'{target_parsed.module_name}.{qualname}', snapshot)):
-            sample = ', '.join(references[:5])
-            suffix = f' (+{len(references) - 5} more)' if len(references) > 5 else ''
-            raise NeedsInput(f'`{qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}', NeededInput.PROOF)
+            raise NeedsInput(f"`{qualname}` still has {len(references)} indexed reference(s): {', '.join(references[:5])}{(f' (+{len(references) - 5} more)' if len(references) > 5 else '')}", NeededInput.PROOF)
         return (SourceSpanDeletion.for_statement_node(file_path=target_parsed.file_path, source=context.sources_by_file_path[target_parsed.file_path], statement=stmt, rationale=self.rationale or f'Delete unused module-level declaration {qualname!r}.'), *prune_imports_for_removed_statements(snapshot, ((target_parsed.file_path, stmt),), rationale_for_name=lambda bound_name: f'Remove import {bound_name!r} whose only reader was deleted.'))
     def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         if (target_identifier := self.target.optional_target_id(context.source_index)) is None:
@@ -281,14 +251,11 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
         target_symbol = f'{target_module}.{digest.qualname}'
         _check_declaration_registration_effects(target_node, digest.qualname, target_symbol, snapshot)
         if (references := _find_declaration_references(target_node, digest.file_path, target_module, digest.qualname, target_symbol, snapshot)):
-            sample = ', '.join(references[:5])
-            suffix = f' (+{len(references) - 5} more)' if len(references) > 5 else ''
-            raise NeedsInput(f'`{digest.qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}', NeededInput.PROOF)
+            raise NeedsInput(f"`{digest.qualname}` still has {len(references)} indexed reference(s): {', '.join(references[:5])}{(f' (+{len(references) - 5} more)' if len(references) > 5 else '')}", NeededInput.PROOF)
         return super().source_edits(context)
 
 @dataclass(frozen=True, kw_only=True)
 class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
-    """Delete one obsolete target and forbid its residual repository uses."""
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.REPOSITORY
     forbidden_attribute_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     forbidden_call_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
@@ -299,7 +266,6 @@ class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
 
 @dataclass(frozen=True, kw_only=True)
 class SelectedTargetsOperation(RefactorRecipeOperation):
-    """Operation base whose target set comes from a registered selector."""
     selector: CodemodTargetSelector
     selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
     def selected_target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
@@ -309,7 +275,6 @@ class SelectedTargetsOperation(RefactorRecipeOperation):
 DeleteSelectedTargetsOperation = declare_record('DeleteSelectedTargetsOperation', _bases=(SelectedTargetsOperation,), kw_only=True, namespace={'source_edits': lambda self, context: deleted_targets_with_their_imports(context, self.selected_target_ids(context), rationale=self.rationale)})
 
 class _PrivateHelperReferenceProbe(ast.NodeVisitor):
-    """Verify whether any private helper name is still referenced anywhere in a snapshot."""
     def __init__(self, target_names: frozenset[str]) -> None:
         self._target_names = target_names
         self.referenced: set[str] = set()
@@ -318,8 +283,6 @@ class _PrivateHelperReferenceProbe(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr in self._target_names: self.referenced.add(node.attr)
         self.generic_visit(node)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        for alias in node.names:
-            if alias.name in self._target_names: self.referenced.add(alias.name)
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self.referenced.update((alias.name for alias in node.names if alias.name in self._target_names))
     def visit_Constant(self, node: ast.Constant) -> None:
         if (text := CompactValueExpression.project(node).constant_string) is not None and text in self._target_names: self.referenced.add(text)

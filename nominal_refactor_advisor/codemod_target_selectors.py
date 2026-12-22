@@ -18,7 +18,6 @@ from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode
 
 @dataclass(frozen=True)
 class CodemodTargetSelector(ClassNamedDiscriminatorMixin, DiscriminatedPayloadRecord, metaclass=AutoRegisterMeta):
-    """Semantic selector that resolves to source-index target ids."""
     __registry__: ClassVar[dict[str, type[CodemodTargetSelector]]] = {}
     registry_key_suffix: ClassVar[str] = 'Selector'
     discriminator_field_name: ClassVar[str] = 'selector'
@@ -26,12 +25,10 @@ class CodemodTargetSelector(ClassNamedDiscriminatorMixin, DiscriminatedPayloadRe
     def select(self, context: CodemodSelectorContext) -> CodemodTargetSelection: return CodemodTargetSelection(self.target_ids(context))
     @abstractmethod
     def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]: raise NotImplementedError
-
 FindingEvidenceTargetSelector = declare_record('FindingEvidenceTargetSelector', [('finding_ids', 'tuple[str, ...]', codemod_payload_field(OptionalStringArrayPayloadValueCodec()))], _bases=(CodemodTargetSelector,), namespace={'from_findings': classmethod(lambda cls, findings: cls(tuple((finding.stable_id for finding in findings)))), 'target_ids': lambda self, context: context.source_index.target_ids_for_finding_ids(self.finding_ids)})
 
 @dataclass(frozen=True)
 class TargetSetExpressionSelector(CodemodTargetSelector):
-    """Compose selectors with union, intersection, and exclusion."""
     include: tuple[CodemodTargetSelector, ...] = ()
     require: tuple[CodemodTargetSelector, ...] = ()
     exclude: tuple[CodemodTargetSelector, ...] = ()
@@ -41,15 +38,10 @@ class TargetSetExpressionSelector(CodemodTargetSelector):
         for selector in self.require: selected_target_ids.intersection_update(selector.target_ids(context))
         for selector in self.exclude: selected_target_ids.difference_update(selector.target_ids(context))
         return sorted_tuple(selected_target_ids)
-    def included_target_ids(self, context: CodemodSelectorContext) -> set[str]:
-        if not self.include: return set(context.source_index.target_by_id)
-        selected_target_ids: set[str] = set()
-        for selector in self.include: selected_target_ids.update(selector.target_ids(context))
-        return selected_target_ids
+    def included_target_ids(self, context: CodemodSelectorContext) -> set[str]: return set(context.source_index.target_by_id) if not self.include else {_item for selector in self.include for _item in selector.target_ids(context)}
 
 @dataclass(frozen=True)
 class SourceIndexTargetSelector(CodemodTargetSelector):
-    """Select source-index AST targets by kind, path, qualname, or regex."""
     node_kinds: tuple[AstTargetNodeKind, ...] = codemod_payload_field(NodeKindArrayPayloadValueCodec(), default=())
     file_paths: tuple[str, ...] = ()
     qualnames: tuple[str, ...] = ()
@@ -65,8 +57,7 @@ class SourceIndexTargetSelector(CodemodTargetSelector):
         file_path_patterns = RegexPatternSet.from_patterns(self.file_path_patterns)
         name_patterns = RegexPatternSet.from_patterns(self.name_patterns)
         qualname_patterns = RegexPatternSet.from_patterns(self.qualname_patterns)
-        candidate_targets = self.candidate_targets(context, file_paths)
-        return sorted_tuple((target.target_id for target in candidate_targets if (not node_kinds or target.node_kind in node_kinds) and (not file_paths or target.file_path in file_paths) and (not qualnames or target.qualname in qualnames) and file_path_patterns.matches(target.file_path) and name_patterns.matches(target.name) and qualname_patterns.matches(target.qualname)))
+        return sorted_tuple((target.target_id for target in self.candidate_targets(context, file_paths) if (not node_kinds or target.node_kind in node_kinds) and (not file_paths or target.file_path in file_paths) and (not qualnames or target.qualname in qualnames) and file_path_patterns.matches(target.file_path) and name_patterns.matches(target.name) and qualname_patterns.matches(target.qualname)))
     @staticmethod
     def candidate_targets(context: CodemodSelectorContext, file_paths: frozenset[str]) -> tuple[AstTargetDigest, ...]:
         if not file_paths: return context.source_index.ast_targets
@@ -75,7 +66,6 @@ class SourceIndexTargetSelector(CodemodTargetSelector):
 
 @dataclass(frozen=True)
 class ClassFamilyTargetSelector(CodemodTargetSelector):
-    """Select class targets from class-family symbols and graph closure."""
     class_symbols: tuple[str, ...] = codemod_payload_field(OptionalStringArrayPayloadValueCodec())
     include_self: bool = True
     include_ancestors: bool = False
@@ -95,7 +85,6 @@ class ClassFamilyTargetSelector(CodemodTargetSelector):
 
 @dataclass(frozen=True)
 class InheritanceEdgeTargetSelector(CodemodTargetSelector):
-    """Select class targets participating in resolved inheritance edges."""
     parent_symbols: tuple[str, ...] = ()
     child_symbols: tuple[str, ...] = ()
     include_parents: bool = True
@@ -114,18 +103,14 @@ class InheritanceEdgeTargetSelector(CodemodTargetSelector):
 
 @dataclass(frozen=True)
 class CallSiteSelector:
-    """Select call sites by surface callee name."""
     callee_names: tuple[str, ...]
     def call_sites(self, context: CodemodSelectorContext) -> tuple[CallSiteDigest, ...]:
         allowed_names = frozenset(self.callee_names)
-        call_sites = [_ext_item for file_path, source in context.sources_by_file_path.items() for _ext_item in _call_site_selector_visitor(ast.parse(source, filename=file_path), file_path=file_path, source_index=context.source_index, allowed_names=allowed_names)]
-        return sorted_tuple(call_sites, key=lambda item: (item.file_path, item.line, item.symbol))
-
+        return sorted_tuple([_ext_item for file_path, source in context.sources_by_file_path.items() for _ext_item in _call_site_selector_visitor(ast.parse(source, filename=file_path), file_path=file_path, source_index=context.source_index, allowed_names=allowed_names)], key=lambda item: (item.file_path, item.line, item.symbol))
 CallSiteTargetSelector = declare_record('CallSiteTargetSelector', [('callee_names', 'tuple[str, ...]', codemod_payload_field(OptionalStringArrayPayloadValueCodec()))], _bases=(CodemodTargetSelector,), namespace={'target_ids': lambda self, context: sorted_tuple({site.enclosing_target_id for site in CallSiteSelector(self.callee_names).call_sites(context) if site.enclosing_target_id is not None})})
 
 @dataclass(frozen=True)
 class CodemodSelectorResolutionReport(DataclassJsonReport):
-    """JSON-ready report for a codemod target selector dry run."""
     selector: CodemodTargetSelector
     selected_target_ids: tuple[str, ...]
     selected_targets: tuple[AstTargetDigest, ...]
@@ -136,7 +121,6 @@ class CodemodSelectorResolutionReport(DataclassJsonReport):
     def from_selector_context(cls, selector: CodemodTargetSelector, context: CodemodSelectorContext) -> CodemodSelectorResolutionReport:
         selected_target_ids = selector.target_ids(context)
         return cls(selector=selector, selected_target_ids=selected_target_ids, selected_targets=tuple((context.source_index.target_by_id[target_id] for target_id in selected_target_ids if target_id in context.source_index.target_by_id)), missing_target_ids=tuple((target_id for target_id in selected_target_ids if target_id not in context.source_index.target_by_id)))
-
 CodemodTargetSourceRecord = declare_record('CodemodTargetSourceRecord', [('target', 'AstTargetDigest'), ('source', 'str')], _bases=(DataclassJsonReport,), namespace={'from_context': classmethod(lambda cls, target, context: cls(target=target, source=''.join(SourceTargetEditor(context.sources_by_file_path, target).target_lines))), 'line_count': json_report_property()(lambda self: self.target.end_line - self.target.line + 1)})
 CodemodTargetSourceReport = declare_record('CodemodTargetSourceReport', [('selector_resolution', 'CodemodSelectorResolutionReport', json_report_field(included=False)), ('records', 'tuple[CodemodTargetSourceRecord, ...]', json_report_field(field_name='targets'))], _bases=(DataclassJsonReport,), namespace={'selector': json_report_property()(lambda self: self.selector_resolution.selector), 'selected_count': json_report_property()(lambda self: len(self.records)), 'selected_target_ids': json_report_property()(lambda self: self.selector_resolution.selected_target_ids), 'missing_target_ids': json_report_property()(lambda self: self.selector_resolution.missing_target_ids), 'from_selector_context': classmethod(lambda cls, selector, context: cls(selector_resolution=(selector_resolution := CodemodSelectorResolutionReport.from_selector_context(selector, context)), records=tuple((CodemodTargetSourceRecord.from_context(target, context) for target in selector_resolution.selected_targets))))})
 
@@ -158,7 +142,4 @@ def _call_site_selector_visitor(_root, *, file_path: str, source_index: SourceIn
     _visit(_root)
     return call_sites
 
-def _call_surface_name(node: ast.AST) -> str:
-    if isinstance(node, ast.Name): return node.id
-    if isinstance(node, ast.Attribute): return node.attr if not (parent := _call_surface_name(node.value)) else f'{parent}.{node.attr}'
-    return ''
+def _call_surface_name(node: ast.AST) -> str: return node.id if isinstance(node, ast.Name) else (node.attr if not (parent := _call_surface_name(node.value)) else f'{parent}.{node.attr}') if isinstance(node, ast.Attribute) else ''

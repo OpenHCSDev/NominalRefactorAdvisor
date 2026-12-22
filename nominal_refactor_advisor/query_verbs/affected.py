@@ -1,17 +1,3 @@
-"""Which tests and probes can run the code a diff changed: the proofs worth re-running.
-
-openhcs-arraypipe re-ran every probe and suite after each kernel change because nothing said
-which journeys reach `completion_reuse.py`. A test module can execute a changed module only if
-its import closure contains it (importing `a.b.c` also runs `a/__init__.py` and
-`a/b/__init__.py`) or a `conftest.py` above it does, so the affected set is the changed
-modules' importers, transitively, plus the files under an affected `conftest.py`, filtered to
-the requested subtrees. Changes inside a vendored submodule are diffed against the
-submodule commit the superproject pinned at the base ref.
-
-What this cannot see: code reached by a subprocess, `importlib` with a computed name, or a
-plugin entry point. Each reported module carries its import chain to a changed module, so the
-reason it was selected can be checked.
-"""
 from __future__ import annotations
 import argparse
 import subprocess
@@ -21,12 +7,9 @@ from nominal_refactor_advisor.git_changes import changed_python_paths
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
-def _pinned_commit(superproject: Path, ref: str, submodule: Path) -> str:
-    """The commit `ref` of `superproject` pins the submodule at, or "" when not a submodule."""
-    return listed[2] if len((listed := subprocess.run(('git', '-C', str(superproject), 'ls-tree', ref, str(submodule.relative_to(superproject))), capture_output=True, text=True, check=False).stdout.split())) >= 3 and listed[1] == 'commit' else ''
+def _pinned_commit(superproject: Path, ref: str, submodule: Path) -> str: return listed[2] if len((listed := subprocess.run(('git', '-C', str(superproject), 'ls-tree', ref, str(submodule.relative_to(superproject))), capture_output=True, text=True, check=False).stdout.split())) >= 3 and listed[1] == 'commit' else ''
 
 def changed_source_paths(index: RepositoryQueryIndex, ref: str) -> frozenset[str]:
-    """Absolute paths of Python files changed since `ref`, in the root and in every vendored submodule (diffed against the commit `ref` pinned it at)."""
     changed = {str((index.root / path).resolve()) for path in changed_python_paths(index.root, ref)}
     for base in index.vendored_import_bases(index.root):
         if (pinned := _pinned_commit(index.root, ref, (repository := (base.parent if base.name == 'src' else base)))): changed |= {str((repository / path).resolve()) for path in changed_python_paths(repository, pinned)}
@@ -44,8 +27,7 @@ class AffectedQueryVerb(SubtreeScopedQueryVerb):
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         changed_paths = changed_source_paths(index, args.diff_base)
         changed = sorted((module.import_name for module in index.modules if str(Path(module.source_path).resolve()) in changed_paths))
-        graph = SourceDependencyGraph.from_query_index(index, include_local_imports=bool(args.include_local))
-        reached_from: dict[str, str] = {module: '' if parent is None else parent for module, parent in graph.reverse_import_graph.closure_parents_from(changed).items()}
+        reached_from: dict[str, str] = {module: '' if parent is None else parent for module, parent in SourceDependencyGraph.from_query_index(index, include_local_imports=bool(args.include_local)).reverse_import_graph.closure_parents_from(changed).items()}
         affected_conftests = [Path(index.modules_by_name[module].source_path).parent for module in reached_from if module.rsplit('.', 1)[-1] == 'conftest']
         for record in index.modules:
             directory = Path(record.source_path).parent

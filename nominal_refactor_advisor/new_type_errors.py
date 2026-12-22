@@ -1,18 +1,3 @@
-"""Type errors a diff introduces: the same mypy build the codemods trust, at head and at base.
-
-A constructor that omits a field the diff made required, or a value of the wrong type passed
-where a declared type is required, imports cleanly and passes every test that never builds it
-(personal-model #3015: three constructors omitting a now-required `source`, an f-string passed
-where a `RowSource` was required). The codemods already prove an edit type-safe with
-`TypeErrors`: a whole-tree build of the result reports no error the build of its source does
-not. The diff gate compares fresh head diagnostics against exact-keyed baseline diagnostics.
-It publishes completed findings at structural progress updates and reuses them in the final report.
-Errors match by file and message, never by line, so the repository's pre-existing errors and
-any error an edit only moved stay out.
-
-mypy is NRA's `types` extra; without it the gate raises, rather than passing.
-"""
-
 from __future__ import annotations
 from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -25,24 +10,16 @@ from pathlib import Path
 import re
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs
 from nominal_refactor_advisor.audit.checkers import CheckerSite
-from nominal_refactor_advisor.type_checker_session import _LINE_IN_MESSAGE
+from nominal_refactor_advisor.type_checker_session import _LINE_IN_MESSAGE, SourceTexts, TypeErrors
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.fork_point_types import ForkPointKey, ForkPointTypes, PendingTypeComparison
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeErrors
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 UNANALYZED_BASE_ARTIFACTS = ('for "__init_subclass__" of "object"',)
-
-"""Messages that say nothing about the code: the shared build skips imports it does not scan
-(`TypeErrors.options`, `follow_imports = "skip"`), so a base from an installed package
-types as `Any`, and mypy then checks the class keywords against `object.__init_subclass__`
-(personal-model `class WarmStatePolicy(DeclaredFamily, affix=...)`: "Unexpected keyword argument
-"affix" for "__init_subclass__" of "object""). A new file subclassing such a base would report
-it on every class."""
-
+'Messages that say nothing about the code: the shared build skips imports it does not scan\n(`TypeErrors.options`, `follow_imports = "skip"`), so a base from an installed package\ntypes as `Any`, and mypy then checks the class keywords against `object.__init_subclass__`\n(personal-model `class WarmStatePolicy(DeclaredFamily, affix=...)`: "Unexpected keyword argument\n"affix" for "__init_subclass__" of "object""). A new file subclassing such a base would report\nit on every class.'
 TypeErrorsWritten = declare_record('TypeErrorsWritten', [('path', 'str'), ('line', 'int'), ('errors', 'tuple[CheckerSite, ...]'), ('pattern_id', 'ClassVar[PatternId]', PatternId.NEW_TYPE_ERROR_WRITTEN)], _bases=(DiffGateFinding,), namespace={'detector_id': 'new_type_error_written', 'title': 'Diff introduces a type error', 'why': 'A call that omits a required field or passes the wrong type imports cleanly and passes every test that never builds it; the first run that does crashes or mislabels (Paper1 Cor 4.10; FAIL-LOUD).', 'capability_gap': 'pass what the declaration requires, or change the declaration', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS,), 'observation_tags': (ObservationTag.PARTIAL_VIEW,), 'relation': ConstantProperty[str]('mypy errors in the head build that the base build lacks, matched by file and message'), 'summary': property(lambda self: '; '.join((error.message for error in self.errors))), 'evidence': property(lambda self: (SourceLocation(self.path, self.line, self.errors[0].message),))})
 TypeErrorsReadyProgress = declare_record('TypeErrorsReadyProgress', [('findings', 'tuple[TypeErrorsWritten, ...]')], _bases=(HeavyRunProgress,), namespace={'label': 'TYPE_ERRORS_READY', 'description': property(lambda self: '\n'.join((f'Fresh type diagnostics ready: {sum((len(finding.errors) for finding in self.findings))} introduced errors; structural analysis pending', *(f'{finding.path}:{finding.line}: {finding.summary}' for finding in self.findings)))), 'publish': lambda self: (self._deliver(), None)[1], 'retain_result': lambda self, write: (write(self), None)[1]})
 
@@ -68,7 +45,6 @@ def _format_introduced_type_errors(head: TypeErrors, built: TypeErrors, repo_roo
 
 @dataclass(frozen=True)
 class PendingTypeErrorsWritten:
-    """In-flight mypy diff diagnostics overlapping with structural detector analysis."""
     pending: PendingTypeComparison
     repo_root: Path
     renamed: Mapping[str, str]
@@ -82,28 +58,19 @@ class PendingTypeErrorsWritten:
         result = self._result
         result.publish()
         return result
-    def finish(self) -> tuple[TypeErrorsWritten, ...]:
-        """Collect and publish once, then reuse that exact result in the final report."""
-        return self._published.findings
+    def finish(self) -> tuple[TypeErrorsWritten, ...]: return self._published.findings
     def publish_ready(self) -> None:
-        """Collect a completed comparison without waiting or starting deferred work."""
         if self.pending.ready(): self.finish()
     @contextmanager
     def overlapping(self) -> Iterator[None]:
-        """Keep ready diagnostics through progress updates and structural abort cleanup."""
         try:
             with HeavyRunProgress.observing(self.publish_ready): yield
         finally: self.terminate()
     def terminate(self) -> None: self.pending.terminate()
 
 def start_type_errors_written(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, repo_root: Path, renamed: Mapping[str, str], fork_point: ForkPointKey, *, baseline_inputs: PythonModuleInputs | None=None, relocated_symbols: Mapping[str, str] | None=None) -> PendingTypeErrorsWritten:
-    """Start `type_errors_written` in an isolated child so structural analysis overlaps it."""
     return PendingTypeErrorsWritten(ForkPointTypes.start_compared(fork_point, SourceTexts(tuple(head_modules)), SourceTexts(tuple(base_modules)), baseline_inputs=baseline_inputs), repo_root, renamed, dict(relocated_symbols or {}))
 
 def type_errors_written(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, repo_root: Path, renamed: Mapping[str, str], fork_point: ForkPointKey, *, baseline_inputs: PythonModuleInputs | None=None, relocated_symbols: Mapping[str, str] | None=None) -> tuple[TypeErrorsWritten, ...]:
-    """The errors the head tree's build reports that the base tree's lacks, one finding per line.
-    Each build covers the whole scanned tree, so an unchanged file a diff breaks reports too; a
-    file git pairs as moved (`renamed`, old to new relative path) is compared at its new path.
-    `fork_point` decides the base build, which the heavy-run server keeps warm between gates."""
     head, built = ForkPointTypes.compared(fork_point, SourceTexts(tuple(head_modules)), SourceTexts(tuple(base_modules)), baseline_inputs=baseline_inputs)
     return _format_introduced_type_errors(head, built, repo_root, renamed, dict(relocated_symbols or {}))

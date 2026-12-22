@@ -1,4 +1,3 @@
-"""Standalone finding-recipe synthesizers for wire/codec, projections, builders, rosters, mirrors, and safety."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 from dataclasses import replace
@@ -20,8 +19,7 @@ class ProjectionAndSchemaStandaloneSynthesizer(CollectionProjectionPropertyFamil
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence: return super().evaluate_recipe_for_finding(finding, context)
         mapping_name = finding.metrics.plan_mapping_name
-        source_name = finding.metrics.plan_source_name
-        if mapping_name is None or source_name is None or '.' in mapping_name or ('.' not in finding.evidence[0].symbol): return super().evaluate_recipe_for_finding(finding, context)
+        if mapping_name is None or (source_name := finding.metrics.plan_source_name) is None or '.' in mapping_name or ('.' not in finding.evidence[0].symbol): return super().evaluate_recipe_for_finding(finding, context)
         class_name = finding.evidence[0].symbol.rsplit('.', 1)[0]
         last_eval: FindingRecipeEvaluation | None = None
         for coll in (part.strip() for part in source_name.split(',') if part.strip()):
@@ -29,7 +27,6 @@ class ProjectionAndSchemaStandaloneSynthesizer(CollectionProjectionPropertyFamil
             if (ev := super().evaluate_recipe_for_finding(replace(finding, metrics=adapted), context)).candidate_recipes: return ev
             last_eval = ev
         return last_eval if last_eval is not None else super().evaluate_recipe_for_finding(finding, context)
-
 BuilderAndPipelineStandaloneSynthesizer = declare_member('BuilderAndPipelineStandaloneSynthesizer', (RepeatedBuilderCallFindingRecipeSynthesizer,), target_detector_names=('finding_assembly_pipeline', 'finding_spec_build_boilerplate', 'finding_spec_construction_boilerplate', 'repeated_result_assembly_pipeline', 'repeated_consumer_dict_assembly', 'typed_candidate_cast_boilerplate'))
 RosterAndConstantMirrorStandaloneSynthesizer = declare_member('RosterAndConstantMirrorStandaloneSynthesizer', (RepeatedLiteralRosterFindingRecipeSynthesizer,), target_detector_names=('dotted_class_roster', 'repeated_local_regex_bundle', 'regex_group_extractor_family', 'generated_boundary_semantic_constant_mirror', 'dataclass_namespace_cli_mirror', 'environment_boolean_authority_drift'))
 StructuralMirrorAndShadowStandaloneSynthesizer = declare_member('StructuralMirrorAndShadowStandaloneSynthesizer', (KeyedMirrorFindingRecipeSynthesizer,), target_detector_names=('cross_module_axis_shadow_family', 'parallel_foreign_contract', 'mirrored_import_fallback', 'semantic_mirror_without_descent', 'semantic_witness_family', 'static_typed_observation_detector'))
@@ -37,6 +34,5 @@ RepeatedExpressionAndFoldStandaloneSynthesizer = declare_member('RepeatedExpress
 
 class ExceptionAndPolicySafetyStandaloneSynthesizer(SilentExceptionFallbackFindingRecipeSynthesizer):
     target_detector_names = ('silent_except_fallback_swallow', 'non_exception_except_handler', 'partial_policy_bypass', 'borrowed_context_manager_entry')
-
 NominalIdentityAndImportStandaloneSynthesizer = declare_member('NominalIdentityAndImportStandaloneSynthesizer', (DeclarationReferenceFindingRecipeSynthesizer,), target_detector_names=('import_only_for_module_name', 'nominal_reflection_escape', 'nominal_instance_explicit_ordering', 'dynamic_self_field_selection', 'empty_literal_target_call', 'subclass_import_suitcase'))
 FamilyAuthorityResidualStandaloneSynthesizer = declare_member('FamilyAuthorityResidualStandaloneSynthesizer', (PartialSiblingCapabilityFindingRecipeSynthesizer,), target_detector_names=('fragmented_family_authority', 'implicit_self_contract_mixin', 'catalog_installing_mixin_family', 'single_site_family', 'numbered_sibling', 'structural_confusability', 'dataclass_field_shadowed_by_descriptor', 'stratum_boundary_violation'))

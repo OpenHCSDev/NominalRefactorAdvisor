@@ -13,15 +13,12 @@ from nominal_refactor_advisor.source_index import AstTargetNodeKind
 
 @dataclass(frozen=True, kw_only=True)
 class InsertClassMemberOperation(SourceReprovedOperation, SourcePayloadOperation):
-    """Insert an authored member, deriving its identity and destination indentation."""
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[ClassMemberInsertion, ...]:
         _, target, node = self.target_node_from_context(snapshot)
-        authority = ClassBodySourceAuthority(node=node, source=snapshot.sources_by_file_path[target.file_path])
-        return (ClassMemberInsertion(target_id=target.target_id, members=((member := ClassMemberSource.from_source(self.source, indentation=authority.indentation)),), rationale=self.rationale or f'Insert member {member.name!r} in {target.qualname!r}.'),)
+        return (ClassMemberInsertion(target_id=target.target_id, members=((member := ClassMemberSource.from_source(self.source, indentation=ClassBodySourceAuthority(node=node, source=snapshot.sources_by_file_path[target.file_path]).indentation)),), rationale=self.rationale or f'Insert member {member.name!r} in {target.qualname!r}.'),)
 
 @dataclass(frozen=True, kw_only=True)
 class RemoveFieldMetadataKeywordsOperation(DeclaredCallSelection, RepositorySourceReprovedOperation):
-    """Remove inert keyword expressions, retaining an emptied metadata constructor."""
     field_name: str
     keyword_names: tuple[str, ...]
     source_authority: ClassVar[type[FieldMetadataKeywordRemoval]] = FieldMetadataKeywordRemoval
@@ -35,5 +32,4 @@ class RemoveFieldMetadataKeywordsOperation(DeclaredCallSelection, RepositorySour
         callee.require_kind(AstTargetNodeKind.CLASS, 'Field metadata requires a selected constructor class')
         authority = type(self).source_authority(source=snapshot.sources_by_file_path[owner.file_path], snapshot=snapshot, owner=owner, callee=callee, field_name=self.field_name, keyword_names=self.keyword_names, selection_count=self.selection_count)
         return authority.physical_edits(file_path=owner.file_path, replacements=authority.replacements(), rationale=self.rationale_text(f'Remove selected metadata keywords from {owner.qualname}.{self.field_name}.'))
-
 PruneFieldMetadataKeywordsOperation = declare_record('PruneFieldMetadataKeywordsOperation', _bases=(RemoveFieldMetadataKeywordsOperation,), kw_only=True, namespace={'source_authority': PrunedFieldMetadataKeywordRemoval})

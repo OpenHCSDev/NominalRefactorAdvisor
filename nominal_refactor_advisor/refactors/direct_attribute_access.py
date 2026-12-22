@@ -1,16 +1,3 @@
-"""Replace literal ``getattr(obj, 'attr'[, default])`` with direct ``obj.attr`` access.
-
-When static type checking and the repository class graph prove that every concrete
-class a receiver can be unconditionally binds an attribute (dataclass field, class
-attribute, property, or method) with no ``__getattr__`` / ``__getattribute__``
-hook, ``getattr(obj, 'attr')`` and ``getattr(obj, 'attr', default)`` are provably
-equivalent to ``obj.attr`` (BOUND-7). When every reachable class of a closed
-scanned receiver lacks the attribute, surface the ghost attribute as a typed
-``PROOF`` stop rather than a silent fallback. Foreign or unclosed receivers, and
-``hasattr`` / ``setattr`` / ``delattr`` probes, report a typed ``SOURCE_CHANGE``
-stop naming the boundary contract needed.
-"""
-
 from __future__ import annotations
 from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -71,17 +58,14 @@ def _class_stores_attr_on_self(class_node: ast.ClassDef, attr_name: str) -> bool
     return False
 
 def _class_guarantees_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbol: str, attr_name: str) -> bool:
-    """Whether an instance of `symbol` is guaranteed to bind `attr_name` at runtime."""
     if (mro := class_index.mro_authority.resolve(symbol).mro_type) is None: return False
     for hook in _LOOKUP_HOOKS:
         if not class_index.member_in_mro(symbol, hook).answer(ProvedUnbound()): return False
     for declaration in mro.declarations:
-        if (indexed := class_index.class_for(declaration.symbol)) is None or (class_node := _class_def_for_symbol(snapshot, indexed)) is None: continue
-        if _class_body_guarantees_attribute(class_node, attr_name): return True
+        if not ((indexed := class_index.class_for(declaration.symbol)) is None or (class_node := _class_def_for_symbol(snapshot, indexed)) is None) and _class_body_guarantees_attribute(class_node, attr_name): return True
     return False
 
 def _class_provably_lacks_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbol: str, attr_name: str) -> bool:
-    """Whether a closed MRO proves `symbol` neither binds nor stores `attr_name`."""
     if (mro := class_index.mro_authority.resolve(symbol).mro_type) is None: return False
     for member in (attr_name, *_LOOKUP_HOOKS):
         if not class_index.member_in_mro(symbol, member).answer(ProvedUnbound()): return False
@@ -109,14 +93,14 @@ def _extract_literal_strings(expr: ast.expr) -> frozenset[str] | None:
 
 def _init_unconditionally_stores_attr(class_node: ast.ClassDef, attr_name: str) -> bool:
     for stmt in class_node.body:
-        if not (isinstance(stmt, ast.FunctionDef) and stmt.name == _INIT_METHOD): continue
-        for body_stmt in stmt.body:
-            match body_stmt:
-                case ast.Assign(targets=targets):
-                    for target in targets:
-                        match target:
-                            case ast.Attribute(value=ast.Name(id='self'), attr=attr) if attr == attr_name: return True
-                case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id='self'), attr=attr), value=val) if attr == attr_name and val is not None: return True
+        if isinstance(stmt, ast.FunctionDef) and stmt.name == _INIT_METHOD:
+            for body_stmt in stmt.body:
+                match body_stmt:
+                    case ast.Assign(targets=targets):
+                        for target in targets:
+                            match target:
+                                case ast.Attribute(value=ast.Name(id='self'), attr=attr) if attr == attr_name: return True
+                    case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id='self'), attr=attr), value=val) if attr == attr_name and val is not None: return True
     return False
 
 def _class_body_guarantees_instance_dict_attribute(class_node: ast.ClassDef, attr_name: str) -> bool:
@@ -128,7 +112,6 @@ def _class_body_guarantees_instance_dict_attribute(class_node: ast.ClassDef, att
     return _init_unconditionally_stores_attr(class_node, attr_name)
 
 def _class_guarantees_instance_dict_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbol: str, attr_name: str) -> bool:
-    """Whether an instance of `symbol` is guaranteed to store `attr_name` in its instance `__dict__`."""
     if (mro := class_index.mro_authority.resolve(symbol).mro_type) is None: return False
     for hook in _LOOKUP_HOOKS:
         if not class_index.member_in_mro(symbol, hook).answer(ProvedUnbound()): return False
@@ -139,9 +122,7 @@ def _class_guarantees_instance_dict_attribute(snapshot: CodemodSourceSnapshot, c
     return False
 
 def verify_guaranteed_receiver_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, receiver_source: str, attr_name: str, line_number: int, answer: object, *, require_instance_dict: bool=False) -> None:
-    """Verify `answer` proves every concrete reachable scanned class unconditionally binds `attr_name`."""
-    if not isinstance(answer, InferredReceiverType):
-        raise NeedsInput(f'receiver `{receiver_source}` has no inferred type at line {line_number}; annotate the receiver or decode foreign objects through a ForeignAdapter', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if(not isinstance(answer, InferredReceiverType), f'receiver `{receiver_source}` has no inferred type at line {line_number}; annotate the receiver or decode foreign objects through a ForeignAdapter', NeededInput.SOURCE_CHANGE)
     if not answer.instances or _NONE_WORD_RE.search(answer.spelled):
         raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}`, which is not a non-None scanned instance; decode it at the boundary', NeededInput.SOURCE_CHANGE)
     if not answer.classes or any((sym not in class_index.classes_by_symbol for sym in answer.classes)):
@@ -184,26 +165,10 @@ def name_is_shadowed_in_scope(module_node: ast.Module, enclosing_func: ast.Funct
             if isinstance(node, ast.ExceptHandler) and node.name == name: return True
     return False
 
-@dataclass(frozen=True)
-class _ResolvedAttributeCall(ABC):
-    """One literal attribute-name probe eligible for direct-access or absent-probe proof."""
-    call_node: ast.Call
-    builtin_name: str
-    receiver_node: ast.expr
-    attr_name: str
-    require_instance_dict = ConstantProperty[bool](False)
-    shadow_checked_builtin = ConstantProperty[str | None](None)
-    def non_direct_builtin_names(self) -> tuple[str, ...]:
-        """Return the builtin name when this call cannot be rewritten to direct attribute access."""
-        return ()
-    @abstractmethod
-    def validate_direct_access(self, receiver_source: str) -> None: ...
-    @abstractmethod
-    def default_arg(self) -> ast.expr | None: ...
+_ResolvedAttributeCall = declare_record('_ResolvedAttributeCall', [('call_node', 'ast.Call'), ('builtin_name', 'str'), ('receiver_node', 'ast.expr'), ('attr_name', 'str')], _bases=(ABC,), namespace={'require_instance_dict': ConstantProperty[bool](False), 'shadow_checked_builtin': ConstantProperty[str | None](None), 'non_direct_builtin_names': lambda self: (), 'validate_direct_access': abstractmethod(lambda self, receiver_source: None), 'default_arg': abstractmethod(lambda self: None)})
 
 @dataclass(frozen=True)
 class _BuiltinAttributeCall(_ResolvedAttributeCall):
-    """`hasattr`/`setattr`/`delattr(receiver, 'attr'[, ...])`."""
     shadow_checked_builtin = AliasProperty[str | None]('builtin_name')
     def non_direct_builtin_names(self) -> tuple[str, ...]: return (self.builtin_name,)
     def validate_direct_access(self, receiver_source: str) -> None: raise NeedsInput(f'`{self.builtin_name}` on `{receiver_source}` is not direct attribute access', NeededInput.SOURCE_CHANGE)
@@ -211,7 +176,6 @@ class _BuiltinAttributeCall(_ResolvedAttributeCall):
 
 @dataclass(frozen=True)
 class _GetattrAttributeCall(_BuiltinAttributeCall):
-    """`getattr(receiver, 'attr'[, default])`."""
     def non_direct_builtin_names(self) -> tuple[str, ...]: return ()
     def validate_direct_access(self, receiver_source: str) -> None:
         if len(self.call_node.args) not in (2, 3): raise NeedsInput(f'`getattr` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}', NeededInput.PROOF)
@@ -219,7 +183,6 @@ class _GetattrAttributeCall(_BuiltinAttributeCall):
 
 @dataclass(frozen=True)
 class _NamespaceGetAttributeCall(_ResolvedAttributeCall):
-    """`vars(receiver).get('attr'[, default])` or `receiver.__dict__.get('attr'[, default])`."""
     uses_vars_builtin: bool = False
     require_instance_dict = ConstantProperty[bool](True)
     @property
@@ -248,30 +211,25 @@ def _collect_attribute_calls(scope_nodes: Iterable[ast.AST], receiver_source: st
         matched.append(resolved)
     matched.sort(key=lambda item: (item.call_node.lineno, item.call_node.col_offset))
     return tuple(matched)
-
 _AttributeProbeProof = declare_record('_AttributeProbeProof', [('file_path', 'str'), ('receiver_source', 'str'), ('replacements', 'tuple[SourceTextSpanReplacement, ...]'), ('attributes', 'tuple[str, ...]')], namespace={'edits': lambda self, snapshot, rationale: (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=self.replacements, rationale=rationale),)})
 
 @dataclass(frozen=True)
 class DirectAttributeAccessProof(_AttributeProbeProof):
-    """Source-reproved direct-attribute replacement plan for literal `getattr`/`vars().get` calls."""
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, receiver_source: str, site_lines: tuple[int, ...]) -> DirectAttributeAccessProof:
-        if not site_lines: raise NeedsInput('direct attribute access requires at least one site line', NeededInput.PROOF)
+        NeedsInput.fail_if(not site_lines, 'direct attribute access requires at least one site line', NeededInput.PROOF)
         _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
         file_path = digest.file_path
-        module_node = snapshot.module_nodes_by_file_path.get(file_path)
-        source_text = snapshot.sources_by_file_path.get(file_path)
-        if module_node is None or source_text is None: raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
+        if (module_node := snapshot.module_nodes_by_file_path.get(file_path)) is None or (source_text := snapshot.sources_by_file_path.get(file_path)) is None:
+            raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
         enclosing_func = target_node if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
-        scope_nodes: tuple[ast.AST, ...] = tuple(walk_function_body_nodes(enclosing_func.body)) if enclosing_func is not None else tuple(ast.walk(module_node))
-        if not (calls := _collect_attribute_calls(scope_nodes, receiver_source, frozenset(site_lines))):
-            if any((isinstance(node, ast.Call) and node.lineno in site_lines and isinstance(node.func, ast.Name) and (node.func.id == _GETATTR_BUILTIN) and (len(node.args) >= 2) and (ast.unparse(node.args[0]) == receiver_source) and (not (isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str))) for node in scope_nodes)):
-                raise NeedsInput(f'`{receiver_source}` uses a dynamically computed attribute name in `getattr` at line(s) {site_lines}; replace computed attribute lookup with a polymorphic method or DeclaredFamily in source', NeededInput.SOURCE_CHANGE)
+        if not (calls := _collect_attribute_calls((scope_nodes := (tuple(walk_function_body_nodes(enclosing_func.body)) if enclosing_func is not None else tuple(ast.walk(module_node)))), receiver_source, frozenset(site_lines))):
+            NeedsInput.fail_if(any((isinstance(node, ast.Call) and node.lineno in site_lines and isinstance(node.func, ast.Name) and (node.func.id == _GETATTR_BUILTIN) and (len(node.args) >= 2) and (ast.unparse(node.args[0]) == receiver_source) and (not (isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str))) for node in scope_nodes)), f'`{receiver_source}` uses a dynamically computed attribute name in `getattr` at line(s) {site_lines}; replace computed attribute lookup with a polymorphic method or DeclaredFamily in source', NeededInput.SOURCE_CHANGE)
             raise NeedsInput(f'no literal attribute probe on `{receiver_source}` matched at line(s) {site_lines}', NeededInput.PROOF)
         if (non_direct := sorted({name for call in calls for name in call.non_direct_builtin_names()})):
             raise NeedsInput(f"`{receiver_source}` uses {', '.join(non_direct)} by attribute name; declare a nominal capability method or adapter boundary instead of probing attributes", NeededInput.SOURCE_CHANGE)
         for shadowed in sorted({builtin for call in calls if (builtin := call.shadow_checked_builtin) is not None}):
-            if name_is_shadowed_in_scope(module_node, enclosing_func, shadowed): raise NeedsInput(f'`{shadowed}` is shadowed in scope', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(name_is_shadowed_in_scope(module_node, enclosing_func, shadowed), f'`{shadowed}` is shadowed in scope', NeededInput.SOURCE_CHANGE)
         for call in calls:
             if not call.attr_name.isidentifier() or keyword.iskeyword(call.attr_name) or is_dunder(call.attr_name):
                 raise NeedsInput(f'attribute name {call.attr_name!r} is not a plain identifier', NeededInput.SOURCE_CHANGE)
@@ -287,15 +245,12 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
             call_offsets = geometry.node_offsets(call.call_node)
             recv_segment = geometry.segment_for_node(call.receiver_node)
             if call_offsets is None or recv_segment is None: raise NeedsInput(f'could not locate source span for `getattr` at line {call.call_node.lineno}', NeededInput.PROOF)
-            replacement_expr = f'{recv_segment}.{call.attr_name}' if isinstance(call.receiver_node, ATOM_EXPRESSION_NODES) else f'({recv_segment}).{call.attr_name}'
-            offset_replacements.append((call_offsets[0], call_offsets[1], replacement_expr))
+            offset_replacements.append((call_offsets[0], call_offsets[1], f'{recv_segment}.{call.attr_name}' if isinstance(call.receiver_node, ATOM_EXPRESSION_NODES) else f'({recv_segment}).{call.attr_name}'))
             attributes.append(call.attr_name)
         offset_replacements.sort(key=lambda item: (item[0], item[1]))
-        for prev, nxt in itertools.pairwise(offset_replacements):
-            if prev[1] > nxt[0]: raise NeedsInput(f'nested `getattr` calls on `{receiver_source}` overlap in source span', NeededInput.SOURCE_CHANGE)
+        for prev, nxt in itertools.pairwise(offset_replacements): NeedsInput.fail_if(prev[1] > nxt[0], f'nested `getattr` calls on `{receiver_source}` overlap in source span', NeededInput.SOURCE_CHANGE)
         return cls(file_path=file_path, receiver_source=receiver_source, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement_expr) for start, end, replacement_expr in offset_replacements)), attributes=tuple(dict.fromkeys(attributes)))
     def rationale(self) -> str: return f"Replace provably-present literal attribute probe on `{self.receiver_source}` with direct attribute access ({', '.join((f'.{name}' for name in self.attributes))})."
-
 _AttributeProbeOperation = declare_record('_AttributeProbeOperation', [('target', 'SourceRewriteTarget'), ('receiver_source', 'str'), ('site_lines', 'tuple[int, ...]')], _bases=(RepositorySourceReprovedOperation,), kw_only=True)
 DirectAttributeAccessOperation = declare_record('DirectAttributeAccessOperation', [('operation_key_value', 'ClassVar[str]', 'direct_attribute_access')], _bases=(_AttributeProbeOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := DirectAttributeAccessProof.proved(snapshot, self.target, self.receiver_source, self.site_lines)).edits(snapshot, self.rationale_text(proof.rationale()))})
 __all__ = ('DirectAttributeAccessOperation', 'DirectAttributeAccessProof', 'NamedAttributeFindingRecipeSynthesizer', 'name_is_shadowed_in_scope', 'verify_guaranteed_receiver_attribute')

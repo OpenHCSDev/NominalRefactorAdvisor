@@ -1,4 +1,3 @@
-"""Closed-component proofs for replacing flat parameter conveyors with products."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
@@ -11,11 +10,10 @@ from nominal_refactor_advisor.carrier_expansion import ResolvedFieldBindingCall
 from nominal_refactor_advisor.product_flow import CompactFlowPosition, CompactFunctionCall, CompactMutationKind, CompactFlowContext, CompactValueUse
 from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallIdentity, CompactFunctionCallResolution, CompactProductAuthority, CompactResolvedFunctionCall, CompactResolvedProductConstruction
 from nominal_refactor_advisor.value_expression import LexicalValueReference
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 class ParameterConveyorCallEdge(CarrierCollapseCallEdge, ABC):
-    """Carrier-collapse edge descending from an explicit product construction."""
     @property
     @abstractmethod
     def authority(self) -> CompactProductAuthority: raise NotImplementedError
@@ -25,7 +23,6 @@ ForwardedProductCallEdge = declare_record('ForwardedProductCallEdge', [('product
 ParameterConveyorAuthorityPredicate: TypeAlias = Callable[['ClosedParameterConveyorAuthorityProof'], bool]
 
 class ClosedParameterConveyorAuthorityViolation(AttributedStrEnum):
-    """One failed proof obligation for an atomic parameter-conveyor rewrite."""
     NO_UNIQUE_NOMINAL_AUTHORITY = ('no_unique_nominal_authority', 'the component does not descend from exactly one nominal product authority', lambda proof: len(proof.authority_symbol_set) != 1)
     INCOMPLETE_PRODUCT_PROJECTION = ('incomplete_product_projection', 'an edge projects only part of the authority product', lambda proof: any((frozenset(projected_fields) != proof.authority_field_name_set for projected_fields in proof.projected_field_names_by_edge)))
     NON_INJECTIVE_FIELD_BINDING = ('non_injective_field_binding', 'two authority fields map to the same callee parameter', lambda proof: bool(proof.non_injective_edge_ids))
@@ -48,26 +45,22 @@ class ClosedParameterConveyorAuthorityViolation(AttributedStrEnum):
     NON_POSITIVE_BATCH_COMPRESSION = ('non_positive_batch_compression', 'the whole atomic batch does not pay positive compression rent', lambda proof: proof.batch_compression_delta <= 0)
     _explanation: str
     _predicate: ParameterConveyorAuthorityPredicate
-    @property
-    def explanation(self) -> str: return self._explanation
+    explanation = AliasProperty('_explanation')
     def is_violated_by(self, proof: ClosedParameterConveyorAuthorityProof) -> bool: return self._predicate(proof)
 ClosedParameterConveyorAuthorityProof = declare_record('ClosedParameterConveyorAuthorityProof', [('authority_symbols', 'tuple[str, ...]'), ('authority_field_names', 'tuple[str, ...]'), ('non_injective_edge_ids', 'tuple[str, ...]'), ('ambiguous_root_call_ids', 'tuple[str, ...]'), ('open_value_alias_call_ids', 'tuple[str, ...]'), ('unresolved_complete_product_call_ids', 'tuple[str, ...]'), ('non_dominating_root_symbols', 'tuple[str, ...]'), ('mutated_binding_symbols', 'tuple[str, ...]'), ('observed_root_carrier_symbols', 'tuple[str, ...]'), ('reevaluated_source_expression_symbols', 'tuple[str, ...]')], _bases=(CarrierCollapseAuthorityProof,), namespace={'authority_symbol_set': cached_property(lambda self: frozenset(self.authority_symbols)), 'authority_field_name_set': cached_property(lambda self: frozenset(self.authority_field_names)), 'violations': cached_property(lambda self: tuple((violation for violation in ClosedParameterConveyorAuthorityViolation if violation.is_violated_by(self)))), 'is_proven': property(lambda self: not any((violation.is_violated_by(self) for violation in ClosedParameterConveyorAuthorityViolation)))})
 
 @dataclass(frozen=True)
 class ClosedParameterConveyorComponent(ClosedCarrierCollapseComponent):
-    """One maximal connected component and its final-authority proof."""
     authority: CompactProductAuthority
     participants: tuple[CarrierCollapseParticipant, ...]
     root_edges: tuple[ConstructedProductCallEdge, ...]
     forwarding_edges: tuple[ForwardedProductCallEdge, ...]
     proof: ClosedParameterConveyorAuthorityProof
-    @property
-    def participant_symbols(self) -> tuple[str, ...]: return tuple((participant.symbol for participant in self.participants))
+    participant_symbols = CollectionAttributeProjection('participants', 'symbol')
     @property
     def edges(self) -> tuple[ParameterConveyorCallEdge, ...]: return (*self.root_edges, *self.forwarding_edges)
     @cached_property
     def field_mapping_by_participant(self) -> dict[str, tuple[tuple[str, str], ...]]:
-        """Derive each participant's unique authority-to-parameter relation."""
         if not self.proof.is_proven: raise ValueError('parameter-conveyor field mapping requires a proven component')
         mappings: dict[str, set[tuple[tuple[str, str], ...]]] = defaultdict(set)
         for edge in self.edges: mappings[edge.callee_symbol].add(edge.field_mapping)
@@ -82,7 +75,6 @@ _ValueProjectionKey: TypeAlias = tuple[str, LexicalValueReference]
 
 @dataclass(frozen=True)
 class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParameterConveyorComponent]):
-    """Build maximal components before evaluating any executable candidate."""
     @cached_property
     def resolutions_by_owner(self) -> dict[str, tuple[CompactFunctionCallResolution, ...]]:
         grouped: dict[str, list[CompactFunctionCallResolution]] = defaultdict(list)
@@ -105,11 +97,10 @@ class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParam
         edges: dict[_RootEdgeIdentity, ConstructedProductCallEdge] = {}
         for construction in self.repository.resolved_product_constructions:
             authority_fields = construction.authority.field_names
-            if frozenset((construction_arguments := construction.construction.field_values)) != frozenset(authority_fields) or not authority_fields: continue
-            if (source_reference := construction_arguments[(first_field := authority_fields[0])]).lexical_reference is None: continue
+            if frozenset((construction_arguments := construction.construction.field_values)) != frozenset(authority_fields) or not authority_fields or (source_reference := construction_arguments[(first_field := authority_fields[0])]).lexical_reference is None:
+                continue
             carrier_reference = LexicalValueReference(construction.construction.result_binding.root_name, (*construction.construction.result_binding.attribute_path, first_field))
-            first_field_references = (*source_reference.reference_equivalents_in(construction.context.flow), carrier_reference)
-            for identity, call_edge in {self.call_identity(edge): edge for expected_reference in dict.fromkeys(first_field_references) for edge in self.calls_by_value_projection.get((construction.context.owner_symbol, expected_reference), ())}.items():
+            for identity, call_edge in {self.call_identity(edge): edge for expected_reference in dict.fromkeys((*source_reference.reference_equivalents_in(construction.context.flow), carrier_reference)) for edge in self.calls_by_value_projection.get((construction.context.owner_symbol, expected_reference), ())}.items():
                 if (edge := self._constructed_edge(construction, call_edge, construction_arguments)) is not None: edges[edge.authority.class_symbol, identity, construction.call.position] = edge
         return tuple(edges.values())
     def assessed_components(self) -> tuple[ClosedParameterConveyorComponent, ...]:
@@ -193,8 +184,8 @@ class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParam
             if (caller_mapping := field_mapping_by_participant.get(participant.symbol)) is None: continue
             product_projection = ParameterConveyorProductProjection.from_field_mapping(caller_mapping)
             for resolution in self.resolutions_by_owner.get(participant.symbol, ()):
-                if self._raw_call_identity(resolution.context, resolution.call) in component_call_ids: continue
-                self._record_call_hazard(product_projection, resolution, open_alias_call_ids, unresolved_call_ids, source_alias_is_open=False)
+                if self._raw_call_identity(resolution.context, resolution.call) not in component_call_ids:
+                    self._record_call_hazard(product_projection, resolution, open_alias_call_ids, unresolved_call_ids, source_alias_is_open=False)
         return (open_alias_call_ids, unresolved_call_ids)
     def _root_call_hazards(self, authority: CompactProductAuthority, exact_root_edges: tuple[ConstructedProductCallEdge, ...]) -> tuple[set[str], set[str]]:
         exact_root_identities = frozenset(((self.call_identity(edge.resolved_call), edge.construction.call.position) for edge in exact_root_edges))
@@ -207,8 +198,8 @@ class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParam
             product_projection = ParameterConveyorProductProjection(tuple(((field_name, frozenset((construction_arguments[field_name].lexical_reference, *origin_resolution.possible_origins))) for field_name, origin_resolution in construction_origin_resolutions.items())))
             construction_alias_is_open = any((resolution.exact_origin is None for resolution in construction_origin_resolutions.values()))
             for resolution in self.resolutions_by_owner.get(construction.context.owner_symbol, ()):
-                if not construction.call.position.dominates(resolution.call.position) or (self._raw_call_identity(resolution.context, resolution.call), construction.call.position) in exact_root_identities: continue
-                self._record_call_hazard(product_projection, resolution, open_alias_call_ids, unresolved_call_ids, source_alias_is_open=construction_alias_is_open)
+                if not (not construction.call.position.dominates(resolution.call.position) or (self._raw_call_identity(resolution.context, resolution.call), construction.call.position) in exact_root_identities):
+                    self._record_call_hazard(product_projection, resolution, open_alias_call_ids, unresolved_call_ids, source_alias_is_open=construction_alias_is_open)
         return (open_alias_call_ids, unresolved_call_ids)
     @staticmethod
     def _record_call_hazard(product_projection: ParameterConveyorProductProjection, resolution: CompactFunctionCallResolution, open_alias_call_ids: set[str], unresolved_call_ids: set[str], *, source_alias_is_open: bool) -> None:

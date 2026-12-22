@@ -1,4 +1,3 @@
-"""Follow installed NRA main through the existing build and publication owner."""
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -10,7 +9,6 @@ from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeWrite
 
 @dataclass(frozen=True)
 class RuntimeUpdateOperation(ABC):
-    """Every build, activation and updater configuration shares the host writer."""
     layout: RuntimeLayout
     settings: RuntimeBuildSettings
     def run(self) -> int:
@@ -19,7 +17,6 @@ class RuntimeUpdateOperation(ABC):
     def apply(self, writer: RuntimeWrite) -> int: ...
 
 class UpdateRuntime(RuntimeUpdateOperation):
-    """One main check/build/activation; failures never move current."""
     def apply(self, writer: RuntimeWrite) -> int:
         previous = self.layout.current_ref()
         line, = self.settings.run(['git', 'ls-remote', '--exit-code', '--', previous.manifest.repository, 'refs/heads/main'], cwd=self.layout.home).splitlines()
@@ -29,12 +26,10 @@ class UpdateRuntime(RuntimeUpdateOperation):
             print(f'Runtime unchanged: {revision} at {previous.root}')
             return 0
         self.layout.prune_unreferenced_runtimes(writer)
-        candidate = RuntimeBuild(**asdict(self.settings) | {'revision': revision}, layout=self.layout, source=previous.manifest.repository).build()
-        RuntimePublication(self.layout, candidate, self.settings).publish(writer)
+        RuntimePublication(self.layout, RuntimeBuild(**asdict(self.settings) | {'revision': revision}, layout=self.layout, source=previous.manifest.repository).build(), self.settings).publish(writer)
         return 0
 
 class AutomaticRuntimeUpdates(RuntimeUpdateOperation):
-    """A user systemd timer; the journal retains failures and current stays usable."""
     interval_seconds = 60
     @property
     def name(self) -> str: return f'{self.layout.application_name}-update'

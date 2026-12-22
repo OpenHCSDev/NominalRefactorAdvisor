@@ -1,11 +1,9 @@
-"""Declaration-owned JSON report projection."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import MISSING, dataclass, field
-from dataclasses import fields as dataclass_fields
+from dataclasses import MISSING, dataclass, field, fields as dataclass_fields
 from enum import StrEnum
 from functools import cached_property, lru_cache, singledispatchmethod
 from typing import Self, TypeAlias, TypeVar, cast
@@ -19,32 +17,25 @@ ReportOwnerT = TypeVar('ReportOwnerT')
 ReportValueT = TypeVar('ReportValueT')
 
 class JsonProjectable:
-    """Nominal boundary for owned types that project themselves into JSON values."""
     __slots__ = ()
     def project_json_value(self, projection: JsonReportValueProjection) -> JsonValue: raise NotImplementedError
 
 class JsonMappingKey(JsonProjectable):
-    """Nominal boundary for owned values that project themselves as JSON mapping keys."""
     __slots__ = ()
     def project_json_key(self) -> str: raise NotImplementedError
 
 class JsonReport(JsonProjectable, ABC):
-    """Nominal boundary for declarations that project to JSON objects."""
     __slots__ = ()
     @classmethod
     @abstractmethod
-    def project_json_object(cls, report: Self) -> JsonObject:
-        """Project one instance through its nominal declaration's JSON policy."""
-        raise NotImplementedError
+    def project_json_object(cls, report: Self) -> JsonObject: raise NotImplementedError
     def project_json_value(self, projection: JsonReportValueProjection) -> JsonObject: return json_report_object(self)
 
 class DataclassJsonRow(JsonProjectable, ABC):
-    """A record whose JSON form is the array of its field values, in declaration order."""
     __slots__ = ()
     def project_json_value(self, projection: JsonReportValueProjection) -> tuple[JsonValue, ...]: return tuple((projection.project(getattr(self, record_field.name)) for record_field in dataclass_fields(self)))
 
 class JsonReportValueProjection:
-    """Project the closed JSON value algebra through nominal runtime types."""
     def project(self, value: object) -> JsonValue:
         value_type = type(value)
         return cast(JsonScalar, value) if value_type is str or value_type is int or value_type is bool or (value_type is float) or (value is None) else tuple((self.project(item) for item in cast(tuple[object, ...], value))) if value_type is tuple else [self.project(item) for item in cast(list[object], value)] if value_type is list else JsonObject({key if type(key) is str else self.mapping_key(key): self.project(item) for key, item in cast(dict[object, object], value).items()}) if value_type is dict else value.project_json_value(self) if isinstance(value, JsonProjectable) else value.value if isinstance(value, StrEnum) else self._project_dispatch(value)
@@ -59,9 +50,7 @@ class JsonReportValueProjection:
     @_project_dispatch.register
     def _project_list(self, value: list) -> list[JsonValue]: return [self.project(item) for item in value]
     @_project_dispatch.register
-    def _project_frozenset(self, value: frozenset) -> tuple[JsonValue, ...]:
-        """JSON has no set: a set's members travel in sorted order."""
-        return tuple(sorted((self.project(item) for item in value)))
+    def _project_frozenset(self, value: frozenset) -> tuple[JsonValue, ...]: return tuple(sorted((self.project(item) for item in value)))
     @_project_dispatch.register
     def _project_mapping(self, value: Mapping) -> JsonObject: return JsonObject({self.mapping_key(key): self.project(item) for key, item in value.items()})
     def mapping_key(self, key: object) -> str: return cast(str, key) if type(key) is str else key.project_json_key() if isinstance(key, JsonMappingKey) else self._mapping_key_dispatch(key)
@@ -71,13 +60,11 @@ class JsonReportValueProjection:
     def _string_key(self, key: str) -> str: return key
     @_mapping_key_dispatch.register
     def _enum_key(self, key: StrEnum) -> str: return key.value
-
 JSON_REPORT_VALUE_PROJECTION = JsonReportValueProjection()
 JsonReportFieldDeclaration = declare_record('JsonReportFieldDeclaration', [('field_name', 'str | None', None), ('included', 'bool', True), ('flattened', 'bool', False), ('omit_none', 'bool', False)])
 _JSON_REPORT_FIELD_DECLARATION = object()
 
 class JsonReportProperty(property):
-    """Property whose output projection is derived through its MRO declaration."""
     def __init__(self, getter: Callable[[ReportOwnerT], ReportValueT], *, field_name: str | None=None, flattened: bool=False, omit_none: bool=False) -> None:
         super().__init__(getter)
         self.field_name = field_name
@@ -85,31 +72,24 @@ class JsonReportProperty(property):
         self.omit_none = omit_none
 
 class JsonReportCachedProperty(cached_property):
-    """Cached property carrying its declaration-owned output projection."""
     def __init__(self, getter: Callable[[ReportOwnerT], ReportValueT], *, field_name: str | None=None, flattened: bool=False, omit_none: bool=False) -> None:
         super().__init__(getter)
         self.field_name = field_name
         self.flattened = flattened
         self.omit_none = omit_none
-
 JsonReportAliasProperty = declare_record('JsonReportAliasProperty', [('field_name', 'str | None', None), ('flattened', 'bool', False), ('omit_none', 'bool', False)], _bases=(AliasProperty[ReportValueT],))
 
 def json_report_property(*, field_name: str | None=None, flattened: bool=False, omit_none: bool=False) -> Callable[[Callable[[ReportOwnerT], ReportValueT]], JsonReportProperty]:
-    """Declare a computed JSON field on its typed report owner."""
     def declare(getter: Callable[[ReportOwnerT], ReportValueT]) -> JsonReportProperty: return JsonReportProperty(getter, field_name=field_name, flattened=flattened, omit_none=omit_none)
     return declare
 
 def json_report_cached_property(*, field_name: str | None=None, flattened: bool=False, omit_none: bool=False) -> Callable[[Callable[[ReportOwnerT], ReportValueT]], JsonReportCachedProperty]:
-    """Declare a computed JSON field whose runtime value is cached once."""
     def declare(getter: Callable[[ReportOwnerT], ReportValueT]) -> JsonReportCachedProperty: return JsonReportCachedProperty(getter, field_name=field_name, flattened=flattened, omit_none=omit_none)
     return declare
 
-def json_report_alias(source_name: str, *, field_name: str | None=None, flattened: bool=False, omit_none: bool=False) -> JsonReportAliasProperty[ReportValueT]:
-    """Declare a JSON field as a derived alias of an owned attribute."""
-    return JsonReportAliasProperty(source_name=source_name, field_name=field_name, flattened=flattened, omit_none=omit_none)
+def json_report_alias(source_name: str, *, field_name: str | None=None, flattened: bool=False, omit_none: bool=False) -> JsonReportAliasProperty[ReportValueT]: return JsonReportAliasProperty(source_name=source_name, field_name=field_name, flattened=flattened, omit_none=omit_none)
 
 class DataclassJsonReport(JsonReport, ABC):
-    """JSON projection derived from nominal fields and report properties."""
     __slots__ = ()
     @classmethod
     @lru_cache(maxsize=None)
@@ -118,28 +98,21 @@ class DataclassJsonReport(JsonReport, ABC):
     def project_json_object(cls, report: Self) -> JsonObject: return cls.report_bindings().payload(report)
 
 class SemanticRecord(DataclassJsonReport, ABC):
-    """Semantic record whose JSON projection is derived from its declaration."""
     __slots__ = ()
 
-def json_report_object(report: JsonReport) -> JsonObject:
-    """Erase one typed report only at an explicit JSON-object boundary."""
-    return type(report).project_json_object(report)
+def json_report_object(report: JsonReport) -> JsonObject: return type(report).project_json_object(report)
 
 def declared_dataclass_field(metadata: Mapping[object, object], *, default: DataclassFieldValueT | object=MISSING, default_factory: Callable[[], DataclassFieldValueT] | object=MISSING, compare: bool=True, repr: bool=True) -> DataclassFieldValueT:
     if default is not MISSING and default_factory is not MISSING: raise TypeError('declared dataclass fields cannot declare two defaults')
     return cast(DataclassFieldValueT, field(default=default, metadata=metadata, compare=compare, repr=repr)) if default is not MISSING else cast(DataclassFieldValueT, field(default_factory=cast(Callable[[], DataclassFieldValueT], default_factory), metadata=metadata, compare=compare, repr=repr)) if default_factory is not MISSING else cast(DataclassFieldValueT, field(metadata=metadata, compare=compare, repr=repr))
 
-def json_report_field_metadata(*, field_name: str | None=None, included: bool=True, flattened: bool=False, omit_none: bool=False) -> Mapping[object, object]:
-    """Build dataclass field metadata declaring output-only JSON semantics."""
-    return {_JSON_REPORT_FIELD_DECLARATION: JsonReportFieldDeclaration(field_name=field_name, included=included, flattened=flattened, omit_none=omit_none)}
+def json_report_field_metadata(*, field_name: str | None=None, included: bool=True, flattened: bool=False, omit_none: bool=False) -> Mapping[object, object]: return {_JSON_REPORT_FIELD_DECLARATION: JsonReportFieldDeclaration(field_name=field_name, included=included, flattened=flattened, omit_none=omit_none)}
 
 def json_report_field(*, field_name: str | None=None, included: bool=True, flattened: bool=False, omit_none: bool=False, default: DataclassFieldValueT | object=MISSING, default_factory: Callable[[], DataclassFieldValueT] | object=MISSING, compare: bool=True, repr: bool=True) -> DataclassFieldValueT:
-    """Declare output-only JSON semantics on one dataclass field."""
     return declared_dataclass_field(json_report_field_metadata(field_name=field_name, included=included, flattened=flattened, omit_none=omit_none), default=default, default_factory=default_factory, compare=compare, repr=repr)
 
 @dataclass(frozen=True)
 class JsonReportBinding:
-    """One declaration-derived runtime value to JSON field projection."""
     source_name: str
     field_name: str
     flattened: bool = False
@@ -153,11 +126,10 @@ class JsonReportBinding:
         return tuple(((str(key), item) for key, item in value.items()))
 
 class JsonReportBindingSet(tuple[JsonReportBinding, ...]):
-    """MRO-derived JSON field bindings for one output-only report."""
     def __new__(cls, bindings: Iterable[JsonReportBinding]=()) -> Self:
         binding_tuple = tuple(bindings)
-        explicit_names = tuple((binding.field_name for binding in binding_tuple if not binding.flattened))
-        if (duplicate_names := tuple(sorted((name for name, count in Counter(explicit_names).items() if count > 1)))): raise TypeError(f'Duplicate JSON report field declaration(s): {duplicate_names!r}')
+        if (duplicate_names := tuple(sorted((name for name, count in Counter(tuple((binding.field_name for binding in binding_tuple if not binding.flattened))).items() if count > 1)))):
+            raise TypeError(f'Duplicate JSON report field declaration(s): {duplicate_names!r}')
         return super().__new__(cls, binding_tuple)
     @classmethod
     def from_dataclass(cls, owner_type: type[object]) -> Self:

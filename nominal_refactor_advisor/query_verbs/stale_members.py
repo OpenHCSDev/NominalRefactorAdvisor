@@ -1,16 +1,3 @@
-"""Reads of members their receiver's class family no longer declares.
-
-A rename, split or deletion that leaves a caller on the old name passes every check that only
-looks at the changed lines: the caller is elsewhere, and it fails only when it runs. This walks
-every attribute read whose receiver the index resolves to a class of the repository, and reports
-the reads that no class the receiver can be (the class, its ancestors and its subclasses)
-declares as a method, field, slot, nested class or `self.<name> =` assignment.
-
-A family that can grow attributes at run time (`__getattr__`, `__getattribute__`,
-`__setattr__`) or that inherits from an external class whose source cannot be read claims
-nothing, so no read through it is reported.
-"""
-
 from __future__ import annotations
 import argparse
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -28,7 +15,6 @@ class StaleMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb
         ResultLimit.add_argument(parser, default=0, what='Max stale reads/keywords per section')
     @staticmethod
     def _unresolved_imports(index: RepositoryQueryIndex) -> tuple[UnresolvedImport, ...]:
-        """Imported names whose target module is indexed (including `--with` siblings) but does not bind that name."""
         parsed_modules = tuple((index.module_parsed_source(module_name) for module_name in sorted(index.modules_by_name)))
         tree = ModuleTree(parsed_modules)
         return tuple(sorted([_item for parsed in parsed_modules for _item in tree.unresolved(parsed)], key=lambda item: (item.file_path, item.lineno, item.module, item.name)))

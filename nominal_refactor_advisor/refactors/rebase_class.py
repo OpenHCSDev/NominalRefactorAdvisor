@@ -1,4 +1,3 @@
-"""Rebase a class: replace one of its bases with another class, wiring imports."""
 from __future__ import annotations
 import ast
 from dataclasses import dataclass
@@ -21,14 +20,6 @@ from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAu
 
 @dataclass(frozen=True, kw_only=True)
 class RebaseClassOperation(RepositorySourceReprovedOperation):
-    """Replace base `old_base` of the target class with `new_base` (both qualified
-    class names, scanned or installed), import the new base, and drop the old
-    import when nothing else reads it. A subscripted base keeps its type arguments;
-    only the bound class reference changes.
-
-    Proved before writing: C3 holds for the class and every descendant, every
-    member the old base's MRO answered is answered by the new base's MRO, and
-    every other member keeps the class that answered it."""
     old_base: str
     new_base: str
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
@@ -40,7 +31,7 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         target_symbol = target_class.required_symbol(snapshot)
         verdicts = snapshot.class_overlap_verdicts
         for spelled in (self.old_base, self.new_base):
-            if verdicts.ancestor(spelled) is None: raise NeedsInput(f'Rebasing {target_symbol!r} needs {spelled!r} declared in the scan or an installed `.py` source', NeededInput.PROOF)
+            NeedsInput.fail_if(verdicts.ancestor(spelled) is None, f'Rebasing {target_symbol!r} needs {spelled!r} declared in the scan or an installed `.py` source', NeededInput.PROOF)
         if self.old_base not in (current_bases := verdicts.bases(target_symbol)): raise ValueError(f"{target_symbol!r} does not list {self.old_base!r} as a direct base (it lists {', '.join(current_bases)})")
         if self.new_base in current_bases: raise ValueError(f'{target_symbol!r} already lists {self.new_base!r}')
         self._prove_rebase(snapshot, target_symbol, current_bases, tuple((self.new_base if base == self.old_base else base for base in current_bases)))
@@ -50,10 +41,8 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         proof = snapshot.module_binding_proof
         positions = tuple((index for index, base in enumerate(target_class.node.bases) if (witness := proof.reference_or_builtin_witness_at(parsed, ExpressionReference.decoded(base).referenced, line=base.lineno)) is not None and witness.qualified_name == self.old_base))
         if len(positions) != 1: raise NeedsInput(f'Rebasing {target_symbol!r} needs exactly one written base that resolves to {self.old_base!r}; found {len(positions)}', NeededInput.PROOF)
-        new_name = self.new_base.rpartition('.')[2]
-        if (bound_name := ExpressionReference.decoded((old_node := ExpressionReference.decoded(target_class.node.bases[positions[0]]).referenced)).identifier) == new_name:
-            name = new_name
-            if len((imports := _single_name_import_probe(snapshot.module_nodes_by_file_path[target_class.file_path], name))) != 1:
+        if (bound_name := ExpressionReference.decoded((old_node := ExpressionReference.decoded(target_class.node.bases[positions[0]]).referenced)).identifier) == (new_name := self.new_base.rpartition('.')[2]):
+            if len((imports := _single_name_import_probe(snapshot.module_nodes_by_file_path[target_class.file_path], (name := new_name)))) != 1:
                 raise NeedsInput(f'Rebasing {target_class.qualname!r} needs {name!r} bound by exactly one single-name `from ... import {name}` in {target_class.file_path!r}', NeededInput.SOURCE_CHANGE)
             if (readers := tuple((node for node in snapshot.parsed_module_for_source_path(target_class.file_path).fact(ModuleNodeIndex).names(name) if node is not old_node and LoadContextProbe.is_load_context(node.ctx)))):
                 raise NeedsInput(f'Rebasing {target_class.qualname!r} would retarget every read of {name!r} in {target_class.file_path!r}; line {readers[0].lineno} reads it too', NeededInput.SOURCE_CHANGE)
@@ -64,13 +53,11 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         import_source = f"from {self.new_base.rpartition('.')[0]} import {new_name}"
         replacement = ModuleNominalBindingAuthority(parsed).snapshot_before(target_class.node.lineno).reference_for((new_name,))
         if (bindings := table.binding_statements(new_name)) and (not replacement.has_bound_name(self.new_base)):
-            binding_locations = ', '.join((f'{target_class.file_path}:{statement.lineno}' for statement in bindings))
-            raise NeedsInput(f'Rebasing {target_symbol!r} needs {new_name!r} to resolve to {self.new_base!r} before its class declaration: base use at {target_class.file_path}:{old_node.lineno}; written module bindings for {new_name!r} at {binding_locations}. Python evaluates bases when defining the class. An earlier declaration/binding is a separate source change; rebase-class does not perform or prove declaration reordering.', NeededInput.PROOF)
+            raise NeedsInput(f"Rebasing {target_symbol!r} needs {new_name!r} to resolve to {self.new_base!r} before its class declaration: base use at {target_class.file_path}:{old_node.lineno}; written module bindings for {new_name!r} at {', '.join((f'{target_class.file_path}:{statement.lineno}' for statement in bindings))}. Python evaluates bases when defining the class. An earlier declaration/binding is a separate source change; rebase-class does not perform or prove declaration reordering.", NeededInput.PROOF)
         start, end = header.geometry.required_node_offsets(old_node)
         header_edits = header.geometry.physical_edits(file_path=target_class.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=new_name),), rationale=self.rationale_text(f'Rebase {target_class.qualname!r} from {self.old_base!r} onto {self.new_base!r}.'))
         import_edits = () if replacement.has_bound_name(self.new_base) else self.required_import_mutations(target_class.file_path, import_source=import_source, default_rationale=f'Import new base {new_name!r}.')
-        old_name = bound_name or self.old_base.rpartition('.')[2]
-        return (*import_edits, *header_edits, *prune_unused_imports_for_removed_nodes(snapshot, removed_root_names_by_file={target_class.file_path: {old_name}}, removed_node_ids_by_file={target_class.file_path: {id(old_node)}}, rationale_for_name=lambda bound_name: self.rationale_text(f'Remove import {bound_name!r}: the rebased class no longer reads it.')))
+        return (*import_edits, *header_edits, *prune_unused_imports_for_removed_nodes(snapshot, removed_root_names_by_file={target_class.file_path: {bound_name or self.old_base.rpartition('.')[2]}}, removed_node_ids_by_file={target_class.file_path: {id(old_node)}}, rationale_for_name=lambda bound_name: self.rationale_text(f'Remove import {bound_name!r}: the rebased class no longer reads it.')))
     def _prove_rebase(self, snapshot: CodemodSourceSnapshot, target_symbol: str, current_bases: tuple[str, ...], rebased: tuple[str, ...]) -> None:
         verdicts = snapshot.class_overlap_verdicts
         family_index = snapshot.required_class_family_index
@@ -80,7 +67,7 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
             descendant_orders = tuple((verdicts.linearized_with(descendant, overrides) for descendant in sorted(family_index.descendant_symbols(target_symbol))))
         except (NeedsInput, ValueError) as refused: raise NeedsInput(f'Rebasing {target_symbol!r} onto {self.new_base!r} breaks C3: {refused}', NeededInput.PROOF) from refused
         dc_violation = next((violation for order in (new_order, *descendant_orders) if (violation := dataclass_mro_inheritance_violation(snapshot, order)) is not None), None)
-        if dc_violation is not None: raise NeedsInput(f'Rebasing {target_symbol!r} onto {self.new_base!r}: {dc_violation}', NeededInput.PROOF)
+        NeedsInput.fail_if(dc_violation is not None, f'Rebasing {target_symbol!r} onto {self.new_base!r}: {dc_violation}', NeededInput.PROOF)
         old_order = verdicts.linearized(target_symbol)
         old_lineage = frozenset(verdicts.linearized(self.old_base))
         new_lineage = frozenset(verdicts.linearized(self.new_base))
@@ -97,18 +84,10 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
             raise NeedsInput(f'Rebasing {target_symbol!r} from {self.old_base!r} onto {self.new_base!r} ' + '; '.join((part for part in (f"loses {', '.join(map(repr, missing))} (the new base does not declare them)" if missing else '', f"changes which class answers {', '.join(map(repr, moved))}" if moved else '') if part)), NeededInput.PROOF)
 
 def _is_shadowing_default_member(snapshot: CodemodSourceSnapshot, owner_symbol: str, member_name: str) -> bool:
-    """True when `owner_symbol` declares `member_name` as an abstract or noop/default stub."""
-    if owner_symbol not in snapshot.overlap_class_index.classes_by_symbol: return False
-    return False if (func := _find_method_on_class(OverlapClass.for_symbol(snapshot, owner_symbol).node, member_name)) is None else True if _is_abstract_method(func) else any(_MethodBodyDefaultProbe().classify(func))
+    return False if owner_symbol not in snapshot.overlap_class_index.classes_by_symbol else False if (func := _find_method_on_class(OverlapClass.for_symbol(snapshot, owner_symbol).node, member_name)) is None else True if _is_abstract_method(func) else any(_MethodBodyDefaultProbe().classify(func))
 
 @dataclass(frozen=True, kw_only=True)
 class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
-    """Move a shadowed sibling mixin ahead of a shadowing no-op base in a class's base list.
-
-    Proved before writing: C3 holds for the class and every descendant, `shadowed_mixin`
-    precedes `shadowing_base` in the resulting C3 MRO, and every member whose winning class
-    changes previously resolved to an abstract or no-op/default stub.
-    """
     shadowing_base: str
     shadowed_mixin: str
     method_name: str
@@ -126,8 +105,7 @@ class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
         proof = snapshot.module_binding_proof
         direct_symbols: list[str] = []
         for base in target_class.node.bases:
-            if (witness := proof.reference_or_builtin_witness_at(parsed, ExpressionReference.decoded(base).referenced, line=base.lineno)) is None:
-                raise NeedsInput(f'Reordering bases of {target_symbol!r} needs every direct base statically resolved', NeededInput.PROOF)
+            witness = NeedsInput.require_some(proof.reference_or_builtin_witness_at(parsed, ExpressionReference.decoded(base).referenced, line=base.lineno), f'Reordering bases of {target_symbol!r} needs every direct base statically resolved', NeededInput.PROOF)
             direct_symbols.append(witness.qualified_name)
         base_indices: list[int] = []
         mixin_indices: list[int] = []
@@ -138,9 +116,9 @@ class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
             has_mixin = self.shadowed_mixin in lineage
             if has_base and (not has_mixin): base_indices.append(idx)
             elif has_mixin and (not has_base): mixin_indices.append(idx)
-        if len(base_indices) != 1 or len(mixin_indices) != 1: raise NeedsInput(f'Reordering {target_symbol!r} needs distinct direct bases supplying {self.shadowing_base!r} and {self.shadowed_mixin!r}', NeededInput.PROOF)
+        NeedsInput.fail_if(len(base_indices) != 1 or len(mixin_indices) != 1, f'Reordering {target_symbol!r} needs distinct direct bases supplying {self.shadowing_base!r} and {self.shadowed_mixin!r}', NeededInput.PROOF)
         base_idx, mixin_idx = (base_indices[0], mixin_indices[0])
-        if mixin_idx < base_idx: raise NeedsInput(f'{target_symbol!r} already places {self.shadowed_mixin!r} ahead of {self.shadowing_base!r}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(mixin_idx < base_idx, f'{target_symbol!r} already places {self.shadowed_mixin!r} ahead of {self.shadowing_base!r}', NeededInput.SOURCE_CHANGE)
         reordered_indices = (*range(0, base_idx), mixin_idx, *range(base_idx, mixin_idx), *range(mixin_idx + 1, len(direct_symbols)))
         reordered_bases = tuple((direct_symbols[i] for i in reordered_indices))
         _verdicts = snapshot.class_overlap_verdicts
@@ -152,18 +130,15 @@ class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
         except (NeedsInput, ValueError) as refused: raise NeedsInput(f'Reordering bases of {target_symbol!r} breaks C3 linearization: {refused}', NeededInput.PROOF) from refused
         if self.shadowed_mixin not in (target_new := new_orders[target_symbol]) or self.shadowing_base not in target_new:
             raise NeedsInput(f'Reordering bases of {target_symbol!r} dropped {self.shadowed_mixin!r} or {self.shadowing_base!r} from C3 MRO', NeededInput.PROOF)
-        if target_new.index(self.shadowed_mixin) > target_new.index(self.shadowing_base):
-            raise NeedsInput(f'Reordering bases of {target_symbol!r} does not place {self.shadowed_mixin!r} before {self.shadowing_base!r} in C3 MRO', NeededInput.PROOF)
+        NeedsInput.fail_if(target_new.index(self.shadowed_mixin) > target_new.index(self.shadowing_base), f'Reordering bases of {target_symbol!r} does not place {self.shadowed_mixin!r} before {self.shadowing_base!r} in C3 MRO', NeededInput.PROOF)
         resolver = MemberResolver(snapshot)
         for sym in affected:
             old_order = _verdicts.linearized(sym)
             new_order = new_orders[sym]
             own = resolver.own_members(sym)
-            offered = resolver.offered_members(old_order)
-            unsafe_flips: list[str] = [f'{member} ({old_winner} -> {new_winner})' for member in sorted(offered) if (old_winner := resolver.answer(member, old_order, own)) != (new_winner := resolver.answer(member, new_order, own)) if old_winner is None or not _is_shadowing_default_member(snapshot, old_winner, member)]
+            unsafe_flips: list[str] = [f'{member} ({old_winner} -> {new_winner})' for member in sorted(resolver.offered_members(old_order)) if (old_winner := resolver.answer(member, old_order, own)) != (new_winner := resolver.answer(member, new_order, own)) if old_winner is None or not _is_shadowing_default_member(snapshot, old_winner, member)]
             if unsafe_flips: raise NeedsInput(f"Reordering bases of {target_symbol!r} would flip non-stub resolution on {sym!r}: {', '.join(unsafe_flips[:4])}", NeededInput.PROOF)
-        reordered_items = tuple((header.base_items[i] for i in reordered_indices))
-        return header.geometry.physical_edits(file_path=target_class.file_path, replacements=(header.header_replacement(header.with_base_items(reordered_items)),), rationale=self.rationale_text(f"Place {direct_symbols[mixin_idx].rpartition('.')[2]} ahead of {direct_symbols[base_idx].rpartition('.')[2]} on {target_class.qualname!r} so `{self.method_name}` resolves to the sibling mixin override."))
+        return header.geometry.physical_edits(file_path=target_class.file_path, replacements=(header.header_replacement(header.with_base_items(tuple((header.base_items[i] for i in reordered_indices)))),), rationale=self.rationale_text(f"Place {direct_symbols[mixin_idx].rpartition('.')[2]} ahead of {direct_symbols[base_idx].rpartition('.')[2]} on {target_class.qualname!r} so `{self.method_name}` resolves to the sibling mixin override."))
 
 def _single_name_import_probe(module: ast.Module, name: str) -> tuple[ast.ImportFrom, ...]:
     _s_name = name

@@ -1,4 +1,3 @@
-"""Stable grouping of non-actionable structural overlap evidence."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Callable, Iterable
@@ -14,7 +13,6 @@ from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 MetricCoordinateProjection: TypeAlias = Callable[[FindingMetrics], tuple[str, ...]]
 
 class MetricStructuralOverlapAxis(AttributedStrEnum):
-    """Metric projections used only to group current-snapshot evidence."""
     CLASS_FAMILY = ('class-family', lambda metrics: metrics.plan_class_names)
     FIELD_FAMILY = ('field-family', lambda metrics: metrics.plan_field_names)
     IDENTITY_FIELD_FAMILY = ('identity-field-family', lambda metrics: metrics.plan_identity_field_names)
@@ -24,18 +22,14 @@ class MetricStructuralOverlapAxis(AttributedStrEnum):
     DISPATCH_AXIS = ('dispatch-axis', lambda metrics: _optional_coordinate(metrics.plan_dispatch_axis))
     DISPATCH_CASE_FAMILY = ('dispatch-case-family', lambda metrics: (metrics.plan_dispatch_axis, *metrics.plan_literal_cases) if metrics.plan_dispatch_axis and metrics.plan_literal_cases else ())
     _coordinate_projection: MetricCoordinateProjection
-    def coordinate_values(self, metrics: FindingMetrics) -> tuple[str, ...]:
-        """Project this axis from one finding's declared metric contract."""
-        return self._coordinate_projection(metrics)
+    def coordinate_values(self, metrics: FindingMetrics) -> tuple[str, ...]: return self._coordinate_projection(metrics)
 
 class SourceStructuralOverlapAxis(StrEnum):
-    """Source-index coordinates used to group current-snapshot evidence."""
     AST_TARGET = 'ast-target'
 
 StructuralOverlapAxis: TypeAlias = MetricStructuralOverlapAxis | SourceStructuralOverlapAxis
 
 class StructuralOverlapActionability(StrEnum):
-    """Public actionability contract for structural-overlap reports."""
     EVIDENCE_ONLY = 'structural_evidence_only'
 
 def _optional_coordinate(value: str | None) -> tuple[str, ...]: return (value,) if value else ()
@@ -46,7 +40,6 @@ StructuralOverlapReport = declare_record('StructuralOverlapReport', [('groups', 
 
 @dataclass(frozen=True)
 class StructuralOverlapRequest:
-    """Inputs and output bounds for structural-overlap grouping."""
     findings: tuple[RefactorFinding, ...]
     source_index: SourceIndex
     limits: StructuralOverlapReportLimits = field(default_factory=StructuralOverlapReportLimits)
@@ -81,6 +74,4 @@ class StructuralOverlapRequest:
         evidence = tuple((source_location for finding in findings for source_location in finding.evidence))
         return StructuralOverlapGroup(key=key, covered_finding_ids=tuple((finding.stable_id for finding in findings)), detector_ids=tuple(sorted({finding.detector_id for finding in findings})), pattern_ids=tuple(sorted({finding.pattern_id.value for finding in findings})), confidence_levels=tuple(sorted({finding.confidence.value for finding in findings})), certification_levels=tuple(sorted({finding.certification.value for finding in findings})), file_paths=tuple(sorted({source_location.file_path for source_location in evidence})), symbols=tuple(sorted({source_location.symbol for source_location in evidence})), evidence_count=len({(source_location.file_path, source_location.line, source_location.symbol) for source_location in evidence}))
 
-def build_structural_overlap_report(findings: Iterable[RefactorFinding], source_index: SourceIndex, *, limits: StructuralOverlapReportLimits | None=None) -> StructuralOverlapReport:
-    """Group shared structural coordinates without selecting a refactor action."""
-    return StructuralOverlapRequest(findings=tuple(findings), source_index=source_index, limits=limits or StructuralOverlapReportLimits()).report()
+def build_structural_overlap_report(findings: Iterable[RefactorFinding], source_index: SourceIndex, *, limits: StructuralOverlapReportLimits | None=None) -> StructuralOverlapReport: return StructuralOverlapRequest(findings=tuple(findings), source_index=source_index, limits=limits or StructuralOverlapReportLimits()).report()

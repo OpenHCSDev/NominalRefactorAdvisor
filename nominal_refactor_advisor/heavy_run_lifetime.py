@@ -1,4 +1,3 @@
-"""Installed coordinators stop admitting when their published runtime changes."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
@@ -6,7 +5,6 @@ from pathlib import Path
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
 class CoordinatorDraining(RuntimeError):
-    """The runtime changed before this request was submitted."""
     root: Path
     published: Path
     def __init__(self, message: str, *, root: Path, published: Path) -> None:
@@ -16,7 +14,6 @@ class CoordinatorDraining(RuntimeError):
     def published_runtime(self) -> RuntimeRef: return RuntimeRef(self.published.resolve(strict=True))
 
 class CoordinatorLifetime:
-    """An unmanaged development interpreter has no published generation to follow."""
     @classmethod
     def running(cls) -> CoordinatorLifetime:
         runtime = RuntimeRef.running()
@@ -30,7 +27,6 @@ PublishedCoordinator = declare_record('PublishedCoordinator', [('root', 'Path'),
 
 @dataclass(frozen=True)
 class DrainingCoordinator(CoordinatorLifetime):
-    """Finish every accepted execution, refuse new submissions, then exit without lingering."""
     root: Path
     published: Path
     def require_admission(self) -> None: raise CoordinatorDraining(f'NRA runtime changed from {self.root} to {self.published}; this coordinator is draining accepted work. This request was not submitted. Start a new command through the published nra launcher.', root=self.root, published=self.published)

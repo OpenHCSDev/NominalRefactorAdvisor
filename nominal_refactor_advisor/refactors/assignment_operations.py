@@ -12,7 +12,6 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True, kw_only=True)
 class AssignmentReplacementOperationABC(SourceReprovedOperation, SourcePayloadOperation):
-    """Share authored assignment validation, selection and exact source rewriting."""
     @cached_property
     def assignment_source(self) -> AssignmentSource: return AssignmentSource(self.source)
     @property
@@ -27,7 +26,6 @@ ReplaceModuleAssignmentOperation = declare_record('ReplaceModuleAssignmentOperat
 
 @dataclass(frozen=True, kw_only=True)
 class ReplaceScopeAssignmentOperation(AssignmentReplacementOperationABC):
-    """Replace one direct assignment in a selected class or function scope."""
     assignment_name: str
     selected_name = AliasProperty[str]('assignment_name')
     def source_authority(self, snapshot: CodemodSourceSnapshot) -> AssignmentReplacementSource:

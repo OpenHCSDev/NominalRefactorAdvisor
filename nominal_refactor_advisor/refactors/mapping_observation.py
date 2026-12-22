@@ -14,11 +14,6 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 @dataclass(frozen=True, kw_only=True)
 class RequireDictionaryCopyMappingOperation(SourceReprovedOperation):
-    """Require unchanged unordered keys and same-object values at retained copies.
-
-    This is one explicit relation, not full execution equivalence. Source-created
-    value identity, dictionary identity and insertion order need separate proofs.
-    """
     call_spans: tuple[SourceByteSpan, ...]
     def selected_calls(self, snapshot: CodemodSourceSnapshot) -> tuple[NativeReferenceEnvironment, tuple[SourceFlowOperation, ...]]:
         _, digest = self.target_digest(snapshot)

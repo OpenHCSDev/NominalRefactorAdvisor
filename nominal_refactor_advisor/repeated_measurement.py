@@ -1,27 +1,3 @@
-"""The same pure measurement taken twice on an unchanged value: memoize it at its owner.
-
-pm-trainer-b-chat 29860 #3. Stage 0b's `prune_and_heal` measured the held-out CE of unchanged
-weights three times before step 1: `lineage.seed(self.model, ...)` reaches
-`PrunedSeed.identity` → `ModalityCe.measure` → `_measure_calibration_ce`, and the next statement,
-`lineage.warm_start(self.model, normalized_val)`, reaches `ModalityCe.measure` again. Nothing
-wrote `self.model` between them, so the second pass measures what the first already measured.
-
-- **A measurement** is a function that, inside a loop over one parameter, calls or passes
-  another parameter (a forward pass over batches), and mutates neither: no assignment through a
-  parameter, no `backward`, `step`, `zero_grad`, `load_state_dict` or in-place tensor op. Mode
-  switches (`eval`, `train`) are allowed: a measurement restores them.
-- **A measuring call** reaches a measurement without a known state effect anywhere in its
-  resolved call graph. Virtual self-calls include known overrides; restoring a temporary change
-  does not make the reading inside it independent of that state.
-- **A repeat** is two measuring calls in one function sharing an argument (`self.model`), the
-  earlier on the later's path (not a sibling branch or a loop body), with no write to the
-  argument and no non-measuring call given it (or `self`) between them.
-
-Object writes invalidate readings even through local aliases, and context entry/exit are
-explicit events. Unresolved callees and hidden mutations without a scanned implementation
-remain outside this syntactic analysis. It reports the measurements both calls reach, so the owner to
-memoize (keyed on whatever changes its input, such as parameter versions) is named.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -30,7 +6,7 @@ from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import ClassVar
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe, visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
@@ -53,44 +29,28 @@ SHARED_NAME_LIMIT = 5
 
 @dataclass(frozen=True)
 class Event:
-    """One thing a function does, in source order: a call or a write."""
     state_write: ClassVar[bool] = False
     line: int
     text: str
     path: tuple[tuple[int, str], ...]
-    def handed_over(self) -> tuple[str, ...]:
-        """The expressions this event touches."""
-        raise NotImplementedError
-    def invalidates(self, graph: MeasurementGraph, caller: FunctionFacts) -> bool:
-        """Whether this event changes state a prior reading may have observed."""
-        return self.state_write
-    def targets(self, by_name: Mapping[str, list[FunctionFacts]]) -> list[FunctionFacts]:
-        """The functions this event can run."""
-        return []
-    def passed_from(self, caller: FunctionFacts) -> bool:
-        """Whether this event hands the caller's own parameters on."""
-        return False
+    def handed_over(self) -> tuple[str, ...]: raise NotImplementedError
+    def invalidates(self, graph: MeasurementGraph, caller: FunctionFacts) -> bool: return self.state_write
+    def targets(self, by_name: Mapping[str, list[FunctionFacts]]) -> list[FunctionFacts]: return []
+    def passed_from(self, caller: FunctionFacts) -> bool: return False
 
 @dataclass(frozen=True)
 class CallEvent(Event):
-    """A call: its name, the class it names (`Cls.name`), the expressions it hands over (its receiver first, when `receiver`)."""
     name: str
     owner: str
     arguments: tuple[str, ...]
     receiver: bool
     enclosing_class: str
     file: str
-    def changes_inputs(self, caller: FunctionFacts) -> bool:
-        receiver_root = _root(self.arguments[0]) if self.receiver else ''
-        return self.name in MUTATING_CALLS or (self.name in CONTAINER_MUTATORS and receiver_root in caller.params)
+    def changes_inputs(self, caller: FunctionFacts) -> bool: return self.name in MUTATING_CALLS or (self.name in CONTAINER_MUTATORS and (_root(self.arguments[0]) if self.receiver else '') in caller.params)
     def invalidates(self, graph: MeasurementGraph, caller: FunctionFacts) -> bool: return self.changes_inputs(caller) or graph.call_mutates(self)
     def handed_over(self) -> tuple[str, ...]: return tuple((argument for argument in self.arguments if argument not in IMPLICIT_PARAMETERS))
     def passed_from(self, caller: FunctionFacts) -> bool: return caller.hands_on_parameter(self)
     def targets(self, by_name: Mapping[str, list[FunctionFacts]]) -> list[FunctionFacts]:
-        """What Python can bind the call to: `Cls.name` that class's method; `self.name` the
-            known implementations, including overrides; a bare `name(...)` its own module's
-            function, else any module function;
-            `obj.name` every same-named function when few share the name and no builtin answers it."""
         candidates = by_name.get(self.name, [])
         if self.owner: return [f for f in candidates if f.owner == self.owner]
         if not self.receiver:
@@ -104,7 +64,6 @@ CalledContextExitEvent = declare_record('CalledContextExitEvent', [('call', 'Cal
 
 @dataclass
 class FunctionFacts:
-    """What one function does that the rule needs."""
     qualname: str
     name: str
     owner: str
@@ -117,17 +76,11 @@ class FunctionFacts:
     returns_value: bool = False
     inference: bool = False
     @property
-    def measures(self) -> bool:
-        """A forward pass in inference mode that answers with a value and changes nothing."""
-        return self.forward_loop and self.inference and self.returns_value and (not self.mutates)
-    def hands_on_parameter(self, call: CallEvent) -> bool:
-        """Whether `call` is given one of this function's own parameters: a caller measures only what it passes on."""
-        return bool({_root(argument) for argument in call.arguments} & self.params - IMPLICIT_PARAMETERS)
+    def measures(self) -> bool: return self.forward_loop and self.inference and self.returns_value and (not self.mutates)
+    def hands_on_parameter(self, call: CallEvent) -> bool: return bool({_root(argument) for argument in call.arguments} & self.params - IMPLICIT_PARAMETERS)
     def mutation(self, call: CallEvent, in_param_loop: bool) -> None:
-        roots = {_root(argument) for argument in call.arguments}
-        if in_param_loop and roots & self.params - IMPLICIT_PARAMETERS: self.forward_loop = True
-        receiver_root = _root(call.arguments[0]) if call.receiver else ''
-        if call.name in INFERENCE_SCOPES or (call.name == 'eval' and receiver_root in self.params): self.inference = True
+        if in_param_loop and {_root(argument) for argument in call.arguments} & self.params - IMPLICIT_PARAMETERS: self.forward_loop = True
+        if call.name in INFERENCE_SCOPES or (call.name == 'eval' and (_root(call.arguments[0]) if call.receiver else '') in self.params): self.inference = True
         if call.changes_inputs(self): self.mutates = True
 
 def _arguments(call: ast.Call) -> tuple[tuple[str, ...], bool]:
@@ -137,7 +90,7 @@ def _arguments(call: ast.Call) -> tuple[tuple[str, ...], bool]:
             case ast.Name() as node: texts.append(node.id)
             case ast.Attribute() as node: texts.append(ast.unparse(node))
     receiver = ExpressionReference.decoded(call.func).attribute_projection
-    for projection in filter(None, (receiver,)): texts.append(projection[0])
+    texts.extend((projection[0] for projection in filter(None, (receiver,))))
     for argument in (*call.args, *(keyword.value for keyword in call.keywords)): _visit(argument)
     return (tuple(dict.fromkeys(texts)), receiver is not None)
 
@@ -202,21 +155,19 @@ def _function_collector(_root: ast.AST, file: str, module_name: str):
             for event in _WrittenThrough.of(target, line, tuple(_path)):
                 facts.events.append(event)
                 facts.mutates |= event.state_write
-    def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         nonlocal _block_id, _loops, _path
         match _node:
             case ast.ClassDef():
                 _scope.append(_node.name)
                 _classes.append(_node.name)
-                _visit_children(_node)
+                visit_children(_node, _visit)
                 _classes.pop()
                 _scope.pop()
             case ast.FunctionDef() | ast.AsyncFunctionDef(): _function(_node)
             case ast.Lambda(): pass
             case ast.Return():
-                _visit_children(_node)
+                visit_children(_node, _visit)
                 if _current and _returns_value_probe(_node): _current[-1].returns_value = True
             case ast.For(): _loop(_node)
             case ast.AsyncFor(): _loop(_node)
@@ -236,9 +187,8 @@ def _function_collector(_root: ast.AST, file: str, module_name: str):
             case ast.With(): _with(_node)
             case ast.AsyncWith(): _with(_node)
             case ast.Call():
-                _visit_children(_node)
-                if not _current: return
-                if not (name := (chain[-1] if (chain := (ExpressionReference.decoded(_node.func).attribute_chain or ())) else '')): return
+                visit_children(_node, _visit)
+                if not _current or not (name := (chain[-1] if (chain := (ExpressionReference.decoded(_node.func).attribute_chain or ())) else '')): return
                 owner = chain[0] if len(chain) == 2 and chain[0][:1].isupper() else ''
                 arguments, has_receiver = _arguments(_node)
                 call = CallEvent(_node.lineno, _short(ast.unparse(_node)), tuple(_path), name, owner, arguments, has_receiver, _classes[-1] if _classes else '', file)
@@ -253,9 +203,9 @@ def _function_collector(_root: ast.AST, file: str, module_name: str):
                 _visit(_node.value)
                 _writes((_node.target,), _node.lineno)
             case ast.AnnAssign():
-                _visit_children(_node)
+                visit_children(_node, _visit)
                 _writes((_node.target,), _node.lineno)
-            case _: _visit_children(_node)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return functions
 
@@ -270,7 +220,6 @@ def _returns_value_probe(node: ast.AST):
     return _result
 
 class _WrittenThrough(ShallowAstNodeProbe):
-    """Keep local rebinding distinct from writes through objects, including aliases."""
     def __init__(self, line: int, path: tuple[tuple[int, str], ...]) -> None:
         self.line = line
         self.path = path
@@ -288,7 +237,6 @@ class _WrittenThrough(ShallowAstNodeProbe):
         return probe.written
 
 class MeasurementGraph:
-    """Measurement reachability and state effects over the same resolved call edges."""
     def __init__(self, functions: Iterable[FunctionFacts]) -> None:
         self.functions = list(functions)
         self.by_name: dict[str, list[FunctionFacts]] = defaultdict(list)
@@ -313,14 +261,11 @@ class MeasurementGraph:
         while pending:
             callee_name = pending.popleft()
             for caller in measuring_callers[callee_name]:
-                if caller in self.mutating: continue
-                if (after := ((before := self.reaches.get(caller, frozenset())) | self.reaches[callee_name])) != before:
+                if caller not in self.mutating and (after := ((before := self.reaches.get(caller, frozenset())) | self.reaches[callee_name])) != before:
                     self.reaches[caller] = after
                     pending.append(caller)
     def call_mutates(self, event: CallEvent) -> bool: return any((callee.qualname in self.mutating for callee in self._targets[id(event)]))
-    def reached_by(self, event: Event) -> frozenset[str]:
-        """The measurements an event reaches through its known implementations."""
-        return frozenset((measurement for callee in self._targets[id(event)] for measurement in self.reaches.get(callee.qualname, ())))
+    def reached_by(self, event: Event) -> frozenset[str]: return frozenset((measurement for callee in self._targets[id(event)] for measurement in self.reaches.get(callee.qualname, ())))
 RepeatedMeasurement = declare_record('RepeatedMeasurement', [('file', 'str'), ('function', 'str'), ('argument', 'str'), ('first', 'Event'), ('second', 'Event'), ('measurements', 'tuple[str, ...]'), ('pattern_id', 'ClassVar[PatternId]', PatternId.REPEATED_PURE_MEASUREMENT)], _bases=(DiffGateFinding,), namespace={'detector_id': 'repeated_pure_measurement', 'title': 'The same pure measurement is taken twice on an unchanged value', 'why': "Both calls reach the same measurement with the same input and nothing writes it between them, so the second recomputes the first; memoizing at the measurement's owner, keyed on what changes its input, removes every repeat at once (Paper1 Thm 4.6).", 'capability_gap': 'memoize the measurement at its owner, keyed on what changes its input', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY,), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'summary': property(lambda self: f"{self.argument} measured again in `{self.function}`: line {self.second.line} `{_short(self.second.text)}` after line {self.first.line} `{_short(self.first.text)}`, with no write between; both reach {', '.join((f'`{m}`' for m in self.measurements))}. Memoize at that owner, keyed on what changes its input."), 'evidence': property(lambda self: (SourceLocation(self.file, self.second.line, self.function), SourceLocation(self.file, self.first.line, self.function)))})
 
 def _short(text: str) -> str: return text if len(text) <= 70 else f'{text[:67]}...'
@@ -339,7 +284,6 @@ def measurement_history_remember(entries: dict[str, tuple[Event, frozenset[str]]
     roots.setdefault(_root(argument), set()).add(argument)
 
 def repeated_measurements(graph: MeasurementGraph, *, only_files: frozenset[str] | None=None) -> list[RepeatedMeasurement]:
-    """Repeated readings with unchanged explicit inputs and no intervening known state effect."""
     repeats: list[RepeatedMeasurement] = []
     for facts in graph.functions:
         if only_files is not None and facts.file not in only_files: continue
@@ -361,9 +305,7 @@ def repeated_measurements(graph: MeasurementGraph, *, only_files: frozenset[str]
             for argument in handed: measurement_history_remember(_history_entries, _history_roots, argument, event, reached)
     return repeats
 
-def collect_functions(modules: Iterable[tuple[str, str, ast.Module]]) -> list[FunctionFacts]:
-    """Facts for every function in `modules` (repository-relative path, module name, tree)."""
-    return [_item for file, module_name, tree in modules for _item in _function_collector(tree, file, module_name)]
+def collect_functions(modules: Iterable[tuple[str, str, ast.Module]]) -> list[FunctionFacts]: return [_item for file, module_name, tree in modules for _item in _function_collector(tree, file, module_name)]
 _INFERENCE_SOURCE_MARKERS = (*INFERENCE_SCOPES, '.eval(')
 MeasurementFunctionFactsFamily = declare_member('MeasurementFunctionFactsFamily', (CollectedFamily[FunctionFacts],), item_type=FunctionFacts, cache_payload_max_bytes=2 * 1024 * 1024, collect=classmethod(lambda cls, parsed_module: _function_collector(parsed_module.module, parsed_module.module_name, parsed_module.module_name)))
 
@@ -373,7 +315,6 @@ def _cached_module_function_facts(modules: Iterable[ParsedModule]) -> list[Funct
     return [_item for module in module_list for _item in module.family_batch(MeasurementFunctionFactsFamily).items]
 
 def _reachable_measurement_facts(parsed: Sequence[tuple[str, ParsedModule]], changed: frozenset[str], candidate_paths: frozenset[str], candidate_facts: list[FunctionFacts]) -> tuple[list[FunctionFacts], frozenset[str]]:
-    """Load the sound backward-reachable closure of modules that can reach any measuring function, plus all `changed` modules. Every repeat in the full repo must also appear in this subgraph (omitted modules can only add mutations)."""
     loaded_paths: set[str] = set(candidate_paths)
     facts: list[FunctionFacts] = list(candidate_facts)
     if (changed_unloaded := [module for path, module in parsed if path in changed and path not in loaded_paths]):
@@ -384,12 +325,12 @@ def _reachable_measurement_facts(parsed: Sequence[tuple[str, ParsedModule]], cha
     while changed_seed:
         changed_seed = False
         for fn in candidate_facts:
-            if fn.name in active_names: continue
-            for event in fn.events:
-                if isinstance(event, CallEvent) and event.name in active_names and event.passed_from(fn):
-                    active_names.add(fn.name)
-                    changed_seed = True
-                    break
+            if fn.name not in active_names:
+                for event in fn.events:
+                    if isinstance(event, CallEvent) and event.name in active_names and event.passed_from(fn):
+                        active_names.add(fn.name)
+                        changed_seed = True
+                        break
     frontier_names: set[str] = set(active_names)
     remaining = [(path, module) for path, module in parsed if path not in loaded_paths]
     while frontier_names and remaining:
@@ -407,17 +348,16 @@ def _reachable_measurement_facts(parsed: Sequence[tuple[str, ParsedModule]], cha
         facts.extend(new_facts)
         next_frontier: set[str] = set()
         for fn in new_facts:
-            if fn.name in active_names: continue
-            for event in fn.events:
-                if isinstance(event, CallEvent) and event.name in active_names and event.passed_from(fn):
-                    active_names.add(fn.name)
-                    next_frontier.add(fn.name)
-                    break
+            if fn.name not in active_names:
+                for event in fn.events:
+                    if isinstance(event, CallEvent) and event.name in active_names and event.passed_from(fn):
+                        active_names.add(fn.name)
+                        next_frontier.add(fn.name)
+                        break
         frontier_names = next_frontier
     return (facts, frozenset(loaded_paths))
 
 def repeated_measurements_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str]) -> tuple[RepeatedMeasurement, ...]:
-    """The repeats in changed files where either call's line is absent from the base copy: the measurement graph is built over every module, the report kept to what the diff wrote."""
     parsed = list(modules)
     if not changed or not (inference_candidates := [(path, module) for path, module in parsed if any((marker in module.source for marker in _INFERENCE_SOURCE_MARKERS))]): return ()
     candidate_facts = _cached_module_function_facts((module for _, module in inference_candidates))

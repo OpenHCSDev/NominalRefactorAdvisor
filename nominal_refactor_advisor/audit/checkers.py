@@ -1,4 +1,3 @@
-"""Measures a checker program takes: Black, Ruff and mypy run on each revision of the changed files, and Black's layout for the size of each class."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
@@ -23,19 +22,14 @@ from nominal_refactor_advisor.audit.repository import ChangedPaths
 
 @dataclass(frozen=True)
 class CheckerSite(Site):
-    """One finding a checker reported: where it is and what the checker said, so a change it blocks shows the line and the message instead of a count."""
     message: str
     def text(self) -> str: return f'{super().text()} ({self.message})'
 
 class SideCounts(Compared[P]):
-    """Findings counted per subject on each side, summed over the measure's parts. Each part answers its side and the findings it took there."""
     @classmethod
-    def measured(cls, found: dict[type[Side], Counter[str]], changed: set[str]) -> list[str]:
-        """The subjects compared: every changed file, counting zero where a side has none."""
-        return sorted(changed)
+    def measured(cls, found: dict[type[Side], Counter[str]], changed: set[str]) -> list[str]: return sorted(changed)
     @classmethod
     def taken(cls, results: list) -> dict[type[Side], list[CheckerSite]]:
-        """Each side's findings, over all its parts."""
         found: dict[type[Side], list[CheckerSite]] = {side: [] for side in Side.sides()}
         for side, sites in results: found[side].extend(sites)
         return found
@@ -47,7 +41,6 @@ class SideCounts(Compared[P]):
         return (counts(BaseSide), counts(HeadSide))
     @classmethod
     def grown_sites(cls, results: list, delta: Counts, changed: ChangedPaths) -> dict[MeasureCount, list[Site]]:
-        """For each grown subject, the head's findings the base does not also report, matched by message: the lines and messages the change added. A moved file's base findings are matched at its head path, as its counts are."""
         taken = cls.taken(results)
         grown: dict[MeasureCount, list[Site]] = {}
         for key, change in delta.items():
@@ -63,36 +56,23 @@ class SideCounts(Compared[P]):
         return grown
 
 class CheckedRevision(SideCounts):
-    """A checker's findings per changed file. Both revisions are checked under the head's
-    configuration, so the difference is the code's alone. A path missing at one revision counts
-    zero there, as in every per-file measure."""
     # One output line per finding, with its path, and its line and message where it reports them.
     finding: typing.ClassVar[re.Pattern[str]]
     @staticmethod
     @abstractmethod
     def command(repo: Project, tree: Path, selected: list[str], side: type[Side]) -> list[str]: """The checker's arguments after `python -m`, run in the revision extracted to the tree."""
     @staticmethod
-    def batches(selected: list[str]) -> list[list[str]]:
-        """The files checked by one run of the checker."""
-        return [selected]
+    def batches(selected: list[str]) -> list[list[str]]: return [selected]
     # The file every checker here reads its configuration from.
     configured: typing.ClassVar[str] = "pyproject.toml"
     @staticmethod
-    def extract(repo: Project, ref: str, scratch: Path, selected: list[str]) -> None:
-        """Write the revision's files the checker reads."""
-        repo.extract(ref, scratch)
+    def extract(repo: Project, ref: str, scratch: Path, selected: list[str]) -> None: repo.extract(ref, scratch)
     @classmethod
-    def configuration(cls, repo: Project, ref: str) -> str:
-        """The revision's checker configuration blob; a revision without one has none."""
-        return repo.identity(ref, cls.configured)
+    def configuration(cls, repo: Project, ref: str) -> str: return repo.identity(ref, cls.configured)
     @classmethod
-    def configure(cls, repo: Project, ref: str, tree: Path) -> None:
-        """Replace the tree's checker configuration with the revision's; a revision without one configures the checker with an empty file."""
-        (tree / cls.configured).write_bytes(repo.contents(ref, cls.configured))
+    def configure(cls, repo: Project, ref: str, tree: Path) -> None: (tree / cls.configured).write_bytes(repo.contents(ref, cls.configured))
     @classmethod
-    def findings(cls, repo: Project, ref: str, head: str, root: str, selected: list[str], side: type[Side]) -> tuple[type[Side], tuple[CheckerSite, ...]]:
-        """Each comparison runs the checker. A checker that reads installed packages (mypy) depends on more than the committed tree, so its findings are never stored by content; the checker's own cache tracks those inputs."""
-        return (side, cls.checked(repo, ref, head, root, selected, side))
+    def findings(cls, repo: Project, ref: str, head: str, root: str, selected: list[str], side: type[Side]) -> tuple[type[Side], tuple[CheckerSite, ...]]: return (side, cls.checked(repo, ref, head, root, selected, side))
     @classmethod
     def checked(cls, repo: Project, ref: str, head: str, root: str, selected: list[str],
                 side: type[Side]) -> tuple[CheckerSite, ...]:
@@ -113,23 +93,16 @@ class CheckedRevision(SideCounts):
         return tuple(dataclasses.replace(site, path=path.relative_to(tree).as_posix())
                      for path, site in found if path.is_relative_to(tree))
     @classmethod
-    def reported(cls, output: str) -> tuple[CheckerSite, ...]:
-        """Every finding the checker printed, at the path it printed."""
-        return tuple(cls.site(match["path"], match) for match in cls.finding.finditer(output))
+    def reported(cls, output: str) -> tuple[CheckerSite, ...]: return tuple(cls.site(match["path"], match) for match in cls.finding.finditer(output))
     @classmethod
-    def site(cls, path: str, match: re.Match[str]) -> CheckerSite:
-        """One reported finding at its repository path."""
-        return CheckerSite(path, int(match["line"]), match["message"])
+    def site(cls, path: str, match: re.Match[str]) -> CheckerSite: return CheckerSite(path, int(match["line"]), match["message"])
     @classmethod
     def parts(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Callable[[], object], ...]: return tuple((partial(cls.findings, repo, ref, head, root, batch, side) for side in Side.sides() for ref in (side.ref(base, head),) for batch in cls.batches(sorted(changed & repo.python_paths(ref, root))) if batch))
 
 class Unformatted(Advisory, CheckedRevision):
-    """1 when Black would rewrite the file: a formatted file stays formatted."""
     finding = re.compile(r"^would reformat (?P<path>.+)$", re.MULTILINE)
     @staticmethod
-    def black(*arguments: str) -> list[str]:
-        """Black's arguments after `python -m`. Every Black run here is already one of the gate's pool workers, so Black starts no process pool of its own."""
-        return ['black', '--workers', '1', *arguments]
+    def black(*arguments: str) -> list[str]: return ['black', '--workers', '1', *arguments]
     @staticmethod
     def batches(selected: list[str]) -> list[list[str]]:
         # One run per pool worker: a Black start costs more than checking a file.
@@ -144,12 +117,9 @@ class Unformatted(Advisory, CheckedRevision):
     @staticmethod
     def command(repo: Project, tree: Path, selected: list[str], side: type[Side]) -> list[str]: return Unformatted.black("--check", *selected)
     @classmethod
-    def site(cls, path: str, match: re.Match[str]) -> CheckerSite:
-        """Black names the file, not a line: the finding is the whole file's layout."""
-        return CheckerSite(path, 1, "Black would reformat this file")
+    def site(cls, path: str, match: re.Match[str]) -> CheckerSite: return CheckerSite(path, 1, "Black would reformat this file")
     @classmethod
     def findings(cls, repo: Project, ref: str, head: str, root: str, selected: list[str], side: type[Side]) -> tuple[type[Side], tuple[CheckerSite, ...]]:
-        """Black reads only the file and the configuration, so each file's findings are stored under its own blob and one Black run checks the batch's unstored files."""
         configuration = cls.configuration(repo, head)
         blobs = repo.blobs(ref, set(selected))
         parts = {path: (cls.__name__, configuration, path, blobs[path]) for path in selected}
@@ -163,15 +133,9 @@ LintFindings = declare_member('LintFindings', (Advisory, CheckedRevision), findi
 TypeErrors = declare_member('TypeErrors', (CheckedRevision,), finding=re.compile('^(?P<path>.+?\\.py):(?P<line>\\d+): error: (?P<message>.*)$', re.MULTILINE), mypy=staticmethod(lambda cache, *arguments: ['mypy', '--explicit-package-bases', '--cache-dir', str(cache), '--no-error-summary', *arguments]), command=staticmethod(lambda repo, tree, selected, side: TypeErrors.mypy(repo.beside('mypy') / side.family_name, *(str(tree / path) for path in selected))), environment=staticmethod(lambda root, tree: {**os.environ, 'MYPYPATH': os.pathsep.join(Compared.source_paths(root, tree))}))
 
 class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
-    """Independent class lines beyond 500 in Black's layout, including newly introduced classes.
-    Lines are counted after the revision's own Black configuration formats the file, so
-    formatting a class never reads as growth while Unformatted asks for exactly that.
-    Size is an ownership lead, not evidence of a restated fact, so it warns."""
     threshold = 500
     @classmethod
-    def context(cls, repo: Project, ref: str) -> str:
-        """Black formats each file under the revision's own configuration."""
-        return CheckedRevision.configuration(repo, ref)
+    def context(cls, repo: Project, ref: str) -> str: return CheckedRevision.configuration(repo, ref)
     @classmethod
     def read_fresh(cls, repo: Project, ref: str, paths: list[str]) -> dict[str, dict[MemberCount, int]]:
         if not paths: return {}
@@ -197,9 +161,7 @@ class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
         visit(ast.parse(source, path), path, ())
         return values
     @staticmethod
-    def declaration(identity: MeasureCount) -> str:
-        """The class a count measures; reading() keys every count by its declaration."""
-        return typing.cast(MemberCount, identity).name
+    def declaration(identity: MeasureCount) -> str: return typing.cast(MemberCount, identity).name
     @classmethod
     def align(cls, base: Counts, head: Counts) -> tuple[Counts, Counts]:
         def names(values):

@@ -1,18 +1,3 @@
-"""The installed typeshed stdlib stubs, as declarations NRA reads and never edits.
-
-`ast.AnnAssign.value` is declared `expr | None` once, in typeshed's
-`stdlib/ast.pyi`. NRA reads that declaration instead of keeping a second copy:
-the installed mypy package carries typeshed's `stdlib` directory, the one copy
-every dev/types install already has. A stub module is decoded under its real
-module name (`ast`, `importlib.machinery`), with every `sys.version_info` /
-`sys.platform` branch resolved once, here, against the running interpreter.
-
-A stub is declaration-only: its only reader is
-`declared_receivers.StubDeclarations`, so no scanned module, finding or
-codemod ever holds one. Without mypy the capability is absent and named
-(`AbsentStubRoot`), never defaulted.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -34,7 +19,6 @@ STDLIB_STUBS = Path('typeshed') / 'stdlib'
 AnswerT = TypeVar('AnswerT')
 
 class StubAnswers(ABC, Generic[AnswerT]):
-    """What a reader of the stubs makes of each outcome of looking a name up."""
     @abstractmethod
     def declared_in(self, stub: ParsedModule, qualified: str) -> AnswerT: """`stub` is the module a qualified name lives in: its longest stubbed prefix."""
     @abstractmethod
@@ -43,13 +27,11 @@ class StubAnswers(ABC, Generic[AnswerT]):
     def unstubbed(self, qualified: str, reason: str) -> AnswerT: """The name is the stdlib's, but no typeshed is installed to say what it declares."""
 
 class StubRoot(ABC):
-    """Where the stdlib's declarations come from, if anywhere."""
     @abstractmethod
     def answer(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT: """The answer for the stub module a qualified name lives in, or for its absence."""
 
 @dataclass(frozen=True)
 class DecodedStubModule(ParsedModule):
-    """A typeshed stub module whose interpreter-filtered AST parses lazily on `.module` read."""
     def __getattr__(self, name: str) -> object:
         if name == 'module':
             tree = RunningInterpreterBranches().visit(ast.parse(self.source, str(self.path)))
@@ -67,7 +49,6 @@ class InstalledStubRoot(StubRoot):
         return answers.undeclared(qualified)
     @cached_property
     def stub_paths(self) -> Mapping[str, Path]:
-        """Each stub module's name, `pkg/__init__.pyi` naming `pkg`, and its file."""
         paths: dict[str, Path] = {}
         for path in self.directory.rglob(f'*{STUB_SUFFIX}'):
             if (parts := path.relative_to(self.directory).with_suffix('').parts)[-1] == PACKAGE_STUB: parts = parts[:-1]
@@ -75,7 +56,6 @@ class InstalledStubRoot(StubRoot):
         return paths
     @sheddable_lru_cache(maxsize=512)
     def decoded(self, module_name: str) -> ParsedModule:
-        """The stub module, its branches resolved lazily for the running interpreter."""
         path = self.stub_paths[module_name]
         source = path.read_text(encoding='utf-8')
         stub = DecodedStubModule(path=path, module_name=module_name, module=cast(ast.Module, None), source=source, family_cache_dir=default_parse_cache_dir() / 'collected-family-v2')
@@ -85,10 +65,7 @@ class InstalledStubRoot(StubRoot):
 AbsentStubRoot = declare_record('AbsentStubRoot', _bases=(StubRoot,), namespace={'answer': lambda self, qualified, answers: answers.unstubbed(qualified, f'no typeshed stubs installed for `{root}`') if (root := qualified.partition('.')[0]) in sys.stdlib_module_names else answers.undeclared(qualified)})
 
 @cache
-def installed_stub_root() -> StubRoot:
-    """The typeshed `stdlib` the installed mypy package carries, located without importing it."""
-    if (spec := importlib.util.find_spec(STUB_PROVIDER)) is None or not spec.submodule_search_locations: return AbsentStubRoot()
-    return AbsentStubRoot() if not (directory := (Path(next(iter(spec.submodule_search_locations))) / STDLIB_STUBS)).is_dir() else InstalledStubRoot(directory.resolve())
+def installed_stub_root() -> StubRoot: return AbsentStubRoot() if (spec := importlib.util.find_spec(STUB_PROVIDER)) is None or not spec.submodule_search_locations else AbsentStubRoot() if not (directory := (Path(next(iter(spec.submodule_search_locations))) / STDLIB_STUBS)).is_dir() else InstalledStubRoot(directory.resolve())
 
 # --- branch resolution -------------------------------------------------------------
 VersionTest = Callable[[tuple[int, ...], tuple[int, ...]], bool]
@@ -100,7 +77,6 @@ EITHER = frozenset((True, False))
 """The outcomes of a test on anything but the running interpreter: both."""
 
 class RunningInterpreterBranches(ast.NodeTransformer):
-    """Replaces each `if` a stub conditions on `sys.version_info` or `sys.platform` by the branch the running interpreter takes, or by `pass` when that branch is empty, so every body stays a body; an `if` on anything else stays, both branches visited."""
     def visit_If(self, node: ast.If) -> ast.AST | list[ast.stmt]:
         if (outcomes := self.outcomes(node.test)) == EITHER: return self.generic_visit(node)
         chosen: list[ast.stmt] = []
@@ -109,7 +85,6 @@ class RunningInterpreterBranches(ast.NodeTransformer):
             chosen.extend(visited if isinstance(visited, list) else [visited])
         return chosen or [ast.copy_location(ast.Pass(), node)]
     def outcomes(self, test: ast.expr) -> frozenset[bool]:
-        """The values `test` can take on the running interpreter: one when it tests only the interpreter, both otherwise."""
         match test:
             case ast.BoolOp(op=ast.And(), values=values):
                 combined = frozenset((True,))

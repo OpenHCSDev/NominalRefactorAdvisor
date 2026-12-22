@@ -6,12 +6,6 @@ from types import FunctionType
 from nominal_refactor_advisor.native_declarations import NativeDeclaration, OwnerIndependentMethodDecorator
 
 class CachedPropertyDescriptor(OwnerIndependentMethodDecorator):
-    """A fresh descriptor stores only its function and its installed member name.
-
-    Installation does not read or write the declaring class. Attribute lookup
-    still invokes the same descriptor implementation with the same instance and
-    final instance type; moving the declaration does not replace the cache.
-    """
     native_declarations = (NativeDeclaration(functools.cached_property),)
     @classmethod
     def require_current_source(cls) -> None:

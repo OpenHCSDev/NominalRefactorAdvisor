@@ -1,4 +1,3 @@
-"""Captured external-module sources and their authenticated compact class records."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -16,7 +15,6 @@ from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySour
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 def parse_external_module_classes(identity: PythonModulePathIdentity, text: str) -> tuple[dict[str, QueryClassRecord], dict[str, str]] | None:
-    """Extract all external classes and bindings from one captured source snapshot."""
     try: tree = ast.parse(text, filename=str(identity.path))
     except SyntaxError: return None
     module_name = identity.import_name
@@ -31,15 +29,12 @@ def parse_external_module_classes(identity: PythonModulePathIdentity, text: str)
         member_types: dict[str, tuple[str, str]] = {}
         precollect = _ClassBodyPrecollectProbe(collector, member_types)
         for body_stmt in stmt.body: precollect.visit(body_stmt)
-        member_type_rows = tuple(((name, val_t, elem_t) for name, (val_t, elem_t) in sorted(member_types.items()) if val_t or elem_t))
-        cls_map[stmt.name] = _build_class_record(stmt, module_name=module_name, qual=stmt.name, top_bindings=top_bindings, local_top_level=local_names, free_names=(), member_types=member_type_rows, include_full_dataclass_flags=False)
+        cls_map[stmt.name] = _build_class_record(stmt, module_name=module_name, qual=stmt.name, top_bindings=top_bindings, local_top_level=local_names, free_names=(), member_types=tuple(((name, val_t, elem_t) for name, (val_t, elem_t) in sorted(member_types.items()) if val_t or elem_t)), include_full_dataclass_flags=False)
     return (cls_map, top_bindings)
-
 ExternalModuleInput = declare_record('ExternalModuleInput', [('identity', 'PythonModulePathIdentity')], _bases=(ReprCacheTokenMixin, ModuleCompilationStamp))
 
 @dataclass(frozen=True)
 class ExternalModuleClasses(QuerySourceSnapshot, QuerySyntaxInput):
-    """Compact classes and reexports from one authenticated module source."""
     inputs: ExternalModuleInput
     source_text: QuerySourceText
     classes: dict[str, QueryClassRecord]
@@ -53,7 +48,6 @@ class ExternalModuleClasses(QuerySourceSnapshot, QuerySyntaxInput):
 
 @dataclass(frozen=True)
 class ExternalModuleSource:
-    """Decode once so the cache identity and parser see the same source snapshot."""
     identity: PythonModulePathIdentity
     source_text: QuerySourceText
     @classmethod

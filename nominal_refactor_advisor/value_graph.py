@@ -1,4 +1,3 @@
-"""Declaration-owned graph traversal and immutable value comparison."""
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
@@ -25,13 +24,11 @@ def _children(value: object, include_field: Callable[[Field[Any]], bool], inheri
     return value if type(value) is tuple else tuple((getattr(value, declaration.name) for declaration in fields(value) if include_field(declaration))) if isinstance(value, DataclassGraphValue) and (value is root or inherits_operation(type(value))) else None
 
 class _HashValue:
-    """Feed an already derived child hash into native tuple hashing."""
     __slots__ = ('value',)
     def __init__(self, value: int) -> None: self.value = value
     def __hash__(self) -> int: return self.value
 
 class DeclaredPickleState:
-    """Marker base for dataclasses whose pickle state matches their declared fields."""
     __slots__ = ()
     @classmethod
     @abstractmethod
@@ -41,12 +38,6 @@ class DeclaredPickleState:
         cls._bind_pickle_state()
 
 class StoredDataclassState(DeclaredPickleState):
-    """Opt in only when declared field getters expose ordinary stored values.
-
-    Graph traversal alone does not establish this transport contract: descriptor
-    projections may differ from raw storage. Nonparticipating graph nodes keep
-    their existing native pickle behavior.
-    """
     __slots__ = ()
     @classmethod
     def _bind_pickle_state(cls) -> None:
@@ -215,12 +206,6 @@ def _fast_slotted_setstate(self: object, state: tuple[object, ...]) -> None:
     setter(self, state)
 
 class FastSlottedState(DeclaredPickleState):
-    """Fast tuple-state pickle protocol for slotted frozen dataclasses.
-
-    Binds `__getstate__`/`__setstate__` onto each leaf class dict before
-    `@dataclass(slots=True)` runs so CPython does not overwrite them with
-    slow per-instance `dataclasses.fields(self)` `_dataclass_getstate`.
-    """
     __slots__ = ()
     @classmethod
     def _bind_pickle_state(cls) -> None:
@@ -232,17 +217,9 @@ class FastSlottedState(DeclaredPickleState):
     __setstate__ = _fast_slotted_setstate
 
 class DataclassGraphNode(FastSlottedState, ABC):
-    """Declared record ownership, independent of comparison and hash behavior.
-
-    Only opted-in dataclass nodes and exact tuple containers are traversed.
-    Runtime objects, classes and nonparticipating records remain opaque.
-    Shared identities and cycles are visited once, without invoking equality.
-    """
     __slots__ = ()
     @property
-    def graph_children(self) -> tuple[object, ...]:
-        """Declared edges; dataclass fields supply the default projection."""
-        return _dataclass_values_getter(type(self))(self)
+    def graph_children(self) -> tuple[object, ...]: return _dataclass_values_getter(type(self))(self)
     def graph_nodes(self) -> Iterator[DataclassGraphNode]:
         pending: list[object] = [self]
         seen: set[int] = set()
@@ -255,15 +232,6 @@ class DataclassGraphNode(FastSlottedState, ABC):
                 pending.extend(reversed(value.graph_children))
 
 class DataclassGraphValue(DataclassGraphNode):
-    """Opt-in field equality and hashing with traversal-local DAG memoization.
-
-    Participants are immutable dataclasses declared with eq=False. Inherited
-    fields and their compare/hash flags remain the authority. Exact tuples
-    are traversed structurally; other values keep native leaf semantics.
-    Custom comparison/hash overrides form opaque boundaries. Cycles reached
-    during traversal raise ValueError; cyclic values are outside this contract.
-    No derived hashes or traversal state are retained on values.
-    """
     __slots__ = ()
     def __eq__(self, other: object) -> bool:
         if type(self) is not type(other): return NotImplemented

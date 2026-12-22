@@ -1,29 +1,3 @@
-"""The heavy-run server's worker parent: one warm, single-threaded process that forks each job.
-
-#977 ran every heavy job inside the server process, one at a time, because a job changes
-process-wide state (`chdir`, `sys.argv`, stdout). One slot for the host made a 4 s gate wait 3-11
-minutes behind other repositories' runs (pm-nra-zero, #nra 31386). Tristan (#model 31403): at
-least one slot per channel, about three at once while memory allows.
-
-So the server forks this zygote at startup, before ZMQRuntime starts any thread (forking a
-process with live threads leaves the child holding locks nobody will release). The zygote warms
-imports and result reuse, freezes its permanent GC generation, reads `ZygoteCommand`s from the
-server over a pipe, and forks one worker per admitted job; the worker shares the zygote's imports
-and kept results copy-on-write, runs the job, sends its answer and newly computed reuse entries
-back, and exits.
-
-Admission (`JobAdmission`) decides in this one place, delegating per-lane rules to `AdmissionLane`:
-- `HeavyAuditLane` (default): at most one job per repository across all worktrees, up to 3 concurrent
-  heavy jobs, preserving 15% physical RAM after all live reservations;
-- `CodemodFastLane` (bounded AST codemods <= 1.25 GiB forecast): at most one codemod per worktree
-  directory, up to 2 concurrent fast-lane jobs, preserving max(512 MiB, 5% RAM) after fast-lane
-  reservations, prioritized ahead of queued heavy audits (larger codemods demote to `HeavyAuditLane`);
-- waiting jobs are served by lane priority and round-robin by channel within each lane.
-
-A supported exact workload retains its own high-water mark; unsupported reader
- domains keep the repository high-water fallback (`HeavyJobMemoryCost`).
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import time
@@ -57,14 +31,12 @@ from nominal_refactor_advisor.worker_plan import ProcessTreeMemory, WorkerMemory
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 def resident_kib(pid: int) -> int:
-    """A process's resident size now, or 0 once it is gone."""
     try: status = Path(f'/proc/{pid}/status').read_text()
     except FileNotFoundError: return 0
     return int(next((line for line in status.splitlines() if line.startswith('VmRSS:')), 'VmRSS: 0').split()[1])
 
 @dataclass(frozen=True)
 class QueuedJob[Request]:
-    """A job the server handed over: its id there, where it runs, and the request to run."""
     job_id: str
     directory: str
     request: Request
@@ -87,7 +59,6 @@ class QueuedJob[Request]:
 WarmBuildLease = declare_record('WarmBuildLease', [('slot', 'WarmBuildSlot'), ('initial_kib', 'int'), ('capacity_credit_kib', 'int', 0)], namespace={'growth_kib': lambda self, baseline_kib: max(0, baseline_kib - self.initial_kib), 'borrowed': lambda self, slot: BorrowedWarmBuildLease(slot, self.initial_kib if slot is self.slot else slot.build.memory_kib(), self.capacity_credit_kib if slot is self.slot else 0), 'released': lambda self, pid: self})
 
 class BorrowedWarmBuildLease(WarmBuildLease):
-    """A live borrow also prevents the pool from evicting its baseline."""
     def released(self, pid: int) -> WarmBuildLease:
         self.slot.release(pid)
         return ReleasedWarmBuildLease(self.slot, self.initial_kib, self.capacity_credit_kib)
@@ -95,14 +66,6 @@ class BorrowedWarmBuildLease(WarmBuildLease):
 ReleasedWarmBuildLease = declare_member('ReleasedWarmBuildLease', (WarmBuildLease,))
 
 class NonBlockingConnection:
-    """Non-blocking framed IPC endpoint compatible with `multiprocessing.connection.Connection`.
-
-    Uses the exact 4-byte (or -1 + 8-byte) length-prefixed `_ForkingPickler` wire framing
-    of `Connection`, while setting `O_NONBLOCK` on this endpoint only. Outbound writes queue
-    in memory and flush on `POLLOUT`; inbound reads buffer incrementally on `POLLIN`. The
-    single-threaded zygote therefore never blocks on a full socketpair buffer regardless of
-    payload size or peer read timing.
-    """
     _SMALL_FRAME_LIMIT: ClassVar[int] = 16384
     _READ_CHUNK_BYTES: ClassVar[int] = 65536
     def __init__(self, conn: Connection) -> None:
@@ -168,7 +131,6 @@ class NonBlockingConnection:
 
 @dataclass
 class RunningJob[Request]:
-    """A forked worker running one job, and the peak it was admitted at."""
     job: QueuedJob[Request]
     owner: ProcessIdentity
     answers: NonBlockingConnection
@@ -181,7 +143,6 @@ class RunningJob[Request]:
     @property
     def channel(self) -> str: return self.job.channel_for(self.lane)
     def observe(self, peak_sample_kib: int, own_kib: int, shared_credits: dict[ForkPointKey, int]) -> None:
-        """Keep conservative job peaks separate from uniquely charged shared pages."""
         self.current_kib = own_kib
         for key, credit in shared_credits.items():
             self.leases[key] = replace(self.leases[key], capacity_credit_kib=credit)
@@ -196,7 +157,6 @@ class RunningJob[Request]:
             self.leases[key] = previous.borrowed(slot)
             self.current_kib += self.leases[key].capacity_credit_kib - previous.capacity_credit_kib
     def revoke_baseline(self, slot: WarmBuildSlot) -> None:
-        """Revoke only this slot's last credit before its physical pages are freed."""
         if (key := slot.key) in self.leases and self.leases[key].slot is slot:
             self.current_kib -= self.leases[key].capacity_credit_kib
             del self.leases[key]
@@ -204,7 +164,6 @@ class RunningJob[Request]:
 
 @dataclass
 class JobMemoryObservation[Request]:
-    """One sample's distinct peak and host-capacity projections for a job."""
     running: RunningJob[Request]
     own_kib: int
     shared_growth_kib: int = 0
@@ -220,7 +179,6 @@ class BaselineMemoryClaim[Request]:
 
 @dataclass
 class BaselineMemoryObservation[Request]:
-    """Sample each shared process tree once; never credit its pages twice."""
     current_kib: int
     claims: list[BaselineMemoryClaim[Request]] = field(default_factory=list)
     def claim(self, job: JobMemoryObservation[Request], key: ForkPointKey, growth_kib: int) -> None:
@@ -233,13 +191,11 @@ class BaselineMemoryObservation[Request]:
 
 @dataclass
 class JobAdmission[Request]:
-    """Which waiting job starts next, decided in one place for every job on the host."""
     running: dict[int, RunningJob[Request]] = field(default_factory=dict)
     waiting: deque[QueuedJob[Request]] = field(default_factory=deque)
     served: deque[str] = field(default_factory=deque)
     'Channels in the order they last started a job: the least recent goes first.'
     def observe(self) -> None:
-        """Linear in running jobs and their baseline claims, including released borrows."""
         baselines: dict[int, BaselineMemoryObservation[Request]] = {}
         jobs: list[JobMemoryObservation[Request]] = []
         for running in self.running.values():
@@ -262,11 +218,8 @@ class JobAdmission[Request]:
         if not self.has_slot(job, forecast_kib): return False
         lane = job.effective_lane(forecast_kib)
         counted = tuple(self.running.values())
-        growth = sum((running.remaining_growth_kib() for running in counted))
-        required = lane.required_budget_kib(forecast_kib, has_active_counted=bool(counted))
-        return lane.budget_kib(HostMemory.read()) - growth >= required
+        return lane.budget_kib(HostMemory.read()) - sum((running.remaining_growth_kib() for running in counted)) >= lane.required_budget_kib(forecast_kib, has_active_counted=bool(counted))
     def next_job(self, forecast: Callable[[QueuedJob[Request]], int], reserve: Callable[[QueuedJob[Request], AdmissionLane, int], bool]) -> tuple[QueuedJob[Request], AdmissionLane, int] | None:
-        """The waiting job to start now, prioritizing faster lanes and serving channels round-robin; the caller starts it before asking again."""
         now = time.monotonic()
         order = {channel: index for index, channel in enumerate(self.served)}
         candidates = [(job, (cost := forecast(job)), (lane := job.effective_lane(cost)), job.channel_for(lane)) for job in self.waiting]
@@ -279,7 +232,6 @@ class JobAdmission[Request]:
                 return (job, lane, cost)
         return None
     def expire_waiters(self, now: float) -> tuple[tuple[QueuedJob[Request], int], ...]:
-        """Remove and return waiting jobs whose queue deadline has elapsed, with 1-based queue positions."""
         expired: list[tuple[QueuedJob[Request], int]] = []
         kept: deque[QueuedJob[Request]] = deque()
         for position, job in enumerate(self.waiting, start=1):
@@ -289,7 +241,6 @@ class JobAdmission[Request]:
         return tuple(expired)
 
 class ZygoteReplyTarget[Answer](ABC):
-    """The server receives completions and admission progress through one owned channel."""
     @abstractmethod
     def job_completed(self, job_id: str, answer: Answer) -> None: ...
     @abstractmethod
@@ -308,7 +259,6 @@ class FinishedJob[Answer](ZygoteReply[Answer]):
 
 @dataclass(frozen=True)
 class WorkerReady[Answer](ZygoteReply[Answer]):
-    """Single-job worker finished post-job cleanup without recycling and is ready for work."""
     job_id: str
     def deliver(self, target: ZygoteReplyTarget[Answer]) -> None: target.worker_ready(self.job_id)
 
@@ -319,7 +269,6 @@ class ProgressedJob[Answer](ZygoteReply[Answer]):
     def deliver(self, target: ZygoteReplyTarget[Answer]) -> None: target.job_progressed(self.job_id, self.progress)
 
 class JobCommandTarget[Request, Answer](ABC):
-    """Worker-process command target implemented by both `Zygote` and `ResidentAnalyzer`."""
     @abstractmethod
     def enqueue_job(self, command: RunJob[Request, Answer]) -> None: ...
     @abstractmethod
@@ -328,20 +277,17 @@ class JobCommandTarget[Request, Answer](ABC):
     def stop_all(self) -> None: ...
 
 class ZygoteCommand[Request, Answer](ABC):
-    """A command the heavy-run server sends its worker backend over their pipe."""
     @abstractmethod
     def apply(self, target: JobCommandTarget[Request, Answer]) -> bool: """Carry out this command on `target`; return False to stop serving."""
 
 @dataclass(frozen=True)
 class RunJob[Request, Answer](QueuedJob[Request], ZygoteCommand[Request, Answer]):
-    """Queue one heavy job for admission and execution."""
     def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
         target.enqueue_job(self)
         return True
 
 @dataclass(frozen=True)
 class InterruptJob[Request, Answer](ZygoteCommand[Request, Answer]):
-    """Cancel one waiting or running job, killing and reaping its worker if already forked."""
     job_id: str
     def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
         target.interrupt(self.job_id)
@@ -349,7 +295,6 @@ class InterruptJob[Request, Answer](ZygoteCommand[Request, Answer]):
 
 @dataclass(frozen=True)
 class StopZygote[Request, Answer](ZygoteCommand[Request, Answer]):
-    """Stop serving, killing and reaping every running worker so nothing is orphaned."""
     def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
         target.stop_all()
         return False
@@ -357,13 +302,11 @@ class StopZygote[Request, Answer](ZygoteCommand[Request, Answer]):
 WorkerAdmission = declare_record('WorkerAdmission', [('peak_kib', 'int')])
 
 class WorkerEvent[Answer](ABC):
-    """A worker's result or warm-baseline request over its owned duplex channel."""
     @abstractmethod
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None: ...
 
 @dataclass(frozen=True)
 class ReportedProgress[Answer](WorkerEvent[Answer]):
-    """Partial worker output on its existing channel; the job remains running."""
     progress: HeavyRunProgress
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None: zygote.server.send(ProgressedJob[Answer](running.job.job_id, self.progress))
 
@@ -378,7 +321,6 @@ class CompletedWork[Answer](WorkerEvent[Answer]):
 
 @dataclass(frozen=True)
 class LookupWarmBuild[Answer](WorkerEvent[Answer]):
-    """Lightweight key-only probe so warm/disk-cached hits never pipe 30+ MB seed payloads."""
     key: ForkPointKey
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
         if (slot := zygote.warm_builds.lookup(self.key, running.pid, running.answers.send)) is None:
@@ -393,7 +335,6 @@ class RequestedWarmBuild[Answer](WorkerEvent[Answer]):
 
 @dataclass(frozen=True)
 class ReleasedWarmBuild[Answer](WorkerEvent[Answer]):
-    """The comparison has returned; later worker activity no longer borrows its baseline."""
     key: ForkPointKey
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
         zygote.admission.observe()
@@ -401,7 +342,6 @@ class ReleasedWarmBuild[Answer](WorkerEvent[Answer]):
 
 @dataclass
 class BrokeredWarmBuild[Answer](ForkPointBuild):
-    """Ask the zygote for the keyed baseline before doing any cold compilation."""
     channel: Connection
     _exchange: RLock = field(default_factory=RLock)
     def _receive_build(self) -> ForkPointBuild:
@@ -457,7 +397,6 @@ _RETAINED_RESIDENT_EXIT_CODES = 64
 
 @dataclass
 class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
-    """The single-threaded parent of every job's worker."""
     server: NonBlockingConnection
     run: Callable[[Request], Answer]
     """Runs one request in the worker and returns its answer."""
@@ -508,7 +447,8 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         if mask & select.POLLOUT:
             try: running.answers.flush()
             except (BrokenPipeError, EOFError, OSError):
-                self._fail_disconnected_worker(running, 'its worker disconnected before receiving reply')
+                self._kill_and_reap(running)
+                self.server.send(FinishedJob(running.job.job_id, self.failed('its worker disconnected before receiving reply')))
                 return (True, True)
         return (True, False) if not mask & (select.POLLIN | select.POLLHUP | select.POLLERR) else (True, self._drain_worker(running))
     def _handle_seed_poll(self, slot: WarmBuildSlot, mask: int) -> tuple[bool, bool]:
@@ -516,7 +456,6 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         self._deliver(slot)
         return (True, True)
     def _reap_forked_residents(self) -> None:
-        """Non-blocking reap of forked `ResidentAnalyzer` children so none linger as zombies."""
         for pid, code in tuple(self._forked_residents.items()):
             if code is not None: continue
             try: waited, status = os.waitpid(pid, os.WNOHANG)
@@ -534,33 +473,8 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             return os.waitstatus_to_exitcode(status) if waited == pid else None
         if (code := self._forked_residents[pid]) is not None: self._forked_residents.pop(pid, None)
         return code
-    def _fork_resident_child(self, worker_fd: int) -> int:
-        assert self.spawn_resident is not None
-        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1, signal.SIGUSR2})
-        try: pid = os.fork()
-        except BaseException:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-            os.close(worker_fd)
-            raise
-        if pid == 0:
-            self.server.close()
-            if self.spawn_channel is not None: self.spawn_channel.close()
-            for running in self.admission.running.values(): running.answers.close()
-            for pipe in self.warm_builds.waitables(): pipe.close()
-            try:
-                os.setsid()
-                self.spawn_resident(worker_fd)
-            except BaseException:
-                traceback.print_exc()
-                os._exit(1)
-            os._exit(0)
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-        os.close(worker_fd)
-        self._forked_residents[pid] = None
-        return pid
     def _handle_spawn_poll(self, mask: int) -> tuple[bool, bool]:
-        if self.spawn_channel is None: return (True, False)
-        if not mask & (select.POLLIN | select.POLLHUP | select.POLLERR): return (True, False)
+        if self.spawn_channel is None or not mask & (select.POLLIN | select.POLLHUP | select.POLLERR): return (True, False)
         try: data, fds, _flags, _addr = socket.recv_fds(self.spawn_channel, 16, 1)
         except OSError:
             self.spawn_channel.close()
@@ -578,7 +492,30 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
                 return (True, False)
             for extra in fds[1:]: os.close(extra)
             self._reap_forked_residents()
-            pid = self._fork_resident_child(fds[0])
+            worker_fd = fds[0]
+            assert self.spawn_resident is not None
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1, signal.SIGUSR2})
+            try: pid = os.fork()
+            except BaseException:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                os.close(worker_fd)
+                raise
+            if pid == 0:
+                self.server.close()
+                if self.spawn_channel is not None: self.spawn_channel.close()
+                for running in self.admission.running.values(): running.answers.close()
+                for pipe in self.warm_builds.waitables(): pipe.close()
+                try:
+                    os.setsid()
+                    self.spawn_resident(worker_fd)
+                except BaseException:
+                    traceback.print_exc()
+                    os._exit(1)
+                os._exit(0)
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            os.close(worker_fd)
+            self._forked_residents[pid] = None
+            pid = pid
             self.spawn_channel.sendall(struct.pack('!i', pid))
             return (True, False)
         for fd in fds: os.close(fd)
@@ -609,7 +546,6 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             targets[fd] = partial(self._handle_seed_poll, slot)
         return (poller, targets)
     def _reap_disconnected_callers(self) -> None:
-        """Cancel queued or running jobs whose submitting client exited or queue deadline elapsed."""
         for queued in list(self.admission.waiting):
             if queued.caller_exited():
                 self.admission.waiting.remove(queued)
@@ -620,12 +556,6 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             if running.job.caller_exited():
                 self._kill_and_reap(running)
                 self.server.send(FinishedJob(running.job.job_id, self.failed('cancelled: submitting client exited')))
-    def _observe_and_enforce(self) -> None:
-        self._reap_forked_residents()
-        self._reap_disconnected_callers()
-        self.admission.observe()
-        for running in self.admission.running.values(): self.reservations.observe(running.job.job_id, running.owner, running.remaining_growth_kib())
-        self._enforce_memory_budget()
     def serve(self) -> None:
         last_observed = 0.0
         timeout_ms = int(self.poll_seconds * 1000)
@@ -641,17 +571,24 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
                     if changed: state_changed = True
                 now = monotonic()
                 if not events or now - last_observed >= self.observe_interval_seconds:
-                    self._observe_and_enforce()
+                    self._reap_forked_residents()
+                    self._reap_disconnected_callers()
+                    self.admission.observe()
+                    for running in self.admission.running.values(): self.reservations.observe(running.job.job_id, running.owner, running.remaining_growth_kib())
+                    self._enforce_memory_budget()
                     last_observed = now
                 if state_changed or not events:
-                    self._start_seeds()
+                    for slot in tuple(self.warm_builds.slots.values()):
+                        if not slot.build.needs_seed or not slot.users: continue
+                        slot.start((self.server.raw, *(job.answers.raw for job in self.admission.running.values()), *self.warm_builds.waitables()))
+                        progress = slot.build.progress(slot.key)
+                        for pid in slot.waiting: self.server.send(ProgressedJob[Answer](self.admission.running[pid].job.job_id, progress))
                     self._start_admitted()
                     while self.warm_builds.evict_idle(expired_only=True, before_drop=self._revoke_baseline):
                         pass
         except (BrokenPipeError, EOFError, OSError): pass
         finally: self.stop_all()
     def interrupt(self, job_id: str) -> None:
-        """Cancel a waiting job or kill and reap a running worker for `job_id`."""
         for queued in list(self.admission.waiting):
             if queued.job_id == job_id:
                 self.admission.waiting.remove(queued)
@@ -663,7 +600,6 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
                 self.server.send(FinishedJob(job_id, self.failed('cancelled')))
                 return
     def stop_all(self) -> None:
-        """Kill and reap every running worker and warm-build child so stopping orphans nothing."""
         for running in list(self.admission.running.values()): self._kill_and_reap(running)
         self.warm_builds.close()
         if self.spawn_channel is not None:
@@ -672,7 +608,6 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             self.spawn_channel = None
         self._reap_forked_residents()
     def _enforce_memory_budget(self, read_memory: Callable[[], HostMemory]=HostMemory.read) -> None:
-        """Shed idle caches under pressure and kill runaway workers before host RAM collapses."""
         try: memory = read_memory()
         except OSError: return
         if memory.available_kib < HeavyAuditLane().effective_reserve_kib(memory):
@@ -778,9 +713,6 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         self.admission.running[pid] = RunningJob(job, owner, answers_channel, forecast_kib, lane=lane)
         answers_channel.send(WorkerAdmission(forecast_kib))
         self.server.send(ProgressedJob[Answer](job.job_id, RunningProgress()))
-    def _fail_disconnected_worker(self, running: RunningJob[Request], detail: str) -> None:
-        self._kill_and_reap(running)
-        self.server.send(FinishedJob(running.job.job_id, self.failed(detail)))
     def _drain_worker(self, running: RunningJob[Request]) -> bool:
         try: messages, eof = running.answers.drain_messages()
         except (BrokenPipeError, EOFError, OSError):
@@ -810,12 +742,6 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             self.server.send(FinishedJob(running.job.job_id, self.failed('worker disconnected from its warm build')))
         for pid in waiting - slot.waiting:
             if (running := self.admission.running.get(pid)) is not None: self.server.send(ProgressedJob[Answer](running.job.job_id, slot.build.progress(slot.key)))
-    def _start_seeds(self) -> None:
-        for slot in tuple(self.warm_builds.slots.values()):
-            if not slot.build.needs_seed or not slot.users: continue
-            slot.start((self.server.raw, *(job.answers.raw for job in self.admission.running.values()), *self.warm_builds.waitables()))
-            progress = slot.build.progress(slot.key)
-            for pid in slot.waiting: self.server.send(ProgressedJob[Answer](self.admission.running[pid].job.job_id, progress))
     def _reap(self, running: RunningJob[Request], *, record_peak: bool = True) -> int:
         for key in tuple(running.leases): running.release_baseline(key)
         running.answers.close()
@@ -826,7 +752,6 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         return status
 
 def run_zygote[Request, Answer](zygote_end: Connection, run: Callable[[Request], Answer], failed: Callable[[str], Answer], warm: Callable[[], None], *, spawn_channel: socket.socket | None=None, spawn_resident: Callable[[int], None] | None=None) -> None:
-    """Warm this single-threaded zygote process and serve jobs until stopped."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGUSR1, signal.SIGUSR2})
     try:

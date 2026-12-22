@@ -8,5 +8,4 @@ FindingRecipeActionKey = declare_record('FindingRecipeActionKey', [('detector_id
 
 @dataclass(frozen=True)
 class ReadOnlyFindingRecipeActionKey(FindingRecipeActionKey):
-    """A provider read without mutating it: composes with peer readers, conflicts with writers."""
     def conflicts_with(self, other: FindingRecipeActionIdentity) -> bool: return False if isinstance(other, ReadOnlyFindingRecipeActionKey) else super().conflicts_with(other)

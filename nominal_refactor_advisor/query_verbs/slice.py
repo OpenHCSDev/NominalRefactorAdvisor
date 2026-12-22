@@ -12,7 +12,6 @@ from nominal_refactor_advisor.query_records import ClassDecl, QueryModuleRecord,
 from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, _FileTargetQueryVerb
 
 def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int, used: set[str]) -> str:
-    """Derive a clean snake_case target filename from the primary root symbol."""
     snake = re.sub('([a-z0-9])([A-Z])', '\\1_\\2', symbols[0].lstrip('_') if symbols else '')
     snake = re.sub('([A-Z]+)([A-Z][a-z])', '\\1_\\2', snake).lower()
     snake = re.sub('[^a-z0-9_]+', '_', snake).strip('_')
@@ -24,7 +23,6 @@ _SliceSccRecord = declare_record('_SliceSccRecord', [('scc_id', 'int'), ('symbol
 
 @dataclass(frozen=True)
 class ModuleDeclarationGraph:
-    """A module's slice roots, attached handlers and dependency components."""
     symbols: dict[str, QuerySymbolRecord]
     handlers: dict[str, list[QuerySymbolRecord]]
     edges: dict[str, set[str]]
@@ -108,8 +106,7 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
                 for n in scc_other:
                     for tgt in edges.get(n, ()):
                         if (tgt_idx := scc_index[tgt]) != idx_other: in_dep_counts[tgt_idx] += 1
-            leaf_sccs = [rec for rec in scc_records if rec.is_leaf and rec.symbols]
-            extractable_sccs = sorted(leaf_sccs or [rec for rec in scc_records if rec.symbols and in_dep_counts.get(rec.scc_id, 0) == 0 and (len(rec.deps) <= 2) and (len(rec.symbols) <= 10)], key=lambda rec: (-rec.lines, rec.scc_id))
+            extractable_sccs = sorted([rec for rec in scc_records if rec.is_leaf and rec.symbols] or [rec for rec in scc_records if rec.symbols and in_dep_counts.get(rec.scc_id, 0) == 0 and (len(rec.deps) <= 2) and (len(rec.symbols) <= 10)], key=lambda rec: (-rec.lines, rec.scc_id))
             used_names: set[str] = {src_path.name}
             plan_payload: dict[str, object] = {'steps': [['extract', str(src_path), str((dest_dir / _semantic_extract_filename(rec.symbols, src_path.stem, rec.scc_id, used_names)).resolve()), '--roots', ','.join(rec.symbols)] for rec in extractable_sccs]}
             return QueryResult.from_lines([json.dumps(plan_payload, indent=2)], plan_payload)

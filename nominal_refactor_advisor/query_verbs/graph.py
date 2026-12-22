@@ -1,4 +1,3 @@
-"""Import-graph, external-dependency, call-site, and monolith-slicing verbs for `nra query`."""
 from __future__ import annotations
 import argparse
 from collections import defaultdict
@@ -57,22 +56,19 @@ class DepsQueryVerb(UnscopedQueryVerb):
                     if not args.include_local and (not is_top_level): continue
                     if target in scc_set and target != m_name: scc_edge_imports_mut[m_name, target].append(TopLevelImportEdge(target=target, lineno=lineno, members=imported_names, is_import_from=bool(imported_names)))
                     for imported_name in imported_names:
-                        if '*' in imported_name: continue
-                        if (submod := f'{target}.{imported_name}') in scc_set and submod != m_name:
+                        if '*' not in imported_name and (submod := f'{target}.{imported_name}') in scc_set and (submod != m_name):
                             scc_edge_imports_mut[m_name, submod].append(TopLevelImportEdge(target=submod, lineno=lineno, members=(imported_name,), is_import_from=True))
             if (cut_edges := rank_scc_cut_edges(scc_modules=cycle_scc, adj=scc_adj, edge_imports={pair: tuple(items) for pair, items in scc_edge_imports_mut.items()}, type_aliases_by_module=scc_aliases, marker_classes_by_module=scc_markers, limit=5)):
                 lines.append(f'  cheapest cut edges ({len(cut_edges)}):')
-                for edge in cut_edges: lines.append(f'    {edge.format_prescription()}')
+                lines.extend((f'    {edge.format_prescription()}' for edge in cut_edges))
         else: lines.append('  cycle scc: acyclic')
         if args.transitive and transitive_up:
             lines.append('  transitive upstream paths:')
-            for target_mod in transitive_up: lines.append(f"    {' -> '.join(paths[target_mod])}")
+            lines.extend((f"    {' -> '.join(paths[target_mod])}" for target_mod in transitive_up))
         lines.append('')
         source_path = str(index.module_source_path(mod.import_name))
         if cycle_scc:
-            slice_hint = SliceQueryVerb.example_command(targets=(mod.import_name,), root_override=str(index.root), min_lines=40)
-            extract_hint = ExtractArguments.example_command(source=source_path, root=str(index.root))
-            lines.append(f'Next: {slice_hint}  |  {extract_hint}')
+            lines.append(f'Next: {SliceQueryVerb.example_command(targets=(mod.import_name,), root_override=str(index.root), min_lines=40)}  |  {ExtractArguments.example_command(source=source_path, root=str(index.root))}')
         else:
             hints = [MoveArguments.example_command(source=source_path, root=str(index.root))]
             if Path(rel_file).parent.as_posix() != '.': hints.append(MovePackageArguments.example_command(source_dir=str(Path(source_path).parent), root=str(index.root)))

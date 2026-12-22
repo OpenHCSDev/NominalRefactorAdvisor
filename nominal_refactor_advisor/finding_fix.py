@@ -1,11 +1,3 @@
-"""Where `nra fix` finds a finding, and what a finding still needs to be fixed.
-
-A finding is anchored at its primary evidence location. `nra fix FILE:LINE` reads
-that anchor back, and every surface that points at a fix (the diff gate's NEW list,
-a synthesized plan's records and summary) renders its command through `FixAnchor`,
-so the command an agent is shown is the command that runs.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import shlex
@@ -17,18 +9,15 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_location import SourceLocation
 
 def display_path(path: str | Path) -> str:
-    """A file as the reader would type it: relative to the working directory when it sits below it."""
     resolved = Path(path).resolve()
     return str(resolved.relative_to(cwd)) if resolved.is_relative_to((cwd := Path.cwd())) else str(resolved)
 
 @dataclass(frozen=True)
 class FixAnchor:
-    """One FILE:LINE, resolved, where `nra fix` looks for findings."""
     file_path: Path
     line: int
     @classmethod
     def parse(cls, text: str) -> FixAnchor:
-        """`FILE:LINE` as typed; a refusal names the shape it expects."""
         path, _separator, line = text.rpartition(':')
         if not path or not line.isdigit(): raise ValueError(f'expected FILE:LINE (e.g. pkg/mod.py:42), got {text!r}')
         return cls(Path(path).resolve(), int(line))
@@ -37,12 +26,10 @@ class FixAnchor:
     @classmethod
     def of_finding(cls, finding: RefactorFinding) -> FixAnchor | None: return None if (location := finding.primary_evidence) is None else cls.of(location)
     def findings_at(self, findings: Iterable[RefactorFinding]) -> tuple[RefactorFinding, ...]:
-        """The findings whose primary location is here; failing any, the findings with any evidence location here."""
         candidates = tuple(findings)
         return tuple((finding for finding in candidates if FixAnchor.of_finding(finding) == self)) or tuple((finding for finding in candidates if any((FixAnchor.of(location) == self for location in finding.evidence))))
     def __str__(self) -> str: return f'{display_path(self.file_path)}:{self.line}'
     def command(self, *, detector_id: str | None=None, picks: Iterable[tuple[str, str]]=(), apply: bool=False) -> str:
-        """The `nra fix` command for this anchor, quoted ready to paste."""
         parts = ['nra', 'fix', str(self)]
         if detector_id is not None: parts.extend(('--detector', detector_id))
         for name, value in picks: parts.extend(('--pick', f'{name}={value}'))
@@ -50,7 +37,6 @@ class FixAnchor:
         return shlex.join(parts)
 
 def findings_matching_stable_id(findings: Iterable[RefactorFinding], stable_id: str) -> tuple[RefactorFinding, ...]:
-    """Match findings by exact ``stable_id``, or by unambiguous prefix (length >= 8)."""
     if not (token := stable_id.strip()): return ()
     candidates = tuple(findings)
     return exact if (exact := tuple((finding for finding in candidates if finding.stable_id == token))) else () if len(token) < 8 else tuple((finding for finding in candidates if finding.stable_id.startswith(token)))
@@ -59,7 +45,6 @@ FindingNeedPrompt = declare_record('FindingNeedPrompt', [('finding', 'RefactorFi
 
 @dataclass(frozen=True)
 class OwnerPickNeedPrompt(FindingNeedPrompt):
-    """A fix that waits only on a picker's choice: each pick by name, the candidates the finding offers, and the `nra fix --pick` rerun that supplies them."""
     NEW_NAME_PLACEHOLDER = '<NewClassName>'
     JUDGEMENT_PLACEHOLDER = '<one-line docstring>'
     OWNER_PLACEHOLDER = '<candidate>'
@@ -71,8 +56,7 @@ class OwnerPickNeedPrompt(FindingNeedPrompt):
     def rerun_command(self) -> str:
         owner, _because, _candidates = self.template_defaults
         anchor = FixAnchor.of_finding(self.finding)
-        picks = (*(() if owner else (('owner', self.OWNER_PLACEHOLDER),)), ('name', self.NEW_NAME_PLACEHOLDER), ('judgement', self.JUDGEMENT_PLACEHOLDER))
-        return '' if anchor is None else anchor.command(detector_id=self.finding.detector_id, picks=picks)
+        return '' if anchor is None else anchor.command(detector_id=self.finding.detector_id, picks=(*(() if owner else (('owner', self.OWNER_PLACEHOLDER),)), ('name', self.NEW_NAME_PLACEHOLDER), ('judgement', self.JUDGEMENT_PLACEHOLDER)))
     @property
     def next_step(self) -> str: return f'owner pick at {self.where}: {self.reason}; rerun: {self.rerun_command}'
     def lines(self) -> tuple[str, ...]:

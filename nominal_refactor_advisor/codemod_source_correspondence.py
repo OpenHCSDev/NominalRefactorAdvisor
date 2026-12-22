@@ -1,4 +1,3 @@
-"""Document-bound correspondence of actual source reads, not execution equivalence."""
 from __future__ import annotations
 import ast
 from collections.abc import Iterable
@@ -14,11 +13,9 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 @dataclass(frozen=True)
 class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
-    """Join retained reads and calls without transferring execution admission."""
     before: SourceProductFlowProjection
     after: SourceProductFlowProjection
     def corresponding_calls(self, operations: Iterable[SourceFlowOperation]) -> tuple[SourceFlowOperation, ...]:
-        """Retain whole original calls without transferring execution admission."""
         operations = tuple(operations)
         for operation in operations:
             if not isinstance(operation.node, ast.Call) or self.before.call_operation(SourceByteSpan.require_node(operation.node)) is not operation:
@@ -35,7 +32,6 @@ class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
     @cached_property
     def after_reads_by_span(self) -> dict[SourceTextSpan, ast.AST]: return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(self.after.reference_reads_by_node, lambda node: SourceTextSpan(*self.after_geometry.required_node_offsets(node)))
     def corresponding_reads(self, nodes: Iterable[ast.expr]) -> tuple[ast.expr, ...]:
-        """Project an ordered batch without substituting coordinate lookalikes."""
         nodes = tuple(nodes)
         for node in nodes:
             if node not in self.before.reference_reads_by_node: raise ValueError('Read correspondence requires an original canonical read')
@@ -51,13 +47,10 @@ class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
         return tuple(corresponding)
     @cached_property
     def retained_span_index(self) -> SourceRetainedSpanIndex:
-        """Retain actual module windows in the renderer's declared order once."""
         batch = self.document_simulation.edit_batch
         compiler = batch.compiler
         path = self.before.module.file_path
-        target = SourceRewriteTarget(file_path=path)
-        digest = compiler.source_index.target_by_id[target.required_target_id(compiler.source_index)]
-        return SourceRetainedSpanIndex(self.before_geometry, SourceTargetEditor(compiler.sources_by_file_path, digest).ordered_windows((window for window in batch.windows if window.physical_edit.file_path == path)))
+        return SourceRetainedSpanIndex(self.before_geometry, SourceTargetEditor(compiler.sources_by_file_path, compiler.source_index.target_by_id[SourceRewriteTarget(file_path=path).required_target_id(compiler.source_index)]).ordered_windows((window for window in batch.windows if window.physical_edit.file_path == path)))
     def __post_init__(self) -> None:
         if (original := self.before.module).module_path_identity != (rewritten := self.after.module).module_path_identity: raise ValueError('Read correspondence requires the same module identity')
         if not (document := self.document_simulation).simulation.parse_validation.parse_valid: raise ValueError('Read correspondence requires a parsed rendering')

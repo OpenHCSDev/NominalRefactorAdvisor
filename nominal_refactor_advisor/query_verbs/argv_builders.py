@@ -1,4 +1,3 @@
-"""CLI argv-builder audit verb (`nra query argv-builders`)."""
 from __future__ import annotations
 from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -30,7 +29,6 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
     def _collect_family_contract(index: RepositoryQueryIndex, family_cls: QueryClassRecord) -> tuple[str, str, str, dict[str, str], dict[str, str], dict[str, str], set[str]]:
         owner_rel = index.relpath(index.module_source_path(family_cls.owner_module))
         owner_name = Path(owner_rel).name
-        owner_module = family_cls.owner_module
         member_names = index.family_member_names(family_cls)
         member_fqn_to_wire: dict[str, str] = {}
         member_short_to_wire: dict[str, str] = {}
@@ -47,7 +45,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
                 if not (fname := dc_field[0]) or fname.startswith('_'): continue
                 family_flags.add(f"--{fname.replace('_', '-')}")
                 family_flags.add(f'--{fname}')
-        return (owner_rel, owner_name, owner_module, member_names, member_fqn_to_wire, unique_short_to_wire, family_flags)
+        return (owner_rel, owner_name, family_cls.owner_module, member_names, member_fqn_to_wire, unique_short_to_wire, family_flags)
     @staticmethod
     def _preview_allows_python_subcommand(preview: str) -> bool: return True if not (head := (preview.split(None, 1)[0] if preview else '')) or head.startswith('{') else head.rsplit('/', 1)[-1] in ('python', 'python3', 'uv', 'cd', 'sh', 'bash', 'env')
     @classmethod
@@ -62,11 +60,8 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
                 continue
             if ref == owner_rel or ref.endswith(f'/{owner_name}'): matched_scripts.append(ref)
             elif ref == owner_name or ref == f'-m {owner_module}': matched_scripts.append(ref)
-        allow_word_match = bool(matched_scripts) or cls._preview_allows_python_subcommand(preview)
-        if not matched_members and allow_word_match:
-            for wire in sorted(member_names):
-                if len(wire) < 3: continue
-                if re.search(f'(?<![A-Za-z0-9_-]){re.escape(wire)}(?![A-Za-z0-9_-])', preview): matched_members.append(wire)
+        if not matched_members and (bool(matched_scripts) or cls._preview_allows_python_subcommand(preview)):
+            matched_members.extend((wire for wire in sorted(member_names) if not len(wire) < 3 if re.search(f'(?<![A-Za-z0-9_-]){re.escape(wire)}(?![A-Za-z0-9_-])', preview)))
         matched_flags = sorted(set(flags) & family_flags)
         if matched_scripts: reasons.append(f"script={','.join(dict.fromkeys(matched_scripts))}")
         if matched_members: reasons.append(f"member={','.join(dict.fromkeys(matched_members))}")
@@ -119,23 +114,19 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         flag_note = f" flags={','.join(req_flags)}" if req_flags else ''
         if family_cls is not None and family_contract is not None:
             owner_rel = family_contract[0]
-            member_count = len(family_contract[3])
-            family_flag_count = len(family_contract[6])
-            header = f'ARGV BUILDERS for {family_cls.fqn} ({owner_rel}:{family_cls.start_line}) — {len(hits)} sites{scope_note}{flag_note} (family: {member_count} members, {family_flag_count // 2} dataclass fields)'
+            header = f'ARGV BUILDERS for {family_cls.fqn} ({owner_rel}:{family_cls.start_line}) — {len(hits)} sites{scope_note}{flag_note} (family: {len(family_contract[3])} members, {len(family_contract[6]) // 2} dataclass fields)'
         else: header = f'ARGV BUILDERS matching {target!r} — {len(hits)} sites{scope_note}{flag_note}' if target else f'ARGV BUILDERS in {index.root} — {len(hits)} sites{scope_note}{flag_note}'
         lines = [header]
         limit = args.limit
         for hit in limit.take(hits):
             flag_text = ', '.join(hit.flags[:8])
             extra_flags = f' (+{len(hit.flags) - 8})' if len(hit.flags) > 8 else ''
-            reason_tag = f"  restates=[{'; '.join(hit.matched_reasons)}]" if hit.matched_reasons else ''
-            lines.append(f"  {hit.location}  in {hit.enclosing_scope}  [{hit.builder_kind}]{reason_tag}{(f'  flags=[{flag_text}{extra_flags}]' if hit.flags else '')}")
+            lines.append(f"""  {hit.location}  in {hit.enclosing_scope}  [{hit.builder_kind}]{(f"  restates=[{'; '.join(hit.matched_reasons)}]" if hit.matched_reasons else '')}{(f'  flags=[{flag_text}{extra_flags}]' if hit.flags else '')}""")
             lines.append(f'    :: {hit.preview}')
         lines.extend(limit.more(len(hits), '  '))
         if repeated_clusters:
             lines.append(f'  repeated command clusters ({len(repeated_clusters)}):')
             for ckey, rows in repeated_clusters[:12]:
                 locs = ', '.join((r.location for r in rows[:4]))
-                extra_locs = f', +{len(rows) - 4}' if len(rows) > 4 else ''
-                lines.append(f'    {ckey} ({len(rows)} sites): {locs}{extra_locs}')
+                lines.append(f"    {ckey} ({len(rows)} sites): {locs}{(f', +{len(rows) - 4}' if len(rows) > 4 else '')}")
         return QueryResult.from_lines(lines, {'target': family_cls.fqn if family_cls is not None else target, 'in_subtrees': list(subtrees), 'required_flags': list(req_flags), 'min_flags': min_flags, 'count': len(hits), 'sites': [hit.to_payload() for hit in hits], 'repeated_clusters': [{'key': ckey, 'count': len(rows), 'sites': [r.location for r in rows]} for ckey, rows in repeated_clusters]})

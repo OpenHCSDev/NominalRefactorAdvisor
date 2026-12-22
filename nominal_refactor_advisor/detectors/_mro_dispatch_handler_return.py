@@ -1,17 +1,8 @@
-"""Detect MroDispatch @handles handlers returning types incompatible with replace_value (PatternId 178).
-
-`MroDispatch.dispatch(value)` invokes every matching `@handles(EventType)` handler through
-`consume_handlers`, which calls `replace_value(value, replacement)`. Unless `replacement`
-is `None`, `self.DISCARD`, or an instance whose runtime `type(replacement) is type(value)`,
-`replace_value` raises `TypeError("A dispatch replacement must preserve event identity")`.
-
-Classes that inherit `MroDispatch` only as a lookup table via `handler_for` / `handlers_for`
-and never invoke `.dispatch(...)` are unaffected and may return any type (such as `bool`).
-"""
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence, Iterable
 from typing import cast
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
@@ -20,8 +11,6 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
 from nominal_refactor_advisor.restated_fact_observations import RestatingSite
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-from collections.abc import Iterable
 _MRO_DISPATCH_BASE = 'MroDispatch'
 _DISPATCH_CONTRACT_OVERRIDES = frozenset({'dispatch', 'consume_handlers', 'replace_value'})
 _ALLOWED_RETURN_NAMES = frozenset({'None', 'Any', 'object', 'Self', 'NoReturn', 'Never'})
@@ -34,7 +23,6 @@ def _clean_single_type_string(text: str) -> str: return '' if not (stripped := t
 def _split_union_type_string(text: str) -> tuple[str, ...]: return tuple((cleaned for part in text.split('|') if (cleaned := part.strip().partition('[')[0].strip().rpartition('.')[2])))
 
 class _TypeNameCollector(ast.NodeVisitor):
-    """Collect leaf type names from expressions or flattened union annotations."""
     def __init__(self, *, flatten_unions: bool) -> None:
         self._flatten_unions = flatten_unions
         self.names: list[str] = []
@@ -77,12 +65,10 @@ def _handles_decorator_extractor_fn(_target: ast.AST) -> list[str]:
     match _target:
         case ast.Call() as node:
             if _extract_simple_name(node.func) != 'handles': return handled_types
-            for arg in node.args:
-                if (name := _extract_simple_name(arg)): handled_types.append(name)
+            handled_types.extend((name for arg in node.args if (name := _extract_simple_name(arg))))
     return handled_types
 
 class _LiteralReturnTypeCollector(NonNestedScopeVisitor):
-    """Collect builtin types of direct literal `return <expr>` statements in a method body."""
     def __init__(self) -> None: self.literal_types: list[str] = []
     def visit_Return(self, node: ast.Return) -> None:
         for child in ast.iter_child_nodes(node):
@@ -90,8 +76,6 @@ class _LiteralReturnTypeCollector(NonNestedScopeVisitor):
 
 def _literal_expr_type_probe(_root: ast.AST):
     literal_type: str = ''
-    def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         nonlocal literal_type
         match _node:
@@ -105,7 +89,7 @@ def _literal_expr_type_probe(_root: ast.AST):
             case ast.Tuple(): literal_type = 'tuple'
             case ast.Set(): literal_type = 'set'
             case ast.SetComp(): literal_type = 'set'
-            case _: _visit_children(_node)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return literal_type
 
@@ -115,8 +99,6 @@ def _dispatch_call_scanner(_roots: Iterable[ast.AST], *, in_class_method: bool, 
     _var_types: dict[str, str] = dict(initial_types)
     calls_self_dispatch = False
     receiver_types: list[str] = []
-    def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         nonlocal calls_self_dispatch
         match _node:
@@ -125,7 +107,7 @@ def _dispatch_call_scanner(_roots: Iterable[ast.AST], *, in_class_method: bool, 
                 target_name = _extract_simple_name(_node.target)
                 type_name = _extract_simple_name(_node.annotation)
                 if target_name and type_name: _var_types[target_name] = type_name
-                _visit_children(_node)
+                visit_children(_node, _visit)
             case ast.Assign():
                 if (rhs_type := _constructed_class_probe_fn(_node.value)):
                     for target in _node.targets:
@@ -137,8 +119,8 @@ def _dispatch_call_scanner(_roots: Iterable[ast.AST], *, in_class_method: bool, 
                     if _in_class_method and (_probe_receiver_name == _self_param or _probe_is_super_call): calls_self_dispatch = True
                     elif _probe_receiver_name and _probe_receiver_name in _var_types: receiver_types.append(_var_types[_probe_receiver_name])
                     elif _probe_constructed_receiver: receiver_types.append(_probe_constructed_receiver)
-                _visit_children(_node)
-            case _: _visit_children(_node)
+                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     for _root in _roots: _visit(_root)
     return (calls_self_dispatch, receiver_types)
 
@@ -182,7 +164,6 @@ MroDispatchClassFact = declare_record('MroDispatchClassFact', [('name', 'str'), 
 MroDispatchModuleFacts = declare_record('MroDispatchModuleFacts', [('classes', 'tuple[MroDispatchClassFact, ...]', ()), ('external_dispatch_receivers', 'tuple[str, ...]', ())])
 
 class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Collect field annotations, method overrides, dispatch calls, and `@handles` handlers on a class."""
     def __init__(self, module_name: str, class_name: str) -> None:
         self._module_name = module_name
         self._class_name = class_name
@@ -198,10 +179,9 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
         if attr_name and type_name: self.attr_types[attr_name] = type_name
     def _visit_method(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if node.name in _DISPATCH_CONTRACT_OVERRIDES: self.overrides_dispatch_contract = True
-        self_param = node.args.args[0].arg if node.args.args else 'self'
         initial_types = dict(self.attr_types)
         initial_types.update(_param_type_map(node.args))
-        _scanner_calls_self_dispatch, _scanner_receiver_types = _dispatch_call_scanner(node.body, in_class_method=True, self_param=self_param, initial_types=initial_types)
+        _scanner_calls_self_dispatch, _scanner_receiver_types = _dispatch_call_scanner(node.body, in_class_method=True, self_param=node.args.args[0].arg if node.args.args else 'self', initial_types=initial_types)
         if _scanner_calls_self_dispatch: self.calls_self_dispatch = True
         self.external_receivers.extend(_scanner_receiver_types)
         if not (handled := tuple(dict.fromkeys([_item for decorator in node.decorator_list for _item in _handles_decorator_extractor_fn(decorator)]))): return
@@ -209,9 +189,8 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
         for field_name, field_value in ast.iter_fields(node):
             if field_name == 'returns' and field_value is not None: collector.visit(cast(ast.AST, field_value))
         annotation_arms = tuple(dict.fromkeys(collector.names))
-        body = node.body
         collector = _LiteralReturnTypeCollector()
-        for stmt in body: collector.visit(stmt)
+        for stmt in node.body: collector.visit(stmt)
         literal_types = tuple(dict.fromkeys(collector.literal_types))
         if not (candidate_returns := tuple(dict.fromkeys((ret for ret in (*annotation_arms, *literal_types) if ret not in _ALLOWED_RETURN_NAMES and len(ret) > 1)))): return
         site_key = f'{self._module_name}:{node.lineno}:{self._class_name}.{node.name}'
@@ -220,13 +199,16 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_method(node)
     def visit_ClassDef(self, node: ast.ClassDef) -> None: del node
 
-class _NestedClassDispatchCollector(NonNestedScopeVisitor):
-    """Forward nested ClassDef statements back to the module MroDispatch collector."""
-    def __init__(self, parent: _ModuleMroDispatchCollector) -> None: self._parent = parent
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self._parent.visit_ClassDef(node)
+def _nested_class_dispatch_collector(_roots, parent: _ModuleMroDispatchCollector):
+    _parent = parent
+    def _visit(_node):
+        match _node:
+            case ast.ClassDef() as node: _parent.visit_ClassDef(node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): return
+            case _: visit_children(_node, _visit)
+    for _item in _roots: _visit(_item)
 
 class _ModuleMroDispatchCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Collect MroDispatch facts and candidate handler nodes across a module."""
     def __init__(self, module_name: str) -> None:
         self._module_name = module_name
         self.classes: list[MroDispatchClassFact] = []
@@ -239,8 +221,7 @@ class _ModuleMroDispatchCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.classes.append(MroDispatchClassFact(name=node.name, bases=bases, overrides_dispatch_contract=inspector.overrides_dispatch_contract, calls_self_dispatch=inspector.calls_self_dispatch, handlers=tuple(inspector.handlers)))
         self.external_receivers.extend(inspector.external_receivers)
         self.handler_nodes.extend(inspector.handler_nodes)
-        nested = _NestedClassDispatchCollector(self)
-        for stmt in node.body: nested.visit(stmt)
+        _nested_class_dispatch_collector(node.body, self)
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         _scanner_calls_self_dispatch, _scanner_receiver_types = _dispatch_call_scanner(node.body, in_class_method=False, self_param='', initial_types=_param_type_map(node.args))
         self.external_receivers.extend(_scanner_receiver_types)
@@ -271,7 +252,6 @@ def _is_compatible_return_type(return_type: str, handled_types: tuple[str, ...],
 MroDispatchContractContext = declare_record('MroDispatchContractContext', [('incompatible_details', 'Mapping[str, str]')])
 
 class MroDispatchHandlerReturnSiteFamily(ScanSiteFamily[RestatingSite, MroDispatchModuleFacts]):
-    """Per-module `@handles(...)` handler sites and MroDispatch hierarchy/caller facts."""
     item_type = cast(type[ScanModule[RestatingSite, MroDispatchModuleFacts]], ScanModule)
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> MroDispatchModuleFacts:
@@ -285,7 +265,6 @@ class MroDispatchHandlerReturnSiteFamily(ScanSiteFamily[RestatingSite, MroDispat
         for node, site_key in handler_nodes: yield cls.site(parsed_module, node, node.name, site_key, (site_key,))
 
 class MroDispatchIncompatibleHandlerReturnDetector(FileScopedEscapeDetector[RestatingSite, MroDispatchModuleFacts, MroDispatchContractContext]):
-    """`@handles(EventType)` handler on a dispatched `MroDispatch` returns an incompatible type."""
     module_projection_family = MroDispatchHandlerReturnSiteFamily
     def restates(self, site: RestatingSite, context: MroDispatchContractContext) -> bool: return site.group in context.incompatible_details
     def joined(self, modules: Sequence[ScanModule[RestatingSite, MroDispatchModuleFacts]]) -> MroDispatchContractContext:
@@ -313,22 +292,10 @@ class MroDispatchIncompatibleHandlerReturnDetector(FileScopedEscapeDetector[Rest
             for anc in ancestors_cache[cls_name]:
                 if anc in descendants_by_class: descendants_by_class[anc].add(cls_name)
         dispatch_callers = self_dispatch_classes | external_dispatch_receivers
-        active_dispatch_classes: set[str] = set()
-        for cls_name in mro_classes:
-            lineage_ancestors = ancestors_cache[cls_name] & mro_classes
-            if cls_name in overridden_classes or lineage_ancestors & overridden_classes: continue
-            if ({cls_name} | lineage_ancestors | descendants_by_class.get(cls_name, set())) & dispatch_callers: active_dispatch_classes.add(cls_name)
-        incompatible_details: dict[str, str] = {}
-        for handler in all_handlers:
-            if handler.class_name not in active_dispatch_classes or not (bad_returns := tuple((ret for ret in handler.return_types if not _is_compatible_return_type(ret, handler.handled_types, bases_by_class, ancestors_cache)))):
-                continue
-            handled_desc = ', '.join(handler.handled_types)
-            bad_desc = ', '.join(bad_returns)
-            incompatible_details[handler.site_key] = f'`{handler.class_name}.{handler.method_name}` (`@handles({handled_desc})`) returns `{bad_desc}`'
+        active_dispatch_classes: set[str] = {cls_name for cls_name in mro_classes if not (cls_name in overridden_classes or (lineage_ancestors := (ancestors_cache[cls_name] & mro_classes)) & overridden_classes) if ({cls_name} | lineage_ancestors | descendants_by_class.get(cls_name, set())) & dispatch_callers}
+        incompatible_details: dict[str, str] = {handler.site_key: f"`{handler.class_name}.{handler.method_name}` (`@handles({', '.join(handler.handled_types)})`) returns `{', '.join(bad_returns)}`" for handler in all_handlers if not (handler.class_name not in active_dispatch_classes or not (bad_returns := tuple((ret for ret in handler.return_types if not _is_compatible_return_type(ret, handler.handled_types, bases_by_class, ancestors_cache)))))}
         return MroDispatchContractContext(incompatible_details=incompatible_details)
     restated = RestatedFact(fact='This `@handles(EventType)` handler belongs to an `MroDispatch` class whose `.dispatch(...)` loop is called, but returns a type incompatible with the handled event — `MroDispatch.replace_value` will raise `TypeError` at runtime (BOUND-7 / IMPL-10).', owner='`MroDispatch.consume_handlers` enforces `replace_value`: every dispatched `@handles(EventType)` handler must return `None` (preserve event), `self.DISCARD` (drop event), or an instance of the same event type.', factoring='Return `None` from observer handlers (`-> None`), return `self.DISCARD` to drop the event, or return a replacement instance of the handled event type.')
     finding_spec = restated.spec(PatternId.MRO_DISPATCH_INCOMPATIBLE_HANDLER_RETURN, 'MroDispatch @handles handler returns incompatible type', 'every dispatched `@handles(EventType)` handler returns `None`, `self.DISCARD`, or the handled event type', '`@handles(EventType)` handler on a dispatched `MroDispatch` returns a type rejected by `replace_value`', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
-    def describe(self, sites: Sequence[RestatingSite], context: MroDispatchContractContext) -> str:
-        details = _listed((context.incompatible_details.get(site.group, f'`{site.symbol}`') for site in sites))
-        return f'{len(sites)} dispatched `MroDispatch` `@handles` handler(s) return type(s) incompatible with `MroDispatch.replace_value`: {details}.'
+    def describe(self, sites: Sequence[RestatingSite], context: MroDispatchContractContext) -> str: return f"{len(sites)} dispatched `MroDispatch` `@handles` handler(s) return type(s) incompatible with `MroDispatch.replace_value`: {_listed((context.incompatible_details.get(site.group, f'`{site.symbol}`') for site in sites))}."
 __all__ = ['MroDispatchClassFact', 'MroDispatchContractContext', 'MroDispatchHandlerFact', 'MroDispatchHandlerReturnSiteFamily', 'MroDispatchIncompatibleHandlerReturnDetector', 'MroDispatchModuleFacts']

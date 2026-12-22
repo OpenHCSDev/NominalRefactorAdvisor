@@ -1,11 +1,3 @@
-"""Golden-target calibration for detector portfolios.
-
-Calibration targets are small algebraic contracts over detector multiplicities,
-scan time, and certified payoff.  They let the advisor prove that a detector
-family still recognizes the semantic objects it was introduced to recognize,
-without hard-coding those objects into the detector implementation.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import json
@@ -27,7 +19,6 @@ _DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS = 20.0
 ManifestT = TypeVar('ManifestT')
 
 class ManifestDecoder(ABC, Generic[ManifestT]):
-    """Fail-loud typed decoder for calibration manifest fields."""
     @abstractmethod
     def decode(self, value: object, context: str) -> ManifestT: raise NotImplementedError
     def __call__(self, value: object, context: str) -> ManifestT: return self.decode(value, context)
@@ -63,7 +54,6 @@ def _optional_non_negative_int(value: object | None, context: str) -> int | None
 
 @dataclass(frozen=True)
 class DetectorExpectation(SemanticRecord):
-    """Allowed multiplicity interval for one detector family."""
     detector_id: str
     min_count: int = 1
     max_count: int | None = None
@@ -92,7 +82,6 @@ def _manifest_decoder(decoder: Callable[[object, str], ManifestT], *, context: s
 
 @dataclass(frozen=True)
 class CalibrationTarget(SemanticRecord):
-    """One corpus target with detector and payoff contracts."""
     name: str = field(metadata=_manifest_decoder(MANIFEST_STRING, context="target.name"))
     path: str = field(metadata={'manifest_decoder': _manifest_path, 'manifest_context': 'target.path'})
     expected_detectors: tuple[DetectorExpectation, ...] = field(default_factory=tuple, metadata={'manifest_decoder': _manifest_expected_detectors})
@@ -129,18 +118,10 @@ class CalibrationTarget(SemanticRecord):
             decoded[target_field.name] = decoder(raw, context, manifest_dir)
         return cls(**decoded)  # type: ignore[arg-type]
 
-@dataclass(frozen=True)
-class CalibrationManifest(SemanticRecord):
-    """Typed manifest for a detector calibration corpus."""
-    targets: tuple[CalibrationTarget, ...]
-    @classmethod
-    def from_file(cls, manifest_path: Path) -> CalibrationManifest:
-        row = MANIFEST_MAPPING(json.loads(manifest_path.read_text(encoding='utf-8')), 'calibration manifest')
-        return cls(targets=tuple((CalibrationTarget.from_manifest(item, manifest_dir=manifest_path.resolve().parent) for item in MANIFEST_SEQUENCE(row.get('targets'), 'targets'))))
+CalibrationManifest = declare_record('CalibrationManifest', [('targets', 'tuple[CalibrationTarget, ...]')], _bases=(SemanticRecord,), namespace={'from_file': classmethod(lambda cls, manifest_path: cls(targets=tuple((CalibrationTarget.from_manifest(item, manifest_dir=manifest_path.resolve().parent) for item in MANIFEST_SEQUENCE(MANIFEST_MAPPING(json.loads(manifest_path.read_text(encoding='utf-8')), 'calibration manifest').get('targets'), 'targets')))))})
 
 @dataclass(frozen=True)
 class CalibrationTargetResult(DataclassJsonReport):
-    """Observed scan result for one calibration target."""
     target: CalibrationTarget
     scan: ScanEconomicsProof
     finding_summary: FindingSummary = json_report_field(included=False, default_factory=FindingSummary.empty)
@@ -170,7 +151,6 @@ class CalibrationTargetResult(DataclassJsonReport):
     @json_report_property()
     def detector_counts(self) -> tuple[FindingDetectorCount, ...]: return self.finding_summary.detector_counts
     def append_unavailable_reason(self, lines):
-        """Append the unavailable diagnostic line when this calibration target failed."""
         if self.unavailable_reason is not None: lines.append(f'     unavailable: {self.unavailable_reason}')
 
 CalibrationReport = declare_record('CalibrationReport', [('manifest_path', 'str'), ('target_results', 'tuple[CalibrationTargetResult, ...]')], _bases=(DataclassJsonReport,), namespace={'passes': json_report_property()(lambda self: all((target_result.passes for target_result in self.target_results))), 'regression_reasons': json_report_property()(lambda self: tuple((f'{target_result.target.name}:{reason}' for target_result in self.target_results for reason in target_result.regression_reasons)))})
@@ -179,22 +159,17 @@ def empty_calibration_scan_authority_target_result(target: CalibrationTarget, un
     return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=Path(target.path), elapsed_seconds=0.0, scan_budget_seconds=target.max_scan_seconds, findings=(), plans=()), unavailable_reason=unavailable_reason)
 
 def run_calibration_target(target: CalibrationTarget, *, config: DetectorConfig | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> CalibrationTargetResult:
-    """Run one calibration target and return its proof result."""
     if not (path := Path(target.path)).exists(): return empty_calibration_scan_authority_target_result(target, f'path does not exist: {path}')
     started = perf_counter()
     findings = analyze_modules(parse_python_modules(path, cache_dir=cache_dir, use_parse_cache=use_parse_cache), config)
-    plans = build_refactor_plans(findings, path)
-    elapsed = perf_counter() - started
-    return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=path, elapsed_seconds=elapsed, scan_budget_seconds=target.max_scan_seconds, findings=findings, plans=plans), finding_summary=FindingSummary.from_findings(findings))
+    return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=path, elapsed_seconds=perf_counter() - started, scan_budget_seconds=target.max_scan_seconds, findings=findings, plans=build_refactor_plans(findings, path)), finding_summary=FindingSummary.from_findings(findings))
 
 def run_calibration_manifest(manifest_path: Path, *, config: DetectorConfig | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> CalibrationReport:
-    """Run all targets from a JSON calibration manifest."""
     manifest = CalibrationManifest.from_file(manifest_path)
     detector_config = config or DetectorConfig()
     return CalibrationReport(manifest_path=str(manifest_path), target_results=tuple((run_calibration_target(target, config=detector_config, cache_dir=cache_dir, use_parse_cache=use_parse_cache) for target in manifest.targets)))
 
 def format_calibration_markdown(report: CalibrationReport) -> str:
-    """Render a calibration report in concise Markdown."""
     lines = ['Calibration:', f"   - Overall: {('pass' if report.passes else 'fail')}"]
     if report.regression_reasons: lines.append('   - Regression reasons: ' + ', '.join(report.regression_reasons))
     for target_result in report.target_results:

@@ -1,12 +1,3 @@
-"""Whether a batch's edits, applied together, still import what they name.
-
-Each recipe proves its edits against its own tree. Two recipes can each be sound and
-their union not: one adds `from pkg.family import UnknownKind` while another deletes
-`UnknownKind`. Before a batch is written, every `from M import N` in a file the batch
-touched, or reaching a module it touched, must find `N` bound by `M` in the combined
-tree. An import that already failed before the batch is the program's, not the batch's.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -29,7 +20,6 @@ ComposedImports = declare_record('ComposedImports', [('unresolved', 'tuple[Unres
 
 @dataclass(frozen=True)
 class ModuleImportableNames(ParsedModuleFact):
-    """Which names `from <this module> import name` finds, decided once per parse: its top-level bindings."""
     names: frozenset[str]
     def binds(self, name: str) -> bool: return name in self.names
     @classmethod
@@ -42,18 +32,9 @@ class ModuleImportableNames(ParsedModuleFact):
             if not had_decl_index: parsed_module._facts.pop(SourceTopLevelDeclarationIndex, None)
             parsed_module.release_transient_ast_caches()
         return EveryNameImportable(names) if has_star else cls(names)
-
 EveryNameImportable = declare_record('EveryNameImportable', _bases=(ModuleImportableNames,), namespace={'binds': lambda self, name: True})
 
 def _may_import_any_target(module: ParsedModule, stems: tuple[str, ...], prefixes: tuple[str, ...]) -> bool:
-    """True when `module` may contain a `from ... import` targeting any module in `targets`.
-
-    Sound necessary condition:
-    - Any absolute (`from a.b.c import ...`) or named relative (`from ..c import ...`)
-      import spells the target's leaf stem in `module.source`.
-    - Any bare relative (`from . import ...` / `from .. import ...`) import resolves to a
-      strict ancestor package prefix of `module.module_name`.
-    """
     if module.existing_fact(ModuleImportFromTargets) is not None: return True
     source = module.source
     if any((stem in source for stem in stems)): return True
@@ -62,7 +43,6 @@ def _may_import_any_target(module: ParsedModule, stems: tuple[str, ...], prefixe
 
 @dataclass(frozen=True)
 class ModuleTree:
-    """One state's modules, by import name."""
     modules: tuple[ParsedModule, ...]
     deleted_modules: frozenset[str] = frozenset()
     @cached_property
@@ -88,34 +68,26 @@ class ModuleTree:
             candidate, sep, _ = candidate.rpartition('.')
             if not sep: break
         return None
-    def binds(self, module_name: str, name: str) -> bool:
-        """Whether importing `name` from `module_name` succeeds in this tree. A module outside the tree (and not deleted by this batch) is not this tree's to answer."""
-        if f'{module_name}.{name}' in self.by_name: return True
-        return module_name not in self.deleted_modules if (module := self.by_name.get(module_name)) is None else module.fact(ModuleImportableNames).binds(name)
+    def binds(self, module_name: str, name: str) -> bool: return True if f'{module_name}.{name}' in self.by_name else module_name not in self.deleted_modules if (module := self.by_name.get(module_name)) is None else module.fact(ModuleImportableNames).binds(name)
     def unresolved(self, module: ParsedModule) -> Iterator[UnresolvedImport]:
-        """Every import of `module` this tree leaves unbound."""
         for node, target in module.fact(ModuleImportFromTargets).entries: yield from self._unbound(module, node, target)
         yield from self._unbound_plain_imports(module)
     def _cached_refs_may_have_unbound(self, module: ParsedModule, targets: frozenset[str]) -> bool | None:
-        """Fast AST-free check via cached `ModuleReferenceFamily`; returns None if uncached."""
         if (batch := module.cached_family_batch(ModuleReferenceFamily)) is None or not batch.items: return None
         imported = batch.items[0].imported
         if self.deleted_modules and (not self.deleted_modules.isdisjoint(imported)): return True
         if not (hit_prefixes := tuple((f'{target}.' for target in targets if target in imported))): return False
         for entry in imported:
             for prefix in hit_prefixes:
-                if not entry.startswith(prefix) or not (name := entry[len(prefix):]) or '.' in name: continue
-                if not self.binds(prefix[:-1], name): return True
+                if not (not entry.startswith(prefix) or not (name := entry[len(prefix):]) or '.' in name) and (not self.binds(prefix[:-1], name)): return True
         return False
     def unresolved_reaching(self, module: ParsedModule, targets: frozenset[str], *, stems: tuple[str, ...] | None=None, prefixes: tuple[str, ...] | None=None) -> Iterator[UnresolvedImport]:
-        """The imports of `module` naming one of `targets` that this tree leaves unbound."""
         if not targets or (module.existing_fact(ModuleImportFromTargets) is None and ((cached_may_fail := self._cached_refs_may_have_unbound(module, targets)) is False or (cached_may_fail is None and (not _may_import_any_target(module, tuple(dict.fromkeys((target.rsplit('.', 1)[-1] for target in targets))) if stems is None else stems, tuple((f'{target}.' for target in targets)) if prefixes is None else prefixes))))):
             return
         for node, target in module.fact(ModuleImportFromTargets).entries:
             if target in targets: yield from self._unbound(module, node, target)
         yield from self._unbound_plain_imports(module)
     def unresolved_for(self, module: ParsedModule, touched_file_paths: frozenset[str], touched_modules: frozenset[str], *, stems: tuple[str, ...] | None=None, prefixes: tuple[str, ...] | None=None) -> Iterator[UnresolvedImport]:
-        """The imports of `module` that a batch touching `touched_file_paths` / `touched_modules` must check."""
         if module.file_path in touched_file_paths: yield from self.unresolved(module)
         else: yield from self.unresolved_reaching(module, touched_modules, stems=stems, prefixes=prefixes)
     def _unbound(self, module: ParsedModule, node: ast.ImportFrom, target: str) -> Iterator[UnresolvedImport]:
@@ -133,7 +105,6 @@ class ModuleTree:
                 if (deleted := self._deleted_module_ancestor(alias.name)) is not None: yield DeletedModuleImport(deleted, '', module.file_path, node.lineno)
 
 def composed_import_report(before: tuple[ParsedModule, ...], after: tuple[ParsedModule, ...], touched_file_paths: frozenset[str], recipe_ids: tuple[str, ...]) -> CodemodOperationPreflightReport | None:
-    """A failed report naming every import the batch breaks, or None when it breaks none."""
     if (untouched_after := tuple((module for module in after if module.file_path not in touched_file_paths))): CollectedFamilyCacheContext.preload_family_batches(untouched_after, ModuleReferenceFamily)
     deleted_modules = frozenset((module.module_name for module in before)).difference((module.module_name for module in after))
     after_tree = ModuleTree(after, deleted_modules=deleted_modules)

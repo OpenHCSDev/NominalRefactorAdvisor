@@ -1,6 +1,5 @@
-"""Source-visible observation specs and their collected families."""
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, ShallowAstNodeProbe, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 import builtins
@@ -11,10 +10,9 @@ from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from typing import Callable, ClassVar, Generic, TypeVar
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, AstNameFamily, AssignObservationSpec, AutoRegisteredModuleShapeSpec, ClassAstObservation, CLASS_OBSERVATION_PROJECTION, CollectedFamily, ContextHelperShapeSpec, FunctionObservationSpec, ParsedModule, RegisteredSpecCollectedFamily, ScopedAstObservation, SharedRegistryRootBase, ShapeEmission, SingleSpecCollectedFamily, SourceModule, REGISTRATION_CALL_FAMILY, REGISTRATION_DECORATOR_FAMILY, _builder_call_shape, _class_body_field_observation, _class_name_from_expr, _dynamic_method_injection_observations, root_agnostic_expression_fingerprint, _init_field_observations, _inline_literal_dispatch_observations_for_kind, _iter_attribute_family_calls, _iter_class_decorator_family_calls, _known_class_family, _literal_dispatch_observations_for_kind, _registration_key_fingerprint, _sentinel_type_observation, _sentinel_type_usage_observations
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
-from nominal_refactor_advisor.class_index import CompactModuleClassHeader, CompactModuleClassProjection, ModuleImportBindings, ModuleNominalBindingAuthority, NominalReferences, ModuleNominalBindingSnapshot, _module_type_aliases, module_import_names, import_aliases_map
+from nominal_refactor_advisor.class_index import CompactModuleClassHeader, CompactModuleClassProjection, ModuleImportBindings, ModuleNominalBindingAuthority, NominalReferences, ModuleNominalBindingSnapshot, _module_type_aliases, module_import_names, import_aliases_map, CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -24,9 +22,6 @@ from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_pub
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.observation_shapes import BuilderCallShape, DynamicMethodInjectionObservation, FieldObservation, ClassIdentityTestShape, DeclaredNameTestShape, ForeignSubject, BinaryOperandSubject, ForeignUnionSubject, ForeignObjectProducerSubject, NoBranchSubject, OwnClassBoundaryCoercerSubject, SubjectReading, TypeTestModule, TypeTestShape, LiteralDispatchObservation, LiteralKind, ModuleExpressionShape, RegistrationShape, SentinelTypeObservation
 from nominal_refactor_advisor.annotation_semantics import NominalAnnotationSourceAuthority
-from nominal_refactor_advisor.class_index import CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR
-from nominal_refactor_advisor.ast_tools import AstNameFamily, AssignObservationSpec, AutoRegisteredModuleShapeSpec, ClassAstObservation, CLASS_OBSERVATION_PROJECTION, CollectedFamily, ContextHelperShapeSpec, FunctionObservationSpec, ParsedModule, RegisteredSpecCollectedFamily, ScopedAstObservation, SharedRegistryRootBase, ShapeEmission, SingleSpecCollectedFamily, SourceModule, REGISTRATION_CALL_FAMILY, REGISTRATION_DECORATOR_FAMILY, _builder_call_shape, _class_body_field_observation, _class_name_from_expr, _dynamic_method_injection_observations, root_agnostic_expression_fingerprint, _init_field_observations, _inline_literal_dispatch_observations_for_kind, _iter_attribute_family_calls, _iter_class_decorator_family_calls, _known_class_family, _literal_dispatch_observations_for_kind, _registration_key_fingerprint, _sentinel_type_observation, _sentinel_type_usage_observations
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 FamilyItemT = TypeVar('FamilyItemT')
 ObservationFamily = declare_member('ObservationFamily', (CollectedFamily[FamilyItemT], Generic[FamilyItemT]), _registry_root=True)
 ShapeFamily = declare_member('ShapeFamily', (CollectedFamily[FamilyItemT], Generic[FamilyItemT]), _registry_root=True)
@@ -76,7 +71,6 @@ def _native_registration_shapes(
     source_module: SourceModule,
     syntax_index: NativePythonSyntaxIndex,
 ) -> list[RegistrationShape] | None:
-    """Recover registration shapes natively, falling back on any uncertainty."""
     if not syntax_index.is_complete: return None
     captures = syntax_index.captures(_NATIVE_REGISTRATION_QUERY)
     try:
@@ -217,14 +211,12 @@ DecoratorRegistrationShapeSpec = declare_member('DecoratorRegistrationShapeSpec'
 
 @dataclass(frozen=True)
 class RegistryMutatingDecoratorFactory:
-    """Source-proved decorator factory that writes a class into a registry."""
     function_name: str
     registry_name: str
     key_parameter_index: int
     @classmethod
     def from_function(cls, function: ast.FunctionDef, registry_names: frozenset[str]) -> RegistryMutatingDecoratorFactory | None:
-        parameters = (*function.args.posonlyargs, *function.args.args)
-        parameter_names = tuple((parameter.arg for parameter in parameters))
+        parameter_names = tuple((parameter.arg for parameter in (*function.args.posonlyargs, *function.args.args)))
         nested_functions = tuple((statement for statement in function.body if isinstance(statement, ast.FunctionDef)))
         returned_factory_names = {statement.value.id for statement in function.body if isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name)}
         if (nested_function := next((candidate for candidate in nested_functions if candidate.name in returned_factory_names), None)) is None or not (registered_parameters := (*nested_function.args.posonlyargs, *nested_function.args.args)):
@@ -232,14 +224,11 @@ class RegistryMutatingDecoratorFactory:
         registered_parameter_name = registered_parameters[0].arg
         if not any((isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name) for statement in nested_function.body)): return None
         for statement in nested_function.body:
-            if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Subscript) and isinstance(statement.targets[0].value, ast.Name) and (statement.targets[0].value.id in registry_names) and isinstance(statement.targets[0].slice, ast.Name) and (statement.targets[0].slice.id in parameter_names) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name)):
-                continue
-            return cls(function_name=function.name, registry_name=statement.targets[0].value.id, key_parameter_index=parameter_names.index(statement.targets[0].slice.id))
+            if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Subscript) and isinstance(statement.targets[0].value, ast.Name) and (statement.targets[0].value.id in registry_names) and isinstance(statement.targets[0].slice, ast.Name) and (statement.targets[0].slice.id in parameter_names) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name):
+                return cls(function_name=function.name, registry_name=statement.targets[0].value.id, key_parameter_index=parameter_names.index(statement.targets[0].slice.id))
         return None
     def shape_for_class(self, parsed_module: ParsedModule | SourceModule, node: ast.ClassDef) -> RegistrationShape | None:
-        if (decorator := next((decorator for decorator in node.decorator_list if isinstance(decorator, ast.Call) and ExpressionReference.decoded(decorator.func).terminal_name == self.function_name and (len(decorator.args) > self.key_parameter_index)), None)) is None:
-            return None
-        return RegistrationShape.from_factory_decorator(parsed_module, node, self.registry_name, ast.unparse((key_expression := decorator.args[self.key_parameter_index])), root_agnostic_expression_fingerprint(key_expression))
+        return None if (decorator := next((decorator for decorator in node.decorator_list if isinstance(decorator, ast.Call) and ExpressionReference.decoded(decorator.func).terminal_name == self.function_name and (len(decorator.args) > self.key_parameter_index)), None)) is None else RegistrationShape.from_factory_decorator(parsed_module, node, self.registry_name, ast.unparse((key_expression := decorator.args[self.key_parameter_index])), root_agnostic_expression_fingerprint(key_expression))
 
 def _factory_decorator_registration_shapes(parsed_module: ParsedModule | SourceModule, statements: Sequence[ast.stmt]) -> tuple[RegistrationShape, ...]:
     registry_names = frozenset((registry_name for statement in statements if (registry_name := _empty_registry_declaration_name(statement)) is not None))
@@ -270,7 +259,6 @@ NumericLiteralDispatchObservationFamily = declare_member('NumericLiteralDispatch
 InlineStringLiteralDispatchObservationFamily = declare_member('InlineStringLiteralDispatchObservationFamily', (TypedLiteralObservationFamily,), spec_root=InlineStringLiteralDispatchObservationSpec, literal_kind=InlineStringLiteralDispatchObservationSpec.literal_kind)
 
 def _reads_only_modules(node: ast.AST, module_names: frozenset[str]) -> bool:
-    """Whether an expression is computed from imported modules and constants only."""
     match node:
         case ast.Constant(): return True
         case ast.Name(id=name, ctx=ast.Load()): return name in module_names
@@ -291,29 +279,15 @@ _RUNTIME_PROCESS_STATE_MODULE_ATTRS: frozenset[tuple[str, str]] = frozenset({('s
 _RUNTIME_PLATFORM_MODULE_ATTRS = frozenset({('sys', 'platform'), ('sys', 'version_info'), ('os', 'name')})
 
 def _is_runtime_platform_compare(node: ast.Compare, module_targets: Mapping[str, str]) -> bool:
-    """Whether `node` is a stdlib OS/platform predicate like `sys.platform != 'win32'` or `os.name == 'nt'`."""
     reads = [(module_targets.get(projection[0]), projection[1]) for item in ast.walk(node) if (projection := ExpressionReference.decoded(item).attribute_projection) is not None]
     return bool(reads) and all((read in _RUNTIME_PLATFORM_MODULE_ATTRS for read in reads))
 
 def _is_runtime_process_state_subscript(node: ast.AST, module_targets: Mapping[str, str]) -> bool:
-    """Whether `node` indexes live process CLI arguments or environment mappings."""
     match node:
         case ast.Subscript(value=ast.Attribute(value=ast.Name(id=local_name), attr=attr)): return (target := module_targets.get(local_name)) is not None and (target, attr) in _RUNTIME_PROCESS_STATE_MODULE_ATTRS
     return False
 
 def _module_expression_shapes(parsed_module: ParsedModule) -> list[ModuleExpressionShape]:
-    """Collect maximal pure composite module-attribute expressions.
-
-    A bare dotted module path (`torch.nn.Module`, `urllib.error.HTTPError`,
-    `pytest.mark.asyncio`, `sys.float_info.min`) already references its one
-    canonical declaration; live process inputs (`sys.argv[...]`,
-    `os.environ[...]`) and stdlib OS/platform guards (`sys.platform != 'win32'`,
-    `os.name == 'nt'`) vary per host rather than restating a domain constant.
-    Only composite tuples, constant-indexed subscripts over module constants,
-    and comparisons over module attributes are collected. Type-position subtrees
-    (annotations, explicit aliases and type parameters), callees and subscript
-    indices or type arguments (`tuple[ast.expr, ...]`) are not runtime values.
-    """
     if not (module_names := module_import_names(parsed_module)): return []
     module_targets = {local_name: binding.qualified_name for local_name, binding in parsed_module.fact(ModuleImportBindings).bindings.items() if binding.kind.binds_module}
     index = parsed_module.syntax_index
@@ -331,44 +305,22 @@ ModuleExpressionShapeFamily = declare_member('ModuleExpressionShapeFamily', (Sha
 
 @dataclass(frozen=True)
 class TypeArgumentResolver:
-    """Resolve an `isinstance` type argument to qualified class names, fail closed.
-
-    Names resolve through the module's final import and builtin bindings; a
-    tuple, a `|` union, or a once-assigned module-level alias of either expands
-    to its members. Anything unresolved or shadowed in an enclosing function
-    makes the whole site unresolved.
-    """
     parsed_module: ParsedModule
     _scope_cache: dict[tuple[int, ...], EnclosingScope] = field(default_factory=dict, init=False, repr=False, compare=False)
     _function_bindings_cache: dict[int, tuple[frozenset[str], dict[str, tuple[str | None, ...]]]] = field(default_factory=dict, init=False, repr=False, compare=False)
     _subject_bindings: dict[int, ScopeBindingCollector] = field(default_factory=dict, init=False, repr=False, compare=False)
     def subject_bindings(self, function: FunctionDefinition) -> ScopeBindingCollector:
-        """The lexical authority's bindings, collected once per enclosing function."""
         if (key := id(function)) not in self._subject_bindings:
             collector = ScopeBindingCollector()
             for statement in function.body: collector.visit(statement)
             self._subject_bindings[key] = collector
         return self._subject_bindings[key]
-    def expression_ancestors(self, expression: ast.expr) -> tuple[ast.AST, ...]:
-        """An expression's exact lexical path in this module's existing syntax tree."""
-        return tuple(reversed(tuple(self._ancestors(self.parsed_module.syntax_index.parent_by_node, expression))))
+    def expression_ancestors(self, expression: ast.expr) -> tuple[ast.AST, ...]: return tuple(reversed(tuple(self._ancestors(self.parsed_module.syntax_index.parent_by_node, expression))))
     def local_assignment_at(self, read: ast.Name, ancestors: Sequence[ast.AST]) -> AssignmentStatement | None:
-        """The sole simple local assignment reaching this read, when proved unique.
-
-                    `bound_once` owns loop-carried bindings, deferred reads and nonlocal
-                    mutation. Its unique reaching binding must also precede this read; a
-                    later annotation is not evidence for the earlier value.
-                    """
-        if not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(read, ancestors) or not (functions := tuple(FunctionDefinition.within(ancestors))): return None
-        if read.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names((function := functions[-1])): return None
-        bindings = self.subject_bindings(function).binding_nodes.get(read.id, ())
-        return None if len((preceding := tuple((node for node in bindings if LEXICAL_SCOPE_BINDING_AUTHORITY.reaches(node, read, ()))))) != 1 else self.simple_assignment_for(preceding[0])
-    def simple_assignment_for(self, binding: ast.AST) -> AssignmentStatement | None:
-        """Decode a simple name binding; destructuring and other bindings stay open."""
-        return assignment if (assignment := AssignmentStatement.decoded(self.parsed_module.syntax_index.parent_by_node.get(binding))) is not None and assignment.targets == (binding,) else None
+        return None if not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(read, ancestors) or not (functions := tuple(FunctionDefinition.within(ancestors))) or read.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names((function := functions[-1])) else None if len((preceding := tuple((node for node in self.subject_bindings(function).binding_nodes.get(read.id, ()) if LEXICAL_SCOPE_BINDING_AUTHORITY.reaches(node, read, ()))))) != 1 else self.simple_assignment_for(preceding[0])
+    def simple_assignment_for(self, binding: ast.AST) -> AssignmentStatement | None: return assignment if (assignment := AssignmentStatement.decoded(self.parsed_module.syntax_index.parent_by_node.get(binding))) is not None and assignment.targets == (binding,) else None
     @cached_property
     def module_bindings(self) -> ScopeBindingCollector:
-        """One lexical declaration map for module-level callable provenance."""
         collector = ScopeBindingCollector()
         for statement in self.parsed_module.module.body: collector.visit(statement)
         return collector
@@ -376,7 +328,6 @@ class TypeArgumentResolver:
     def snapshot(self) -> ModuleNominalBindingSnapshot: return ModuleNominalBindingAuthority(self.parsed_module).snapshot_before(None)
     @cached_property
     def aliases(self) -> dict[str, ast.expr]:
-        """Once-assigned module-level names whose value is a collection of types: `A = (B, C)`, `A = B | C`, `A: TypeAlias = Union[B, C]`, or a quoted form of the last two."""
         assignments = [(assigned[0].id, self._alias_value(assigned[1])) for statement in self.parsed_module.module.body if (assigned := self._assigned(statement)) is not None and isinstance(assigned[0], ast.Name)]
         counts = Counter((name for name, _value in assignments))
         return {name: value for name, value in assignments if counts[name] == 1 and value is not None}
@@ -410,9 +361,7 @@ class TypeArgumentResolver:
     def qualified_name(self, member: ast.expr, scope: EnclosingScope) -> str | None:
         parts = ExpressionReference.decoded(member).attribute_chain
         return None if not parts or parts[0] in scope.shadowed else '.'.join((scope.imported[parts[0]], *parts[1:])) if parts[0] in scope.imported else next(iter(NominalReferences.of((self.snapshot.reference_for(parts),)).bound_names), None)
-    def qualified_class_at(self, member: ast.expr, ancestors: Sequence[ast.AST]) -> str | None:
-        """Qualified class a name expression denotes beneath these ancestors."""
-        return self.qualified_name(member, self.scope_at(ancestors))
+    def qualified_class_at(self, member: ast.expr, ancestors: Sequence[ast.AST]) -> str | None: return self.qualified_name(member, self.scope_at(ancestors))
     def scope_at(self, ancestors: Sequence[ast.AST]) -> EnclosingScope:
         if not (functions := tuple(FunctionDefinition.within(ancestors))): return _EMPTY_ENCLOSING_SCOPE
         key = tuple((id(function) for function in functions))
@@ -420,12 +369,8 @@ class TypeArgumentResolver:
         scope = EnclosingScope.at_functions(functions, self.parsed_module.module_path_identity, self._function_bindings_cache)
         self._scope_cache[key] = scope
         return scope
-    def qualified_names(self, type_argument: ast.expr, scope: EnclosingScope) -> tuple[str, ...] | None:
-        members = self.members(type_argument, scope)
-        return None if not (names := tuple((self.qualified_name(member, scope) for member in members))) or None in names else tuple(sorted(set(names)))
-    def qualified_names_of_test(self, call: ast.Call) -> tuple[str, ...] | None:
-        """Qualified classes one `isinstance` call of this module tests, if resolved."""
-        return None if (arguments := BuiltinCallName.isinstance_arguments(call)) is None else self.qualified_names(arguments[1], self.scope_at(tuple(self._ancestors(self.parsed_module.syntax_index.parent_by_node, call))))
+    def qualified_names(self, type_argument: ast.expr, scope: EnclosingScope) -> tuple[str, ...] | None: return None if not (names := tuple((self.qualified_name(member, scope) for member in self.members(type_argument, scope)))) or None in names else tuple(sorted(set(names)))
+    def qualified_names_of_test(self, call: ast.Call) -> tuple[str, ...] | None: return None if (arguments := BuiltinCallName.isinstance_arguments(call)) is None else self.qualified_names(arguments[1], self.scope_at(tuple(self._ancestors(self.parsed_module.syntax_index.parent_by_node, call))))
     @staticmethod
     def _ancestors(parents: Mapping[ast.AST, ast.AST], node: ast.AST) -> Iterator[ast.AST]:
         if (parent := parents.get(node)) is not None:
@@ -434,12 +379,6 @@ class TypeArgumentResolver:
 
 @dataclass(frozen=True)
 class EnclosingScope:
-    """What enclosing functions do to the module's bindings beneath one site.
-
-    A name an enclosing function binds hides the module's binding. A name bound
-    there by exactly one import and nothing else, in exactly one enclosing
-    function, resolves through that import instead.
-    """
     shadowed: frozenset[str]
     imported: Mapping[str, str]
     @staticmethod
@@ -469,12 +408,6 @@ class EnclosingScope:
 _EMPTY_ENCLOSING_SCOPE = EnclosingScope(frozenset(), {})
 
 def _matched_subject_and_reading(ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> tuple[str, SubjectReading]:
-    """The value a class pattern tests: the match subject key and its subject reading.
-
-    A pattern nested inside another class, sequence or mapping pattern tests an
-    attribute or element of the subject, so it is keyed apart from the top-level
-    patterns of the same match and keeps the default `SubjectReading()`.
-    """
     parts: list[str] = []
     for index in range(len(ancestors) - 1, -1, -1):
         match (ancestor := ancestors[index]):
@@ -483,7 +416,6 @@ def _matched_subject_and_reading(ancestors: Sequence[ast.AST], resolver: TypeArg
     return ('@'.join(parts), SubjectReading())
 
 def _unwrap_union_alternatives(annotation: ast.expr, is_union_form: Callable[[ast.expr], bool], expand_alias: Callable[[str], ast.expr | None]) -> tuple[ast.expr, ...]:
-    """Flatten `A | B`, `Union[A, B]`, `Optional[A]`, quoted forms, and alias expansions."""
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
         try: annotation = ast.parse(annotation.value, mode='eval').body
         except SyntaxError: return ()
@@ -502,7 +434,6 @@ def _unwrap_union_alternatives(annotation: ast.expr, is_union_form: Callable[[as
 def _strip_subscript_base(member: ast.expr) -> ast.expr: return member.value if isinstance(member, ast.Subscript) else member
 
 def _annotation_member_names(annotation: ast.expr, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]) -> tuple[str, ...] | None:
-    """Resolved non-None class or alias names in `annotation`, or None when any member is unresolved."""
     scope = resolver.scope_at(ancestors)
     expanding: set[str] = set()
     def expand_local(name: str) -> ast.expr | None:
@@ -510,18 +441,13 @@ def _annotation_member_names(annotation: ast.expr, resolver: TypeArgumentResolve
             expanding.add(name)
             return resolver.aliases[name]
         return None
-    if not (members := _unwrap_union_alternatives(annotation, lambda form: resolver.qualified_name(form, scope) in ForeignSubject.UNION_FORMS, expand_local)): return None
-    return None if None in (names := tuple((resolver.qualified_name(_strip_subscript_base(member), scope) for member in members))) else tuple(sorted(set((name for name in names if name is not None))))
+    return None if not (members := _unwrap_union_alternatives(annotation, lambda form: resolver.qualified_name(form, scope) in ForeignSubject.UNION_FORMS, expand_local)) else None if None in (names := tuple((resolver.qualified_name(_strip_subscript_base(member), scope) for member in members))) else tuple(sorted(set((name for name in names if name is not None))))
 
-def _imported_alias_name(names: tuple[str, ...]) -> str | None:
-    """A single resolved non-builtin qualified name from `_annotation_member_names`."""
-    if len(names) != 1: return None
-    return None if '.' not in (candidate := names[0]) or candidate.startswith('builtins.') else candidate
+def _imported_alias_name(names: tuple[str, ...]) -> str | None: return None if len(names) != 1 else None if '.' not in (candidate := names[0]) or candidate.startswith('builtins.') else candidate
 
 _BUILTIN_TYPE_NAMES: frozenset[str] = frozenset(dir(builtins))
 
 def resolve_declared_union_type_aliases(projections: Sequence[CompactModuleClassProjection]) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Resolve scanned module-level union `TypeAlias` declarations across modules."""
     alias_sources: dict[str, tuple[str, str]] = {}
     imports_by_module: dict[str, dict[str, str]] = {}
     local_symbols_by_module: dict[str, frozenset[str]] = {}
@@ -536,7 +462,6 @@ def resolve_declared_union_type_aliases(projections: Sequence[CompactModuleClass
     return _resolve_declared_union_type_aliases_from_tables(alias_sources, imports_by_module, local_symbols_by_module)
 
 def resolve_declared_union_type_aliases_from_modules(modules: ParsedModuleSet) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Resolve scanned module-level union `TypeAlias` declarations directly from lightweight `CompactModuleClassHeader` + top-level AST aliases without collecting whole-repo `CompactModuleClassProjectionFamily`."""
     headers = CompactModuleClassHeader.from_modules(tuple(modules))
     alias_sources: dict[str, tuple[str, str]] = {}
     imports_by_module: dict[str, dict[str, str]] = {}
@@ -558,8 +483,7 @@ def _resolve_declared_union_type_aliases_from_tables(alias_sources: dict[str, tu
         for _ in range(8):
             if current in alias_sources: return current
             owner, _dot, name = current.rpartition('.')
-            if not owner: return current
-            if (following := imports_by_module.get(owner, {}).get(name, current)) == current: return current
+            if not owner or (following := imports_by_module.get(owner, {}).get(name, current)) == current: return current
             current = following
         return current
     def resolve_expr_in_module(module_name: str, expr: ast.expr) -> str | None:
@@ -597,7 +521,6 @@ _GET_ARGS_FUNCTIONS = frozenset(('typing.get_args', 'typing_extensions.get_args'
 def _is_object_annotation(annotation: ast.expr, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]) -> bool: return _annotation_member_names(annotation, resolver, ancestors) == (f'{object.__module__}.{object.__qualname__}',)
 
 class _ForeignObjectAstProbe(ShallowAstNodeProbe):
-    """Single-node extractor for `get_args(...)` iterables and iteration targets."""
     def __init__(self, target_name: str='') -> None:
         self._target_name = target_name
         self.call: ast.Call | None = None
@@ -658,9 +581,7 @@ def _local_object_bindings_visitor(_roots, target_name: str):
     return (other_binding_count, call_assign_values)
 
 def _module_function_returns_object(resolver: TypeArgumentResolver, func_name: str) -> bool | None:
-    if len((bindings := resolver.module_bindings.binding_nodes.get(func_name, ()))) != 1: return None
-    for function in FunctionDefinition.within(bindings): return any((_is_object_annotation(annotation, resolver, ()) for annotation in declared_annotations(function)))
-    return None
+    return None if len((bindings := resolver.module_bindings.binding_nodes.get(func_name, ()))) != 1 else next((any((_is_object_annotation(annotation, resolver, ()) for annotation in declared_annotations(function))) for function in FunctionDefinition.within(bindings)), None)
 
 @lru_cache(maxsize=256)
 def _installed_function_returns_object(qualified_name: str) -> bool:
@@ -680,12 +601,6 @@ def _callee_returns_object(call: ast.Call, resolver: TypeArgumentResolver, ances
     return local_answer if sep and module_name == resolver.parsed_module.module_name and ((local_answer := _module_function_returns_object(resolver, func_name)) is not None) else _installed_function_returns_object(qualified)
 
 def _rebound_or_local_object_reading(subject: ast.Name, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading | None:
-    """Read the raw-object binding reaching this test, not later unrelated bindings.
-
-    The lexical authority accounts for bindings carried around enclosing loops;
-    an annotation alone does not turn a known constructor result into raw input.
-    Object parameters rebound by object-returning calls keep their existing rule.
-    """
     if (binding := resolver.local_assignment_at(subject, ancestors)) is not None and any((_is_object_annotation(annotation, resolver, ancestors) for annotation in binding.annotations)):
         for value in binding.values:
             for call in ExpressionReference.decoded(value).calls:
@@ -694,19 +609,11 @@ def _rebound_or_local_object_reading(subject: ast.Name, ancestors: Sequence[ast.
     if not (functions := tuple(FunctionDefinition.within(ancestors))): return None
     enclosing = functions[-1]
     param_annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(enclosing, subject.id)
-    outside = ancestors[:next((i for i, node in enumerate(ancestors) if node is enclosing))]
-    if param_annotation is None or not _is_object_annotation(param_annotation, resolver, outside): return None
+    if param_annotation is None or not _is_object_annotation(param_annotation, resolver, ancestors[:next((i for i, node in enumerate(ancestors) if node is enclosing))]): return None
     _visitor_other_binding_count, _visitor_call_assign_values = _local_object_bindings_visitor(enclosing.body, subject.id)
     return None if _visitor_other_binding_count > 0 else ForeignSubject() if _visitor_call_assign_values and all((_callee_returns_object(call, resolver, ancestors) for call in _visitor_call_assign_values)) else None
 
 def _object_producer_names(value: ast.expr, resolver: TypeArgumentResolver) -> tuple[str, ...] | None:
-    """Follow a call's receiver to a resolved declaration without inventing a type.
-
-    Simple local aliases use the same read-point proof as the tested value.
-    Unresolved, multiply bound and cyclic origins supply no boundary evidence.
-    Each origin is visited once; long alias chains copy no growing path sets.
-    Whether a resolved origin belongs to this scan is decided by the reading.
-    """
     pending = [value]
     seen: set[ast.expr] = set()
     while pending:
@@ -718,25 +625,13 @@ def _object_producer_names(value: ast.expr, resolver: TypeArgumentResolver) -> t
         for name in reference.name_nodes:
             if (function := LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(name, ancestors)) is not None:
                 annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, name.id)
-                outside = ancestors[:next((i for i, node in enumerate(ancestors) if node is function))]
-                return None if annotation is None else _annotation_member_names(annotation, resolver, outside)
+                return None if annotation is None else _annotation_member_names(annotation, resolver, ancestors[:next((i for i, node in enumerate(ancestors) if node is function))])
             if (binding := resolver.local_assignment_at(name, ancestors)) is not None: pending.extend(binding.values)
     return None
 
 def _is_get_args_iterable(iterable: ast.expr, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]) -> bool: return False if (call := _ForeignObjectAstProbe().extract_call(iterable)) is None else resolver.qualified_name(call.func, resolver.scope_at(ancestors)) in _GET_ARGS_FUNCTIONS
 
 def _subject_reading(subject: ast.expr, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
-    """`NoBranchSubject` when no branch hangs on the test (an `assert`, a raising
-    guard, a comprehension filter);
-    `ForeignSubject` when the tested value is a parameter nothing rebinds
-    (`LexicalScopeBindingAuthority.bound_parameter`) that is annotated `object`
-    or is a comparison method's operand; `ForeignUnionSubject` when that
-    parameter is annotated as a union, which the scan's scope judges; otherwise
-    the value is held as itself.
-
-    `ancestors` run from the module down to the test expression holding the
-    subject (the comparison or call); no scope lies between it and the subject.
-    """
     if NoBranchSubject.holds(ancestors): return NoBranchSubject()
     if ForeignSubject.proved_a_class(subject, ancestors): return ForeignSubject()
     if not isinstance(subject, ast.Name): return SubjectReading()
@@ -749,30 +644,21 @@ def _subject_reading(subject: ast.expr, ancestors: Sequence[ast.AST], resolver: 
         case ast.FunctionDef(name=name, args=arguments) if name in ForeignSubject.COMPARISON_METHODS and [argument.arg for argument in (*arguments.posonlyargs, *arguments.args)][1:2] == [subject.id]:
             return ForeignSubject()
     if (names := (None if annotation is None else _annotation_member_names(annotation, resolver, outside))) is not None and len(names) >= 2: return ForeignUnionSubject(names)
-    alias_name = None if names is None else _imported_alias_name(names)
-    return _own_class_boundary_coercer_reading(function, subject, outside, ancestors[-1], resolver).or_imported_alias(alias_name)
+    return _own_class_boundary_coercer_reading(function, subject, outside, ancestors[-1], resolver).or_imported_alias(None if names is None else _imported_alias_name(names))
 
 def _element_reading(subject: ast.Name, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
-    """`ForeignSubject` when iterating `typing.get_args(...)` (including sliced
-    `Annotated` metadata like `get_args(tp)[1:]`), or `ForeignUnionSubject` when
-    the tested name is a `for` target bound only there, iterating a parameter
-    whose elements are annotated as a union with a foreign member."""
     probe = _ForeignObjectAstProbe(subject.id)
     for position in range(len(ancestors) - 2, -1, -1):
         if (iterable := probe.extract_bound_iter(ancestors[position], ancestors[position + 1])) is not None and _is_get_args_iterable(iterable, resolver, ancestors[:position + 1]): return ForeignSubject()
-    if (loop_at := next((position for position in range(len(ancestors) - 1, -1, -1) if isinstance(ancestors[position], ast.For | ast.AsyncFor) and isinstance(ancestors[position].target, ast.Name) and (ancestors[position].target.id == subject.id) and any((statement is ancestors[position + 1] for statement in ancestors[position].body))), None)) is None or not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(subject, ancestors):
+    if (loop_at := next((position for position in range(len(ancestors) - 1, -1, -1) if isinstance(ancestors[position], ast.For | ast.AsyncFor) and isinstance(ancestors[position].target, ast.Name) and (ancestors[position].target.id == subject.id) and any((statement is ancestors[position + 1] for statement in ancestors[position].body))), None)) is None or not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(subject, ancestors) or (not isinstance((loop := ancestors[loop_at]).iter, ast.Name)) or ((function := LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(loop.iter, ancestors[:loop_at + 1])) is None) or isinstance(function, ast.Lambda):
         return SubjectReading()
-    if not isinstance((loop := ancestors[loop_at]).iter, ast.Name): return SubjectReading()
-    if (function := LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(loop.iter, ancestors[:loop_at + 1])) is None or isinstance(function, ast.Lambda): return SubjectReading()
     outside = ancestors[:next((i for i, a in enumerate(ancestors) if a is function), len(ancestors))]
     vararg = function.args.vararg
     element = vararg.annotation if vararg is not None and vararg.arg == loop.iter.id else _iterated_element(LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, loop.iter.id), resolver, outside)
     if (names := (None if element is None else _annotation_member_names(element, resolver, outside))) is not None and len(names) >= 2: return ForeignUnionSubject(names)
-    alias_name = None if names is None else _imported_alias_name(names)
-    return SubjectReading().or_imported_alias(alias_name)
+    return SubjectReading().or_imported_alias(None if names is None else _imported_alias_name(names))
 
 def _iterated_element(annotation: ast.expr | None, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]) -> ast.expr | None:
-    """The element type an iterable annotation declares: `Iterable[T]`, `list[T]`, `tuple[T, ...]`; None for any other shape."""
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
         try: annotation = ast.parse(annotation.value, mode='eval').body
         except SyntaxError: return None
@@ -788,7 +674,6 @@ _BOUNDARY_ANY_ANNOTATIONS = frozenset({'typing.Any', 'typing_extensions.Any'})
 _COERCER_DECORATOR_VALUE_STARTS = {CLASS_METHOD_DECORATOR: 1, STATIC_METHOD_DECORATOR: 0}
 
 class _CoercerBoundaryProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    """Extract `isinstance` test, enclosing def, and enclosing class without AST switches."""
     def __init__(self) -> None:
         self.is_isinstance_call = False
         self.function_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
@@ -800,16 +685,13 @@ class _CoercerBoundaryProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
         if not self.is_isinstance_call or self.function_node is None or self.owner_class is None: return _binary_operand_reading(function, subject, outside, resolver)
         scope = resolver.scope_at(outside)
         value_start = next((_COERCER_DECORATOR_VALUE_STARTS[qualified] for decorator in self.function_node.decorator_list if (qualified := resolver.qualified_name(decorator, scope)) in _COERCER_DECORATOR_VALUE_STARTS), None)
-        if value_start is None: return _binary_operand_reading(function, subject, outside, resolver)
-        if subject.id not in {*[argument.arg for argument in (*self.function_node.args.posonlyargs, *self.function_node.args.args)][value_start:], *(argument.arg for argument in self.function_node.args.kwonlyargs)}:
+        if value_start is None or subject.id not in {*[argument.arg for argument in (*self.function_node.args.posonlyargs, *self.function_node.args.args)][value_start:], *(argument.arg for argument in self.function_node.args.kwonlyargs)}:
             return _binary_operand_reading(function, subject, outside, resolver)
-        if (annotation := LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(self.function_node, subject.id)) is not None:
-            if (parsed_annotation := NominalAnnotationSourceAuthority.expression_or_none(annotation)) is None: return _binary_operand_reading(function, subject, outside, resolver)
-            if resolver.qualified_name(parsed_annotation, scope) not in _BOUNDARY_ANY_ANNOTATIONS: return _binary_operand_reading(function, subject, outside, resolver)
+        if (annotation := LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(self.function_node, subject.id)) is not None and ((parsed_annotation := NominalAnnotationSourceAuthority.expression_or_none(annotation)) is None or resolver.qualified_name(parsed_annotation, scope) not in _BOUNDARY_ANY_ANNOTATIONS):
+            return _binary_operand_reading(function, subject, outside, resolver)
         return _binary_operand_reading(function, subject, outside, resolver) if (own := resolver.qualified_name(ast.Name(id=self.owner_class.name), resolver.scope_at(outside[:-1]))) is None else OwnClassBoundaryCoercerSubject((own,))
 
 def _own_class_boundary_coercer_reading(function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, subject: ast.Name, outside: Sequence[ast.AST], test_node: ast.AST, resolver: TypeArgumentResolver) -> SubjectReading:
-    """`OwnClassBoundaryCoercerSubject` for an `isinstance(value, OwnClass)` guard on an unannotated or `Any`-typed parameter of `OwnClass`'s own `@classmethod` or `@staticmethod` (semantically identical to `isinstance(value, cls)`); falls back to `_binary_operand_reading` otherwise."""
     if not outside: return _binary_operand_reading(function, subject, outside, resolver)
     probe = _CoercerBoundaryProbe()
     probe.visit(test_node)
@@ -818,22 +700,18 @@ def _own_class_boundary_coercer_reading(function: ast.FunctionDef | ast.AsyncFun
     return probe.boundary_coercer_reading(function, subject, outside, resolver)
 
 def _binary_operand_reading(function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, subject: ast.Name, outside: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
-    """`BinaryOperandSubject` when the tested name is a method's later positional parameter annotated as the method's own module-level class or one of its listed bases; otherwise the value is held as itself."""
     if isinstance(function, ast.Lambda) or len(outside) != 2: return SubjectReading()
     owner = outside[-1]
-    positional = [argument.arg for argument in (*function.args.posonlyargs, *function.args.args)]
-    if not isinstance(owner, ast.ClassDef) or subject.id not in positional[1:]: return SubjectReading()
+    if not isinstance(owner, ast.ClassDef) or subject.id not in [argument.arg for argument in (*function.args.posonlyargs, *function.args.args)][1:]: return SubjectReading()
     scope = resolver.scope_at(outside)
     if isinstance((annotation := LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, subject.id)), ast.Constant) and isinstance(annotation.value, str):
         try: annotation = ast.parse(annotation.value, mode='eval').body
         except SyntaxError: return SubjectReading()
     declared = None if annotation is None else resolver.qualified_name(annotation, scope)
     own = resolver.qualified_name(ast.Name(id=owner.name), resolver.scope_at(outside[:1]))
-    bases = tuple((resolver.qualified_name(base, scope) for base in owner.bases))
-    return SubjectReading() if declared is None or own is None or declared not in (own, *bases) else BinaryOperandSubject(tuple(sorted({own, declared})))
+    return SubjectReading() if declared is None or own is None or declared not in (own, *tuple((resolver.qualified_name(base, scope) for base in owner.bases))) else BinaryOperandSubject(tuple(sorted({own, declared})))
 
 def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
-    """Every type test whose classes resolve: `isinstance`/`issubclass`, a class pattern, `type(x) <op> C`, `x is C` / `x in (A, B)`, and the same tests spelled through declared names, `x == C.declared_name` / `x in (A.declared_name, ...)`."""
     index = parsed_module.syntax_index
     resolver = TypeArgumentResolver(parsed_module)
     for node_index, pattern in index.indexed_nodes_of_type(ast.MatchClass):
@@ -856,8 +734,7 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
         if (names := resolver.qualified_names(kind, resolver.scope_at(index.ancestor_nodes(node_index)))) is not None:
             yield shape_type(file_path=parsed_module.file_path, lineno=comparison.lineno, symbol=index.lexical_symbol(node_index), group=ast.dump(subject), detail=names, reading=_subject_reading(subject, (*index.ancestor_nodes(node_index), comparison), resolver))
     for node_index, node in index.indexed_nodes_of_type(ast.Call):
-        if (arguments := BuiltinCallName.type_test_arguments(node)) is None: continue
-        if (names := resolver.qualified_names(arguments[1], resolver.scope_at(index.ancestor_nodes(node_index)))) is not None:
+        if (arguments := BuiltinCallName.type_test_arguments(node)) is not None and (names := resolver.qualified_names(arguments[1], resolver.scope_at(index.ancestor_nodes(node_index)))) is not None:
             yield TypeTestShape(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_index), group=ast.dump(arguments[0]), detail=names, reading=_subject_reading(arguments[0], (*index.ancestor_nodes(node_index), node), resolver))
 
 TypeTestModuleFamily = declare_member('TypeTestModuleFamily', (ShapeFamily[TypeTestModule],), item_type=TypeTestModule, collect=classmethod(lambda cls, parsed_module: [TypeTestModule(module_name=parsed_module.module_name, sites=tuple(type_test_shapes(parsed_module)))]))

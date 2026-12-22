@@ -10,7 +10,6 @@ from nominal_refactor_advisor.mcp_transport import _StdioJsonRpcTransport, _deco
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
 class McpRuntimeWorker:
-    """One pinned worker; its admitted request is never sent to a replacement."""
     def __init__(self, runtime: RuntimeRef) -> None:
         self.runtime = runtime
         self.process: subprocess.Popen[bytes] = subprocess.Popen([str(runtime.python), '-I', str(runtime.script('nra-mcp-worker'))], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -38,7 +37,6 @@ class McpRuntimeWorker:
             sys.stderr.buffer.flush()
         if code: print(f'NRA MCP worker {self.runtime.root} exited {code}', file=sys.stderr)
     def retire(self) -> None:
-        """EOF asks the worker to finish, without terminating an admitted operation."""
         try: self.writer.close()
         except BrokenPipeError:
             # The worker has already exited; it must still be reaped.

@@ -1,25 +1,7 @@
-"""A method some callers call right after constructing a class: a step the constructor owns.
-
-personal-model's `PlateauTracker` was constructed at 8 sites; 2 of them followed construction
-with `tracker.observe(start, step=0)`, seeding the best from the starting model. The other 6
-never seeded, so their first reading was promoted unconditionally and a warm-start run could
-restore a checkpoint worse than where it began. "Remember to call X after building it" is an
-obligation copied to every construction site (IMPL-12); the call belongs in the constructor,
-and the sites that skip it are the bugs.
-
-For each repository class this reads every construction bound to a name (`x = Cls(...)`,
-`self.x = Cls(...)`) and the method called on that name at its first later use in the block.
-A site that hands the new object on first (returns it, passes it, stores it elsewhere) carries
-the obligation along and is neither a follower nor a skipper. A class whose most common
-follow-up call is made at two or more sites, while other sites skip it, is reported with both
-lists; calls passing a literal (`step=0`) rank first.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 from collections import defaultdict
-from dataclasses import dataclass
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_limit import ResultLimit
@@ -29,31 +11,12 @@ from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _MIN_FOLLOWING_SITES = 2
-"""Construction sites that must make the same follow-up call before it reads as a protocol."""
+'Construction sites that must make the same follow-up call before it reads as a protocol.'
 ConstructionSite = declare_record('ConstructionSite', [('path', 'str'), ('line', 'int'), ('scope', 'str'), ('bound', 'str')], namespace={'text': property(lambda self: f"{self.path}:{self.line} {self.scope.rpartition('.')[2]} `{self.bound}`")})
-
-@dataclass(frozen=True)
-class ConstructionProtocol(TextReportRow):
-    """One class whose constructions are followed by one method call at some sites only."""
-    constructed: str
-    method: str
-    following: tuple[ConstructionSite, ...]
-    skipping: tuple[ConstructionSite, ...]
-    literal_following: int
-    @property
-    def short(self) -> str: return self.constructed.rsplit('.', 1)[-1]
-    @property
-    def strength(self) -> tuple[int, int, int]: return (self.literal_following, len(self.following), len(self.skipping))
-    @property
-    def remedy(self) -> str: return f'move the `{self.method}` call into `{self.short}.__init__` (take its argument as a constructor parameter) and delete it from every site'
-    def lines(self) -> list[str]:
-        total = len(self.following) + len(self.skipping)
-        return [f'  {self.short} [{self.location}]: {len(self.following)} of {total} construction sites call `.{self.method}(...)` right after; {len(self.skipping)} never do', *(f'    calls    {site.text}' for site in self.following), *(f'    skips    {site.text}' for site in self.skipping), f'    Next: {self.remedy}']
-
+ConstructionProtocol = declare_record('ConstructionProtocol', [('constructed', 'str'), ('method', 'str'), ('following', 'tuple[ConstructionSite, ...]'), ('skipping', 'tuple[ConstructionSite, ...]'), ('literal_following', 'int')], _bases=(TextReportRow,), namespace={'short': property(lambda self: self.constructed.rsplit('.', 1)[-1]), 'strength': property(lambda self: (self.literal_following, len(self.following), len(self.skipping))), 'remedy': property(lambda self: f'move the `{self.method}` call into `{self.short}.__init__` (take its argument as a constructor parameter) and delete it from every site'), 'lines': lambda self: [f'  {self.short} [{self.location}]: {len(self.following)} of {len(self.following) + len(self.skipping)} construction sites call `.{self.method}(...)` right after; {len(self.skipping)} never do', *(f'    calls    {site.text}' for site in self.following), *(f'    skips    {site.text}' for site in self.skipping), f'    Next: {self.remedy}']})
 SkippedSetupCall = declare_record('SkippedSetupCall', [('protocol', 'ConstructionProtocol'), ('site', 'ConstructionSite')], _bases=(DiffGateFinding,), namespace={'pattern_id': PatternId.CONSTRUCTION_SITE_SKIPS_SETUP_CALL, 'detector_id': 'construction_site_skips_setup_call', 'title': 'Construction site skips the setup call its siblings make', 'why': 'Other construction sites of this class call one method on the new object before any other use; that call is a step of constructing it, and a site that skips it builds an object the others never see (Paper1 Thm 4.6; IMPL-12).', 'capability_gap': 'move the call into the constructor so no site can skip it', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'relation': property(lambda self: f'`{self.protocol.short}(...)` is followed by `.{self.protocol.method}(...)` at {len(self.protocol.following)} other site(s)'), 'summary': property(lambda self: f"`{self.site.bound} = {self.protocol.short}(...)` in `{self.site.scope}` never calls `.{self.protocol.method}(...)`, which {', '.join((site.text for site in self.protocol.following))} call right after construction; {self.protocol.remedy}."), 'evidence': property(lambda self: (SourceLocation(self.site.path, self.site.line, self.site.bound),))})
 
 def construction_protocols(index: RepositoryQueryIndex) -> list[ConstructionProtocol]:
-    """Per class, the follow-up call most construction sites make, with the sites skipping it."""
     sites: dict[str, list[tuple[ConstructionSite, str, bool]]] = defaultdict(list)
     deferred_or_value_methods: dict[str, set[str]] = defaultdict(set)
     for module in index.modules:

@@ -1,4 +1,3 @@
-"""Canonical source-file identities shared by analysis and codemod projections."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import hashlib
@@ -20,27 +19,18 @@ STUB_SUFFIX = '.pyi'
 PACKAGE_STUB_FILE_NAME = f'__init__{STUB_SUFFIX}'
 "The stub that states a package's own module beside its `__init__.py`."
 
-def python_source_cache_signature(source: str) -> str:
-    """Return the exact UTF-8 source identity shared by analysis and compilation."""
-    return hashlib.blake2s(source.encode('utf-8'), digest_size=16).hexdigest()
+def python_source_cache_signature(source: str) -> str: return hashlib.blake2s(source.encode('utf-8'), digest_size=16).hexdigest()
 SourceRoot = declare_record('SourceRoot', [('root', 'Path'), ('resolved_root', 'Path'), ('mode', 'int')], namespace={'admit': classmethod(lambda cls, root: cls(root, root.resolve(strict=True), root.stat().st_mode))})
 ModuleNameSite = declare_record('ModuleNameSite', [('module', 'str'), ('name', 'str'), ('file_path', 'str'), ('lineno', 'int')])
 SourceFileIdentity = declare_member('SourceFileIdentity', (ABC,), _annotations={'path': 'Path'}, is_package_init=property(lambda self: source_path_is_package_init(self.path)), file_path=cached_property(lambda self: source_path_text(self.path)), resolved_file_path=cached_property(lambda self: resolved_source_path_text(self.path)))
 
-def source_path_is_package_init(path: str | PathLike[str]) -> bool:
-    """Whether the source at ``path`` is a package's own module: the one place a path's file name decides it."""
-    return PurePath(source_path_text(path)).name in (PACKAGE_INIT_FILE_NAME, PACKAGE_STUB_FILE_NAME)
+def source_path_is_package_init(path: str | PathLike[str]) -> bool: return PurePath(source_path_text(path)).name in (PACKAGE_INIT_FILE_NAME, PACKAGE_STUB_FILE_NAME)
 
-def source_path_text(path: str | PathLike[str]) -> str:
-    """Return the platform-independent textual identity of one source path."""
-    return fspath(path).replace('\\', '/')
+def source_path_text(path: str | PathLike[str]) -> str: return fspath(path).replace('\\', '/')
 
-def resolved_source_path_text(path: str | PathLike[str]) -> str:
-    """Return the absolute platform-independent identity of one source path."""
-    return Path(path).expanduser().resolve().as_posix()
+def resolved_source_path_text(path: str | PathLike[str]) -> str: return Path(path).expanduser().resolve().as_posix()
 
 def canonical_source_mapping(source_by_path: Mapping[str, str]) -> dict[str, str]:
-    """Index source text by canonical path, rejecting ambiguous identities."""
     canonical_sources: dict[str, str] = {}
     original_paths: dict[str, str] = {}
     for file_path, source in source_by_path.items():
@@ -62,41 +52,30 @@ PythonSourcePathPolicy = declare_record('PythonSourcePathPolicy', [('include_tes
 
 @dataclass(frozen=True)
 class DomainSourcePathPolicy(PythonSourcePathPolicy):
-    """The files under a scan's roots that one change can read: the same roots
-    and the same discovery, admitting fewer files. The analysis cache keys a scan
-    by the files its discovery yields, so a domain scan and a full scan never
-    share an entry, while each file's own entries are shared."""
     admitted: frozenset[Path] = frozenset()
     def allows_file_path(self, path: Path) -> bool: return super().allows_file_path(path) and path.resolve() in self.admitted
 
 @dataclass(frozen=True)
 class PythonSourcePathDiscovery:
-    """Discover deterministic Python source paths for one advisor scan root."""
     root: Path
     source_policy: PythonSourcePathPolicy = field(default_factory=PythonSourcePathPolicy)
     def paths(self) -> tuple[Path, ...]: return ((self.root,) if self.source_policy.allows_file_path(self.root) else ()) if self.root.is_file() else SourceListing.of(self.root).paths(self)
     def walked_paths(self) -> tuple[Path, ...]:
-        """The tree's Python files by walking it, pruning what is not source by name."""
         paths: list[Path] = []
         for directory, dirnames, filenames in os.walk(self.root):
             dirnames[:] = sorted((dirname for dirname in dirnames if self.source_policy.allows_directory_name(dirname)))
             directory_path = Path(directory)
-            for filename in sorted(filenames):
-                if self.source_policy.allows_file_path((path := (directory_path / filename))): paths.append(path)
+            paths.extend((path for filename in sorted(filenames) if self.source_policy.allows_file_path((path := (directory_path / filename)))))
         return tuple(paths)
 
 class SourceListing(ABC):
-    """Which files under a scan root are the repository's source. A git worktree says so itself: every tracked file and every new one it does not ignore, in a hidden directory or not. A root that is no worktree, or that its worktree ignores (a virtualenv's site-packages), is walked."""
     @staticmethod
     def of(root: Path) -> SourceListing:
-        if subprocess.run(['git', '-C', str(root), 'check-ignore', '-q', '.'], capture_output=True, check=False).returncode == 0: return WalkedSourceListing()
-        if (tracked := subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--', '*.py'], capture_output=True, check=False)).returncode != 0: return WalkedSourceListing()
-        if (untracked := subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--others', '--exclude-standard', '--', '*.py'], capture_output=True, check=False)).returncode != 0: return WalkedSourceListing()
+        if subprocess.run(['git', '-C', str(root), 'check-ignore', '-q', '.'], capture_output=True, check=False).returncode == 0 or (tracked := subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--', '*.py'], capture_output=True, check=False)).returncode != 0 or (untracked := subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--others', '--exclude-standard', '--', '*.py'], capture_output=True, check=False)).returncode != 0:
+            return WalkedSourceListing()
         deleted = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--deleted', '--', '*.py'], capture_output=True, check=False)
         deleted_paths = set(deleted.stdout.decode().split('\x00')) if deleted.returncode == 0 else set()
-        tracked_paths = set(tracked.stdout.decode().split('\x00')) - deleted_paths - {''}
-        untracked_paths = set(untracked.stdout.decode().split('\x00')) - deleted_paths - {''}
-        return GitSourceListing(tuple(sorted(tracked_paths)), untracked_relative_paths=tuple(sorted(untracked_paths)))
+        return GitSourceListing(tuple(sorted(set(tracked.stdout.decode().split('\x00')) - deleted_paths - {''})), untracked_relative_paths=tuple(sorted(set(untracked.stdout.decode().split('\x00')) - deleted_paths - {''})))
     @abstractmethod
     def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]: ...
 WalkedSourceListing = declare_record('WalkedSourceListing', _bases=(SourceListing,), namespace={'paths': lambda self, discovery: discovery.walked_paths()})
@@ -106,17 +85,7 @@ class GitSourceListing(SourceListing):
     relative_paths: tuple[str, ...]
     untracked_relative_paths: tuple[str, ...] = ()
     def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
-        """The live git-listed Python files that the scan's policy admits.
-
-            Tracked files stay admitted even inside hidden directories (such as
-            `.github/scripts/`), while untracked files inside hidden or ignored
-            directories (such as `unsloth_compiled_cache/.locks/`) are pruned by
-            `allows_directory_name`.
-            """
         policy = discovery.source_policy
         admitted: set[str] = {relative for relative in self.relative_paths if policy.allows_file_path(discovery.root / relative)}
-        for relative in self.untracked_relative_paths:
-            rel_path = Path(relative)
-            if not all((policy.allows_directory_name(part) for part in rel_path.parts[:-1])): continue
-            if policy.allows_file_path(discovery.root / relative): admitted.add(relative)
+        admitted.update((relative for relative in self.untracked_relative_paths if all((policy.allows_directory_name(part) for part in Path(relative).parts[:-1])) if policy.allows_file_path(discovery.root / relative)))
         return tuple((discovery.root / relative for relative in sorted(admitted)))

@@ -9,7 +9,6 @@ from nominal_refactor_advisor.declaration_authority_rename import DeclarationAut
 
 @dataclass(frozen=True, kw_only=True)
 class RenameTopLevelBindingAuthorityOperationABC(RepositorySourceReprovedOperation):
-    """Rename one top-level binding across its proved repository consumers."""
     new_name: str
     def __post_init__(self) -> None:
         if not self.new_name.isidentifier() or keyword_module.iskeyword(self.new_name): raise ValueError('Declaration rename requires a Python identifier')
@@ -22,14 +21,12 @@ class RenameTopLevelBindingAuthorityOperationABC(RepositorySourceReprovedOperati
 
 @dataclass(frozen=True, kw_only=True)
 class RenameTopLevelDeclarationAuthorityOperation(RenameTopLevelBindingAuthorityOperationABC):
-    """Rename one indexed class or function declaration authority."""
     def proof(self, snapshot: CodemodSourceSnapshot) -> DeclarationAuthorityRenameProof:
         _target_id, target, node = self.target_node_from_context(snapshot)
         return DeclarationAuthorityRenameProof.require(snapshot.parsed_modules, target, node, new_name=self.new_name)
 
 @dataclass(frozen=True, kw_only=True)
 class RenameTopLevelBindingAuthorityOperation(RenameTopLevelBindingAuthorityOperationABC):
-    """Rename one unambiguous movable top-level assignment authority."""
     binding_name: str
     def __post_init__(self) -> None:
         super().__post_init__()

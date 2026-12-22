@@ -1,4 +1,3 @@
-"""Declaration-selected, source-preserving edits of authored calls."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -16,7 +15,6 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression
 
 @dataclass(frozen=True)
 class DeclaredCallAuthority:
-    """Declaration-resolved calls from one selected consumer to one provider."""
     snapshot: CodemodSourceSnapshot
     caller: AstTargetDigest
     callee: AstTargetDigest
@@ -36,7 +34,6 @@ class DeclaredCallAuthority:
 
 @dataclass(frozen=True)
 class DeclaredCallRewriteABC(DeclaredCallAuthority, ABC):
-    """Share call identity recovery and source protection across authored edits."""
     replacement_source: str
     selection_count: SelectionCountExpectation
     @cached_property
@@ -44,13 +41,9 @@ class DeclaredCallRewriteABC(DeclaredCallAuthority, ABC):
     @cached_property
     def geometry(self) -> SourceTextGeometry: return SourceTextGeometry(self.snapshot.sources_by_file_path[self.caller.file_path])
     @abstractmethod
-    def replacement_span(self, node: ast.Call) -> SourceTextSpan:
-        """Identify the call region owned by this edit."""
-        raise NotImplementedError
+    def replacement_span(self, node: ast.Call) -> SourceTextSpan: raise NotImplementedError
     @abstractmethod
-    def source_for_call(self, call: CompactResolvedFunctionCall) -> str:
-        """Validate and render the authored payload for this resolved call."""
-        raise NotImplementedError
+    def source_for_call(self, call: CompactResolvedFunctionCall) -> str: raise NotImplementedError
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         nodes = {SourceByteSpan.require_node(node): node for node in ast.walk(self.snapshot.ast_target_nodes_by_id[self.caller.target_id]) if isinstance(node, ast.Call)}
         replacements = []
@@ -63,7 +56,6 @@ class DeclaredCallRewriteABC(DeclaredCallAuthority, ABC):
 
 @dataclass(frozen=True)
 class DeclaredCallArgumentsRewrite(DeclaredCallRewriteABC):
-    """Retain the callee and prove authored arguments bind to its declaration."""
     @cached_property
     def arguments(self) -> CompactCallArguments[CompactValueExpression]:
         if not isinstance((expression := ast.parse(f'_nra_call_({self.replacement_source})', mode='eval').body), ast.Call) or not isinstance(expression.func, ast.Name) or expression.func.id != '_nra_call_':
@@ -76,7 +68,6 @@ class DeclaredCallArgumentsRewrite(DeclaredCallRewriteABC):
 
 @dataclass(frozen=True)
 class DeclaredCallExpressionRewriteABC(DeclaredCallRewriteABC):
-    """Share authored expression validation and precedence across call regions."""
     @cached_property
     def expression_source(self) -> str:
         source = self.replacement_source.strip()

@@ -1,4 +1,3 @@
-"""Nominal lexical lookup and ordered class namespace control-flow state."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -12,7 +11,6 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 class LexicalNameResolution(AttributedStrEnum):
-    """Whether a read is owned locally, externally, or remains path-dependent."""
     INTERNAL = ('internal', True)
     EXTERNAL = ('external', False)
     UNPROVED = ('unproved', None)
@@ -25,7 +23,6 @@ class LexicalNameResolution(AttributedStrEnum):
     def join(cls, resolutions: Iterable[LexicalNameResolution]) -> LexicalNameResolution: return next(iter(alternatives)) if len((alternatives := frozenset(resolutions))) == 1 else cls.UNPROVED
 
 class LexicalScopeABC(ABC):
-    """A scope owns whether and how it participates in lexical lookup."""
     node: ast.AST
     declarations: ScopeBindingProjection
     requires_class_namespace_visibility: ClassVar[bool] = False
@@ -33,19 +30,13 @@ class LexicalScopeABC(ABC):
     records_variable_annotations: ClassVar[bool] = False
     def resolve_name(self, name: str, *, class_namespace_visible: bool) -> LexicalNameResolution | None: return LexicalNameResolution.EXTERNAL if name in self.declarations.global_names else self.local_resolution_for(name)
     @abstractmethod
-    def local_resolution_for(self, name: str) -> LexicalNameResolution | None:
-        """Return an owned resolution, or continue through the enclosing scopes."""
-        raise NotImplementedError
-    def augmented_read_resolution(self, resolution: LexicalNameResolution) -> LexicalNameResolution:
-        """Resolve the read half of `name op= value`; its write targets the same owner."""
-        return resolution
-    @property
-    def execution_namespace(self) -> ClassNamespaceScope | None: return None
+    def local_resolution_for(self, name: str) -> LexicalNameResolution | None: raise NotImplementedError
+    def augmented_read_resolution(self, resolution: LexicalNameResolution) -> LexicalNameResolution: return resolution
+    execution_namespace = ConstantProperty(None)
     class_declaration = ConstantProperty[ast.ClassDef | None](None)
 
 @dataclass(frozen=True)
 class ScopeBindingProjection:
-    """Compile-time name ownership shared by function and class scopes."""
     node: ast.AST
     local_names: frozenset[str]
     global_names: frozenset[str]
@@ -55,14 +46,12 @@ class ScopeBindingProjection:
         collector = ScopeBindingCollector()
         for statement in nodes: collector.visit(statement)
         return cls(node=node, local_names=frozenset(collector.bound_names.union(argument_names) - collector.global_names - collector.nonlocal_names), global_names=frozenset(collector.global_names), nonlocal_names=frozenset(collector.nonlocal_names))
-
 FunctionBindingProjection = declare_record('FunctionBindingProjection', _bases=(ScopeBindingProjection, LexicalScopeABC), namespace={'declarations': property(lambda self: self), 'local_resolution_for': lambda self, name: LexicalNameResolution.INTERNAL if name in self.local_names else None, 'from_function': classmethod(lambda cls, node: cls.from_nodes((node.body,) if isinstance(node, ast.Lambda) else node.body, LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node), node=node)), 'from_comprehension': classmethod(lambda cls, node: cls.from_nodes((generator.target for generator in node.generators), node=node))})
 TypeParameterScope = declare_member('TypeParameterScope', (FunctionBindingProjection,), hides_enclosing_class_namespace=False)
 ModuleNamespaceScope = declare_record('ModuleNamespaceScope', [('node', 'ast.Module')], _bases=(LexicalScopeABC,), namespace={'records_variable_annotations': True, 'declarations': cached_property(lambda self: ScopeBindingProjection.from_nodes(self.node.body, node=self.node)), 'local_resolution_for': lambda self, name: None})
 
 @dataclass
 class ClassNamespaceScope(LexicalScopeABC):
-    """One ordered class namespace; alternatives join without choosing a path."""
     node: ast.ClassDef
     bindings: dict[str, LexicalNameResolution] = field(default_factory=lambda: dict.fromkeys(('__module__', '__qualname__'), LexicalNameResolution.INTERNAL))
     unproved_execution_names: frozenset[str] = frozenset()
@@ -76,9 +65,7 @@ class ClassNamespaceScope(LexicalScopeABC):
     def augmented_read_resolution(self, resolution: LexicalNameResolution) -> LexicalNameResolution: return LexicalNameResolution.UNPROVED if resolution.is_external_candidate else resolution
     def local_resolution_for(self, name: str) -> LexicalNameResolution | None: return None if (resolution := self.resolution_for(name)) is LexicalNameResolution.EXTERNAL and name not in self.declarations.local_names else resolution
     def resolution_for(self, name: str) -> LexicalNameResolution: return LexicalNameResolution.UNPROVED if name in self.unproved_execution_names else self.bindings.get(name, LexicalNameResolution.EXTERNAL)
-    def unproved_execution(self, names: Iterable[str]) -> _UnprovedExecutionGuard:
-        """Keep affected reads open while traversing an unproved execution region."""
-        return _UnprovedExecutionGuard(self, frozenset(names).intersection(self.declarations.local_names))
+    def unproved_execution(self, names: Iterable[str]) -> _UnprovedExecutionGuard: return _UnprovedExecutionGuard(self, frozenset(names).intersection(self.declarations.local_names))
     def record(self, names: Iterable[str], resolution: LexicalNameResolution) -> None:
         for name in names:
             if name in self.declarations.local_names: self.bindings[name] = resolution
@@ -89,10 +76,8 @@ class ClassNamespaceScope(LexicalScopeABC):
 
 @dataclass(eq=False)
 class LexicalScopeContext:
-    """Own lexical frames and derive class provenance from those same frames."""
     scopes: list[LexicalScopeABC] = field(default_factory=list)
     def _resolve_name_binding(self, name: str) -> tuple[LexicalNameResolution, ast.AST | None]:
-        """Return the decision and its determining frame from the same lookup."""
         class_namespace_visible = True
         for scope in reversed(self.scopes):
             if (resolution := scope.resolve_name(name, class_namespace_visible=class_namespace_visible)) is not None: return (resolution, scope.node if resolution is LexicalNameResolution.INTERNAL else None)
@@ -105,7 +90,6 @@ class LexicalScopeContext:
     def _scope(self, scope: LexicalScopeABC) -> _LexicalScopeGuard: return _LexicalScopeGuard(self.scopes, scope)
 
 class _UnprovedExecutionGuard:
-    """Lightweight context manager avoiding generator allocation on scope entry."""
     __slots__ = ('_scope', '_affected', '_previous')
     def __init__(self, scope: ClassNamespaceScope, affected: frozenset[str]) -> None:
         self._scope = scope
@@ -117,7 +101,6 @@ class _UnprovedExecutionGuard:
         self._scope.record(self._affected, LexicalNameResolution.UNPROVED)
 
 class _LexicalScopeGuard:
-    """Lightweight scope stack push/pop guard avoiding generator allocation."""
     __slots__ = ('_scopes', '_scope')
     def __init__(self, scopes: list[LexicalScopeABC], scope: LexicalScopeABC) -> None:
         self._scopes = scopes

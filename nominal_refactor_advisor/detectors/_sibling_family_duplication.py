@@ -1,33 +1,12 @@
-"""Sibling-family duplication, unrooted parallel helpers, OOM retry loops, and tensor nbytes (Patterns 111-114).
-
-All four detectors are 100% compact-context (`AST_RETAINING = 0`):
-
-- Pattern 111 (`SIBLING_METHOD_DUPLICATION`): `>= 3` concrete subclasses of a shared
-  repo-local base each define the same non-dunder method name that neither the base
-  nor any ancestor declares (Paper1 Thm 4.6, Thm 4.7; IMPL-12). Emits per subclass
-  so adding copy #N is immediately `NEW` in `--diff-base --fail-on-new`.
-- Pattern 112 (`PARALLEL_UNROOTED_FAMILY`): two or more concrete MRO-1 classes
-  (no repo-local ancestors or descendants) across separate modules share either
-  a domain role suffix with `>= 2` overlapping non-dunder methods or a bounded-byte
-  host cache state shape (`OrderedDict`/dict table + byte counter + byte cap)
-  (Paper1 Thm 4.6; IMPL-12). Emits per unrooted class.
-- Pattern 113 (`REPEATED_OOM_RETRY_LOOP`): `>= 2` non-test modules each hand-roll
-  an `except` OOM backoff/retry handler (`OutOfMemoryError` / `DeviceAllocationFailure` /
-  `is_cuda_oom` + `empty_cache` / halving / recursive split) instead of inheriting
-  one shared OOM-backoff capability (IMPL-12 / IMPL-13). Emits per function.
-- Pattern 114 (`MANUAL_TENSOR_NBYTES`): `<x>.numel() * <x>.element_size()` (either
-  operand order) restating PyTorch's built-in `<x>.nbytes` property (IMPL-12 / BOUND-2).
-"""
-
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, ShallowAstNodeProbe, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, PresenceSiteModuleFamilyMixin, PythonSourcePathPolicy, ScanCache, collect_family_items
 from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
@@ -43,8 +22,6 @@ from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFam
 from nominal_refactor_advisor.role_suffixes import EXTERNAL_NON_FAMILY_BASES, GENERIC_CONSTRUCTOR_METHOD_NAMES, VISITOR_BASE_NAMES, is_non_dunder_method, trailing_role_suffix
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-from collections.abc import Iterable
 _MIN_SIBLING_METHOD_COUNT = 3
 _MIN_SHARED_UNROOTED_METHODS = 2
 _MIN_OOM_RETRY_MODULES = 2
@@ -56,23 +33,14 @@ _BYTE_CAP_TOKENS = ('max_', '_max_', 'limit', 'budget')
 _HALVING_RHS_BY_OP: dict[str, int | float] = {'floordiv': 2, 'mult': 0.5, 'rshift': 1}
 
 def external_base_qualified_names(decl: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> frozenset[str]:
-    """Return resolved non-trivial external base qualified names across `decl` and its repo ancestors."""
     names: set[str] = set()
     to_check: list[CompactIndexedClass] = [decl]
-    for anc_sym in class_index.ancestor_symbols(decl.symbol):
-        if (anc_cls := class_index.classes_by_symbol.get(anc_sym)) is not None: to_check.append(anc_cls)
+    to_check.extend((anc_cls for anc_sym in class_index.ancestor_symbols(decl.symbol) if (anc_cls := class_index.classes_by_symbol.get(anc_sym)) is not None))
     for current in to_check:
-        for base_ref in current.base_references:
-            if not (qualified := base_ref.qualified_name) or qualified in class_index.classes_by_symbol or qualified in _TRIVIAL_EXTERNAL_BASES: continue
-            names.add(qualified)
+        names.update((qualified for base_ref in current.base_references if not (not (qualified := base_ref.qualified_name) or qualified in class_index.classes_by_symbol or qualified in _TRIVIAL_EXTERNAL_BASES)))
     return frozenset(names)
 
 def _method_owned_by_external_ancestor(sub_symbols: Sequence[str], method_name: str, class_index: CompactClassFamilyIndex, *, ext_members_cache: dict[str, InstalledAncestry | None], unscanned: CompactRepositoryPublicExposureIndex) -> bool:
-    """Whether an external ancestor owns `method_name`: it declares it
-    (`nn.Module.forward`, `Command.run`) or dispatches to it by name
-    (`ast.NodeVisitor` to `visit_Call`, Textual's `MessagePump` to `on_mount`).
-    An external base whose source no lookup finds may declare anything, so it
-    counts as owning the method: the detector reports only what it can read."""
     for sym in sub_symbols:
         for ext_name in external_base_qualified_names(class_index.classes_by_symbol[sym], class_index):
             if (ancestry := installed_external_ancestry(ext_name, unscanned, ext_members_cache)) is None or ancestry.may_declare(method_name) or ancestry.dispatches(method_name): return True
@@ -112,7 +80,6 @@ def _unrooted_peers_index(class_index: CompactClassFamilyIndex) -> tuple[dict[st
     return (by_suffix, by_sym)
 
 def repeated_sibling_methods_for_base(base_symbol: str, class_index: CompactClassFamilyIndex, *, min_siblings: int=2) -> tuple[tuple[str, int, str], ...]:
-    """Return `(method_name, sibling_count, status)` for methods defined across `>= min_siblings` concrete descendants."""
     if (cached := (cache := _repeated_sibling_methods_cache()).get((cache_key := (id(class_index), base_symbol, min_siblings)))) is not None and cached[0] is class_index: return cached[1]
     if (base_cls := class_index.classes_by_symbol.get(base_symbol)) is None: return ()
     if len((desc_syms := [sym for sym in class_index.descendant_symbols(base_symbol) if sym in class_index.classes_by_symbol and _is_non_test_concrete_class(class_index.classes_by_symbol[sym])])) < min_siblings:
@@ -140,7 +107,6 @@ def repeated_sibling_methods_for_base(base_symbol: str, class_index: CompactClas
     return result
 
 def find_parallel_unrooted_peers(target: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> tuple[tuple[CompactIndexedClass, tuple[str, ...]], ...]:
-    """Find concrete unrooted peers in other modules sharing `target`'s role suffix and `>= 2` signature-compatible methods."""
     by_suffix, by_sym = _unrooted_peers_index(class_index)
     if (entry := by_sym.get(target.symbol)) is None: return ()
     suffix, target_callables = entry
@@ -154,7 +120,6 @@ def find_parallel_unrooted_peers(target: CompactIndexedClass, class_index: Compa
 
 @dataclass(frozen=True)
 class SiblingMethodDuplicationCandidate:
-    """One concrete subclass repeating an unhooked method across >= 3 siblings."""
     subclass: CompactIndexedClass
     base: CompactIndexedClass
     method_name: str
@@ -171,11 +136,8 @@ class SiblingMethodDuplicationCandidate:
 def _method_declared_on_any_ancestor(sub_symbols: Sequence[str], method_name: str, class_index: CompactClassFamilyIndex) -> bool:
     for sym in sub_symbols:
         for anc in class_index.ancestor_symbols(sym):
-            if (anc_cls := class_index.classes_by_symbol.get(anc)) is None: continue
-            if method_name in anc_cls.method_names or method_name in anc_cls.abstract_method_names: return True
+            if (anc_cls := class_index.classes_by_symbol.get(anc)) is not None and (method_name in anc_cls.method_names or method_name in anc_cls.abstract_method_names): return True
     return False
-
-def _has_more_specific_common_base(base_symbol: str, sub_symbols: Sequence[str], class_index: CompactClassFamilyIndex) -> bool: return any((all((other == sym or other in class_index.ancestor_symbols(sym) for sym in sub_symbols)) for other in class_index.descendant_symbols(base_symbol) if not other == base_symbol))
 
 def _collect_sibling_method_duplication_candidates(class_index: CompactClassFamilyIndex, *, focused_symbols: frozenset[str] | None=None) -> tuple[SiblingMethodDuplicationCandidate, ...]:
     classes = class_index.classes_by_symbol
@@ -184,12 +146,9 @@ def _collect_sibling_method_duplication_candidates(class_index: CompactClassFami
         if not focused_symbols: return ()
         touching_bases: set[str] = set()
         seed_bases = set(focused_symbols)
-        for sym in focused_symbols:
-            for anc_sym in class_index.ancestor_symbols(sym):
-                if anc_sym in classes: seed_bases.add(anc_sym)
+        for sym in focused_symbols: seed_bases.update((anc_sym for anc_sym in class_index.ancestor_symbols(sym) if anc_sym in classes))
         for base_sym in seed_bases:
-            if base_sym not in classes: continue
-            if len((raw_desc := class_index.descendant_symbols(base_sym))) >= _MIN_SIBLING_METHOD_COUNT: touching_bases.add(base_sym)
+            if base_sym in classes and len((raw_desc := class_index.descendant_symbols(base_sym))) >= _MIN_SIBLING_METHOD_COUNT: touching_bases.add(base_sym)
         if not touching_bases: return ()
         relevant_bases = set(touching_bases)
         seen_subs: set[str] = set()
@@ -220,7 +179,7 @@ def _collect_sibling_method_duplication_candidates(class_index: CompactClassFami
             for method_name in sub_cls.method_names:
                 if is_non_dunder_method(method_name) and method_name not in GENERIC_CONSTRUCTOR_METHOD_NAMES: by_method[method_name].append(sym)
         for method_name, sub_syms in sorted(by_method.items()):
-            if len(sub_syms) < _MIN_SIBLING_METHOD_COUNT or method_name in base_cls.method_names or method_name in base_cls.abstract_method_names or _has_more_specific_common_base(base_sym, sub_syms, class_index) or _method_declared_on_any_ancestor(sub_syms, method_name, class_index) or _method_owned_by_external_ancestor(sub_syms, method_name, class_index, ext_members_cache=ext_members_cache, unscanned=unscanned):
+            if len(sub_syms) < _MIN_SIBLING_METHOD_COUNT or method_name in base_cls.method_names or method_name in base_cls.abstract_method_names or any((all((other == sym or other in class_index.ancestor_symbols(sym) for sym in sub_syms)) for other in class_index.descendant_symbols(base_sym) if not other == base_sym)) or _method_declared_on_any_ancestor(sub_syms, method_name, class_index) or _method_owned_by_external_ancestor(sub_syms, method_name, class_index, ext_members_cache=ext_members_cache, unscanned=unscanned):
                 continue
             sub_classes = tuple((class_index.classes_by_symbol[sym] for sym in sub_syms))
             specificity = (len(desc_syms), base_sym)
@@ -235,7 +194,6 @@ def _collect_sibling_method_duplication_candidates(class_index: CompactClassFami
     return tuple(candidates)
 
 class SiblingMethodDuplicationDetector(CompactClassRepositoryCandidateDetector[SiblingMethodDuplicationCandidate]):
-    """Flag concrete subclasses independently repeating an unhooked method across >= 3 siblings."""
     finding_spec = finding_spec_template(PatternId.SIBLING_METHOD_DUPLICATION, 'Sibling subclasses independently repeat an unhooked method', 'Three or more concrete subclasses of a shared base independently define the same method name that no ancestor declares, restating a shared template or contract on every leaf instead of lifting it onto the base (Paper1 Thm 4.6, Thm 4.7; IMPL-12).', 'lift the shared method template or contract onto the common base class', 'three or more concrete subclasses of a shared base defining the same unhooked method', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.METHOD_ROLE, ObservationTag.MRO_HIERARCHY))
     finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.summary(), evidence=lambda candidate: candidate.evidence)
     supports_focused_report_scope = True
@@ -251,7 +209,6 @@ class SiblingMethodDuplicationDetector(CompactClassRepositoryCandidateDetector[S
 # ---------------------------------------------------------------------------
 
 class _SelfAttrNameProbe(ShallowAstNodeProbe):
-    """Extract `<attr>` from `self.<attr>` targets without `isinstance` chains."""
     def __init__(self) -> None: self.attr_name = ''
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if (ref := ExpressionReference.decoded(node)).attribute_chain and ref.attribute_chain[0] == 'self': self.attr_name = node.attr
@@ -262,16 +219,13 @@ class _SelfAttrNameProbe(ShallowAstNodeProbe):
         return probe.attr_name
 
 class _BoundedByteCacheClassScanner(ast.NodeVisitor):
-    """Detect whether a class owns a bounded-byte cache state shape (table + bytes counter + cap)."""
     def __init__(self) -> None:
         self.has_table = False
         self.has_byte_counter = False
         self.has_byte_cap = False
     def _classify_attr(self, attr_name: str, value_text: str) -> None:
         lower = attr_name.lower()
-        has_table_name = any((token in lower for token in _BOUNDED_TABLE_ATTR_TOKENS))
-        has_table_type = any((marker in value_text for marker in ('OrderedDict', '{}', 'dict')))
-        if has_table_name and has_table_type: self.has_table = True
+        if any((token in lower for token in _BOUNDED_TABLE_ATTR_TOKENS)) and any((marker in value_text for marker in ('OrderedDict', '{}', 'dict'))): self.has_table = True
         if 'bytes' in lower:
             if any((token in lower for token in _BYTE_CAP_TOKENS)): self.has_byte_cap = True
             else: self.has_byte_counter = True
@@ -312,7 +266,6 @@ def _bounded_byte_cache_module_collector(_roots: Iterable[ast.AST], parsed_modul
     return sites
 
 class BoundedByteCacheStateSiteFamily(RestatingSiteFamily):
-    """Collect classes declaring a bounded-byte cache table + counter + cap state shape."""
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -324,7 +277,6 @@ class ParallelUnrootedFamilyDetector(
     CompactClassIndexMultiProjectionDetector,
     IssueDetector,
 ):
-    """Flag concrete MRO-1 classes in separate modules repeating a role suffix or bounded-byte cache shape."""
     module_projection_families = (CompactModuleClassProjectionFamily, BoundedByteCacheStateSiteFamily)
     supports_focused_report_scope = True
     @classmethod
@@ -355,11 +307,19 @@ class ParallelUnrootedFamilyDetector(
         )
         return {BoundedByteCacheStateSiteFamily: bytes_mods}
     finding_spec = finding_spec_template(PatternId.PARALLEL_UNROOTED_FAMILY, 'Parallel unrooted MRO-1 classes repeat a role suffix or bounded-byte cache state', 'Multiple concrete MRO-1 classes across separate modules independently implement the same domain role methods or bounded-byte cache state without inheriting a shared base class, duplicating lifecycle and policy across standalone owners (Paper1 Thm 4.6; IMPL-12).', 'extract one shared base class owning the common lifecycle or cache policy and inherit it', 'concrete MRO-1 classes across separate modules sharing a role suffix and methods or bounded-byte cache state', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.MRO_HIERARCHY, ObservationTag.METHOD_ROLE))
-    def _findings_from_index_and_bounded(self, class_index: CompactClassFamilyIndex, bounded_peer_map: dict[str, tuple[CompactIndexedClass, ...]], *, candidate_symbols: frozenset[str] | None=None) -> list[RefactorFinding]:
+    def _findings_from_compact_projection_groups_context(self, projection_groups: CompactProjectionGroups, context: object, config: DetectorConfig) -> list[RefactorFinding]:
+        class_index = CompactClassFamilyIndex.require(context)
+        unrooted_bounded = [class_index.classes_by_symbol[sym] for sym in sorted(frozenset((site.group for module_proj in BoundedByteCacheStateSiteFamily.modules_in(projection_groups) for site in module_proj.sites))) if sym in class_index.classes_by_symbol and _is_unrooted_concrete_class(class_index.classes_by_symbol[sym], class_index)]
+        bounded_module_count = len({cls.module_name for cls in unrooted_bounded})
+        bounded_peer_map: dict[str, tuple[CompactIndexedClass, ...]] = {}
+        if bounded_module_count >= 2:
+            for cls in unrooted_bounded:
+                if (peers := tuple((other for other in unrooted_bounded if other.symbol != cls.symbol and other.module_name != cls.module_name))): bounded_peer_map[cls.symbol] = peers
+        candidate_symbols = None
         findings: list[RefactorFinding] = []
-        for sym, decl in sorted(class_index.classes_by_symbol.items()):
-            if candidate_symbols is not None and sym not in candidate_symbols: continue
-            bounded_peers = bounded_peer_map.get(sym, ())
+        for _sym, decl in sorted(class_index.classes_by_symbol.items()):
+            if candidate_symbols is not None and _sym not in candidate_symbols: continue
+            bounded_peers = bounded_peer_map.get(_sym, ())
             suffix_peers = find_parallel_unrooted_peers(decl, class_index)
             if not bounded_peers and (not suffix_peers): continue
             if bounded_peers:
@@ -373,37 +333,30 @@ class ParallelUnrootedFamilyDetector(
                 evidence = (SourceLocation(decl.file_path, decl.line, decl.qualname), *(SourceLocation(peer.file_path, peer.line, peer.qualname) for peer, _shared in suffix_peers[:3]))
             findings.append(self.build_finding(summary, evidence))
         return findings
-    def _findings_from_compact_projection_groups_context(self, projection_groups: CompactProjectionGroups, context: object, config: DetectorConfig) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.require(context)
-        bounded_modules = BoundedByteCacheStateSiteFamily.modules_in(projection_groups)
-        bounded_symbols = frozenset((site.group for module_proj in bounded_modules for site in module_proj.sites))
-        unrooted_bounded = [class_index.classes_by_symbol[sym] for sym in sorted(bounded_symbols) if sym in class_index.classes_by_symbol and _is_unrooted_concrete_class(class_index.classes_by_symbol[sym], class_index)]
-        bounded_module_count = len({cls.module_name for cls in unrooted_bounded})
-        bounded_peer_map: dict[str, tuple[CompactIndexedClass, ...]] = {}
-        if bounded_module_count >= 2:
-            for cls in unrooted_bounded:
-                if (peers := tuple((other for other in unrooted_bounded if other.symbol != cls.symbol and other.module_name != cls.module_name))): bounded_peer_map[cls.symbol] = peers
-        return self._findings_from_index_and_bounded(class_index, bounded_peer_map)
 
 # ---------------------------------------------------------------------------
 # Pattern 113: RepeatedOomRetryLoopDetector
 # ---------------------------------------------------------------------------
 
-class _OomHandlerBodyProbe(ast.NodeVisitor):
-    """Detect OOM recognition guards and backoff/halving recovery inside an `except` handler."""
-    def __init__(self, enclosing_func_name: str) -> None:
-        self._func_name = enclosing_func_name
-        self.has_oom_guard = False
-        self.has_backoff = False
-    def visit_Call(self, node: ast.Call) -> None:
-        if (terminal := (ExpressionReference.decoded(node.func).terminal_name or '')) in _OOM_GUARD_ATTRS: self.has_oom_guard = True
-        if terminal in _OOM_BACKOFF_CALLS or (self._func_name and terminal == self._func_name): self.has_backoff = True
-        self.generic_visit(node)
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        if _halving_op_probe(node): self.has_backoff = True
-        self.generic_visit(node)
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value == 'out of memory': self.has_oom_guard = True
+def _oom_handler_body_probe(_roots, enclosing_func_name: str):
+    _func_name = enclosing_func_name
+    has_oom_guard = False
+    has_backoff = False
+    def _visit(_node):
+        nonlocal has_backoff, has_oom_guard
+        match _node:
+            case ast.Call() as node:
+                if (terminal := (ExpressionReference.decoded(node.func).terminal_name or '')) in _OOM_GUARD_ATTRS: has_oom_guard = True
+                if terminal in _OOM_BACKOFF_CALLS or (_func_name and terminal == _func_name): has_backoff = True
+                visit_children(node, _visit)
+            case ast.BinOp() as node:
+                if _halving_op_probe(node): has_backoff = True
+                visit_children(node, _visit)
+            case ast.Constant() as node:
+                if node.value == 'out of memory': has_oom_guard = True
+            case _: visit_children(_node, _visit)
+    for _item in _roots: _visit(_item)
+    return (has_oom_guard, has_backoff)
 
 def _halving_op_probe(node: ast.BinOp) -> bool:
     matched = False
@@ -439,23 +392,24 @@ def _except_type_is_oom(handler: ast.ExceptHandler) -> bool:
     text = ast.unparse(handler.type)
     return any((token in text for token in _OOM_EXCEPTION_TOKENS))
 
-class _OomRetryHandlerVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Find OOM `except` handlers performing backoff/retry inside one function."""
-    def __init__(self, func_name: str) -> None:
-        self._func_name = func_name
-        self.hits: list[tuple[ast.ExceptHandler, str]] = []
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        type_is_oom = _except_type_is_oom(node)
-        probe = _OomHandlerBodyProbe(self._func_name)
-        for stmt in node.body: probe.visit(stmt)
-        if (type_is_oom or probe.has_oom_guard) and probe.has_backoff:
-            label = ast.unparse(node.type) if node.type else 'Exception'
-            self.hits.append((node, label))
-        self.generic_visit(node)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: del node
+def _oom_retry_handler_visitor(_roots, func_name: str):
+    _func_name = func_name
+    (hits): list[tuple[ast.ExceptHandler, str]] = []
+    def _visit(_node):
+        match _node:
+            case ast.ExceptHandler() as node:
+                type_is_oom = _except_type_is_oom(node)
+                _probe_has_oom_guard, _probe_has_backoff = _oom_handler_body_probe(node.body, _func_name)
+                if (type_is_oom or _probe_has_oom_guard) and _probe_has_backoff:
+                    label = ast.unparse(node.type) if node.type else 'Exception'
+                    hits.append((node, label))
+                visit_children(node, _visit)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): pass
+            case _: visit_children(_node, _visit)
+    for _item in _roots: _visit(_item)
+    return hits
 
 class OomRetryLoopSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamily):
-    """Collect functions hand-rolling OOM `except` backoff/retry handlers."""
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -464,16 +418,14 @@ class OomRetryLoopSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamily)
         if not any((token in source for token in ('OutOfMemoryError', 'DeviceAllocationFailure', 'is_cuda_oom', 'empty_cache'))): return
         for definition in scoped_definitions(parsed_module):
             if definition.node.name.startswith('test_'): continue
-            visitor = _OomRetryHandlerVisitor(definition.node.name)
-            for stmt in definition.node.body: visitor.visit(stmt)
-            if visitor.hits:
-                handler, exc_label = visitor.hits[0]
+            _visitor_hits = _oom_retry_handler_visitor(definition.node.body, definition.node.name)
+            if _visitor_hits:
+                handler, exc_label = _visitor_hits[0]
                 yield RestatingSite(file_path=parsed_module.file_path, lineno=handler.lineno, symbol=definition.qualname, group=parsed_module.module_name, detail=(exc_label,))
 
 RepeatedOomRetryCandidate = declare_record('RepeatedOomRetryCandidate', [('site', 'RestatingSite'), ('peer_sites', 'tuple[RestatingSite, ...]'), ('module_count', 'int')], namespace={'summary': lambda self: f"`{self.site.symbol}` hand-rolls an `except {(self.site.detail[0] if self.site.detail else 'OOM')}` OOM backoff/retry handler duplicated across {self.module_count} modules (peers: {', '.join((f'`{peer.symbol}`' for peer in self.peer_sites[:4]))}{(f' (+{len(self.peer_sites) - 4} more)' if len(self.peer_sites) > 4 else '')}) — factor one shared OOM-backoff batcher or stage capability instead of repeating halving/retry loops per stage (IMPL-12 / IMPL-13).", 'evidence': property(lambda self: (SourceLocation(self.site.file_path, self.site.lineno, self.site.symbol), *(SourceLocation(peer.file_path, peer.lineno, peer.symbol) for peer in self.peer_sites[:3])))})
 
 class RepeatedOomRetryLoopDetector(CompactProjectionCandidateDetector[RestatingSiteModule, RepeatedOomRetryCandidate]):
-    """Flag hand-rolled OOM backoff/retry loops duplicated across >= 2 modules."""
     module_projection_family = OomRetryLoopSiteFamily
     supports_focused_report_scope = True
     finding_spec = finding_spec_template(PatternId.REPEATED_OOM_RETRY_LOOP, 'Repeated hand-rolled OOM backoff / retry handler', 'Multiple modules independently write `except` OOM backoff loops (`empty_cache`, batch halving, or recursive split) instead of reusing one shared OOM-backoff batcher or stage capability (IMPL-12 / IMPL-13).', 'inherit or call one shared OOM-backoff batcher/capability instead of hand-rolling retry loops', 'two or more modules containing hand-rolled OOM `except` backoff/retry handlers', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.DATAFLOW_ROOT, ObservationTag.PARTIAL_VIEW))
@@ -481,9 +433,7 @@ class RepeatedOomRetryLoopDetector(CompactProjectionCandidateDetector[RestatingS
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not (target_modules := tuple((m for m in modules if includes_path(m.path)))): return []
         target_paths = frozenset((m.file_path for m in target_modules))
-        if not [site for m in target_modules for item in collect_family_items(m, OomRetryLoopSiteFamily) for site in item.sites]: return []
-        projections = tuple((item for m in modules for item in collect_family_items(m, OomRetryLoopSiteFamily)))
-        return [self._finding_for_candidate(candidate) for candidate in self._candidates_from_compact_projections(projections, config) if any((loc.file_path in target_paths for loc in candidate.evidence))]
+        return [] if not [site for m in target_modules for item in collect_family_items(m, OomRetryLoopSiteFamily) for site in item.sites] else [self._finding_for_candidate(candidate) for candidate in self._candidates_from_compact_projections(tuple((item for m in modules for item in collect_family_items(m, OomRetryLoopSiteFamily))), config) if any((loc.file_path in target_paths for loc in candidate.evidence))]
     def _candidates_from_compact_projections(self, projections: Sequence[RestatingSiteModule], config: DetectorConfig) -> Sequence[RepeatedOomRetryCandidate]:
         all_sites = sorted_tuple((site for module_proj in projections for site in module_proj.sites), key=lambda site: (site.file_path, site.lineno, site.symbol))
         module_names = {site.group for site in all_sites}
@@ -511,29 +461,29 @@ def _zero_arg_attr_call_probe_fn(node: ast.AST) -> tuple[str, str]:
             receiver_text, attr_name = _attr_target_probe_fn(node.func)
     return (receiver_text, attr_name)
 
-class _ManualNbytesVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Find `<x>.numel() * <x>.element_size()` multiplications."""
-    def __init__(self) -> None: self.hits: list[tuple[ast.BinOp, str]] = []
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        if _halving_operator_kind_probe(node.op) == 'mult':
-            left_recv, left_attr = _zero_arg_attr_call_probe_fn(node.left)
-            right_recv, right_attr = _zero_arg_attr_call_probe_fn(node.right)
-            if left_recv and left_recv == right_recv and ({left_attr, right_attr} == {'numel', 'element_size'}): self.hits.append((node, left_recv))
-        self.generic_visit(node)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: del node
+def _manual_nbytes_visitor(_roots):
+    (hits): list[tuple[ast.BinOp, str]] = []
+    def _visit(_node):
+        match _node:
+            case ast.BinOp() as node:
+                if _halving_operator_kind_probe(node.op) == 'mult':
+                    left_recv, left_attr = _zero_arg_attr_call_probe_fn(node.left)
+                    right_recv, right_attr = _zero_arg_attr_call_probe_fn(node.right)
+                    if left_recv and left_recv == right_recv and ({left_attr, right_attr} == {'numel', 'element_size'}): hits.append((node, left_recv))
+                visit_children(node, _visit)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): pass
+            case _: visit_children(_node, _visit)
+    for _item in _roots: _visit(_item)
+    return hits
 
 class ManualTensorNbytesSiteFamily(RestatingSiteFamily):
-    """Collect `<x>.numel() * <x>.element_size()` sites restating `Tensor.nbytes`."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'numel' not in (source := parsed_module.source) or 'element_size' not in source: return
         for definition in scoped_definitions(parsed_module):
-            visitor = _ManualNbytesVisitor()
-            for stmt in definition.node.body: visitor.visit(stmt)
-            for binop_node, receiver_text in visitor.hits: yield cls.site(parsed_module, binop_node, definition.qualname, definition.node.name, (receiver_text,))
+            for binop_node, receiver_text in _manual_nbytes_visitor(definition.node.body): yield cls.site(parsed_module, binop_node, definition.qualname, definition.node.name, (receiver_text,))
 
 class ManualTensorNbytesDetector(SingleFamilyRestatedFactDetector):
-    """Flag `<x>.numel() * <x>.element_size()` restating `Tensor.nbytes`."""
     module_projection_family = ManualTensorNbytesSiteFamily
     restated = RestatedFact(fact="Multiplying `<tensor>.numel() * <tensor>.element_size()` restates PyTorch's built-in `<tensor>.nbytes` property by hand (IMPL-12 / BOUND-2).", owner='Tensor byte size belongs to `Tensor.nbytes`.', factoring='Replace `<tensor>.numel() * <tensor>.element_size()` with `<tensor>.nbytes`.')
     finding_spec = restated.spec(PatternId.MANUAL_TENSOR_NBYTES, 'Manual `numel() * element_size()` restates `Tensor.nbytes`', "use PyTorch's built-in `<tensor>.nbytes` property", 'multiplication of `.numel()` and `.element_size()` on the same tensor receiver', (CapabilityTag.PROVENANCE, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.PARTIAL_VIEW,))

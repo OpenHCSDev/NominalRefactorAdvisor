@@ -1,17 +1,3 @@
-"""Delete a member that restates the definition its class would inherit anyway.
-
-`class BackToModel(WatchEnd)` declaring `settled` exactly as `WatchEnd` does
-keeps a second copy of one answer: without it, lookup reaches `WatchEnd.settled`,
-the same declaration bound to the same names. A copy is the same only when
-the class-body normal form says so (kind, syntax with the docstring dropped,
-and what each free name is bound to) and nothing in it reads the class it sits
-in (`ClassBodyNormalForm.reads_its_class`: the class cell, a mangled private
-name, a name the class body binds). What can still see the deletion is code
-that reads the class namespace: creation code is read by `ClassCreationProof`,
-and every other `vars(X)` or `X.__dict__` read must either be of a named class
-whose order does not hold the class, or ask for one constant key it is not.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -41,12 +27,6 @@ from nominal_refactor_advisor.refactors.class_overlap import OverlapClass, Resta
 from nominal_refactor_advisor.refactors.class_attribute_reads import ClassAttributeReaders
 
 def inherited_restatements(verdicts: ClassOverlapVerdicts, symbol: str) -> tuple[tuple[str, str], ...]:
-    """Each member `symbol` declares exactly as the next class in its C3 order
-    declaring that name does, with that class: what lookup reaches once the
-    member goes. A member is not one when either copy reads its class, when the
-    next binder is native or outside the scan, or when its order is unknown; an
-    annotated declaration is not one either, since `__annotations__`, like
-    `__slots__`, is read from each class's own body."""
     decls_by_symbol = verdicts.bodies.declarations_by_symbol
     if not (mine_by_name := decls_by_symbol.get(symbol)) or (indexed := verdicts.class_index.class_for(symbol)) is None or (not indexed.base_references) or (not (eligible := [(name, mine) for name, mine in mine_by_name.items() if name not in PER_CLASS_NAMES and (not mine.declaration.reads_its_class) and (not mine.kind.is_field)])):
         return ()
@@ -58,17 +38,13 @@ def inherited_restatements(verdicts: ClassOverlapVerdicts, symbol: str) -> tuple
         try: desc_order = verdicts.linearized(desc)
         except NeedsInput: return ()
         if symbol not in desc_order: return ()
-        desc_idx = desc_order.index(symbol)
-        descendant_tails.append(desc_order[desc_idx + 1:])
+        descendant_tails.append(desc_order[desc_order.index(symbol) + 1:])
     return tuple(((name, inherited) for name, mine in eligible if (inherited := next_binder(verdicts, ancestors, name)) is not None if not (theirs := decls_by_symbol[inherited][name]).declaration.reads_its_class if mine.same_declaration_as(theirs) if not any((not _descendant_tail_preserves_restatement(verdicts, tail, name, inherited) for tail in descendant_tails))))
 
 def _descendant_tail_preserves_restatement(verdicts: ClassOverlapVerdicts, tail: tuple[str, ...], name: str, inherited: str) -> bool:
-    if (desc_next := next_binder(verdicts, tail, name)) is None: return False
-    if desc_next == inherited: return True
-    return False if (desc_theirs := verdicts.bodies.declarations_by_symbol[desc_next][name]).declaration.reads_its_class else verdicts.bodies.declarations_by_symbol[inherited][name].same_declaration_as(desc_theirs)
+    return False if (desc_next := next_binder(verdicts, tail, name)) is None else True if desc_next == inherited else False if (desc_theirs := verdicts.bodies.declarations_by_symbol[desc_next][name]).declaration.reads_its_class else verdicts.bodies.declarations_by_symbol[inherited][name].same_declaration_as(desc_theirs)
 
 def next_binder(verdicts: ClassOverlapVerdicts, order: tuple[str, ...], name: str) -> str | None:
-    """The scanned class of `order` whose own body first declares `name`; none when a native or unscanned class comes first, since its namespace is not the class-body index's."""
     classes_by_symbol = verdicts.class_index.classes_by_symbol
     decls_by_symbol = verdicts.bodies.declarations_by_symbol
     for symbol in order:
@@ -81,7 +57,6 @@ def next_binder(verdicts: ClassOverlapVerdicts, order: tuple[str, ...], name: st
 
 @dataclass(frozen=True)
 class NamespaceReads(ParsedModuleSetFact):
-    """Every read of a class namespace, `vars(X)` or `X.__dict__`, in one state's modules, with the node it is read in; an instance's own `self.__dict__` holds no class member and is no such read."""
     reads: tuple[tuple[ParsedModule, ast.expr, ast.AST | None, ast.AST | None], ...]
     "Each module, the read, the node it is read in and the node around that.\n    A read of a parameter annotated as an instance (`instance_annotation`) reads\n    that instance's own `__dict__`, which holds no class member; any other read\n    is left for the type checker (`NamespaceReaders.require_unread`)."
     @classmethod
@@ -99,19 +74,16 @@ class NamespaceReads(ParsedModuleSetFact):
     INSTANCE_DICT_MUTATORS = frozenset(('setdefault', 'pop', 'popitem', 'update', 'clear'))
     @classmethod
     def mutates_instance_dict(cls, read: ast.expr, parents: dict[ast.AST, ast.AST]) -> bool:
-        """A class's `__dict__` is a read-only `mappingproxy`, which has no mutating methods (`setdefault`, `pop`, `update`, `clear`) and forbids item assignment or deletion; any mutation of `X.__dict__` therefore targets an instance dictionary."""
         match (parent := parents.get(read)):
             case ast.Subscript(value=target, ctx=ast.Store() | ast.Del()) if target is read: return True
             case ast.Attribute(value=target, attr=method) if target is read and method in cls.INSTANCE_DICT_MUTATORS: return isinstance((grandparent := parents.get(parent)), ast.Call) and grandparent.func is parent
         return False
     @staticmethod
     def imported_module_names(tree: ast.Module) -> frozenset[str]:
-        """Top-level `import mod` / `import mod as alias` names that the module body never rebinds."""
         imported = {alias.asname or alias.name.partition('.')[0] for statement in tree.body if isinstance(statement, ast.Import) for alias in statement.names}
         return frozenset() if not imported else frozenset(imported - {node.id for statement in tree.body if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for node in ast.walk(statement) if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))})
     @staticmethod
     def reads_imported_module(read: ast.expr, parents: dict[ast.AST, ast.AST], imported_modules: frozenset[str]) -> bool:
-        """Whether `vars(mod)` or `mod.__dict__` reads an unshadowed imported module."""
         match read:
             case ast.Attribute(value=ast.Name(id=name)) | ast.Call(args=[ast.Name(id=name)]) if name in imported_modules: pass
             case _: return False
@@ -139,13 +111,11 @@ class NamespaceReads(ParsedModuleSetFact):
         return bool(annotations) and all((annotation is not None and NamespaceReads.instance_annotation(annotation) for annotation in annotations))
     @staticmethod
     def instance_annotation(annotation: ast.expr) -> bool:
-        """An annotation naming a class, not `type[...]`: its values are instances. `object` and `Any` admit classes too, so they prove nothing."""
         match (outer := (annotation.value if isinstance(annotation, ast.Subscript) else annotation)):
             case ast.Name(id='type' | 'Type' | 'object' | 'Any') | ast.Attribute(attr='type' | 'Type' | 'Any') | ast.Constant(): return False
         return True
     @staticmethod
     def receiver(read: ast.expr) -> tuple[ast.expr, ...]:
-        """The expression whose namespace `X.__dict__` or `vars(X)` reads."""
         match read:
             case ast.Attribute(value=receiver) | ast.Call(args=[receiver]): return (receiver,)
         return ()
@@ -154,13 +124,11 @@ class NamespaceReads(ParsedModuleSetFact):
         index = module.syntax_index
         if '__dict__' in module.source:
             for _idx, node in index.indexed_nodes_of_type(ast.Attribute):
-                if node.attr != '__dict__' or not isinstance(node.ctx, ast.Load) or (isinstance(node.value, ast.Name) and node.value.id == 'self') or NamespaceReads.names_a_module(node.value): continue
-                yield node
+                if not (node.attr != '__dict__' or not isinstance(node.ctx, ast.Load) or (isinstance(node.value, ast.Name) and node.value.id == 'self') or NamespaceReads.names_a_module(node.value)): yield node
         if 'vars' in module.source:
             for _idx, node in index.indexed_nodes_of_type(ast.Call):
-                if not isinstance(node.func, ast.Name) or node.func.id != 'vars' or len(node.args) != 1 or node.keywords or (isinstance((receiver := node.args[0]), ast.Name) and receiver.id == 'self') or NamespaceReads.names_a_module(receiver):
-                    continue
-                yield node
+                if not (not isinstance(node.func, ast.Name) or node.func.id != 'vars' or len(node.args) != 1 or node.keywords or (isinstance((receiver := node.args[0]), ast.Name) and receiver.id == 'self') or NamespaceReads.names_a_module(receiver)):
+                    yield node
     @staticmethod
     def found(tree: ast.AST) -> Iterator[ast.expr]:
         for node in ast.walk(tree):
@@ -171,7 +139,6 @@ class NamespaceReads(ParsedModuleSetFact):
                 case ast.Call(func=ast.Name(id='vars'), args=[_], keywords=[]): yield node
     @staticmethod
     def names_a_module(receiver: ast.expr) -> bool:
-        """`sys.modules[...]` is a module, whose namespace holds no class member."""
         match receiver:
             case ast.Subscript(value=ast.Attribute(value=ast.Name(id='sys'), attr='modules')): return True
         return False
@@ -180,14 +147,6 @@ ANNOTATION_SLOTS = frozenset({'__annotations__', '__annotate__'})
 
 @dataclass(frozen=True)
 class OwnAnnotationKeys:
-    """Which names, at one read of `vars(R)` inside a function, only hold names
-    `R`'s own annotations declare. `R` keeps one value around the read: a
-    parameter never rebound, or the target of the one loop it is bound by. The
-    key is bound only by loops the read sits in, each iterating `R`'s own
-    annotations within that value of `R`: `get_annotations(R, ...)` or
-    `R.__annotations__`, through `tuple`, `list`, `sorted`, `reversed`, `iter` or
-    `enumerate` (the second target), or a name assigned one of those as a
-    statement of that region before the read."""
     scope: ast.FunctionDef | ast.AsyncFunctionDef
     parents: dict[ast.AST, ast.AST]
     read: ast.expr
@@ -196,7 +155,6 @@ class OwnAnnotationKeys:
     WRAPPERS: ClassVar[frozenset[str]] = frozenset({'tuple', 'list', 'sorted', 'reversed', 'iter'})
     @classmethod
     def hold(cls, module: ParsedModule, read: ast.expr, key: str) -> bool:
-        """Whether `key`, at this read, only holds names its receiver's own annotations declare."""
         parents = module.syntax_index.parent_index
         scope: ast.AST | None = parents.get(read)
         while scope is not None and (not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))):
@@ -205,7 +163,6 @@ class OwnAnnotationKeys:
             case [ast.FunctionDef() | ast.AsyncFunctionDef(), [ast.Name(id=receiver)]]: return any((keys.holds(key) for keys in cls(scope, parents, read, receiver, scope).bound_once()))
         return False
     def bound_once(self) -> tuple[OwnAnnotationKeys, ...]:
-        """This reader with `region` the node within which `R` keeps one value, when there is one."""
         stores = self.stores(self.receiver)
         if self.receiver in self.parameters(): return () if stores else (self,)
         match stores:
@@ -245,7 +202,6 @@ AttributeWrite = declare_record('AttributeWrite', [('module', 'ParsedModule'), (
 
 @dataclass(frozen=True)
 class AttributeWriteIndex(ParsedModuleSetFact):
-    """Every attribute write (`x.a = v`, `x.a += v`, `setattr(x, "a", v)`) across one state's modules, indexed by attribute name so `NamespaceReaders.keys_avoid` checks each attribute in O(writes of that attribute) instead of walking every module AST."""
     writes_by_attribute: dict[str, tuple[AttributeWrite, ...]]
     @staticmethod
     def enclosing_class(module: ParsedModule, node: ast.AST) -> ast.ClassDef | None:
@@ -265,8 +221,7 @@ class AttributeWriteIndex(ParsedModuleSetFact):
                 for target in node.targets:
                     if isinstance(target, ast.Attribute):
                         owner = cls.enclosing_class(scanned, target)
-                        is_self = owner is not None and isinstance(target.value, ast.Name) and (target.value.id == 'self')
-                        writes.setdefault(target.attr, []).append(AttributeWrite(module=scanned, enclosing_class=owner, receiver=target.value, value=value, is_self_write=is_self))
+                        writes.setdefault(target.attr, []).append(AttributeWrite(module=scanned, enclosing_class=owner, receiver=target.value, value=value, is_self_write=owner is not None and isinstance(target.value, ast.Name) and (target.value.id == 'self')))
             for _idx, node in index.indexed_nodes_of_type(ast.AugAssign):
                 if isinstance(node.target, ast.Attribute):
                     writes.setdefault(node.target.attr, []).append(AttributeWrite(module=scanned, enclosing_class=cls.enclosing_class(scanned, node.target), receiver=node.target.value, value=None, is_self_write=False))
@@ -278,13 +233,7 @@ class AttributeWriteIndex(ParsedModuleSetFact):
 
 @dataclass(frozen=True)
 class NamespaceReaders(ClassAttributeReaders):
-    """Every read of a class namespace in the repository, judged against the
-    members a deletion takes from one class."""
     def require_unread(self, indexed: CompactIndexedClass, deleted: frozenset[str], *, preserved_on_ancestor: frozenset[str]=frozenset()) -> None:
-        """Every namespace read the syntax does not settle is asked of the type
-            checker, in one batch: a receiver whose every value is an instance that is
-            not a class reads that instance's own `__dict__`, and one typed `type[C]`
-            reads only `C` or a subclass, never a class that does not subclass `C`."""
         if not (open_reads := {ReceiverSpan.of(module.file_path, receiver): (module, read, parent) for module, read, parent, around in self.snapshot.module_set.fact(NamespaceReads).reads if self.reaches(module, read, indexed) and (not self.asks_another_key(module, read, parent, around, indexed, deleted)) and (not self.checks_mro_membership_only(module, read, parent, around, indexed, deleted, preserved_on_ancestor=preserved_on_ancestor)) and (not self.resolves_annotations_only(module, read, deleted)) and (not self.values_filtered_to_types(module, read, parent, around, indexed, deleted)) and (not self.asserts_type_hints_only(module, read, parent, around)) for receiver in NamespaceReads.receiver(read)}):
             return
         answers = self.snapshot.type_checker.receiver_types(open_reads)
@@ -292,7 +241,6 @@ class NamespaceReaders(ClassAttributeReaders):
         NeedsInput.every(*(partial(answers[span].require_namespace_unseen, where(module, read, parent), partial(self.family_holds, indexed=indexed)) if self.typed_at_read(module, read) else partial(self.require_bound_once, where(module, read, parent), read) for span, (module, read, parent) in open_reads.items()))
     @staticmethod
     def typed_at_read(module: ParsedModule, read: ast.expr) -> bool:
-        """Whether the type checker's type of the receiver holds at the read: a name only when its scope binds it once (`bound_once`), since a later binding from an untyped value leaves the type of the first in place; any other receiver is typed by its declarations."""
         match NamespaceReads.receiver(read):
             case [ast.Name() as name]: return module.fact(ModuleNodeIndex).bound_once(name)
         return True
@@ -318,7 +266,6 @@ class NamespaceReaders(ClassAttributeReaders):
             return direct if (direct := resolve_constant_str_expr(self.snapshot, module, rhs)) is not None else self._single_local_constant_str(module, stores[0], rhs.id, depth + 1) if isinstance(rhs, ast.Name) else None
         return None
     def _cls_param_constant_str_avoids(self, module: ParsedModule, read: ast.AST, param_name: str, attr_name: str, deleted: frozenset[str]) -> bool:
-        """Whether `cls.<ATTR>` / `mcs.<ATTR>` inside `__new__`, `__init_subclass__`, or `@classmethod` resolves to a constant string disjoint from `deleted` across the owning class and all scanned subclasses."""
         parents = module.syntax_index.parent_index
         if (scope := self._enclosing_function(module, read)) is None or self._is_comprehension_shadowed(parents, read, scope, param_name) or (not isinstance((owner_cls := parents.get(scope)), ast.ClassDef)) or (not (scope.name in ('__new__', '__init_subclass__') or any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in scope.decorator_list)))) or (not (positional := (*scope.args.posonlyargs, *scope.args.args))) or (positional[0].arg != param_name) or any((isinstance(node, ast.Name) and node.id == param_name and isinstance(node.ctx, (ast.Store, ast.Del)) and self._in_own_function_scope(scope, parents, node) for node in ast.walk(scope))) or ((owner_symbol := self._class_symbol(module, owner_cls)) is None):
             return False
@@ -419,7 +366,6 @@ class NamespaceReaders(ClassAttributeReaders):
         return body
     @staticmethod
     def _extract_dict_literal_value(snapshot: CodemodSourceSnapshot, module: ParsedModule, mapping: ast.expr, meta_key: str) -> tuple[bool, ast.expr | None]:
-        """Return `(found, value_expr)` for `meta_key` in a dict literal `mapping`, or `(False, None)` when absent. Returns `(True, None)` on non-literal/unproved dicts."""
         if not isinstance(mapping, ast.Dict): return (True, None)
         for k, v in zip(mapping.keys, mapping.values):
             if k is None: return (True, None)
@@ -427,13 +373,6 @@ class NamespaceReaders(ClassAttributeReaders):
             if resolved == meta_key: return (True, v)
         return (False, None)
     def _metadata_field_key_expr(self, target_mod: ParsedModule, rhs: ast.expr, meta_key: str, meta_offset: int | None) -> tuple[bool, ast.expr | None]:
-        """Resolve one dataclass field's metadata key expression for `meta_key`.
-
-                        Returns `(participates, key_expr)`: `(False, None)` means the field does not
-                        carry `meta_key` and is skipped by `if meta_key in field.metadata`;
-                        `(True, None)` means the field could participate but its key is not provable;
-                        `(True, expr)` means `expr` is the exact key expression in `target_mod`.
-                        """
         if not isinstance(rhs, ast.Call): return (False, None)
         def _extract_from_field_call(field_call: ast.Call, arg_bindings: dict[str, ast.expr] | None=None) -> tuple[bool, ast.expr | None]:
             meta_expr: ast.expr | None = None
@@ -460,13 +399,11 @@ class NamespaceReaders(ClassAttributeReaders):
         if len((effective_body := self._body_without_docstring(helper_fn.body))) != 1 or not isinstance(effective_body[0], ast.Return): return (True, None)
         if not isinstance((ret_val := effective_body[0].value), ast.Call): return (True, None)
         if (ret_val.func.id if isinstance(ret_val.func, ast.Name) else ret_val.func.attr if isinstance(ret_val.func, ast.Attribute) else None) != 'field': return (True, None)
-        pos_params = (*helper_fn.args.posonlyargs, *helper_fn.args.args)
-        if len(rhs.args) > len(pos_params): return (True, None)
+        if len(rhs.args) > len((pos_params := (*helper_fn.args.posonlyargs, *helper_fn.args.args))): return (True, None)
         bindings: dict[str, ast.expr] = {param.arg: arg for param, arg in zip(pos_params, rhs.args)}
         bindings.update(kw_bindings)
         return _extract_from_field_call(ret_val, bindings)
     def _parse_metadata_fields_helper(self, target_mod: ParsedModule, helper_name: str, target_slot: int) -> tuple[str, int | None, bool] | None:
-        """Inspect a helper `def helper(cls): return tuple((decl.name, *decl.metadata[KEY]) for decl in fields(cls) if KEY in decl.metadata)` and return `(meta_key, meta_offset, filters_missing_meta)` for unpacked position `target_slot`."""
         if (helper_fn := next((stmt for stmt in target_mod.module.body if isinstance(stmt, ast.FunctionDef) and stmt.name == helper_name), None)) is None or len((pos_params := (*helper_fn.args.posonlyargs, *helper_fn.args.args))) != 1:
             return None
         cls_param = pos_params[0].arg
@@ -511,7 +448,6 @@ class NamespaceReaders(ClassAttributeReaders):
                     if resolve_constant_str_expr(self.snapshot, target_mod, cond_key) == meta_key: filters_missing = True
         return (meta_key, meta_offset, filters_missing)
     def _feeds_metadata_keyed_classmethod(self, caller_mod: ParsedModule, ns_expr: ast.expr, call_node: ast.AST | None, deleted: frozenset[str]) -> bool:
-        """Whether passing `ns_expr` into `TargetCls.from_namespace(ns_expr, ...)` only reads constant metadata keys declared on `TargetCls`'s dataclass fields, none of which are in `deleted`."""
         if not isinstance(call_node, ast.Call) or not isinstance(call_node.func, ast.Attribute): return False
         cls_expr = call_node.func.value
         method_name = call_node.func.attr
@@ -600,7 +536,6 @@ class NamespaceReaders(ClassAttributeReaders):
                 if key_expr is None or (resolved_key := resolve_constant_str_expr(self.snapshot, target_mod, key_expr)) is None or resolved_key in deleted: return False
         return True
     def _isinstance_guard_disjoint(self, module: ParsedModule, attr_node: ast.Attribute, carrier_symbol: str, carrier_family: frozenset[str]) -> bool:
-        """Whether `attr_node.value` is a name narrowed by an enclosing `if isinstance(name, C):` to a scanned class disjoint from `carrier_family`."""
         if not isinstance(attr_node.value, ast.Name): return False
         var_name = attr_node.value.id
         parents = module.syntax_index.parent_index
@@ -618,7 +553,6 @@ class NamespaceReaders(ClassAttributeReaders):
             cursor = parents.get(cursor)
         return False
     def _frozen_dataclass_field_asks_other(self, carrier_mod: ParsedModule, carrier_cls: ast.ClassDef, field_name: str, indexed: CompactIndexedClass, deleted: frozenset[str]) -> bool:
-        """Whether every read of `*.<field_name>` across the repository that can target an instance of frozen dataclass `carrier_cls` only reads keys disjoint from `deleted`."""
         if not self._is_frozen_dataclass(carrier_cls) or (carrier_symbol := self._class_symbol(carrier_mod, carrier_cls)) is None: return False
         verdicts = self.snapshot.class_overlap_verdicts
         carrier_family = frozenset((carrier_symbol, *verdicts.class_index.descendant_symbols(carrier_symbol)))
@@ -631,8 +565,8 @@ class NamespaceReaders(ClassAttributeReaders):
                     case ast.Call(func=ast.Name(id='getattr'), args=[_, ast.Constant(value=str() as attr_val), *_]) if attr_val == field_name: return False
             for _idx, attr_node in scanned.syntax_index.indexed_nodes_of_type(ast.Attribute):
                 if attr_node.attr != field_name or not isinstance(attr_node.ctx, ast.Load): continue
-                if isinstance((recv := attr_node.value), ast.Name) and recv.id == 'self':
-                    if (encl_sym := (None if (encl := AttributeWriteIndex.enclosing_class(scanned, attr_node)) is None else self._class_symbol(scanned, encl))) is not None and encl_sym not in carrier_family: continue
+                if (isinstance((recv := attr_node.value), ast.Name) and recv.id == 'self') and ((encl_sym := (None if (encl := AttributeWriteIndex.enclosing_class(scanned, attr_node)) is None else self._class_symbol(scanned, encl))) is not None and encl_sym not in carrier_family):
+                    continue
                 if self._expr_asks_other(scanned, attr_node, (attr_parent := parents.get(attr_node)), None if attr_parent is None else parents.get(attr_parent), indexed, deleted) or self._feeds_metadata_keyed_classmethod(scanned, attr_node, attr_parent, deleted) or self._isinstance_guard_disjoint(scanned, attr_node, carrier_symbol, carrier_family):
                     continue
                 unchecked_receivers[ReceiverSpan.of(scanned.file_path, recv)] = (scanned, recv)
@@ -667,12 +601,8 @@ class NamespaceReaders(ClassAttributeReaders):
                 match siblings[idx + 1]:
                     case ast.If(test=ast.UnaryOp(op=ast.Not(), operand=inner), body=if_body, orelse=[]) if _is_mutable_mapping_check(inner, assigned_var) and self._stmts_always_exit(if_body): return True
         own_nodes, nested_scopes = local_nodes_and_nested_scopes(enclosing_fn)
-        forbidden_names: set[str] = set()
-        for node in own_nodes:
-            if isinstance(node, SCOPE_DECLARATION_NODES): forbidden_names.update(node.names)
-        for nested in nested_scopes:
-            for inner in ast.walk(nested):
-                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load): forbidden_names.add(inner.id)
+        forbidden_names: set[str] = {_item for node in own_nodes if isinstance(node, SCOPE_DECLARATION_NODES) for _item in node.names}
+        for nested in nested_scopes: forbidden_names.update((inner.id for inner in ast.walk(nested) if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load)))
         worklist = [assigned_var]
         checked: set[str] = set()
         while worklist:
@@ -693,10 +623,9 @@ class NamespaceReaders(ClassAttributeReaders):
                     case _: return False
         return True
     def _private_helper_return_asks_other(self, module: ParsedModule, read: ast.expr, parent: ast.AST | None, indexed: CompactIndexedClass, deleted: frozenset[str]) -> bool:
-        """When a private top-level helper `_helper(...)` returns `vars(x)` and is never imported outside `module` or referenced except by direct calls in `module`, trace every call site in `module` (including storage into a frozen dataclass field)."""
         if not (isinstance(parent, ast.Return) and parent.value is read): return False
-        parents = module.syntax_index.parent_index
-        if not isinstance((helper_fn := self._enclosing_function(module, read)), ast.FunctionDef) or parents.get(helper_fn) is not module.module or (not helper_fn.name.startswith('_')): return False
+        if not isinstance((helper_fn := self._enclosing_function(module, read)), ast.FunctionDef) or (parents := module.syntax_index.parent_index).get(helper_fn) is not module.module or (not helper_fn.name.startswith('_')):
+            return False
         helper_name = helper_fn.name
         for scanned in self.snapshot.module_set:
             if scanned.module_name == module.module_name or (helper_name not in scanned.source and '*' not in scanned.source): continue
@@ -726,16 +655,6 @@ class NamespaceReaders(ClassAttributeReaders):
                 return False
         return True
     def asks_another_key(self, module: ParsedModule, read: ast.expr, parent: ast.AST | None, around: ast.AST | None, indexed: CompactIndexedClass, deleted: frozenset[str]) -> bool:
-        """Whether the read asks only for keys no deleted name can be: one
-            constant key that is not deleted (`ns["k"]`, `ns.get("k")`, `"k" in ns`, or
-            `"k" in {name for ... in ns}`, which collects the names to ask the same),
-            `self.<attribute>` whose every write builds a text with a constant
-            prefix or suffix no deleted name has, `cls.<ATTR>` / `mcs.<ATTR>` constant
-            class strings, a local the function binds once to such a text
-            (`local_text_avoids`), a private top-level `return vars(x)` helper whose
-            every call site only queries keys disjoint from `deleted`, or a name that
-            only holds what the read class's own annotations declare (`OwnAnnotationKeys`)
-            while the class losing the members annotates none of them."""
         if self._expr_asks_other(module, read, parent, around, indexed, deleted) or self._private_helper_return_asks_other(module, read, parent, indexed, deleted): return True
         assigned_var: str | None = None
         binding_stmt: ast.AST | None = None
@@ -766,20 +685,16 @@ class NamespaceReaders(ClassAttributeReaders):
             cursor = parent_index.get(cursor)
         return False if enclosing_fn is None else self._local_var_asks_other(module, enclosing_fn, assigned_var, binding_stmt, indexed, deleted)
     def own_annotations(self, indexed: CompactIndexedClass) -> frozenset[str] | None:
-        """The names `indexed`'s own body annotates, or None when the body also spells `__annotations__` or `__annotate__` and so may set others."""
         module = self.snapshot.parsed_module_for_source_path(indexed.file_path)
         return next((None if any((isinstance(inner, ast.Name) and inner.id in ANNOTATION_SLOTS or (isinstance(inner, ast.Attribute) and inner.attr in ANNOTATION_SLOTS) or (isinstance(inner, ast.Constant) and inner.value in ANNOTATION_SLOTS) for inner in ast.walk(node))) else frozenset((statement.target.id for statement in node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name))) for node in ast.walk(module.module) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (indexed.line in (node.lineno, *(decorator.lineno for decorator in node.decorator_list)))), None)
-    def resolves_annotations_only(self, module: ParsedModule, read: ast.expr, deleted: frozenset[str]) -> bool:
-        """The namespace only becomes `localns` of `get_type_hints`, directly or merged through `dict(...)` and `|`, so it answers only names annotations spell: no deleted name is one of them."""
-        return namespace_feeds_get_type_hints_localns(read, module.syntax_index.parent_index) and deleted.isdisjoint(self.snapshot.module_set.fact(AnnotationNames).names)
+    def resolves_annotations_only(self, module: ParsedModule, read: ast.expr, deleted: frozenset[str]) -> bool: return namespace_feeds_get_type_hints_localns(read, module.syntax_index.parent_index) and deleted.isdisjoint(self.snapshot.module_set.fact(AnnotationNames).names)
     NON_STRING_BUILTINS: ClassVar[frozenset[str]] = frozenset({'int', 'float', 'bool', 'bytes', 'None'})
     NON_TYPE_DECORATORS: ClassVar[frozenset[str]] = frozenset({'classmethod', 'staticmethod', 'property', 'abstractmethod', 'override', 'cached_property'})
     def _class_symbol(self, module: ParsedModule, node: ast.ClassDef) -> str | None:
         lines = (node.lineno, *(decorator.lineno for decorator in node.decorator_list))
         return next((indexed.symbol for indexed in self.snapshot.class_overlap_verdicts.class_index.classes_by_symbol.values() if indexed.file_path == module.file_path and indexed.simple_name == node.name and (indexed.line in lines)), None)
     def _class_node(self, indexed: CompactIndexedClass) -> ast.ClassDef | None:
-        module = self.snapshot.parsed_module_for_source_path(indexed.file_path)
-        return next((node for node in ast.walk(module.module) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (indexed.line in (node.lineno, *(decorator.lineno for decorator in node.decorator_list)))), None)
+        return next((node for node in ast.walk(self.snapshot.parsed_module_for_source_path(indexed.file_path).module) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (indexed.line in (node.lineno, *(decorator.lineno for decorator in node.decorator_list)))), None)
     @classmethod
     def _is_non_string_annotation(cls, annotation: ast.expr | None) -> bool:
         match annotation:
@@ -789,7 +704,6 @@ class NamespaceReaders(ClassAttributeReaders):
         return False
     @classmethod
     def non_string_value(cls, module: ParsedModule, value: ast.expr) -> bool:
-        """Whether `value` is provably never a `str` (so it can never match a deleted class-namespace identifier key)."""
         match value:
             case ast.Constant(value=constant): return not isinstance(constant, str)
             case ast.UnaryOp(op=ast.UAdd() | ast.USub() | ast.Invert() | ast.Not()): return True
@@ -805,7 +719,6 @@ class NamespaceReaders(ClassAttributeReaders):
         return False
     @staticmethod
     def _self_alias_class(module: ParsedModule, receiver: ast.Name) -> ast.ClassDef | None:
-        """When `receiver` is a closure-captured alias bound once to `self` in an enclosing method (`fake = self`), return that enclosing method's `ClassDef`."""
         parents = module.syntax_index.parent_index
         scope: ast.AST | None = parents.get(receiver)
         while scope is not None:
@@ -823,7 +736,6 @@ class NamespaceReaders(ClassAttributeReaders):
         return False
     def _write_value_avoids(self, entry: AttributeWrite, deleted: frozenset[str]) -> bool: return False if entry.value is None else self.text_avoids(entry.value, deleted) or self.non_string_value(entry.module, entry.value)
     def keys_avoid(self, module: ParsedModule, read: ast.expr, attribute: str, deleted: frozenset[str]) -> bool:
-        """Every write of `attribute` that can reach the reading class's `self` writes a key provably disjoint from `deleted` (either a formatted text whose prefix/suffix avoids `deleted`, or a non-`str` value), and writes on unrelated classes' `self` or `self`-aliases cannot affect it."""
         if (owner := AttributeWriteIndex.enclosing_class(module, read)) is None or not (entries := self.snapshot.module_set.fact(AttributeWriteIndex).writes_by_attribute.get(attribute, ())): return False
         owner_symbol = self._class_symbol(module, owner)
         owner_mro_universe = None if owner_symbol is None else self.snapshot.class_overlap_verdicts.mro_universe_for_family(owner_symbol)
@@ -853,22 +765,21 @@ class NamespaceReaders(ClassAttributeReaders):
             for base_name in current.declared_base_names:
                 if base_name.rsplit('.', 1)[-1] in self._ENUM_BASE_NAMES: return True
         return False
-    def _is_enum_member_expr(self, module: ParsedModule, value: ast.expr) -> bool:
-        match value:
-            case ast.Attribute(value=owner_expr, attr=attr_name) if not attr_name.startswith('_'): pass
-            case _: return False
-        if (witness := self.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, owner_expr, line=value.lineno)) is None or (enum_cls := self.snapshot.class_overlap_verdicts.class_index.classes_by_symbol.get(witness.qualified_name)) is None or (not self._is_enum_class(enum_cls)) or (attr_name in enum_cls.method_names) or ((enum_node := self._class_node(enum_cls)) is None):
-            return False
-        for stmt in enum_node.body:
-            match stmt:
-                case ast.ClassDef(name=nested_name) if nested_name == attr_name: return False
-                case ast.Assign(targets=targets) if any((isinstance(t, ast.Name) and t.id == attr_name for t in targets)): return True
-                case ast.AnnAssign(target=ast.Name(id=bound_name)) if bound_name == attr_name: return True
-        return False
     def _is_provably_non_type_value(self, module: ParsedModule, value: ast.expr) -> bool:
         match value:
             case ast.Constant() | ast.Tuple() | ast.List() | ast.Set() | ast.Dict(): return True
-            case ast.Attribute(): return self._is_enum_member_expr(module, value)
+            case ast.Attribute():
+                match value:
+                    case ast.Attribute(value=owner_expr, attr=attr_name) if not attr_name.startswith('_'): pass
+                    case _: return False
+                if (witness := self.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, owner_expr, line=value.lineno)) is None or (enum_cls := self.snapshot.class_overlap_verdicts.class_index.classes_by_symbol.get(witness.qualified_name)) is None or (not self._is_enum_class(enum_cls)) or (attr_name in enum_cls.method_names) or ((enum_node := self._class_node(enum_cls)) is None):
+                    return False
+                for stmt in enum_node.body:
+                    match stmt:
+                        case ast.ClassDef(name=nested_name) if nested_name == attr_name: return False
+                        case ast.Assign(targets=targets) if any((isinstance(t, ast.Name) and t.id == attr_name for t in targets)): return True
+                        case ast.AnnAssign(target=ast.Name(id=bound_name)) if bound_name == attr_name: return True
+                return False
         return False
     def _concrete_non_enum_dataclass(self, module: ParsedModule, target_expr: ast.expr) -> CompactIndexedClass | None:
         if (witness := self.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, target_expr, line=target_expr.lineno)) is None: return None
@@ -885,10 +796,6 @@ class NamespaceReaders(ClassAttributeReaders):
                 if (parent_cls := classes.get(base_symbol)) is not None: stack.append(parent_cls)
         return target_cls
     def deleted_are_non_types(self, indexed: CompactIndexedClass, deleted: frozenset[str]) -> bool:
-        """Whether every member in `deleted` on `indexed` is a plain/standard-decorated
-            function/method/property, literal constant/container, resolved Enum member, or
-            absent from a straight-line class body (e.g. a newly hoisted step method name),
-            so never `isinstance(..., type)` or an instance of an unrelated concrete dataclass."""
         if (node := self._class_node(indexed)) is None or not deleted: return False
         declaring_module = self.snapshot.parsed_module_for_source_path(indexed.file_path)
         matched: set[str] = set()
@@ -911,15 +818,14 @@ class NamespaceReaders(ClassAttributeReaders):
                     else: return False
                 case ast.If() | ast.For() | ast.AsyncFor() | ast.While() | ast.With() | ast.AsyncWith() | ast.Try() | ast.TryStar() | ast.Match() | ast.Import() | ast.ImportFrom(): has_dynamic_body = True
         return matched == deleted or not has_dynamic_body
-    def _isinstance_target_excludes_non_types(self, module: ParsedModule, target_expr: ast.expr) -> bool:
-        match target_expr:
-            case ast.Name(id='type'):
-                return (witness := self.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, target_expr, line=target_expr.lineno)) is None or witness.qualified_name == 'builtins.type'
-            case ast.Name() | ast.Attribute(): return self._concrete_non_enum_dataclass(module, target_expr) is not None
-        return False
     def _is_isinstance_non_type_filter(self, module: ParsedModule, expr: ast.expr, var_name: str) -> bool:
         match expr:
-            case ast.Call(func=ast.Name(id='isinstance'), args=[ast.Name(id=checked), target_expr], keywords=[]) if checked == var_name: return self._isinstance_target_excludes_non_types(module, target_expr)
+            case ast.Call(func=ast.Name(id='isinstance'), args=[ast.Name(id=checked), target_expr], keywords=[]) if checked == var_name:
+                match target_expr:
+                    case ast.Name(id='type'):
+                        return (witness := self.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, target_expr, line=target_expr.lineno)) is None or witness.qualified_name == 'builtins.type'
+                    case ast.Name() | ast.Attribute(): return self._concrete_non_enum_dataclass(module, target_expr) is not None
+                return False
             case ast.BoolOp(op=ast.And(), values=values): return any((self._is_isinstance_non_type_filter(module, value, var_name) for value in values))
         return False
     def _skips_non_types(self, module: ParsedModule, test: ast.expr, var_name: str) -> bool:
@@ -947,10 +853,6 @@ class NamespaceReaders(ClassAttributeReaders):
             return False
         return True
     def values_filtered_to_types(self, module: ParsedModule, read: ast.expr, parent: ast.AST | None, around: ast.AST | None, indexed: CompactIndexedClass, deleted: frozenset[str]) -> bool:
-        """`vars(X).values()` / `X.__dict__.values()` or `.items()` feeds only a loop,
-            comprehension, or worklist that filters values via `isinstance(v, type)` or
-            `isinstance(v, ConcreteDataclass)`, and every deleted member is a non-type
-            method, property, literal constant/container, or Enum member."""
         iter_kind: str = ''
         match (parent, around):
             case [ast.Attribute(value=target, attr='values' | 'items' as kind), ast.Call(func=func, args=[], keywords=[])] if target is read and func is parent: iter_kind = kind
@@ -980,7 +882,6 @@ class NamespaceReaders(ClassAttributeReaders):
         return False
     @staticmethod
     def _is_pure_type_hints_assert_body(statements: list[ast.stmt]) -> tuple[bool, bool]:
-        """Returns `(all_pure, saw_type_hints_assert)` for a loop body that only unwraps members and asserts `get_type_hints(...)` with no mutations, returns, or other calls."""
         saw_assert = False
         allowed_calls = frozenset({'get_type_hints', 'isfunction'})
         for statement in statements:
@@ -1010,10 +911,6 @@ class NamespaceReaders(ClassAttributeReaders):
                 case _: return (False, False)
         return (True, saw_assert)
     def checks_mro_membership_only(self, module: ParsedModule, read: ast.expr, parent: ast.AST | None, around: ast.AST | None, indexed: CompactIndexedClass, deleted: frozenset[str], *, preserved_on_ancestor: frozenset[str]=frozenset()) -> bool:
-        """`any(k in base.__dict__ for base in X.__mro__)` tests membership across the
-                whole MRO. When every deleted member is already bound by a strict ancestor of
-                `indexed`, any MRO containing `indexed` also contains that ancestor, so the
-                membership result is identical before and after deletion."""
         if not deleted: return False
         match (parent, around):
             case [ast.Compare(ops=[ast.In()], comparators=[target]), ast.GeneratorExp(elt=elt, generators=[ast.comprehension(target=ast.Name(id=loop_var), iter=ast.Attribute(attr='__mro__'), ifs=[], is_async=0)])] if target is read and elt is parent:
@@ -1029,7 +926,6 @@ class NamespaceReaders(ClassAttributeReaders):
         ancestors = class_index.ancestor_symbols(indexed.symbol)
         return all((name in preserved_on_ancestor or any((name in classes[anc].member_binding_names for anc in ancestors if anc in classes)) for name in deleted))
     def asserts_type_hints_only(self, module: ParsedModule, read: ast.expr, parent: ast.AST | None, around: ast.AST | None) -> bool:
-        """`for name, member in vars(cls).items(): ... assert get_type_hints(callback)` only checks that existing members' annotations resolve, with no side effects, counts, or return values that deleting a member from `vars(cls)` can break."""
         match (parent, around):
             case [ast.Attribute(value=target, attr='items'), ast.Call(func=func, args=[], keywords=[])] if target is read and func is parent: pass
             case _: return False
@@ -1039,11 +935,6 @@ class NamespaceReaders(ClassAttributeReaders):
                 return ok and saw_assert
         return False
     def local_text_avoids(self, module: ParsedModule, read: ast.expr, name: str, deleted: frozenset[str]) -> bool:
-        """The key is a local of the function the read stands in, bound there once,
-            to a text with a constant prefix or suffix no deleted name has:
-            `name = f"action_{declared}"`, then `name in base.__dict__`. A parameter, a
-            second binding, or a comprehension around the read binding the name is not
-            that local."""
         parents = module.syntax_index.parent_index
         scope: ast.AST | None = parents.get(read)
         while scope is not None and (not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))):
@@ -1058,7 +949,6 @@ class NamespaceReaders(ClassAttributeReaders):
             case ast.Assign(targets=[target], value=value) if target is stores[0]: return self.text_avoids(value, deleted)
         return False
     def private_param_avoids(self, module: ParsedModule, read: ast.expr, name: str, deleted: frozenset[str]) -> bool:
-        """The key is an unmutated parameter of a top-level private helper (`def _helper(..., attr: str)`), never referenced outside `module`, never escaped or dynamically looked up by name, and every direct call passes a string expression disjoint from `deleted`."""
         parents = module.syntax_index.parent_index
         scope: ast.AST | None = parents.get(read)
         while scope is not None and (not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))):
@@ -1123,7 +1013,6 @@ MemberDeletionCreationProof = declare_record('MemberDeletionCreationProof', [('b
 
 @dataclass
 class MemberDeletionReads(OrderPreservingReads):
-    """One creation function's reads, judged against the deleted members."""
     proof: MemberDeletionCreationProof
     @property
     def unproved(self) -> str: return f'NRA needs a proof that deleting {self.proof.owner_name} leaves it unchanged'
@@ -1148,7 +1037,6 @@ class MemberDeletionReads(OrderPreservingReads):
         super().require_base(node, parent)
 
 class HeaderSlotAligner(ABC):
-    """Per-slot strategy invoked polymorphically by `HeaderAnnotationSlot.align_sibling_slot`."""
     @abstractmethod
     def align_return(self, slot: ReturnAnnotationSlot) -> None: raise NotImplementedError
     @abstractmethod
@@ -1157,7 +1045,6 @@ class HeaderSlotAligner(ABC):
     def require_uniform(self, slot: HeaderAnnotationSlot) -> None: raise NotImplementedError
 
 class HeaderAnnotationSlot(ABC):
-    """One annotation position on a method header."""
     @abstractmethod
     def __str__(self) -> str: raise NotImplementedError
     @abstractmethod
@@ -1170,7 +1057,6 @@ class HeaderAnnotationSlot(ABC):
 
 @dataclass(frozen=True)
 class ReturnAnnotationSlot(HeaderAnnotationSlot):
-    """Return annotation slot (`-> T`) on a method header."""
     def __str__(self) -> str: return 'return'
     def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None: return annotations[0] if (annotations := declared_annotations(statement)) else None
     def set_annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef, replacement: ast.expr | None) -> None: statement.returns = replacement
@@ -1180,7 +1066,6 @@ class ReturnAnnotationSlot(HeaderAnnotationSlot):
 
 @dataclass(frozen=True)
 class _IndexedParamAnnotationSlot(HeaderAnnotationSlot):
-    """Indexed positional parameter annotation slot (`posonly` or `arg`)."""
     index: int
     _prefix: ClassVar[str]
     def __str__(self) -> str: return f'{self._prefix}:{self.index}'
@@ -1188,9 +1073,7 @@ class _IndexedParamAnnotationSlot(HeaderAnnotationSlot):
     def _param_list(self, args: ast.arguments) -> list[ast.arg]: raise NotImplementedError
     @abstractmethod
     def _replace_param_list(self, args: ast.arguments, updated: list[ast.arg]) -> None: raise NotImplementedError
-    def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None:
-        if self.index >= len((params := self._param_list(statement.args))): return None
-        return annotations[0] if (annotations := declared_annotations(params[self.index])) else None
+    def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None: return None if self.index >= len((params := self._param_list(statement.args))) else annotations[0] if (annotations := declared_annotations(params[self.index])) else None
     def set_annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef, replacement: ast.expr | None) -> None:
         params = list(self._param_list(statement.args))
         arg = copy.copy(params[self.index])
@@ -1200,21 +1083,18 @@ class _IndexedParamAnnotationSlot(HeaderAnnotationSlot):
 
 @dataclass(frozen=True)
 class PosOnlyAnnotationSlot(_IndexedParamAnnotationSlot):
-    """Positional-only parameter annotation slot."""
     _prefix: ClassVar[str] = 'posonly'
     def _param_list(self, args: ast.arguments) -> list[ast.arg]: return args.posonlyargs
     def _replace_param_list(self, args: ast.arguments, updated: list[ast.arg]) -> None: args.posonlyargs = updated
 
 @dataclass(frozen=True)
 class ArgAnnotationSlot(_IndexedParamAnnotationSlot):
-    """Regular positional/keyword parameter annotation slot."""
     _prefix: ClassVar[str] = 'arg'
     def _param_list(self, args: ast.arguments) -> list[ast.arg]: return args.args
     def _replace_param_list(self, args: ast.arguments, updated: list[ast.arg]) -> None: args.args = updated
 
 @dataclass(frozen=True)
 class _OptionalSingleArgSlot(HeaderAnnotationSlot):
-    """Optional single variadic parameter annotation slot (`*args` or `**kwargs`)."""
     _label: ClassVar[str]
     def __str__(self) -> str: return self._label
     def align_sibling_slot(self, aligner: HeaderSlotAligner) -> None: aligner.require_uniform(self)
@@ -1222,9 +1102,7 @@ class _OptionalSingleArgSlot(HeaderAnnotationSlot):
     def _single_arg(self, args: ast.arguments) -> ast.arg | None: raise NotImplementedError
     @abstractmethod
     def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None: raise NotImplementedError
-    def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None:
-        if (arg := self._single_arg(statement.args)) is None: return None
-        return annotations[0] if (annotations := declared_annotations(arg)) else None
+    def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None: return None if (arg := self._single_arg(statement.args)) is None else annotations[0] if (annotations := declared_annotations(arg)) else None
     def set_annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef, replacement: ast.expr | None) -> None:
         if (arg := self._single_arg(statement.args)) is None: return
         copied = copy.copy(arg)
@@ -1233,21 +1111,18 @@ class _OptionalSingleArgSlot(HeaderAnnotationSlot):
 
 @dataclass(frozen=True)
 class VarArgAnnotationSlot(_OptionalSingleArgSlot):
-    """`*args` annotation slot."""
     _label: ClassVar[str] = 'vararg'
     def _single_arg(self, args: ast.arguments) -> ast.arg | None: return args.vararg
     def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None: args.vararg = updated
 
 @dataclass(frozen=True)
 class KwArgAnnotationSlot(_OptionalSingleArgSlot):
-    """`**kwargs` annotation slot."""
     _label: ClassVar[str] = 'kwarg'
     def _single_arg(self, args: ast.arguments) -> ast.arg | None: return args.kwarg
     def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None: args.kwarg = updated
 
 @dataclass(frozen=True)
 class KwOnlyAnnotationSlot(HeaderAnnotationSlot):
-    """Keyword-only parameter annotation slot, keyed by parameter name."""
     name: str
     def __str__(self) -> str: return f'kwonly:{self.name}'
     def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None:
@@ -1269,24 +1144,20 @@ _VARARG_ANNOTATION_SLOT = VarArgAnnotationSlot()
 _KWARG_ANNOTATION_SLOT = KwArgAnnotationSlot()
 
 def method_header_annotations(statement: ast.stmt) -> dict[HeaderAnnotationSlot, str]:
-    """Non-empty parameter and return annotations spelled on one method header."""
     if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)): return {}
-    annotations: dict[HeaderAnnotationSlot, str] = {}
     args = statement.args
-    for index, arg in enumerate(args.posonlyargs):
-        for ann in declared_annotations(arg): annotations[PosOnlyAnnotationSlot(index)] = ast.unparse(ann)
+    annotations: dict[HeaderAnnotationSlot, str] = {PosOnlyAnnotationSlot(index): ast.unparse(ann) for index, arg in enumerate(args.posonlyargs) for ann in declared_annotations(arg)}
     for index, arg in enumerate(args.args):
         for ann in declared_annotations(arg): annotations[ArgAnnotationSlot(index)] = ast.unparse(ann)
     if (vararg_ann := _VARARG_ANNOTATION_SLOT.annotation_on(statement)) is not None: annotations[_VARARG_ANNOTATION_SLOT] = ast.unparse(vararg_ann)
     for arg in args.kwonlyargs:
         for ann in declared_annotations(arg): annotations[KwOnlyAnnotationSlot(arg.arg)] = ast.unparse(ann)
     if (kwarg_ann := _KWARG_ANNOTATION_SLOT.annotation_on(statement)) is not None: annotations[_KWARG_ANNOTATION_SLOT] = ast.unparse(kwarg_ann)
-    for ret in declared_annotations(statement): annotations[RETURN_ANNOTATION_SLOT] = ast.unparse(ret)
+    annotations.update({RETURN_ANNOTATION_SLOT: ast.unparse(ret) for ret in declared_annotations(statement)})
     return annotations
 
 @dataclass(frozen=True)
 class RestatedOverrideDeletion:
-    """One class's members that restate what it inherits, proved deletable."""
     overlap: OverlapClass
     restated: tuple[tuple[RestatedDeclarations, str], ...]
     'Each restatement, with the class whose copy lookup reaches instead.'
@@ -1314,7 +1185,6 @@ class RestatedOverrideDeletion:
         return cls(overlap, tuple(restated))
     @staticmethod
     def _require_inherited_preserves_annotations(overlap: OverlapClass, inherited_overlap: OverlapClass, restatement: RestatedDeclarations, name: str) -> None:
-        """Deleting an override must not silently drop or alter type annotations the subclass declared and the inherited definition lacks or spells differently."""
         if len(restatement.statements) != 1 or not (child_annotations := method_header_annotations(restatement.statements[0])) or len((inherited_statements := inherited_overlap.statements_declaring((name,)))) != 1:
             return
         inherited_annotations = method_header_annotations(inherited_statements[0])
@@ -1323,7 +1193,6 @@ class RestatedOverrideDeletion:
             raise NeedsInput(f"`{overlap.qualname}.{name}` declares type annotation(s) ({', '.join(changed)}) not matched on `{inherited_overlap.qualname}.{name}`: align the annotations on `{inherited_overlap.qualname}.{name}` before deleting the override", NeededInput.SOURCE_CHANGE)
     @staticmethod
     def require_once_per_class(proof: ClassCreationProof, overlap: OverlapClass, statement: ast.stmt) -> None:
-        """What the class body evaluates for the member does nothing per class: it calls nothing, a decorator NRA models aside."""
         evaluated: list[ast.AST] = []
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for decorator in statement.decorator_list:
@@ -1336,17 +1205,12 @@ class RestatedOverrideDeletion:
     _RICH_REPR_AUTO_SENSITIVE = frozenset({'__rich_repr__', '__repr__', '__init__'})
     @staticmethod
     def require_plain_decorators(proof: ClassCreationProof, overlap: OverlapClass) -> None:
-        """A class decorator may read the namespace it receives; `dataclass` reads only annotated names and the methods it generates, and `rich.repr.auto` reads only `__rich_repr__` / `__init__` and writes `__repr__` / `__rich_repr__`, none of which an unrelated deletion here touches."""
         for decorator in overlap.node.decorator_list:
-            called = decorator.func if isinstance(decorator, ast.Call) else decorator
-            if (qualified := proof.qualified(overlap.facts, called, decorator.lineno)) == 'dataclasses.dataclass' or (qualified == 'rich.repr.auto' and (not proof.moved & RestatedOverrideDeletion._RICH_REPR_AUTO_SENSITIVE)):
-                continue
-            raise NeedsInput(f'`{overlap.qualname}` is decorated by `{ast.unparse(decorator)}`, which may read its namespace: NRA needs a proof that deleting members leaves it unchanged', NeededInput.PROOF)
+            if not ((qualified := proof.qualified(overlap.facts, decorator.func if isinstance(decorator, ast.Call) else decorator, decorator.lineno)) == 'dataclasses.dataclass' or (qualified == 'rich.repr.auto' and (not proof.moved & RestatedOverrideDeletion._RICH_REPR_AUTO_SENSITIVE))):
+                raise NeedsInput(f'`{overlap.qualname}` is decorated by `{ast.unparse(decorator)}`, which may read its namespace: NRA needs a proof that deleting members leaves it unchanged', NeededInput.PROOF)
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         deletion = StatementDeletionSource(source=snapshot.sources_by_file_path[self.overlap.file_path], node=self.overlap.node, file_path=self.overlap.file_path)
-        written = tuple((statement for restatement, _inherited in self.restated for statement in restatement.written_statements))
-        statements = tuple((statement for restatement, _inherited in self.restated for statement in restatement.statements))
-        return (*deletion.physical_edits(file_path=self.overlap.file_path, replacements=deletion.replacements_for_statements(written), rationale=rationale), *obsolete_import_edits(snapshot, self.overlap.file_path, statements, rationale))
+        return (*deletion.physical_edits(file_path=self.overlap.file_path, replacements=deletion.replacements_for_statements(tuple((statement for restatement, _inherited in self.restated for statement in restatement.written_statements))), rationale=rationale), *obsolete_import_edits(snapshot, self.overlap.file_path, tuple((statement for restatement, _inherited in self.restated for statement in restatement.statements)), rationale))
     def rationale(self) -> str: return ' '.join((f"Deletes `{self.overlap.qualname}.{name}`: `{inherited.rpartition('.')[2]}` declares it the same way." for restatement, inherited in self.restated for name in restatement.names))
 
 def _names(statement: ast.stmt) -> frozenset[str]: return frozenset((target.id for target in statement.targets if isinstance(target, ast.Name))) or frozenset(('?',)) if isinstance(statement, ast.Assign) else frozenset((getattr(statement, 'name', '?'),))
@@ -1354,7 +1218,6 @@ def _names(statement: ast.stmt) -> frozenset[str]: return frozenset((target.id f
 DeleteRestatedOverridesOperation = declare_record('DeleteRestatedOverridesOperation', _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (deletion := RestatedOverrideDeletion.proved(snapshot, OverlapClass.require(snapshot, self.target))).edits(snapshot, self.rationale_text(deletion.rationale()))})
 
 def _generic_params_of_class(node: ast.ClassDef) -> tuple[str, ...]:
-    """Type parameter names declared via `class Foo[T, U]` or `class Foo(Generic[T, U])`."""
     params: list[str] = []
     for name in TYPE_PARAMETERS.names(node):
         if name not in params: params.append(name)
@@ -1365,12 +1228,11 @@ def _generic_params_of_class(node: ast.ClassDef) -> tuple[str, ...]:
     return tuple(params)
 
 def _generic_type_parameter_map(overlap: OverlapClass, inherited_overlap: OverlapClass) -> dict[str, str]:
-    """Map type parameters on `inherited_overlap` to concrete type arguments bound by `overlap`."""
     if not (params := _generic_params_of_class(inherited_overlap.node)): return {}
     inherited_name = inherited_overlap.node.name
     for base in overlap.node.bases:
-        if not isinstance(base, ast.Subscript) or (base.value.id if isinstance(base.value, ast.Name) else base.value.attr if isinstance(base.value, ast.Attribute) else None) != inherited_name: continue
-        if len((args := (base.slice.elts if isinstance(base.slice, ast.Tuple) else (base.slice,)))) == len(params): return {param: ast.unparse(arg) for param, arg in zip(params, args, strict=True)}
+        if not (not isinstance(base, ast.Subscript) or (base.value.id if isinstance(base.value, ast.Name) else base.value.attr if isinstance(base.value, ast.Attribute) else None) != inherited_name) and len((args := (base.slice.elts if isinstance(base.slice, ast.Tuple) else (base.slice,)))) == len(params):
+            return {param: ast.unparse(arg) for param, arg in zip(params, args, strict=True)}
     return {}
 
 def _substitute_type_params(annotation: str, subst: dict[str, str]) -> str:

@@ -1,9 +1,3 @@
-"""Host-wide capacity leases shared by NRA helpers and source generations.
-
-A claim is written before forking. The child waits until its exact process identity
-owns that claim, so a parent dying during handoff never leaves unreserved work running.
-Only proven-dead owners are removed; an inaccessible owner retains its capacity.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
@@ -26,7 +20,6 @@ ForecastAdmissionBudget = declare_record('ForecastAdmissionBudget', _bases=(Admi
 
 @dataclass(frozen=True)
 class AdmissionLane(ABC):
-    """Scheduling lane owning slot pool, channel isolation, RAM reserve, and queue priority."""
     lane_name: ClassVar[str]
     priority: ClassVar[int]
     aging_promotion_seconds: ClassVar[float] = 0.0
@@ -34,70 +27,36 @@ class AdmissionLane(ABC):
     reserve_share: ClassVar[float]
     min_reserve_kib: ClassVar[int] = 0
     idle_admit_cap_kib: ClassVar[int] = 0
-    "When nonzero and no counted lease is active, cap the first job's required spare budget so a\n    historical outlier peak cannot permanently starve an idle host."
     cold_fallback_cap_kib: ClassVar[int] = 1572864
-    'Cold-workload memory forecast cap before a workload records its own measured peak.'
     shares_repo_peak_history: ClassVar[bool] = True
-    'Whether cold forecasts read and completed runs update the shared repository peak.'
     cold_base_kib: ClassVar[int] = 0
     cold_per_module_kib: ClassVar[int] = 0
     cold_max_kib: ClassVar[int] = 0
     @contextmanager
-    def local_guard(self) -> Iterator[None]:
-        """The shared ledger already admits ordinary local work; no second capacity gate."""
-        yield
-    def permits_second_slot(self, available_kib: int, min_available_kib: int) -> bool:
-        """Whether host RAM permits opening an additional concurrent resident slot."""
-        return available_kib >= min_available_kib
-    def cold_forecast_kib(self, module_count: int=0) -> int:
-        """Cold-workload memory forecast before a workload records its own measured peak."""
-        return self.cold_fallback_cap_kib if self.cold_per_module_kib <= 0 else min(self.cold_max_kib, max(self.cold_fallback_cap_kib, self.cold_base_kib + max(0, module_count) * self.cold_per_module_kib))
-    def cohort_module_bucket(self, module_count: int) -> int:
-        """Coarse power-of-two module tier (min 256) isolating scoped vs full-repo cohorts."""
-        return 1 << max(8, (max(1, module_count) - 1).bit_length())
-    def workload_identity(self, domain: str, module_count: int, exact_identity: Callable[[], str]) -> str:
-        """Select the memory-forecast cohort key for a workload in this lane."""
-        return exact_identity()
-    def select_backend(self, backends: Any) -> Any:
-        """Select which worker backend serves jobs admitted in this lane."""
-        return backends.zygote_backend
+    def local_guard(self) -> Iterator[None]: yield
+    def permits_second_slot(self, available_kib: int, min_available_kib: int) -> bool: return available_kib >= min_available_kib
+    def cold_forecast_kib(self, module_count: int=0) -> int: return self.cold_fallback_cap_kib if self.cold_per_module_kib <= 0 else min(self.cold_max_kib, max(self.cold_fallback_cap_kib, self.cold_base_kib + max(0, module_count) * self.cold_per_module_kib))
+    def cohort_module_bucket(self, module_count: int) -> int: return 1 << max(8, (max(1, module_count) - 1).bit_length())
+    def workload_identity(self, domain: str, module_count: int, exact_identity: Callable[[], str]) -> str: return exact_identity()
+    def select_backend(self, backends: Any) -> Any: return backends.zygote_backend
     @classmethod
-    def slot_limit(cls) -> int:
-        """Cap concurrent jobs in this lane by both `max_jobs` and available cores."""
-        return max(1, min(cls.max_jobs, (os.cpu_count() or 2) - 1))
-    def effective_for(self, forecast_kib: int) -> AdmissionLane:
-        """Return the lane governing a job with this forecast peak."""
-        return self
+    def slot_limit(cls) -> int: return max(1, min(cls.max_jobs, (os.cpu_count() or 2) - 1))
+    def effective_for(self, forecast_kib: int) -> AdmissionLane: return self
     @abstractmethod
-    def channel_for(self, repository: str, directory: str) -> str:
-        """Serialization key: at most one job in this lane runs per channel at a time."""
-        raise NotImplementedError
-    def effective_reserve_kib(self, memory: HostMemory) -> int:
-        """Reserve floor this lane protects on `memory`."""
-        return memory.effective_reserve_kib(self.reserve_share, self.min_reserve_kib)
-    def budget_kib(self, memory: HostMemory) -> int:
-        """Host memory available to this lane after applying its reserve floor."""
-        return memory.spare_kib_with_reserve(self.reserve_share, self.min_reserve_kib)
-    def effective_priority(self, waited_seconds: float) -> float:
-        """Lane priority after wait-time aging so slower lanes never starve indefinitely."""
-        return float(self.priority) if self.aging_promotion_seconds <= 0.0 else max(0.0, float(self.priority) - max(waited_seconds, 0.0) / self.aging_promotion_seconds)
-    def shares_slot_pool_with(self, other: AdmissionLane) -> bool:
-        """Whether `other` draws from this lane's concurrent-job slot pool."""
-        return self == other
-    def reserved_growth_kib(self, reservations: tuple[MemoryReservation, ...]) -> int:
-        """Total remaining reserved growth across all live leases on the host memory ledger."""
-        return sum((item.remaining_kib for item in reservations))
+    def channel_for(self, repository: str, directory: str) -> str: raise NotImplementedError
+    def effective_reserve_kib(self, memory: HostMemory) -> int: return memory.effective_reserve_kib(self.reserve_share, self.min_reserve_kib)
+    def budget_kib(self, memory: HostMemory) -> int: return memory.spare_kib_with_reserve(self.reserve_share, self.min_reserve_kib)
+    def effective_priority(self, waited_seconds: float) -> float: return float(self.priority) if self.aging_promotion_seconds <= 0.0 else max(0.0, float(self.priority) - max(waited_seconds, 0.0) / self.aging_promotion_seconds)
+    def shares_slot_pool_with(self, other: AdmissionLane) -> bool: return self == other
+    def reserved_growth_kib(self, reservations: tuple[MemoryReservation, ...]) -> int: return sum((item.remaining_kib for item in reservations))
     def required_budget_kib(self, forecast_kib: int, *, has_active_counted: bool) -> int: return min(forecast_kib, self.idle_admit_cap_kib) if not has_active_counted and self.idle_admit_cap_kib > 0 else forecast_kib
     def permits_claim(self, channel: str, forecast_kib: int, live: tuple[MemoryReservation, ...], memory: HostMemory, *, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
-        """Decide whether live host leases and memory admit one new claim in this lane."""
         if len((same_pool := tuple((item for item in live if self.shares_slot_pool_with(item.lane))))) >= self.slot_limit() or any((item.channel == channel for item in same_pool)): return False
-        required = budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
-        return self.budget_kib(memory) - self.reserved_growth_kib(live) >= required
+        return self.budget_kib(memory) - self.reserved_growth_kib(live) >= budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
 HeavyAuditLane = declare_record('HeavyAuditLane', [('lane_name', 'ClassVar[str]', 'heavy-audit'), ('priority', 'ClassVar[int]', 2), ('aging_promotion_seconds', 'ClassVar[float]', 180.0), ('max_jobs', 'ClassVar[int]', 3), ('reserve_share', 'ClassVar[float]', HostMemory.reserve_share), ('min_reserve_kib', 'ClassVar[int]', 3145728), ('idle_admit_cap_kib', 'ClassVar[int]', 1048576)], _bases=(AdmissionLane,), namespace={'channel_for': lambda self, repository, directory: repository})
 
 @dataclass(frozen=True)
 class IsolatedWorktreeLane(AdmissionLane):
-    """Per-worktree admission lane with its own slot pool and isolated memory cohort."""
     priority: ClassVar[int] = 0
     shares_repo_peak_history: ClassVar[bool] = False
     channel_prefix: ClassVar[str]
@@ -110,13 +69,6 @@ class IsolatedWorktreeLane(AdmissionLane):
 
 @dataclass(frozen=True)
 class CodemodFastLane(IsolatedWorktreeLane):
-    """Bounded fast lane for AST codemods: 1 per worktree, 12% (min 1.75 GiB) reserve.
-
-    Codemods share one per-repo, per-corpus-tier fast-lane memory cohort (never inheriting heavy
-    `--diff-base` peaks), scale cold forecasts with submitted module count from
-    `cold_fallback_cap_kib` (512 MiB) up to `cold_max_kib` (2.5 GiB), and demote automatically to
-    `HeavyAuditLane` when their forecast exceeds `max_forecast_kib` (1.25 GiB).
-    """
     lane_name: ClassVar[str] = 'codemod-fast'
     mutation_lock_name: ClassVar[str] = 'heavy-run-codemod.lock'
     channel_prefix: ClassVar[str] = 'codemod'
@@ -130,7 +82,6 @@ class CodemodFastLane(IsolatedWorktreeLane):
     cold_max_kib: ClassVar[int] = 2621440
     @contextmanager
     def local_guard(self) -> Iterator[None]:
-        """Keep codemod mutation isolation across fast/heavy memory-pool promotion."""
         path = advisor_cache_layout.host_cache_home() / self.mutation_lock_name
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open('a+b') as lock:
@@ -181,8 +132,8 @@ class HostMemoryReservations:
         return tuple(live)
     def claim(self, execution_id: str, repository: str, forecast_kib: int, *, lane: AdmissionLane=HeavyAuditLane(), directory: str='', read_memory: Callable[[], HostMemory]=HostMemory.read, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         with self._locked():
-            live = self._live()
-            if not (effective_lane := lane.effective_for(forecast_kib)).permits_claim(effective_lane.channel_for(repository, directory or repository), forecast_kib, live, read_memory(), budget=budget): return False
+            if not (effective_lane := lane.effective_for(forecast_kib)).permits_claim(effective_lane.channel_for(repository, directory or repository), forecast_kib, self._live(), read_memory(), budget=budget):
+                return False
             if self._path(execution_id).exists(): raise RuntimeError(f'Execution {execution_id} already owns a memory reservation')
             self._write(MemoryReservation(execution_id, repository, ProcessIdentity.current(), forecast_kib, forecast_kib, lane=effective_lane, directory=directory or repository))
             return True

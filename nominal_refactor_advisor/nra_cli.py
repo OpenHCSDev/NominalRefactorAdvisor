@@ -1,10 +1,3 @@
-"""Fast top-level `nra` CLI entry point.
-
-Each fast command loads its own payload when selected; other invocations load
-`cli.process_main`. `nra --from CHECKOUT ...` delegates to the checkout before
-loading command payloads from the installed build.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 from abc import ABC, abstractmethod
@@ -48,7 +41,6 @@ class _CliSdkModule(Protocol):
     def run_sdk_argv(self, argv: Sequence[str]) -> int: ...
 
 class _FastSubcommand(ABC, metaclass=AutoRegisterMeta):
-    """An `nra NAME ...` subcommand dispatched before the full option parser; one that needs the detector engine imports it only when it runs."""
     __registry__: ClassVar[dict[str, type[_FastSubcommand]]]
     __registry_key__ = 'name'
     __skip_if_no_key__ = True
@@ -111,11 +103,6 @@ class _SdkSubcommand(_FastSubcommand):
     def run(argv: Sequence[str]) -> int: return cast(_CliSdkModule, import_module(f'{__package__}.sdk')).run_sdk_argv(argv)
 
 class _FromCheckoutSubcommand(_FastSubcommand):
-    """`nra --from CHECKOUT ARGS...`: ARGS run by CHECKOUT's NRA, in the current directory.
-
-    Testing a change to NRA used to mean hand-writing
-    `python -c "import sys; sys.path.insert(0, ...); from ... import process_main"`.
-    """
     name = '--from'
     @staticmethod
     def run(argv: Sequence[str]) -> int:
@@ -128,7 +115,6 @@ class _FromCheckoutSubcommand(_FastSubcommand):
 _RUN_FROM_CHECKOUT = f"""\nimport sys\nfrom pathlib import Path\ncheckout = Path(sys.argv.pop(1))\nsys.path.insert(0, str(checkout))\nimport {__package__}.nra_cli as cli\nif not Path(cli.__file__).resolve().is_relative_to(checkout):\n    raise SystemExit(f"nra --from: imported {{cli.__file__}}, not the checkout's")\nsys.exit(cli.process_main())\n"""
 
 class _QueryFastSubcommand(_FastSubcommand):
-    """Base for fast top-level CLI subcommands forwarding directly to a `query` verb."""
     @classmethod
     def run(cls, argv: Sequence[str]) -> int:
         query_module = cast(_CliQueryModule, import_module(f'{__package__}.query'))
@@ -136,11 +122,9 @@ class _QueryFastSubcommand(_FastSubcommand):
         return query_module.run_query_argv((*[a for a in argv if a in global_flags], cls.name, *[a for a in argv if a not in global_flags]))
 
 class _BoundarySubcommand(_QueryFastSubcommand):
-    """`nra boundary --lower L1 --upper L3 [ROOT]`: fast global symbol-level boundary planner."""
     name = 'boundary'
 
 class _ImpactSubcommand(_QueryFastSubcommand):
-    """`nra impact <Class.method> [ROOT]`: fast override + typed-caller signature matrix."""
     name = 'impact'
 
 class _CodemodSubcommand(_FastSubcommand):
@@ -163,7 +147,6 @@ def _run_full_cli_in_process() -> int:
     finally: cli_module.flush_family_sqlite_stores()
 
 def _exec_published_runtime_if_installed(running: RuntimeRef, argv: Sequence[str]) -> None:
-    """Delegate bare `nra` from another app's venv (missing `nra-runtime.json`) to the host's published NRA runtime when one is installed."""
     if running.manifest_path.is_file() or not Path(__file__).resolve().is_relative_to(running.root) or (not (layout := RuntimeLayout.default()).current.exists()) or ((published := layout.current_ref()).root == running.root):
         return
     if (launcher := published.script('nra')).is_file(): os.execv(str(launcher), [str(launcher), *argv])
@@ -177,7 +160,6 @@ def _take_launcher_refresh_count() -> int:
     except ValueError: return _MAX_LAUNCHER_REFRESHES
 
 def _refresh_published_launcher_on_draining(running: RuntimeRef, argv: Sequence[str], error: CoordinatorDraining, refresh_count: int) -> bool:
-    """Re-exec through the newly published `nra` launcher when promotion happened before submission."""
     if refresh_count >= _MAX_LAUNCHER_REFRESHES or not Path(__file__).resolve().is_relative_to(running.root): return False
     try: published = error.published_runtime()
     except OSError: return False
@@ -206,7 +188,6 @@ def _dispatch_process_main(running: RuntimeRef, raw_argv: tuple[str, ...]) -> in
     return cast(_CliProcessMainModule, import_module(f'{__package__}.cli')).process_main()
 
 def process_main() -> int:
-    """Run a fast subcommand, submit standard `--diff-base` via the thin client, or delegate to the full NRA CLI."""
     raw_argv = tuple(sys.argv[1:])
     refresh_count = _take_launcher_refresh_count()
     running = RuntimeRef.running()

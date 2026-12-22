@@ -1,4 +1,3 @@
-"""Run SDK scripts with the caller's selected NRA runtime, source and admission."""
 from __future__ import annotations
 import argparse
 from collections.abc import Sequence
@@ -17,12 +16,10 @@ from nominal_refactor_advisor.heavy_run_messages import CapturedSourceRequest, c
 from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunClient
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
-from nominal_refactor_advisor.sdk_environment import SdkEnvironment
-from nominal_refactor_advisor.sdk_environment import current_virtual_env
+from nominal_refactor_advisor.sdk_environment import SdkEnvironment, current_virtual_env
 
 @dataclass(frozen=True, kw_only=True)
 class SdkScriptRequest(CapturedSourceRequest):
-    """Captured script/import inputs; the inherited operation owns its admission."""
     script: str
     program: str
     arguments: tuple[str, ...]
@@ -34,11 +31,6 @@ class SdkScriptRequest(CapturedSourceRequest):
         with tokenize.open(script) as source: program = source.read()
         return cls(argv=('sdk', str(script), *arguments), cwd=os.getcwd(), code=code_identity(), script=str(script), program=program, arguments=tuple(arguments), environment=environment, timeout=timeout, reader_roots=tuple(dict.fromkeys((lexical_absolute_path(root) for root in reader_roots))))
     def invoke(self) -> int:
-        """A fresh child keeps project dependencies out of the warm server's imports.
-
-        This method is called only inside the inherited server/local admission.
-        The parent retains the heavy slot and captures this child's answer.
-        """
         if not HeavyRun.holding(): raise RuntimeError('SDK execution requires heavy-run admission')
         package = ReceiptJournal.default().source(self.operation)
         worker = package / Path(sdk_worker.__file__).resolve().relative_to(ChildSearchPath.package_directory())
@@ -48,7 +40,6 @@ class SdkScriptRequest(CapturedSourceRequest):
         sys.stderr.write(result.stderr)
         return result.returncode
     def execute_script(self) -> int:
-        """Execute the captured source, not a possibly edited file at the same path."""
         if not HeavyRun.holding(): raise RuntimeError('SDK script requires its admitted worker')
         sys.argv[:] = [self.script, *self.arguments]
         main = ModuleType('__main__')
@@ -67,8 +58,7 @@ def run_sdk_argv(argv: Sequence[str]) -> int:
     parser.add_argument('script', type=Path)
     parser.add_argument('arguments', nargs=argparse.REMAINDER)
     if (options := parser.parse_args(argv)).timeout <= 0: parser.error('--timeout must be positive')
-    environment = SdkEnvironment.capture(options.python, timeout=options.timeout)
-    request = SdkScriptRequest.capture(options.script, options.arguments, environment, timeout=options.timeout, reader_roots=(*options.root, *options.context_root) if options.root else (Path.cwd(), *options.context_root))
+    request = SdkScriptRequest.capture(options.script, options.arguments, SdkEnvironment.capture(options.python, timeout=options.timeout), timeout=options.timeout, reader_roots=(*options.root, *options.context_root) if options.root else (Path.cwd(), *options.context_root))
     return HeavyRunClient.outcome(request).result(request.invoke)
 
 if __name__ == "__main__":

@@ -1,10 +1,3 @@
-"""Shared intra-function lexical binding and local dataflow queries.
-
-Single owner for AST target/pattern bindings, scope-respecting local loads and
-stores, definite-assignment live-in analysis, and loop-carried escaping-store
-detection across codemod scope validation and refactor proofs.
-"""
-
 from __future__ import annotations
 import ast
 import textwrap
@@ -13,19 +6,15 @@ from nominal_refactor_advisor.ast_field_decoders import declared_annotations, ex
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 def target_binding_names(node: ast.AST) -> tuple[str, ...]:
-    """Bare local names bound or deleted by an assignment, comprehension, `for`, `with`, or `del` target."""
     match node:
         case ast.Name(id=name): return (name,)
         case ast.Tuple(elts=elts) | ast.List(elts=elts): return tuple((_item for elt in elts for _item in target_binding_names(elt)))
         case ast.Starred(value=inner): return target_binding_names(inner)
     return ()
 
-def target_store_names(node: ast.AST) -> frozenset[str]:
-    """Frozenset of bare local names bound or deleted by `node`."""
-    return frozenset(target_binding_names(node))
+def target_store_names(node: ast.AST) -> frozenset[str]: return frozenset(target_binding_names(node))
 
 def pattern_bound_names(pattern: ast.pattern) -> tuple[str, ...]:
-    """Local names bound by a PEP 634 structural `match` pattern."""
     names: list[str] = []
     def _visit(pat: ast.pattern) -> None:
         match pat:
@@ -45,14 +34,11 @@ def pattern_bound_names(pattern: ast.pattern) -> tuple[str, ...]:
     _visit(pattern)
     return tuple(names)
 
-def names_loaded_in(nodes: Sequence[ast.AST]) -> frozenset[str]:
-    """All `ast.Name` identifiers appearing in `Load` context anywhere inside `nodes`."""
-    return frozenset((node.id for root in nodes for node in ast.walk(root) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
+def names_loaded_in(nodes: Sequence[ast.AST]) -> frozenset[str]: return frozenset((node.id for root in nodes for node in ast.walk(root) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
 
 _CLAUSE_HEADER_PREFIXES: tuple[tuple[str, str], ...] = (('elif ', 'if True:\n    pass\n'), ('elif(', 'if True:\n    pass\n'), ('else:', 'if True:\n    pass\n'), ('else ', 'if True:\n    pass\n'), ('except:', 'try:\n    pass\n'), ('except ', 'try:\n    pass\n'), ('except*', 'try:\n    pass\n'), ('finally:', 'try:\n    pass\n'), ('finally ', 'try:\n    pass\n'))
 
 def _parse_source_fragment(source: str) -> ast.AST | None:
-    """Parse a standalone statement, expression, or indented/continuation clause fragment."""
     dedented = textwrap.dedent(source)
     for candidate in (dedented,):
         try: return ast.parse(candidate)
@@ -65,12 +51,9 @@ def _parse_source_fragment(source: str) -> ast.AST | None:
     try: return ast.parse(dedented, mode='eval')
     except SyntaxError: return None
 
-def names_loaded_in_source(source: str) -> frozenset[str]:
-    """All `ast.Name` identifiers loaded by Python statement or expression `source`."""
-    return frozenset() if (parsed := _parse_source_fragment(source)) is None else names_loaded_in((parsed,))
+def names_loaded_in_source(source: str) -> frozenset[str]: return frozenset() if (parsed := _parse_source_fragment(source)) is None else names_loaded_in((parsed,))
 
 def walk_comprehension_walrus_stores(node: ast.AST, stored: set[str]) -> None:
-    """Collect PEP 572 `NamedExpr` targets inside a comprehension without entering nested defs/lambdas."""
     match node:
         case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda(): return
         case ast.NamedExpr(target=ast.Name(id=name), value=value):
@@ -80,7 +63,6 @@ def walk_comprehension_walrus_stores(node: ast.AST, stored: set[str]) -> None:
     for child in ast.iter_child_nodes(node): walk_comprehension_walrus_stores(child, stored)
 
 def names_stored_in(nodes: Sequence[ast.AST]) -> frozenset[str]:
-    """Names bound or deleted in the enclosing function scope by `nodes`."""
     stored: set[str] = set()
     def walk(node: ast.AST) -> None:
         match node:
@@ -136,7 +118,6 @@ def names_stored_in(nodes: Sequence[ast.AST]) -> frozenset[str]:
     return frozenset(stored)
 
 def walrus_bound_before_loads(expr: ast.expr) -> set[str]:
-    """Names unconditionally assigned by `:=` before any read inside a comprehension `if` clause."""
     bound: set[str] = set()
     read_before: set[str] = set()
     def walk(node: ast.AST) -> None:
@@ -163,9 +144,7 @@ def walrus_bound_before_loads(expr: ast.expr) -> set[str]:
                 return
             case ast.IfExp(test=test, body=body, orelse=orelse):
                 walk(test)
-                for branch in (body, orelse):
-                    for inner in ast.walk(branch):
-                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load) and (inner.id not in bound): read_before.add(inner.id)
+                for branch in (body, orelse): read_before.update((inner.id for inner in ast.walk(branch) if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load) and (inner.id not in bound)))
                 return
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda(): return
         for child in ast.iter_child_nodes(node): walk(child)
@@ -173,7 +152,6 @@ def walrus_bound_before_loads(expr: ast.expr) -> set[str]:
     return bound
 
 def body_bound_names(body: Sequence[ast.stmt]) -> frozenset[str]:
-    """Every lexical name bound inside `body` (stores, comprehensions, lambdas, defs, handlers, aliases)."""
     bound: set[str] = set()
     for stmt in body:
         for node in ast.walk(stmt):
@@ -187,12 +165,6 @@ def body_bound_names(body: Sequence[ast.stmt]) -> frozenset[str]:
     return frozenset(bound)
 
 def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
-    """Names that may be read in `body` before being definitely assigned on every path.
-
-    Replaces naive `loads - stores` so variables that are both read and rebound inside
-    an extracted arm (`if contracts is None: contracts = {}`, `payload = f(payload)`)
-    stay captured as parameters instead of raising `UnboundLocalError`.
-    """
     live_in: set[str] = set()
     def _eval_target_loads(target: ast.AST, da: set[str]) -> None:
         match target:
@@ -338,18 +310,14 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                     da.add(stmt.name)
                     inner_params = {arg.arg for arg in ast.walk(stmt.args) if isinstance(arg, ast.arg)}
                     inner_bound = set(body_bound_names(stmt.body)) | inner_params
-                    for inner_name in live_in_names(stmt.body):
-                        if inner_name not in inner_bound and inner_name not in da: live_in.add(inner_name)
+                    live_in.update((inner_name for inner_name in live_in_names(stmt.body) if inner_name not in inner_bound and inner_name not in da))
                 case ast.ClassDef():
                     for dec in stmt.decorator_list: _eval_expr(dec, da)
                     for base in stmt.bases: _eval_expr(base, da)
                     for kw in stmt.keywords: _eval_expr(kw.value, da)
                     da.add(stmt.name)
-                case ast.Import(names=aliases):
-                    for alias in aliases: da.add(alias.asname or alias.name.split('.', 1)[0])
-                case ast.ImportFrom(names=aliases):
-                    for alias in aliases:
-                        if alias.name != '*': da.add(alias.asname or alias.name)
+                case ast.Import(names=aliases): da.update((alias.asname or alias.name.split('.', 1)[0] for alias in aliases))
+                case ast.ImportFrom(names=aliases): da.update((alias.asname or alias.name for alias in aliases if alias.name != '*'))
                 case ast.Return() | ast.Raise() | ast.Break() | ast.Continue():
                     for child in ast.iter_child_nodes(stmt): _eval_expr(child, da)
                     return True
@@ -360,7 +328,6 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
     return frozenset(live_in)
 
 def is_enclosed_in_loop(function: FunctionNode, target_nodes: Sequence[ast.AST]) -> bool:
-    """True when any node in `target_nodes` executes inside a loop within `function`."""
     if not (target_ids := {id(node) for node in target_nodes}): return False
     def _walk(node: ast.AST, in_loop: bool) -> bool:
         if id(node) in target_ids: return in_loop
@@ -373,7 +340,6 @@ def is_enclosed_in_loop(function: FunctionNode, target_nodes: Sequence[ast.AST])
 def names_referenced_outside(
     function: FunctionNode, excluded_nodes: Sequence[ast.AST]
 ) -> frozenset[str]:
-    """Enclosing-scope `Load` references outside `excluded_nodes`, respecting inner scopes."""
     excluded_ids = {id(node) for node in excluded_nodes}
     referenced: set[str] = set()
     def walk(node: ast.AST, shadowed: frozenset[str]) -> None:
@@ -466,7 +432,6 @@ def names_referenced_outside(
     return frozenset(referenced)
 
 def escaping_local_stores(function: FunctionNode, replaced_nodes: Sequence[ast.AST], bodies: Sequence[tuple[ast.stmt, ...]]) -> list[str]:
-    """Variables assigned inside `bodies` that escape either after `replaced_nodes` or across iterations of an enclosing loop (loop-carried state)."""
     if not replaced_nodes or not (stored := names_stored_in(tuple((stmt for body in bodies for stmt in body)))): return []
     escaping: set[str] = set(stored & names_referenced_outside(function, replaced_nodes))
     if is_enclosed_in_loop(function, replaced_nodes): escaping.update(stored & frozenset().union(*(live_in_names(body) for body in bodies)))

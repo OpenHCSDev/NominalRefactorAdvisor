@@ -1,4 +1,3 @@
-"""Pre-edit file-context and MRO integrity alert verb (`nra query file-context`)."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import abc
@@ -13,18 +12,17 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_records import ClassDecl, DeclareAccess, QueryClassRecord, QueryModuleRecord, ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_verbs.base import _FileTargetQueryVerb
 from nominal_refactor_advisor.role_suffixes import EXTERNAL_NON_FAMILY_BASES, VISITOR_BASE_NAMES, is_non_dunder_method, trailing_role_suffix
+
 def _query_class_non_dunder_methods(cls_rec: QueryClassRecord) -> frozenset[str]: return frozenset((member[0] for member in cls_rec.members if is_non_dunder_method(member[0])))
 
 def _query_class_is_unrooted_concrete(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
     return False if cls_rec.is_abstract or cls_rec.short_name.startswith('Test') or any((base.rsplit('.', 1)[-1] in EXTERNAL_NON_FAMILY_BASES or base.rsplit('.', 1)[-1] in VISITOR_BASE_NAMES for base in cls_rec.raw_bases)) else not ([anc for anc in index.c3_mro(cls_rec.fqn)[1:] if anc in index.classes_by_fqn] or index.all_subclasses(cls_rec.fqn))
-
 _CLOSED_MRO_STDLIB_BASES: frozenset[str] = frozenset({'ABC', 'Exception', 'Generic', 'KeyError', 'LookupError', 'Protocol', 'RuntimeError', 'TypeError', 'ValueError', 'object'})
 _ENUM_BASE_SHORT_NAMES: frozenset[str] = frozenset({'Enum', 'Flag', 'IntEnum', 'IntFlag', 'StrEnum'})
 _DYNAMIC_EXTERNAL_BASES: frozenset[str] = frozenset({'BaseModel', 'Module', 'Namespace'})
 _DYNAMIC_LOOKUP_DUNDERS: frozenset[str] = frozenset({'__getattr__', '__getattribute__'})
 
 class _MroAlertReceiverForm(ABC, metaclass=AutoRegisterMeta):
-    """How an attribute read names its receiver, and what that implies for closed-MRO checking."""
     __registry__: ClassVar[dict[str, type[_MroAlertReceiverForm]]]
     __registry_key__: ClassVar[str] = 'form_name'
     form_name: ClassVar[str]
@@ -42,14 +40,12 @@ class _MroAlertReceiverForm(ABC, metaclass=AutoRegisterMeta):
     def known_attrs(cls, closed: _ClosedMro) -> frozenset[str] | None: ...
     @classmethod
     def naming(cls, owner_hint: str, recv: str) -> type[_MroAlertReceiverForm] | None: return next((form for form in cls.__registry__.values() if form.names_receiver(owner_hint, recv)), None)
-
 _InstanceReceiverForm = declare_member('_InstanceReceiverForm', (_MroAlertReceiverForm,), form_name='instance', names_receiver=classmethod(lambda cls, owner_hint, recv: owner_hint == 'self'), admits_site=classmethod(lambda cls, src_path, mod_source_path: src_path == mod_source_path), checks_class=classmethod(lambda cls, cls_rec, index: False if cls_rec.is_abstract or index.all_subclasses(cls_rec.fqn) else True if cls_rec.raw_bases or cls_rec.is_dataclass_class else any((member[0] == '__init__' for member in cls_rec.members))), known_attrs=classmethod(lambda cls, closed: None if closed.instance_lookup_open else closed.attrs))
 _ExplicitClassReceiverForm = declare_member('_ExplicitClassReceiverForm', (_MroAlertReceiverForm,), form_name='explicit_class', type_level_attrs=frozenset((name for name in dir(abc.ABCMeta) if not (name.startswith('__') and name.endswith('__')))), names_receiver=classmethod(lambda cls, owner_hint, recv: owner_hint.rsplit('.', 1)[-1] == recv.rsplit('.', 1)[-1]), admits_site=classmethod(lambda cls, src_path, mod_source_path: True), checks_class=classmethod(lambda cls, cls_rec, index: True), known_attrs=classmethod(lambda cls, closed: closed.attrs | cls.type_level_attrs))
 _MroAlertRead = declare_record('_MroAlertRead', [('form', 'type[_MroAlertReceiverForm]'), ('src_path', 'str'), ('lineno', 'int'), ('owner_hint', 'str'), ('attr_name', 'str')], namespace={'access': property(lambda self: f'{self.owner_hint}.{self.attr_name}')})
 
 @dataclass(frozen=True)
 class _MroAlert:
-    """A read of an attribute that the receiver's closed MRO never declares."""
     read: _MroAlertRead
     defining_classes: tuple[tuple[str, str], ...]
     def location(self, index: RepositoryQueryIndex, mod_source_path: str) -> str: return f'L{self.read.lineno}' if self.read.src_path == mod_source_path else f'{index.relpath(self.read.src_path)}:{self.read.lineno}'
@@ -60,7 +56,6 @@ class _MroAlert:
         return {'line': self.read.lineno, 'path': index.relpath(self.read.src_path), 'attr': self.read.attr_name, 'access': self.read.access, 'receiver_form': self.read.form.form_name, 'sibling_owners': [qualname for qualname, _ in self.defining_classes], 'defining_relations': [relation for _, relation in self.defining_classes]}
 
 class _MroAlertAccessHandler(ABC, metaclass=AutoRegisterMeta):
-    """Nominal handler for `QueryModuleRecord` field-access modes during MRO alert collection."""
     __registry__: ClassVar[dict[str, type[_MroAlertAccessHandler]]]
     __registry_key__: ClassVar[str] = 'mode_name'
     mode_name: ClassVar[str]
@@ -72,7 +67,6 @@ class _MroAlertWriteOrDeclareHandler(_MroAlertAccessHandler):
     @classmethod
     def record(cls, *, attr_name: str, src_path: str, lineno: int, owner_hint: str, recv: str, mod_source_path: str, file_class_fqns: set[str], mro_ancestors: set[str], writes_by_cls: dict[str, set[str]], reads_by_cls: dict[str, list[_MroAlertRead]]) -> None:
         if recv in mro_ancestors: writes_by_cls[recv].add(attr_name)
-
 _MroAlertWriteHandler = declare_member('_MroAlertWriteHandler', (_MroAlertWriteOrDeclareHandler,), mode_name=WriteAccess.label)
 _MroAlertDeclareHandler = declare_member('_MroAlertDeclareHandler', (_MroAlertWriteOrDeclareHandler,), mode_name=DeclareAccess.label)
 
@@ -84,11 +78,9 @@ class _MroAlertReadHandler(_MroAlertAccessHandler):
         if (form := _MroAlertReceiverForm.naming(owner_hint, recv)) is not None and form.admits_site(src_path, mod_source_path): reads_by_cls[recv].append(_MroAlertRead(form, src_path, lineno, owner_hint, attr_name))
 
 def _injects_subclass_attrs(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
-    """An `__init_subclass__` that calls `setattr` can give every descendant attributes no body declares."""
     if (owner := index.modules_by_name.get(cls_rec.owner_module)) is None: return False
     hook_scope = f'{cls_rec.fqn}.__init_subclass__'
     return any((site[0] == 'setattr' and site[3] == hook_scope for site in index.call_sites_by_path.get(owner.source_path, ())))
-
 _ClosedMro = declare_record('_ClosedMro', [('attrs', 'frozenset[str]'), ('instance_lookup_open', 'bool')])
 
 def _closed_mro(cls_rec: QueryClassRecord, index: RepositoryQueryIndex, writes_by_cls: dict[str, set[str]]) -> _ClosedMro | None:
@@ -100,7 +92,7 @@ def _closed_mro(cls_rec: QueryClassRecord, index: RepositoryQueryIndex, writes_b
             for member in anc.members:
                 instance_lookup_open |= member[0] in _DYNAMIC_LOOKUP_DUNDERS
                 attrs.add(member[0])
-            for dc_field in anc.dataclass_fields: attrs.add(dc_field[0])
+            attrs.update((dc_field[0] for dc_field in anc.dataclass_fields))
             attrs.update(writes_by_cls.get(anc_fqn, ()))
             continue
         if (short := anc_fqn.rsplit('.', 1)[-1]) in _DYNAMIC_EXTERNAL_BASES: return None
@@ -115,14 +107,13 @@ def _closed_mro(cls_rec: QueryClassRecord, index: RepositoryQueryIndex, writes_b
                 instance_lookup_open |= member[0] in _DYNAMIC_LOOKUP_DUNDERS
                 instance_lookup_open |= member[0] == '__init__'
                 attrs.add(member[0])
-            for dc_field in ext_cls.dataclass_fields: attrs.add(dc_field[0])
+            attrs.update((dc_field[0] for dc_field in ext_cls.dataclass_fields))
     return _ClosedMro(frozenset(attrs), instance_lookup_open)
 
 def _collect_file_mro_alerts(mod: QueryModuleRecord, classes: Sequence[QueryClassRecord], index: RepositoryQueryIndex) -> dict[str, list[_MroAlert]]:
     if not classes: return {}
     file_class_fqns = {cls_rec.fqn for cls_rec in classes}
-    mro_ancestors: set[str] = set()
-    for cls_rec in classes: mro_ancestors.update(index.c3_mro(cls_rec.fqn))
+    mro_ancestors: set[str] = {_item for cls_rec in classes for _item in index.c3_mro(cls_rec.fqn)}
     writes_by_cls: dict[str, set[str]] = defaultdict(set)
     reads_by_cls: dict[str, list[_MroAlertRead]] = defaultdict(list)
     accesses_by_receiver = index.field_accesses_by_receiver
@@ -163,8 +154,7 @@ class FileContextQueryVerb(_FileTargetQueryVerb):
         lines = [f'FILE CONTEXT {mod.import_name} ({rel_file}) — {len(classes)} class(es)']
         entries_payload: list[dict[str, object]] = []
         for cls_rec in classes:
-            mro = index.c3_mro(cls_rec.fqn)
-            repo_ancs = [anc for anc in mro[1:] if anc in index.classes_by_fqn]
+            repo_ancs = [anc for anc in index.c3_mro(cls_rec.fqn)[1:] if anc in index.classes_by_fqn]
             mro_len = 1 + len(repo_ancs)
             primary_base = ''
             concrete_subs: list[QueryClassRecord] = []
@@ -188,29 +178,23 @@ class FileContextQueryVerb(_FileTargetQueryVerb):
                 by_method: dict[str, int] = defaultdict(int)
                 for sub in concrete_subs:
                     for mname in _query_class_non_dunder_methods(sub): by_method[mname] += 1
-                for mname, count in sorted(by_method.items(), key=lambda kv: (-kv[1], kv[0])):
-                    if count < 2: continue
-                    repeated_methods.append(f"{mname} ({count}, {('abstract' if mname in base_abstract else 'override' if mname in base_declared else 'unhooked')})")
+                repeated_methods.extend((f"{mname} ({count}, {('abstract' if mname in base_abstract else 'override' if mname in base_declared else 'unhooked')})" for mname, count in sorted(by_method.items(), key=lambda kv: (-kv[1], kv[0])) if not count < 2))
             unrooted_peers: list[str] = []
             if (suffix := trailing_role_suffix(cls_rec.short_name)) and _query_class_is_unrooted_concrete(cls_rec, index) and (len((own_methods := _query_class_non_dunder_methods(cls_rec))) >= 2):
-                for other_fqn, other in sorted(index.classes_by_fqn.items()):
-                    if other_fqn == cls_rec.fqn or other.owner_module == cls_rec.owner_module or trailing_role_suffix(other.short_name) != suffix or (not _query_class_is_unrooted_concrete(other, index)): continue
-                    if len((shared := sorted(own_methods & _query_class_non_dunder_methods(other)))) >= 2: unrooted_peers.append(f"{other.local_qualname} ({', '.join(shared[:3])})")
-            bases_text = ', '.join(cls_rec.raw_bases) if cls_rec.raw_bases else 'object'
-            parts = [f'{cls_rec.local_qualname} ({rel_file}:{cls_rec.start_line}-{cls_rec.stop_line}): mro_len={mro_len} | bases=[{bases_text}]']
+                unrooted_peers.extend((f"{other.local_qualname} ({', '.join(shared[:3])})" for other_fqn, other in sorted(index.classes_by_fqn.items()) if not (other_fqn == cls_rec.fqn or other.owner_module == cls_rec.owner_module or trailing_role_suffix(other.short_name) != suffix or (not _query_class_is_unrooted_concrete(other, index))) if len((shared := sorted(own_methods & _query_class_non_dunder_methods(other)))) >= 2))
+            parts = [f"{cls_rec.local_qualname} ({rel_file}:{cls_rec.start_line}-{cls_rec.stop_line}): mro_len={mro_len} | bases=[{(', '.join(cls_rec.raw_bases) if cls_rec.raw_bases else 'object')}]"]
             if primary_base: parts.append(f'siblings={sibling_count} under {primary_base}')
             if repeated_methods: parts.append(f"repeated_sibling_methods=[{', '.join(repeated_methods[:6])}]")
             if unrooted_peers: parts.append(f"unrooted_peers=[{', '.join(unrooted_peers[:4])}]")
             lines.append('  ' + ' | '.join(parts))
             if (ordered_members := sorted(cls_rec.members, key=lambda m: (m[2], m[0]))):
                 member_preview = ', '.join((f'{m[0]}:{m[2]}' for m in ordered_members[:16]))
-                extra_members = f' (+{len(ordered_members) - 16} more)' if len(ordered_members) > 16 else ''
-                lines.append(f'    members ({len(ordered_members)}): {member_preview}{extra_members}')
+                lines.append(f"    members ({len(ordered_members)}): {member_preview}{(f' (+{len(ordered_members) - 16} more)' if len(ordered_members) > 16 else '')}")
             cls_alerts = mro_alerts_by_cls.get(cls_rec.fqn, [])
             lines.extend((alert.line_text(index, mod.source_path) for alert in cls_alerts[:8]))
             entries_payload.append({'fqn': cls_rec.fqn, 'line': cls_rec.start_line, 'end_line': cls_rec.stop_line, 'mro_length': mro_len, 'direct_bases': list(cls_rec.raw_bases), 'primary_base': primary_base, 'sibling_count': sibling_count, 'repeated_sibling_methods': repeated_methods[:8], 'unrooted_peers': unrooted_peers[:4], 'mro_alerts': [alert.payload(index) for alert in cls_alerts], 'members': [{'name': m[0], 'kind': m[1], 'line': m[2], 'signature': m[3]} for m in ordered_members]})
         if (top_symbols := sorted((sym for sym in mod.symbols if not sym.declares(ClassDecl)), key=lambda s: (s.start_line, s.local_qualname))):
             lines.append(f'  top-level symbols ({len(top_symbols)}):')
-            for sym in top_symbols[:30]: lines.append(f'    {sym.local_qualname} [{sym.decl_kind}] ({rel_file}:{sym.start_line}-{sym.stop_line})  :: {sym.call_sig}')
+            lines.extend((f'    {sym.local_qualname} [{sym.decl_kind}] ({rel_file}:{sym.start_line}-{sym.stop_line})  :: {sym.call_sig}' for sym in top_symbols[:30]))
             if len(top_symbols) > 30: lines.append(f'    ... +{len(top_symbols) - 30} more')
         return QueryResult.from_lines(lines, {'module': mod.import_name, 'file': rel_file, 'classes': entries_payload, 'top_level_symbols': [{'name': sym.local_qualname, 'fqn': sym.fqn, 'kind': sym.decl_kind, 'line': sym.start_line, 'end_line': sym.stop_line, 'signature': sym.call_sig} for sym in top_symbols]})

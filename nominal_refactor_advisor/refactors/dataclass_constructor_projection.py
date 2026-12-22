@@ -23,7 +23,6 @@ DataclassConstructorProjectionTarget = declare_record('DataclassConstructorProje
 
 @dataclass(frozen=True)
 class DataclassConstructorProjectionMethod:
-    """Direct authority method that forwards fields to one nominal constructor."""
     node: ast.FunctionDef
     constructor: NominalConstructorCall
     receiver_name: str
@@ -38,8 +37,8 @@ class DataclassConstructorProjectionMethod:
         if method_node.decorator_list or len(body) != 1 or (not isinstance(body[0], ast.Return)) or (not isinstance(body[0].value, ast.Call)) or variadic_parameters(method_node.args) or (not (positional_parameters := (*method_node.args.posonlyargs, *method_node.args.args))) or (len(method_node.args.posonlyargs) > 1):
             return None
         receiver = positional_parameters[0]
-        keyword_parameters = (*method_node.args.args, *method_node.args.kwonlyargs) if method_node.args.posonlyargs else (*method_node.args.args[1:], *method_node.args.kwonlyargs)
-        if len(frozenset((parameter_names := tuple((parameter.arg for parameter in keyword_parameters))))) != len(parameter_names) or frozenset(parameter_names) != frozenset(remaining_keyword_names): return None
+        if len(frozenset((parameter_names := tuple((parameter.arg for parameter in ((*method_node.args.args, *method_node.args.kwonlyargs) if method_node.args.posonlyargs else (*method_node.args.args[1:], *method_node.args.kwonlyargs))))))) != len(parameter_names) or frozenset(parameter_names) != frozenset(remaining_keyword_names):
+            return None
         constructor = NominalConstructorCall.from_context(context, authority.file_path, method_node, body[0].value)
         return None if constructor is None or constructor.constructor_symbol != constructor_symbol or frozenset(constructor.keyword_names) != frozenset((*authority.field_names, *parameter_names)) or any((not cls.keyword_forwards_receiver_field(constructor, field_name, receiver.arg) for field_name in authority.field_names)) else None if any((not cls.keyword_forwards_parameter(constructor, parameter_name) for parameter_name in parameter_names)) else cls(node=method_node, constructor=constructor, receiver_name=receiver.arg, parameter_names=parameter_names)
     @staticmethod
@@ -51,7 +50,6 @@ DataclassConstructorProjectionCandidate = declare_record('DataclassConstructorPr
 
 @dataclass(frozen=True)
 class DataclassConstructorProjectionDerivation(SourceDerivedDataclassProjection[DataclassConstructorProjectionTarget]):
-    """Current-source proof for one equivalent constructor projection."""
     authority_method: DataclassConstructorProjectionMethod
     @classmethod
     def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget) -> DataclassConstructorProjectionDerivation:
@@ -87,7 +85,6 @@ DeriveDataclassConstructorProjectionOperation = declare_record('DeriveDataclassC
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassConstructorProjectionMappingRecipeBuilder(DataclassAuthorityMappingRecipeBuilder[ResolvedFunctionProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DataclassConstructorProjectionTarget]], ConstructorKwargCarrierProjectionConcept):
-    """Derive constructor keyword mirrors through an existing dataclass method."""
     finding: RefactorFinding
     projection_label = 'dataclass constructor projection'
     executable_recipe_label = 'executable authority recipe'

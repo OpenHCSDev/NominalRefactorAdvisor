@@ -1,4 +1,3 @@
-"""Small typed carriers for fail-soft semantic matching pipelines."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -7,8 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from functools import singledispatch
-from typing import Any, Callable, ClassVar, Generic, Sequence, TypeVar, cast, overload
-from typing import Never
+from typing import Any, Callable, ClassVar, Generic, Sequence, TypeVar, cast, overload, Never
 T = TypeVar('T')
 U = TypeVar('U')
 V = TypeVar('V')
@@ -21,7 +19,6 @@ OwnerT = TypeVar('OwnerT', bound=ast.AST)
 DeclarationT = TypeVar('DeclarationT')
 
 def loaded_nominal_descendants(root: type[DeclarationT]) -> tuple[type[DeclarationT], ...]:
-    """Derive the loaded nominal family without a parallel registry."""
     descendants: list[type[DeclarationT]] = []
     seen: set[type[DeclarationT]] = set()
     pending = list(root.__subclasses__())
@@ -33,24 +30,19 @@ def loaded_nominal_descendants(root: type[DeclarationT]) -> tuple[type[Declarati
         descendants.append(member)
     return tuple(descendants)
 
-def loaded_concrete_nominal_descendants(root: type[DeclarationT]) -> tuple[type[DeclarationT], ...]:
-    """Derive the concrete members of a loaded nominal family."""
-    return tuple((declaration_type for declaration_type in loaded_nominal_descendants(root) if not inspect.isabstract(declaration_type)))
+def loaded_concrete_nominal_descendants(root: type[DeclarationT]) -> tuple[type[DeclarationT], ...]: return tuple((declaration_type for declaration_type in loaded_nominal_descendants(root) if not inspect.isabstract(declaration_type)))
 
 class EffectStep(ABC, Generic[T, U]):
-    """Nominal stage in a typed semantic matching effect pipeline."""
     @abstractmethod
     def apply(self, value: T) -> U | None: raise NotImplementedError
 
 class GuardedEffectStep(EffectStep[T, U], Generic[T, U]):
-    """Template-method effect step: shared optional flow, small semantic hooks."""
     def apply(self, value: T) -> U | None: return None if not self.accepts(value) else self.project(value)
     def accepts(self, value: T) -> bool: return True
     @abstractmethod
     def project(self, value: T) -> U | None: raise NotImplementedError
 
 class AstPredicateRule(ABC, Generic[ContextT, AstT, U]):
-    """Declarative AST matcher rule with shared type narrowing semantics."""
     node_type: ClassVar[type[AstT]]
     def apply(self, node: ast.AST, context: ContextT) -> U | None: return None if (narrowed := as_ast(node, self.node_type)) is None else self.project_ast(narrowed, context)
     @abstractmethod
@@ -74,22 +66,17 @@ class NamedValueBinding:
     value: ast.expr | None
     line: int
     def record_module_value(self, values):
-        """Record this named binding's value when present."""
         if self.value is not None: values[self.name] = (self.line, self.value)
     def record_unique_allowed_value(self, values: dict[str, ast.expr], allowed_names: Collection[str]) -> bool:
-        """Record this binding's expression value when allowed and not yet seen."""
         if self.value is None or self.name in values or self.name not in allowed_names: return False
         values[self.name] = self.value
         return True
-    def as_assigned(self) -> AssignedNamedValueBinding | None:
-        """Promote this binding when an expression value is present."""
-        return None if self.value is None else AssignedNamedValueBinding(self.name, self.value, self.line)
+    def as_assigned(self) -> AssignedNamedValueBinding | None: return None if self.value is None else AssignedNamedValueBinding(self.name, self.value, self.line)
 AssignedNamedValueBinding = declare_record('AssignedNamedValueBinding', [('value', 'ast.expr')], _bases=(NamedValueBinding,), namespace={'as_assigned': lambda self: self})
 AstTemplateNameBinding = declare_record('AstTemplateNameBinding', [('name', 'str'), ('value', 'ast.expr')])
 
 @dataclass(frozen=True)
 class AstNameTemplateMatch:
-    """Exact AST-shape match with typed bindings for declared template names."""
     bindings: tuple[AstTemplateNameBinding, ...]
     @classmethod
     def from_expression_pairs(cls, template_expressions: Sequence[ast.expr], candidate_expressions: Sequence[ast.expr], bindable_names: Sequence[str]) -> AstNameTemplateMatch | None:
@@ -130,7 +117,6 @@ class _AttributeCallArgumentStep(GuardedEffectStep[_AttributeCallOwnedParts[Owne
         return None if argument is None else AttributeCallMatch(value.call, value.attribute, value.owner, argument.argument)
 
 class Maybe(ABC, Generic[T]):
-    """Typed optional-effect carrier for semantic extractors."""
     @classmethod
     def of(cls, value: T | None) -> Maybe[T]: return cast(Maybe[T], _NOTHING) if value is None else Just(value)
     @abstractmethod
@@ -225,16 +211,13 @@ def node_has_owner_name(node: ast.AST | None, owner_name: str) -> bool: return n
 def call_attribute_name(node: ast.AST | None, *, owner_name: str | None=None) -> str | None: return None if (call := as_ast(node, ast.Call)) is None else attribute_name(call.func, owner_name=owner_name)
 
 def attribute_call_match(call: ast.Call, *, method_name: str='', method_names: frozenset[str]=frozenset(), owner_type: type[OwnerT], owner_name: str | None=None, single_argument_name: str | None=None, single_argument_required: bool=False, argument_count: int | None=None, allow_keywords: bool=True) -> AttributeCallMatch[OwnerT] | None:
-    resolved_method_names = method_names if method_names else frozenset({method_name}) if method_name else frozenset()
-    return Maybe.of(call).bind(_AttributeCallMethodStep(resolved_method_names)).bind(_AttributeCallOwnerStep(owner_type, owner_name)).bind(_AttributeCallArgumentStep(single_argument_name, single_argument_required, argument_count, allow_keywords)).unwrap_or_none()
+    return Maybe.of(call).bind(_AttributeCallMethodStep(method_names if method_names else frozenset({method_name}) if method_name else frozenset())).bind(_AttributeCallOwnerStep(owner_type, owner_name)).bind(_AttributeCallArgumentStep(single_argument_name, single_argument_required, argument_count, allow_keywords)).unwrap_or_none()
 
 def single_call_arg_name(node: ast.AST | None) -> str | None: return None if (call := as_ast(node, ast.Call)) is None else name_id(single_item(call.args))
 
 def single_assign_target(node: ast.stmt) -> ast.AST | None: return None if (assignment := as_ast(node, ast.Assign)) is None else single_item(assignment.targets)
 
-def is_ast(node: ast.AST | None, node_type: type[ast.AST]) -> bool:
-    """Whether `node` is an instance of `node_type` without allocating a visitor."""
-    return as_ast(node, node_type) is not None
+def is_ast(node: ast.AST | None, node_type: type[ast.AST]) -> bool: return as_ast(node, node_type) is not None
 
 @singledispatch
 def _value_as_str(value: object) -> str | None: return None
@@ -257,28 +240,17 @@ def _value_as_int_int(value: int) -> int | None: return value
 @_value_as_int.register(bool)
 def _value_as_int_bool(value: bool) -> int | None: return None
 
-def constant_str(node: ast.AST | None) -> str | None:
-    """Return the string payload of an `ast.Constant`, or `None`."""
-    return None if (constant := as_ast(node, ast.Constant)) is None else _value_as_str(constant.value)
+def constant_str(node: ast.AST | None) -> str | None: return None if (constant := as_ast(node, ast.Constant)) is None else _value_as_str(constant.value)
 
-def constant_bool(node: ast.AST | None) -> bool | None:
-    """Return the boolean payload of an `ast.Constant`, or `None`."""
-    return None if (constant := as_ast(node, ast.Constant)) is None else _value_as_bool(constant.value)
+def constant_bool(node: ast.AST | None) -> bool | None: return None if (constant := as_ast(node, ast.Constant)) is None else _value_as_bool(constant.value)
 
-def constant_int(node: ast.AST | None) -> int | None:
-    """Return the non-bool integer payload of an `ast.Constant`, or `None`."""
-    return None if (constant := as_ast(node, ast.Constant)) is None else _value_as_int(constant.value)
+def constant_int(node: ast.AST | None) -> int | None: return None if (constant := as_ast(node, ast.Constant)) is None else _value_as_int(constant.value)
 
-def is_none_constant(node: ast.AST | None) -> bool:
-    """Whether `node` is the literal `None` constant."""
-    return (constant := as_ast(node, ast.Constant)) is not None and constant.value is None
+def is_none_constant(node: ast.AST | None) -> bool: return (constant := as_ast(node, ast.Constant)) is not None and constant.value is None
 
-def is_ellipsis_constant(node: ast.AST | None) -> bool:
-    """Whether `node` is the literal `...` constant."""
-    return (constant := as_ast(node, ast.Constant)) is not None and constant.value is Ellipsis
+def is_ellipsis_constant(node: ast.AST | None) -> bool: return (constant := as_ast(node, ast.Constant)) is not None and constant.value is Ellipsis
 
 def dotted_name(expr: ast.AST | None) -> str:
-    """Extract a dotted identifier chain (`a.b.c`, unwrapping subscripts) in O(depth)."""
     parts: list[str] = []
     current: ast.AST | None = expr
     while current is not None:
@@ -296,43 +268,30 @@ def dotted_name(expr: ast.AST | None) -> str:
         return ''
     return ''
 
-def self_attr_name(expr: ast.AST | None, owner_names: frozenset[str]=frozenset({'self'})) -> str | None:
-    """Return `attr` when `expr` is `<owner>.attr` for an owner in `owner_names`."""
-    if (attr := as_ast(expr, ast.Attribute)) is None: return None
-    return attr.attr if (owner := name_id(attr.value)) is not None and owner in owner_names else None
+def self_attr_name(expr: ast.AST | None, owner_names: frozenset[str]=frozenset({'self'})) -> str | None: return None if (attr := as_ast(expr, ast.Attribute)) is None else attr.attr if (owner := name_id(attr.value)) is not None and owner in owner_names else None
 
 def decorator_leaf_name(decorator: ast.AST | None) -> str | None:
-    """Terminal identifier of a decorator (`@dec`, `@mod.dec`, `@mod.dec(...)`)."""
     call = as_ast(decorator, ast.Call)
     return name_id((target := (call.func if call is not None else decorator))) or attribute_name(target)
 
-def is_docstring_stmt(stmt: ast.stmt) -> bool:
-    """Whether `stmt` is a standalone string-literal expression statement."""
-    return (expr := as_ast(stmt, ast.Expr)) is not None and constant_str(expr.value) is not None
+def is_docstring_stmt(stmt: ast.stmt) -> bool: return (expr := as_ast(stmt, ast.Expr)) is not None and constant_str(expr.value) is not None
 
-def statements_after_docstring(body: Sequence[ast.stmt]) -> Sequence[ast.stmt]:
-    """Return `body` without a leading docstring statement."""
-    return body[1:] if body and is_docstring_stmt(body[0]) else body
+def statements_after_docstring(body: Sequence[ast.stmt]) -> Sequence[ast.stmt]: return body[1:] if body and is_docstring_stmt(body[0]) else body
 
-def collect_ast_nodes(root: ast.AST, node_type: type[AstT]) -> tuple[AstT, ...]:
-    """Collect every descendant of `root` matching `node_type` without a custom visitor class."""
-    return tuple((matched for candidate in ast.walk(root) if (matched := as_ast(candidate, node_type)) is not None))
+def collect_ast_nodes(root: ast.AST, node_type: type[AstT]) -> tuple[AstT, ...]: return tuple((matched for candidate in ast.walk(root) if (matched := as_ast(candidate, node_type)) is not None))
 
 def iter_ast_nodes(root: ast.AST, node_type: type[AstT]) -> Iterator[AstT]:
-    """Yield every descendant of `root` matching `node_type` in exact DFS preorder."""
     stack: list[ast.AST] = [root]
     while stack:
         if (matched := as_ast((current := stack.pop()), node_type)) is not None: yield matched
         if (children := list(ast.iter_child_nodes(current))): stack.extend(reversed(children))
 
 def tuple_or_list_elts(node: object) -> tuple[ast.expr, ...] | None:
-    """Return `.elts` of an `ast.Tuple` or `ast.List`, else `None`."""
     match node:
         case ast.Tuple() | ast.List(): return tuple(node.elts)
         case _: return None
 
 def sequence_elts(node: object) -> tuple[ast.expr, ...] | None:
-    """Return `.elts` of an `ast.Tuple`, `ast.List`, or `ast.Set`, else `None`."""
     match node:
         case ast.Tuple() | ast.List() | ast.Set(): return tuple(node.elts)
         case _: return None
@@ -343,30 +302,16 @@ def is_store_context(ctx: ast.expr_context) -> bool: return is_ast(ctx, ast.Stor
 
 def is_write_context(ctx: ast.expr_context) -> bool: return is_ast(ctx, ast.Store) or is_ast(ctx, ast.Del)
 
-def method_call_parts(node: ast.AST | None) -> tuple[ast.Call, ast.expr, str] | None:
-    """Return `(call, receiver, method_name)` when `node` is `receiver.method(...)`."""
-    if (call := as_ast(node, ast.Call)) is None: return None
-    return None if (attr := as_ast(call.func, ast.Attribute)) is None else (call, attr.value, attr.attr)
+def method_call_parts(node: ast.AST | None) -> tuple[ast.Call, ast.expr, str] | None: return None if (call := as_ast(node, ast.Call)) is None else None if (attr := as_ast(call.func, ast.Attribute)) is None else (call, attr.value, attr.attr)
 
-def call_callee_name(node: ast.AST | None) -> str | None:
-    """Return the bare or terminal attribute name called by `node`, or `None`."""
-    return None if (call := as_ast(node, ast.Call)) is None else name_id(call.func) or attribute_name(call.func)
+def call_callee_name(node: ast.AST | None) -> str | None: return None if (call := as_ast(node, ast.Call)) is None else name_id(call.func) or attribute_name(call.func)
 
 def base_simple_name(expr: ast.expr) -> str:
-    """Return the simple leaf name of a base/annotation expression (unwrapping one `Subscript`)."""
     sub = as_ast(expr, ast.Subscript)
-    current: ast.expr = expr if sub is None else sub.value
-    if (bare := name_id(current)) is not None: return bare
-    return '' if (attr := as_ast(current, ast.Attribute)) is None else attr.attr
+    return bare if (bare := name_id((current := (expr if sub is None else sub.value)))) is not None else '' if (attr := as_ast(current, ast.Attribute)) is None else attr.attr
 
-def is_classvar_annotation(annotation: ast.expr | None) -> bool:
-    """Return True when `annotation` spells `ClassVar` or `ClassVar[...]`."""
-    return annotation is not None and base_simple_name(annotation) == 'ClassVar'
+def is_classvar_annotation(annotation: ast.expr | None) -> bool: return annotation is not None and base_simple_name(annotation) == 'ClassVar'
 
-def is_dataclass_class(node: ast.ClassDef) -> bool:
-    """Return True when `node` carries a `@dataclass` / `@dataclasses.dataclass` decorator."""
-    return any((decorator_leaf_name(dec) == 'dataclass' for dec in node.decorator_list))
+def is_dataclass_class(node: ast.ClassDef) -> bool: return any((decorator_leaf_name(dec) == 'dataclass' for dec in node.decorator_list))
 
-def has_future_annotations(module: ast.Module) -> bool:
-    """Return True when `module` enables `from __future__ import annotations`."""
-    return any((imp.module == '__future__' and any((alias.name == 'annotations' for alias in imp.names)) for stmt in module.body if (imp := as_ast(stmt, ast.ImportFrom)) is not None))
+def has_future_annotations(module: ast.Module) -> bool: return any((imp.module == '__future__' and any((alias.name == 'annotations' for alias in imp.names)) for stmt in module.body if (imp := as_ast(stmt, ast.ImportFrom)) is not None))

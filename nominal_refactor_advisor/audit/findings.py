@@ -1,8 +1,3 @@
-"""The left-rung overlay: debt that family-based detectors (NRA) cannot see.
-
-Each finding class owns its detection, its identity (for comparing against a baseline such
-as upstream), and its rendering. Findings shown in detail declare the ``Listed`` capability.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -55,7 +50,6 @@ def _rooted_at_self(node: ast.expr) -> bool:
     return False
 
 class AbsenceTerm(TermKind):
-    """`x is None`, or the truthiness of another object's attribute: absence encoding a state."""
     pattern = 'IDEN-3'
     clean_form = 'the owner answers with one property or state; its optional and empty fields stop being probed'
     @classmethod
@@ -66,7 +60,6 @@ class AbsenceTerm(TermKind):
         return False
 
 class FlagTerm(TermKind):
-    """The truthiness of this object's own attribute: an implicit lifecycle kept as flags."""
     pattern = 'IMPL-10'
     clean_form = 'an explicit lifecycle state that answers the question; the flags go'
     @classmethod
@@ -76,7 +69,6 @@ class FlagTerm(TermKind):
         return False
 
 class SameValueTerm(TermKind):
-    """Two computed values compared: an identity or a captured snapshot, compared piece by piece."""
     pattern = 'IDEN-1'
     clean_form = 'one identity or snapshot value compared once (a == b); its parts stop being compared by hand'
     @classmethod
@@ -86,7 +78,6 @@ class SameValueTerm(TermKind):
         return False
 
 class PredicateTerm(TermKind):
-    """A predicate call: its declaration, not its spelling, determines ownership."""
     pattern = None
     clean_form = 'inspect the predicate declarations; existing owner queries may already be correct'
     @classmethod
@@ -106,22 +97,10 @@ class LiteralTerm(TermKind):
         return False
 RuleTerm = declare_member('RuleTerm', (TermKind,), pattern='IMPL-14', clean_form='a rule family; the failed rule names itself', matches=classmethod(lambda cls, term: True))
 
-@dataclass(frozen=True)
-class ChainProfile:
-    kinds: tuple[tuple[str, int], ...]
-    @classmethod
-    def of(cls, chain: ast.BoolOp) -> ChainProfile:
-        ordered = sorted(collections.Counter((TermKind.of(term) for term in chain.values)).items(), key=lambda item: (-item[1], item[0].declared_position()))
-        return cls(tuple(((kind.family_name, count) for kind, count in ordered)))
-    @property
-    def dominant(self) -> type[TermKind]: return TermKind.decode(self.kinds[0][0])
-    @property
-    def lead(self) -> str: return self.dominant.pattern or 'OPEN: inspect predicate ownership'
-    def render(self) -> str: return ', '.join((f'{name} {count}' for name, count in self.kinds))
+ChainProfile = declare_record('ChainProfile', [('kinds', 'tuple[tuple[str, int], ...]')], namespace={'of': classmethod(lambda cls, chain: cls(tuple(((kind.family_name, count) for kind, count in sorted(collections.Counter((TermKind.of(term) for term in chain.values)).items(), key=lambda item: (-item[1], item[0].declared_position())))))), 'dominant': property(lambda self: TermKind.decode(self.kinds[0][0])), 'lead': property(lambda self: self.dominant.pattern or 'OPEN: inspect predicate ownership'), 'render': lambda self: ', '.join((f'{name} {count}' for name, count in self.kinds))})
 
 @dataclass
 class FunctionFacts(ast.NodeVisitor):
-    """What one function reads by key and which literal sets it writes. Collected once per function; what it decides case by case is the dispatch measures' (dispatch.py)."""
     node: ast.FunctionDef | ast.AsyncFunctionDef
     qualname: str
     size: int
@@ -216,8 +195,7 @@ class Package:
         return frozenset(names)
     @cached_property
     def entry_points(self) -> frozenset[str]:
-        pyproject = self.repo.contents(self.rev, 'pyproject.toml').decode()
-        match tomllib.loads(pyproject):
+        match tomllib.loads(self.repo.contents(self.rev, 'pyproject.toml').decode()):
             case {'project': {'scripts': dict(scripts)}}: return frozenset((target.partition(':')[0] for target in scripts.values()))
         return frozenset()
     @cached_property
@@ -229,7 +207,7 @@ class Origin(ABC):
     def __init__(self, *, tag: str) -> None: self._tag = tag
 Grown = declare_record('Grown', [('before', 'int')], _bases=(Origin,), namespace={'tag': lambda self: f'(base {self.before:>5}) '})
 
-class Listed: """Capability: shown in detail, not only counted."""
+class Listed: pass
 
 @dataclass(frozen=True)
 class Finding(Family, ABC, root=True):
@@ -259,7 +237,6 @@ class PerFunctionFinding(Finding, Listed):
     def from_facts(cls, facts: FunctionFacts, package: Package) -> Iterator[Self]: ...
 
 class DecidedFinding(PerFunctionFinding):
-    """A function's subject decided case by case, as its dispatch measure counts it."""
     @classmethod
     @abstractmethod
     def measure(cls) -> type[DispatchMeasure]: ...
@@ -272,17 +249,7 @@ class DecidedFinding(PerFunctionFinding):
 StringDispatch = declare_record('StringDispatch', [('values', 'tuple[str, ...]')], _bases=(DecidedFinding,), namespace={'title': 'STRING DISPATCH: one subject compared against several literals', 'measure': classmethod(lambda cls: LiteralDispatch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:40], tuple(sorted(cases)))), 'rank': lambda self: len(self.values), 'line': lambda self: f'{len(self.values):>3}  {self.function}  on {self.subject}  {list(self.values[:8])}'})
 IsinstanceSwitch = declare_record('IsinstanceSwitch', [('checks', 'int')], _bases=(DecidedFinding,), namespace={'title': 'TYPE SWITCHES: several type tests on one subject', 'measure': classmethod(lambda cls: TypeSwitch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:30], len(cases))), 'rank': lambda self: self.checks, 'line': lambda self: f'{self.checks:>3}  {self.function}  on {self.subject}'})
 
-class ShapeModel(ABC):
-    bypasses: ClassVar[bool]
-    hand_mapped: ClassVar[bool] = False
-    @abstractmethod
-    def describe(self) -> str: ...
-    def bypass_count(self):
-        """Return 1 when this shape bypasses an existing class, else 0."""
-        return 0
-    def hand_mapped_count(self):
-        """Return 1 when this shape is hand-mapped into a class, else 0."""
-        return 0
+ShapeModel = declare_member('ShapeModel', (ABC,), _annotations={'bypasses': 'ClassVar[bool]', 'hand_mapped': 'ClassVar[bool]'}, hand_mapped=False, describe=abstractmethod(lambda self: None), bypass_count=lambda self: 0, hand_mapped_count=lambda self: 0)
 ModeledBy = declare_record('ModeledBy', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': True, 'describe': lambda self: f'MATCHES {self.model}: a bypass, unless the data is copied into it elsewhere', 'bypass_count': lambda self: 1})
 HandMapped = declare_record('HandMapped', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': False, 'hand_mapped': True, 'describe': lambda self: f'HAND-MAPPED into {self.model} (check whether that class decodes this data or presents it)', 'hand_mapped_count': lambda self: 1})
 Unmodeled = declare_record('Unmodeled', _bases=(ShapeModel,), namespace={'bypasses': False, 'describe': lambda self: 'unmodeled'})
@@ -305,9 +272,7 @@ class RawShape(PerFunctionFinding):
     def rank(self) -> int: return len(self.keys)
     def line(self) -> str: return f'{len(self.keys):>3}  {self.function}  {self.subject}  {list(self.keys[:6])}  -> {self.model.describe()}'
     @classmethod
-    def summary_note(cls, findings: list[Self]) -> str:
-        hand_mapped = sum((f.model.hand_mapped_count() for f in findings))
-        return f'(bypassing an existing class: {sum((f.model.bypass_count() for f in findings))}; hand-mapped into one: {hand_mapped})'
+    def summary_note(cls, findings: list[Self]) -> str: return f'(bypassing an existing class: {sum((f.model.bypass_count() for f in findings))}; hand-mapped into one: {sum((f.model.hand_mapped_count() for f in findings))})'
 
 class PerNodeFinding(Finding):
     @classmethod
@@ -368,7 +333,7 @@ class GodObject(PerNodeFinding, Listed):
     node_types: ClassVar[tuple[type[ast.AST], ...]]
     @classmethod
     @abstractmethod
-    def threshold(cls) -> int: """The most lines one declaration may span, owned by the measure of its size."""
+    def threshold(cls) -> int: pass
     @classmethod
     def from_node(cls, node: ast.AST, module: ParsedModule) -> Iterator[Self]:
         match node:
@@ -459,7 +424,7 @@ class Overlay:
     def render(self, top: int, baseline: Baseline | None) -> str:
         lines = [f"WARNING: {len(self.package.unparsed)} files did not parse; re-run with the project's Python."] if self.package.unparsed else []
         lines.append('SUMMARY')
-        for kind, found in self.findings.items(): lines.append(f'  {kind.family_name:<22}{len(found):>5}  {kind.summary_note(found)}')
+        lines.extend((f'  {kind.family_name:<22}{len(found):>5}  {kind.summary_note(found)}' for kind, found in self.findings.items()))
         for kind in Finding.members_with(Listed):
             if (ranked := sorted(self.findings[kind], key=lambda f: -f.rank())[:top]):
                 lines += ['', kind.title]

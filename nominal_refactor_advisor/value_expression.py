@@ -14,15 +14,9 @@ WriteT = TypeVar('WriteT')
 
 @dataclass(frozen=True)
 class LiteralExpressionEffects:
-    """Literal-only evaluation and release cannot invoke repository objects.
-
-    This proves expression effects, not the identity of the target runtime value.
-    The native literal parser rejects names, calls and overloaded operations.
-    """
     node: ValueExpressionNode
     @property
     def hashable_value(self) -> Hashable:
-        """Exact literal values can establish native key equality without user hooks."""
         value = self.value
         try: hash(value)
         except TypeError as error: raise ValueError('Literal value is not a native mapping key') from error
@@ -30,73 +24,61 @@ class LiteralExpressionEffects:
     @property
     def value(self) -> object: return self.node.value if isinstance(self.node, ast.Constant) else ast.literal_eval(self.node)
     def require_closed(self) -> None: _ = self.value
-
 ResolutionContextT = TypeVar('ResolutionContextT')
 TargetResolutionT = TypeVar('TargetResolutionT')
 
 class MappingKeyResolverABC(ABC, Generic[ResolutionContextT]):
-    """Resolve nonliteral mapping keys through their nominal declaration owner."""
     @abstractmethod
     def _lexical_mapping_key(self, reference: LexicalValueReference, context: ResolutionContextT) -> Hashable: raise NotImplementedError
 
 class ValueExpressionResolverABC(ABC, Generic[ResolutionContextT, TargetResolutionT]):
-    """Resolve lexical and opaque expressions without depending on source flow."""
     @abstractmethod
     def _lexical_value_resolution(self, reference: LexicalValueReference, context: ResolutionContextT) -> TargetResolutionT: raise NotImplementedError
     @abstractmethod
     def _unproved_value_resolution(self, context: ResolutionContextT) -> TargetResolutionT: raise NotImplementedError
-    def _function_expression_resolution(self, context: ResolutionContextT) -> TargetResolutionT:
-        """A function expression needs its original creation and activation proof."""
-        return self._unproved_value_resolution(context)
-    def _empty_dictionary_resolution(self, context: ResolutionContextT) -> TargetResolutionT:
-        """Source shape alone proves no dictionary creation or object identity."""
-        return self._unproved_value_resolution(context)
+    def _function_expression_resolution(self, context: ResolutionContextT) -> TargetResolutionT: return self._unproved_value_resolution(context)
+    def _empty_dictionary_resolution(self, context: ResolutionContextT) -> TargetResolutionT: return self._unproved_value_resolution(context)
 
 class ValueExpressionShapeABC(ABC):
-    """Retained lexical shape, independent of interpreter requirements."""
     __slots__ = ()
-    @property
-    def lexical_reference(self) -> LexicalValueReference | None: return None
+    lexical_reference = ConstantProperty(None)
     constant_string = ConstantProperty[str | None](None)
     pair_key = ConstantProperty[str | None](None)
-    def pair_key_from(self, first: ValueExpressionShapeABC) -> str | None:
-        """Use the first literal unless this second member is a string literal."""
-        return None if self.constant_string is not None else first.constant_string
+    def pair_key_from(self, first: ValueExpressionShapeABC) -> str | None: return None if self.constant_string is not None else first.constant_string
     @property
     def iterated_pair_keys(self) -> frozenset[str]: return frozenset()
     @property
     def iterated_mapping_keys(self) -> frozenset[str]: return frozenset()
 
 class NonLexicalValueShape(ValueExpressionShapeABC):
-    """A value without an exact lexical reference."""
     __slots__ = ()
 
 class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
-    """AST-free value shape used by signatures and call projections."""
     __slots__ = ()
-    def require_mapping_key(self) -> Hashable:
-        """Require native literal equality; lexical spelling supplies no such proof."""
-        raise ValueError('Source mapping key equality remains unproved')
-    def resolve_mapping_key(self, resolver: MappingKeyResolverABC[ResolutionContextT], context: ResolutionContextT) -> Hashable:
-        """Resolve literals locally and delegate declaration-owned key semantics."""
-        return self.require_mapping_key()
+    def require_mapping_key(self) -> Hashable: raise ValueError('Source mapping key equality remains unproved')
+    def resolve_mapping_key(self, resolver: MappingKeyResolverABC[ResolutionContextT], context: ResolutionContextT) -> Hashable: return self.require_mapping_key()
     @property
-    def constant_strings(self) -> tuple[str, ...]:
-        """The string this expression is, or none."""
-        return tuple((string for string in (self.constant_string,) if string is not None))
+    def constant_strings(self) -> tuple[str, ...]: return tuple((string for string in (self.constant_string,) if string is not None))
     value_is_none_literal = ConstantProperty[bool](False)
     @abstractmethod
-    def resolve_value(self, resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT], context: ResolutionContextT) -> TargetResolutionT:
-        """Project this retained expression through the complete compact value family."""
-        raise NotImplementedError
+    def resolve_value(self, resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT], context: ResolutionContextT) -> TargetResolutionT: raise NotImplementedError
     @staticmethod
-    def project(expression: ValueExpressionNode) -> CompactValueExpression: return _project_value_expression(expression)
-    def record_write(self, writes: dict[str, WriteT], name: str, row: WriteT) -> None:
-        """An assigned value is the latest direct write of its name."""
-        writes[name] = row
-    def matches_reference_parts(self, owner):
-        """Check whether this value expression is a lexical reference in accepted parts."""
-        return False
+    def project(expression: ValueExpressionNode) -> CompactValueExpression:
+        node = expression
+        match node:
+            case ast.Constant():
+                try: hash(node.value)
+                except TypeError: return OpaqueValueExpression()
+                return LiteralKeyExpression(cast(Hashable, node.value))
+            case ast.Tuple() | ast.UnaryOp() | ast.BinOp():
+                try: return LiteralKeyExpression(LiteralExpressionEffects(node).hashable_value)
+                except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError): return OpaqueValueExpression()
+            case ast.Name() | ast.Attribute(): return OpaqueValueExpression() if (reference := LexicalValueReference.from_expression(node)) is None else reference
+            case ast.Dict(): return OpaqueValueExpression() if node.keys else EmptyDictionaryExpression()
+            case ast.Lambda(): return FunctionExpression()
+            case _: return OpaqueValueExpression()
+    def record_write(self, writes: dict[str, WriteT], name: str, row: WriteT) -> None: writes[name] = row
+    def matches_reference_parts(self, owner): return False
 
 @sheddable_lru_cache(maxsize=131072)
 def _intern_lexical_value_reference(root_name: str, attribute_path: tuple[str, ...]) -> LexicalValueReference:
@@ -107,21 +89,15 @@ def _intern_lexical_value_reference(root_name: str, attribute_path: tuple[str, .
 
 @dataclass(frozen=True, slots=True, init=False)
 class LexicalValueReference(CompactValueExpression):
-    """An exact Name/Attribute chain rooted in one lexical binding."""
     root_name: str
     attribute_path: tuple[str, ...] = ()
     def __new__(cls, root_name: str, attribute_path: tuple[str, ...]=()) -> LexicalValueReference: return _intern_lexical_value_reference(root_name, attribute_path)
     def __reduce__(self) -> tuple[object, tuple[str, tuple[str, ...]]]: return (_intern_lexical_value_reference, (self.root_name, self.attribute_path))
     def resolve_mapping_key(self, resolver: MappingKeyResolverABC[ResolutionContextT], context: ResolutionContextT) -> Hashable: return resolver._lexical_mapping_key(self, context)
     def resolve_value(self, resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT], context: ResolutionContextT) -> TargetResolutionT: return resolver._lexical_value_resolution(self, context)
-    def names_attribute(self, name: str) -> bool:
-        """Whether this path selects the named attribute, not a same-spelled root."""
-        return bool(self.attribute_path and self.attribute_path[-1] == name)
-    def is_prefix_of(self, other: LexicalValueReference) -> bool:
-        """Whether replacing this reference can replace the other's value."""
-        return self.root_name == other.root_name and other.attribute_path[:len(self.attribute_path)] == self.attribute_path
+    def names_attribute(self, name: str) -> bool: return bool(self.attribute_path and self.attribute_path[-1] == name)
+    def is_prefix_of(self, other: LexicalValueReference) -> bool: return self.root_name == other.root_name and other.attribute_path[:len(self.attribute_path)] == self.attribute_path
     def select_expression(self, root: ast.Name, parent_by_node: Mapping[ast.AST, ast.AST]) -> ast.expr | None:
-        """Select this exact access prefix from an already-owned root."""
         if root.id != self.root_name: return None
         expression: ast.expr = root
         for attribute_name in self.attribute_path:
@@ -147,31 +123,13 @@ class LexicalValueReference(CompactValueExpression):
         for attribute_name in self.attribute_path: expression = ast.Attribute(value=expression, attr=attribute_name, ctx=ast.Load())
         return expression
     def matches_reference_parts(self, owner): return self.parts in owner._accepted_reference_parts
-
 OpaqueValueExpression = declare_record('OpaqueValueExpression', _bases=(NonLexicalValueShape, CompactValueExpression), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._unproved_value_resolution(context)})
 
 @dataclass(frozen=True, slots=True)
 class UnassignedValueExpression(OpaqueValueExpression):
-    """A declaration that assigns nothing (a bare annotation): no key, no write."""
     def require_mapping_key(self) -> Hashable: raise ValueError('Class member has no assigned key value')
     def resolve_mapping_key(self, resolver: MappingKeyResolverABC[ResolutionContextT], context: ResolutionContextT) -> Hashable: raise ValueError('Class member has no assigned key value')
     def record_write(self, writes: dict[str, WriteT], name: str, row: WriteT) -> None: return None
-
 EmptyDictionaryExpression = declare_record('EmptyDictionaryExpression', _bases=(OpaqueValueExpression,), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._empty_dictionary_resolution(context)})
 LiteralKeyExpression = declare_record('LiteralKeyExpression', [('value', 'Hashable')], _bases=(OpaqueValueExpression,), slots=True, namespace={'require_mapping_key': lambda self: self.value, 'constant_string': property(lambda self: self.value if isinstance(self.value, str) else None), 'value_is_none_literal': property(lambda self: self.value is None)})
 FunctionExpression = declare_record('FunctionExpression', _bases=(OpaqueValueExpression,), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._function_expression_resolution(context)})
-
-def _project_value_expression(node: ast.AST) -> CompactValueExpression:
-    """External syntax dispatch derives from each projection's argument type."""
-    match node:
-        case ast.Constant():
-            try: hash(node.value)
-            except TypeError: return OpaqueValueExpression()
-            return LiteralKeyExpression(cast(Hashable, node.value))
-        case ast.Tuple() | ast.UnaryOp() | ast.BinOp():
-            try: return LiteralKeyExpression(LiteralExpressionEffects(node).hashable_value)
-            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError): return OpaqueValueExpression()
-        case ast.Name() | ast.Attribute(): return OpaqueValueExpression() if (reference := LexicalValueReference.from_expression(node)) is None else reference
-        case ast.Dict(): return OpaqueValueExpression() if node.keys else EmptyDictionaryExpression()
-        case ast.Lambda(): return FunctionExpression()
-        case _: return OpaqueValueExpression()

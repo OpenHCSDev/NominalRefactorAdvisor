@@ -13,7 +13,6 @@ from nominal_refactor_advisor.public_exports import CompactModulePublicExportCon
 
 @dataclass(frozen=True)
 class FunctionNominalParameterBindingAuthority:
-    """Resolve stable parameter types from one nominal function declaration."""
     module_bindings: ModuleNominalBindingAuthority
     function: ast.FunctionDef | ast.AsyncFunctionDef
     @cached_property
@@ -33,25 +32,14 @@ class FunctionNominalParameterBindingAuthority:
             current = parent
         return frozenset(names)
     @cached_property
-    def stable_type_names_by_parameter(self) -> dict[str, str]:
-        """Project nominal instance types whose bindings remain unchanged."""
-        return {name: type_name for name, annotation in self.stable_parameter_annotations.items() if (type_name := self.module_bindings.nominal_annotation_name_at(annotation, line=self.function.lineno, class_bound_names=self.class_bound_names)) is not None}
-    def class_type_name_for_reference(self, parameter_name: str) -> str | None:
-        """The represented class of a stable type[C] parameter, never an instance."""
-        return None if (annotation := self.stable_parameter_annotations.get(parameter_name)) is None else self.module_bindings.class_annotation_name_at(annotation, line=self.function.lineno, class_bound_names=self.class_bound_names)
-    def type_name_for_reference(self, parameter_name: str) -> str | None:
-        """Return the declared nominal type unless the parameter is rebound."""
-        return self.stable_type_names_by_parameter.get(parameter_name)
+    def stable_type_names_by_parameter(self) -> dict[str, str]: return {name: type_name for name, annotation in self.stable_parameter_annotations.items() if (type_name := self.module_bindings.nominal_annotation_name_at(annotation, line=self.function.lineno, class_bound_names=self.class_bound_names)) is not None}
+    def class_type_name_for_reference(self, parameter_name: str) -> str | None: return None if (annotation := self.stable_parameter_annotations.get(parameter_name)) is None else self.module_bindings.class_annotation_name_at(annotation, line=self.function.lineno, class_bound_names=self.class_bound_names)
+    def type_name_for_reference(self, parameter_name: str) -> str | None: return self.stable_type_names_by_parameter.get(parameter_name)
     def comprehension_owner_for_reference(self, reference: ast.Name) -> ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp | None:
-        parents = self.module_bindings.parsed_module.syntax_index.parent_by_node
-        return next((node for node in LEXICAL_SCOPE_BINDING_AUTHORITY.enclosing_comprehensions(reference, self.function, parents) if reference.id in FunctionBindingProjection.from_comprehension(node).local_names), None)
+        return next((node for node in LEXICAL_SCOPE_BINDING_AUTHORITY.enclosing_comprehensions(reference, self.function, self.module_bindings.parsed_module.syntax_index.parent_by_node) if reference.id in FunctionBindingProjection.from_comprehension(node).local_names), None)
     def comprehension_iterable_for_reference(self, reference: ast.Name) -> ast.expr | None:
-        """The exact target's iterable; rebinding/unpacking/async remain open."""
-        if (owner := self.comprehension_owner_for_reference(reference)) is None or reference.id in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((owner,)) or len((generators := [generator for generator in owner.generators if reference.id in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((generator.target,))])) != 1:
-            return None
-        return None if (generator := generators[0]).is_async or not isinstance(generator.target, ast.Name) else generator.iter
+        return None if (owner := self.comprehension_owner_for_reference(reference)) is None or reference.id in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((owner,)) or len((generators := [generator for generator in owner.generators if reference.id in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((generator.target,))])) != 1 else None if (generator := generators[0]).is_async or not isinstance(generator.target, ast.Name) else generator.iter
     def runtime_bound_names_for_reference(self, reference: ast.Name) -> frozenset[str]:
-        """Names which prevent a runtime reference proving a module/builtin binding."""
         names = set(self.class_bound_names)
         names.update(LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.function))
         names.update(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.function.body))
@@ -60,12 +48,7 @@ class FunctionNominalParameterBindingAuthority:
         return frozenset(names)
     @cached_property
     def receiver_field_annotations(self) -> dict[str, ast.AST | None]:
-        """Constructor assignments, retaining unresolved writes as explicit entries.
-
-                    Nominal source evidence only; not a proof of runtime object integrity.
-                    """
-        positional = (*self.function.args.posonlyargs, *self.function.args.args)
-        if self.function.name != '__init__' or not positional: return {}
+        if self.function.name != '__init__' or not (positional := (*self.function.args.posonlyargs, *self.function.args.args)): return {}
         receiver = positional[0].arg
         rebound = receiver in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.function.body)
         syntax = self.module_bindings.parsed_module.syntax_index
@@ -73,8 +56,7 @@ class FunctionNominalParameterBindingAuthority:
         for index, target in syntax.indexed_nodes_of_type(ast.Attribute):
             if self.function not in syntax.ancestor_nodes(index) or not isinstance(target.ctx, (ast.Store, ast.Del)) or (not isinstance(target.value, ast.Name)) or (target.value.id != receiver): continue
             statement = syntax.parent_node(index)
-            value = statement.value if statement in self.function.body and isinstance(statement, ast.Assign) and (statement.targets == [target]) else None
-            writes[target.attr].append(value)
+            writes[target.attr].append(statement.value if statement in self.function.body and isinstance(statement, ast.Assign) and (statement.targets == [target]) else None)
         result: dict[str, ast.AST | None] = {}
         for name, values in writes.items():
             result[name] = None
@@ -83,13 +65,10 @@ class FunctionNominalParameterBindingAuthority:
         return result
     @property
     def receiver_field_type_names(self) -> dict[str, str | None]: return {name: None if annotation is None else self.module_bindings.nominal_annotation_name_at(annotation, line=self.function.lineno, class_bound_names=self.class_bound_names) for name, annotation in self.receiver_field_annotations.items()}
-    def type_name_for_receiver_field(self, field_name: str) -> str | None:
-        """Return the declared type of one stable parameter-to-field assignment."""
-        return self.receiver_field_type_names.get(field_name)
+    def type_name_for_receiver_field(self, field_name: str) -> str | None: return self.receiver_field_type_names.get(field_name)
 
 @dataclass(frozen=True)
 class RepositoryModuleBindingProof(RepositoryPublicExposureAuthority, ModuleNominalBindingView):
-    """Resolve names past star imports only when source export contracts close them."""
     modules: tuple[ParsedModule, ...]
     _public_export_contracts: dict[str, CompactModulePublicExportContract] = field(default_factory=dict, init=False, repr=False, compare=False)
     _star_import_origins: dict[str, tuple[CompactModuleStarImportOrigin, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -112,11 +91,8 @@ class RepositoryModuleBindingProof(RepositoryPublicExposureAuthority, ModuleNomi
         else: origins = module_star_import_origins(module)
         self._star_import_origins[module_name] = origins
         return origins
-    def parse_excludes_star_imports(self, module: ParsedModule, name: str) -> bool:
-        """Whether no star import in `module` may bind `name`. A parse the repository does not list, a script a string literal holds, has only its own imports: it excludes a name exactly when it star-imports nothing."""
-        return True if not module.has_star_import else self.star_imports_exclude(module.module_name, name) if self.contains_module(module.module_name) else False
+    def parse_excludes_star_imports(self, module: ParsedModule, name: str) -> bool: return True if not module.has_star_import else self.star_imports_exclude(module.module_name, name) if self.contains_module(module.module_name) else False
     def unshadowed_builtin_witness(self, module: ParsedModule, name: str, *, line: int, preceding_class_bound_names: frozenset[str]) -> ModuleNominalBindingWitness | None:
         return None if not (self.parse_excludes_star_imports(module, name) and ModuleNominalBindingAuthority(module).snapshot_before(line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION).resolves_unshadowed_builtin(name, preceding_class_bound_names=preceding_class_bound_names)) else ModuleNominalBindingWitness(f'builtins.{name}', name)
     def reference_witness_at(self, module: ParsedModule, reference: ast.expr, *, line: int) -> ModuleNominalBindingWitness | None:
-        if (root_name := nominal_reference_root_name(reference)) is None or not self.parse_excludes_star_imports(module, root_name): return None
-        return None if (qualified_name := ModuleNominalBindingAuthority(module).qualified_name_at(reference, line=line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION)) is None else ModuleNominalBindingWitness(qualified_name, root_name)
+        return None if (root_name := nominal_reference_root_name(reference)) is None or not self.parse_excludes_star_imports(module, root_name) else None if (qualified_name := ModuleNominalBindingAuthority(module).qualified_name_at(reference, line=line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION)) is None else ModuleNominalBindingWitness(qualified_name, root_name)

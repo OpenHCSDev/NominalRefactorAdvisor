@@ -17,48 +17,29 @@ CompactKeywordArgument = declare_record('CompactKeywordArgument', [('name', 'str
 
 @dataclass(frozen=True, slots=True)
 class CompactFunctionParameter(ABC):
-    """One declared parameter.
-
-    Two axes refine it: whether it declares a default (Defaulted/Undefaulted) and
-    whether it declares an annotation (Annotated/Unannotated). Each concrete record
-    is one cell of that product, composed from one mixin per axis.
-    """
     name: str
     kind: CompactParameterKind
     @staticmethod
     def from_source(source: FunctionParameterSource) -> CompactFunctionParameter: return source.answer(PARAMETER_RECORD)
     @staticmethod
     def declared_by(argument: ast.arg, kind: CompactParameterKind) -> UndefaultedFunctionParameter:
-        """The record `argument` declares, before any default is associated."""
         match argument:
             case ast.arg(annotation=ast.expr() as annotation): return UndefaultedAnnotatedParameter(argument.arg, kind, ast.unparse(annotation))
         return UndefaultedUnannotatedParameter(argument.arg, kind)
-    def with_default_from(self, names: frozenset[str]) -> CompactFunctionParameter:
-        """This parameter as declared with a default exactly when `names` holds it."""
-        return self.defaulted() if self.name in names else self.undefaulted()
+    def with_default_from(self, names: frozenset[str]) -> CompactFunctionParameter: return self.defaulted() if self.name in names else self.undefaulted()
     @abstractmethod
-    def defaulted(self) -> DefaultedFunctionParameter:
-        """This parameter, annotated as it is, declared with a default."""
-        raise NotImplementedError
+    def defaulted(self) -> DefaultedFunctionParameter: raise NotImplementedError
     @abstractmethod
-    def undefaulted(self) -> UndefaultedFunctionParameter:
-        """This parameter, annotated as it is, declared without a default."""
-        raise NotImplementedError
+    def undefaulted(self) -> UndefaultedFunctionParameter: raise NotImplementedError
     @property
     @abstractmethod
-    def undefaulted_names(self) -> frozenset[str]:
-        """This parameter's name unless a declared default supplies it."""
-        raise NotImplementedError
+    def undefaulted_names(self) -> frozenset[str]: raise NotImplementedError
     @property
     @abstractmethod
-    def plain_undefaulted_names(self) -> frozenset[str]:
-        """Undefaulted names that carry no annotation either."""
-        raise NotImplementedError
+    def plain_undefaulted_names(self) -> frozenset[str]: raise NotImplementedError
     @property
     @abstractmethod
-    def annotations_by_name(self) -> dict[str, str]:
-        """The annotation source this parameter declares, keyed by its name."""
-        raise NotImplementedError
+    def annotations_by_name(self) -> dict[str, str]: raise NotImplementedError
 
 DefaultedFunctionParameter = declare_record('DefaultedFunctionParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'undefaulted_names': property(lambda self: frozenset())})
 UndefaultedFunctionParameter = declare_record('UndefaultedFunctionParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'undefaulted_names': property(lambda self: frozenset({self.name}))})
@@ -74,7 +55,6 @@ CompactBoundCallArgument = declare_record('CompactBoundCallArgument', [('paramet
 
 @dataclass(frozen=True, slots=True)
 class CompactCallBinding(ABC, Generic[CallValueT]):
-    """Nominal binding result retaining the supplied value type and objects."""
     @property
     @abstractmethod
     def is_exact(self) -> bool: raise NotImplementedError
@@ -84,9 +64,7 @@ class CompactCallBinding(ABC, Generic[CallValueT]):
     @abstractmethod
     def argument_for(self, parameter_name: str) -> CompactBoundCallArgument[CallValueT] | None: raise NotImplementedError
     @abstractmethod
-    def require_exact(self) -> ExactCompactCallBinding[CallValueT]:
-        """Return this exact binding or raise ValueError for a binding violation."""
-        raise NotImplementedError
+    def require_exact(self) -> ExactCompactCallBinding[CallValueT]: raise NotImplementedError
 
 ExactCompactCallBinding = declare_record('ExactCompactCallBinding', [('arguments', 'tuple[CompactBoundCallArgument[CallValueT], ...]')], _bases=(CompactCallBinding[CallValueT],), slots=True, namespace={'is_exact': ConstantProperty[bool](True), 'violation': ConstantProperty[None](None), 'argument_for': lambda self, parameter_name: next((argument for argument in self.arguments if argument.parameter_name == parameter_name), None), 'require_exact': lambda self: self})
 
@@ -100,30 +78,18 @@ class ViolatedCompactCallBinding(CompactCallBinding[CallValueT]):
 
 @dataclass(frozen=True)
 class CompactFunctionSignature:
-    """Python signature declaration which owns exact call binding semantics."""
     parameters: tuple[CompactFunctionParameter, ...]
     @cached_property
-    def binding_interface(self) -> tuple[tuple[CompactParameterKind, str | None, bool], ...]:
-        """Argument admission, independent of annotations and default values."""
-        return tuple(((parameter.kind, parameter.name if parameter.kind.accepts_keyword and (not parameter.kind.variadic) else None, parameter.name in self.required_names) for parameter in self.parameters))
+    def binding_interface(self) -> tuple[tuple[CompactParameterKind, str | None, bool], ...]: return tuple(((parameter.kind, parameter.name if parameter.kind.accepts_keyword and (not parameter.kind.variadic) else None, parameter.name in self.required_names) for parameter in self.parameters))
     @cached_property
-    def fixed_names(self) -> frozenset[str]:
-        """Parameters that bind one value each: every one but `*args`/`**kwargs`."""
-        return frozenset((p.name for p in self.parameters if not p.kind.variadic))
+    def fixed_names(self) -> frozenset[str]: return frozenset((p.name for p in self.parameters if not p.kind.variadic))
     @cached_property
-    def required_names(self) -> frozenset[str]:
-        """The parameter names every call must supply."""
-        return self.fixed_names & frozenset().union(*(parameter.undefaulted_names for parameter in self.parameters))
+    def required_names(self) -> frozenset[str]: return self.fixed_names & frozenset().union(*(parameter.undefaulted_names for parameter in self.parameters))
     @cached_property
-    def plain_required_names(self) -> frozenset[str]:
-        """Required parameters that carry no annotation either."""
-        return self.fixed_names & frozenset().union(*(parameter.plain_undefaulted_names for parameter in self.parameters))
+    def plain_required_names(self) -> frozenset[str]: return self.fixed_names & frozenset().union(*(parameter.plain_undefaulted_names for parameter in self.parameters))
     @cached_property
-    def annotations_by_name(self) -> dict[str, str]:
-        """The annotation source each annotated parameter declares."""
-        return {name: annotation for parameter in self.parameters for name, annotation in parameter.annotations_by_name.items()}
+    def annotations_by_name(self) -> dict[str, str]: return {name: annotation for parameter in self.parameters for name, annotation in parameter.annotations_by_name.items()}
     def with_default_names(self, names: frozenset[str]) -> Self:
-        """Project a complete default association while retaining parameter structure."""
         if not names <= self.fixed_names: raise ValueError('Defaults require declared nonvariadic parameters')
         return type(self)(tuple((parameter.with_default_from(names) for parameter in self.parameters)))
     @classmethod

@@ -1,4 +1,3 @@
-"""Source-backed context for codemod selection and authority resolution."""
 from __future__ import annotations
 import ast
 from pathlib import Path
@@ -27,7 +26,6 @@ if TYPE_CHECKING:
     from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 
 class _LazyModuleNodeMapping(Mapping[str, ast.Module]):
-    """Parse modules from ``sources`` on demand while reusing pre-parsed entries."""
     def __init__(self, sources: Mapping[str, str], preparsed: Mapping[str, ast.Module] | None=None) -> None:
         self._sources = sources
         self._parsed: dict[str, ast.Module] = dict(preparsed) if preparsed is not None else {}
@@ -41,7 +39,6 @@ class _LazyModuleNodeMapping(Mapping[str, ast.Module]):
     def __contains__(self, file_path: object) -> bool: return file_path in self._sources
 
 class _LazyAstTargetNodeMapping(Mapping[str, AstTargetNode]):
-    """Index AST target nodes per file on demand while reusing pre-indexed entries."""
     def __init__(self, context: CodemodSelectorContext, preindexed: Mapping[str, AstTargetNode]) -> None:
         self._context = context
         self._source_index = context.source_index
@@ -61,7 +58,6 @@ class _LazyAstTargetNodeMapping(Mapping[str, AstTargetNode]):
 
 @dataclass(frozen=True)
 class CodemodSelectorContext(IndexedSourceAuthority, ABC):
-    """Shared semantic selection context for recipe synthesis."""
     class_family_index: ClassFamilyIndex | None = None
     module_node_cache: Mapping[str, ast.Module] | None = field(default=None, repr=False, compare=False)
     ast_target_node_cache: Mapping[str, AstTargetNode] | None = field(default=None, repr=False, compare=False)
@@ -80,13 +76,9 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         key: Hashable,
         derive: Callable[[], DerivedT],
     ) -> DerivedT:
-        """One derivation of an operation from this source state, however many
-        of its phases (preflight, edits) read it. A derivation that raises is
-        not retained, so each phase reports the refusal itself."""
         if key not in self._operation_derivations: self._operation_derivations[key] = derive()
         return self._operation_derivations[key]  # type: ignore[return-value]
     def module_lexical_dependency_projection_for_source_path(self, source_path: str) -> ModuleLexicalDependencyProjection:
-        """Retain actual reference nodes once for this source-state module."""
         if (module := self.parsed_module_for_source_path(source_path)).file_path not in (cache := self._module_lexical_dependency_projections_by_file_path):
             cache[module.file_path] = ModuleLexicalDependencyProjection.from_module(module.module)
         return cache[module.file_path]
@@ -94,9 +86,7 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
     def source_file_paths(self) -> tuple[str, ...]: return self.source_index.target_file_paths
     def resolve_source_paths(self, file_paths: Iterable[str]) -> frozenset[str]: return frozenset((SourcePathResolutionAuthority(requested_path=file_path, candidate_set=SourcePathCandidateSet.from_paths(self.source_file_paths)).required_path() for file_path in file_paths))
     @abstractmethod
-    def execution_snapshot(self) -> CodemodSourceSnapshot:
-        """Return the concrete source authority used to execute rewrites."""
-        raise NotImplementedError
+    def execution_snapshot(self) -> CodemodSourceSnapshot: raise NotImplementedError
     @property
     def required_class_family_index(self) -> ClassFamilyIndex:
         if self.class_family_index is None: raise ValueError("Class-family selector requires ClassFamilyIndex")
@@ -113,9 +103,7 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
     @cached_property
     def module_import_graph(self) -> SourceModuleImportGraph: return self.module_import_graph_cache if self.module_import_graph_cache is not None else SourceModuleImportGraph(source_index=self.source_index, module_nodes_by_file_path=self.module_nodes_by_file_path)
     @cached_property
-    def declared_identities(self) -> DeclaredIdentities:
-        """The identities this source state declares, as the restated-identity join reads them."""
-        return DeclaredIdentities.from_modules((declared for file_path in self.source_file_paths for declared in self.parsed_module_for_source_path(file_path).family_batch(DeclaredIdentityFamily).items))
+    def declared_identities(self) -> DeclaredIdentities: return DeclaredIdentities.from_modules((declared for file_path in self.source_file_paths for declared in self.parsed_module_for_source_path(file_path).family_batch(DeclaredIdentityFamily).items))
     def direct_class_declaration_index_for_file(self, file_path: str) -> ClassDirectDeclarationIndex:
         if file_path not in (cache := self._direct_class_declaration_indexes_by_file_path): cache[file_path] = ClassDirectDeclarationIndex.from_context_file(self, file_path)
         return cache[file_path]
@@ -123,11 +111,9 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
     @cached_property
     def _source_path_candidates(self) -> SourcePathCandidateSet: return SourcePathCandidateSet.from_paths(tuple(self.source_index.file_by_path))
     def source_file_for_path(self, source_path: str) -> SourceFileDigest | None:
-        """Resolve a source path to its indexed file without building the import graph."""
         if (exact_match := self.source_index.file_by_path.get(source_path)) is not None: return exact_match
         return None if (resolved_path := SourcePathResolutionAuthority(requested_path=source_path, candidate_set=self._source_path_candidates).optional_path()) is None else self.source_index.file_by_path.get(resolved_path)
     def parsed_module_for_source_path(self, source_path: str) -> ParsedModule:
-        """Resolve one current module with its canonical source identity."""
         if (source_file := self.source_file_for_path(source_path)) is None: raise ValueError(f'Source module {source_path!r} is unavailable')
         if source_file.file_path in (cache := self._parsed_modules_by_file_path): return cache[source_file.file_path]
         if (source := self.sources_by_file_path.get(source_file.file_path)) is None: raise ValueError(f'Source module {source_path!r} is unavailable')
@@ -135,11 +121,8 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         cached_node = None if self.module_node_cache is None else self.module_node_cache.get(source_file.file_path)
         cache[source_file.file_path] = source_module.parse() if cached_node is None else source_module.parsed_module(cached_node)
         return cache[source_file.file_path]
-    def class_reference_resolver_for_source_path(self, source_path: str) -> ModuleClassReferenceResolver:
-        """Resolve class expressions against the current nominal class index."""
-        return self.class_reference_resolver_for_module(self.parsed_module_for_source_path(source_path))
+    def class_reference_resolver_for_source_path(self, source_path: str) -> ModuleClassReferenceResolver: return self.class_reference_resolver_for_module(self.parsed_module_for_source_path(source_path))
     def class_reference_resolver_for_module(self, parsed_module: ParsedModule) -> ModuleClassReferenceResolver:
-        """Resolve class expressions in one parse: a module, or a script one of its string literals holds, which has a module name of its own."""
         if (key := (parsed_module.file_path, parsed_module.module_name)) not in (cache := self._class_reference_resolvers_by_parse):
             cache[key] = ModuleClassReferenceResolver(parsed_module, self.required_class_family_index)
         return cache[key]
@@ -151,48 +134,32 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         target_identifier = target.required_target_id(self.source_index)
         if (node := self.ast_target_nodes_by_id.get(target_identifier)) is None: raise NeedsInput(f'Exact source target {target_identifier!r} is absent from current source', NeededInput.PROOF)
         return (target_identifier, self.source_index.target_by_id[target_identifier], node)
-    def required_class_target_for_authority_evidence(self, evidence: SourceLocation) -> AstTargetDigest:
-        """Resolve a class authority by declaration identity, not stale geometry."""
-        return self.required_target_for_evidence(evidence, node_kind=AstTargetNodeKind.CLASS)
+    def required_class_target_for_authority_evidence(self, evidence: SourceLocation) -> AstTargetDigest: return self.required_target_for_evidence(evidence, node_kind=AstTargetNodeKind.CLASS)
     def required_target_for_evidence(self, evidence: SourceLocation, *, node_kind: AstTargetNodeKind) -> AstTargetDigest:
-        """Resolve one exact source target from repository-symbol evidence."""
         source_paths = self.resolve_source_paths((evidence.file_path,))
         if len((targets := tuple((target for target in self.source_index.targets_matching_repository_symbol(evidence.symbol) if target.node_kind is node_kind and target.file_path in source_paths)))) != 1:
             raise ValueError(f'{node_kind.value} evidence {evidence.symbol!r} resolves to {len(targets)} source targets')
         return targets[0]
-    def context_for_recipe(self, recipe):
-        """Return the selector context to evaluate a recipe against."""
-        return self
+    def context_for_recipe(self, recipe): return self
 
 @dataclass(frozen=True, kw_only=True)
 class ResolvedClassTarget(AstTargetDigest):
-    """Resolved source-index target paired with its class AST node."""
     node: ast.ClassDef
     @cached_property
-    def bound_names(self) -> frozenset[str]:
-        """Derive lexical bindings from this class declaration."""
-        return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.node.body)
+    def bound_names(self) -> frozenset[str]: return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.node.body)
     @classmethod
     def from_digest(cls, target: AstTargetDigest, node: ast.ClassDef) -> Self:
         return cls(target_id=target.target_id, file_id=target.file_id, file_path=target.file_path, node_kind=target.node_kind, name=target.name, qualname=target.qualname, line=target.line, end_line=target.end_line, parameters=target.parameters, decorators=target.decorators, base_names=target.base_names, node=node)
     @classmethod
     def from_rewrite_target(cls, context: CodemodSelectorContext, target_reference: SourceRewriteTarget) -> Self:
-        """Resolve a canonical class declaration in this source state.
-
-        Matching selectors across states do not prove retained source,
-        runtime identity, or behavior preservation.
-        """
         _target_id, target, node = context.target_node_for_rewrite_target(target_reference)
         if not target.node_kind.is_class or not isinstance(node, ast.ClassDef): raise ValueError('Source rewrite target must identify one class')
         return cls.from_digest(target, node)
-    def symbol_in(self, context: CodemodSelectorContext) -> str | None:
-        """Project this resolved source class into the repository class graph."""
-        return context.class_symbol_for(file_path=self.file_path, qualname=self.qualname)
+    def symbol_in(self, context: CodemodSelectorContext) -> str | None: return context.class_symbol_for(file_path=self.file_path, qualname=self.qualname)
     def required_symbol(self, context: CodemodSelectorContext) -> str:
         if (symbol := self.symbol_in(context)) is not None: return symbol
         if (competing := context.competing_class_files_for(file_path=self.file_path, qualname=self.qualname)):
-            providers = ', '.join(competing)
-            raise ValueError(f'Class {self.qualname!r} at {self.file_path!r} was shadowed in the family index by competing physical provider root(s): {providers} (pass exclude_paths=(...) to drop duplicate mirrors/vendored copies while keeping caller roots)')
+            raise ValueError(f"Class {self.qualname!r} at {self.file_path!r} was shadowed in the family index by competing physical provider root(s): {', '.join(competing)} (pass exclude_paths=(...) to drop duplicate mirrors/vendored copies while keeping caller roots)")
         raise ValueError(f'Class {self.qualname!r} is absent from the family index')
     @property
     def dataclass_argument_sources(self) -> tuple[str, ...] | None:
@@ -206,11 +173,9 @@ class ResolvedClassTarget(AstTargetDigest):
 
 @dataclass(frozen=True)
 class DirectClassDeclarationAuthority:
-    """Project direct annotated class fields to exact source declarations."""
     source_segments: SourceLineSegmentAuthority
     node: ast.ClassDef
     def annotated_field(self, name: str) -> ast.AnnAssign:
-        """Select one original direct field, rejecting missing or rebound declarations."""
         statement, = NamedAssignmentSelection((name,)).statements(self.node.body)
         if not isinstance(statement, ast.AnnAssign) or not isinstance(statement.target, ast.Name): raise ValueError(f'Class member {name!r} is not one direct annotated field')
         return statement
@@ -224,16 +189,12 @@ class DirectClassDeclarationAuthority:
 
 @dataclass(frozen=True)
 class ClassDirectDeclarationIndex:
-    """Direct class field declarations keyed by source-index target id."""
     declarations_by_target_id: Mapping[str, Mapping[str, str]]
     @classmethod
     def from_context_file(cls, context: CodemodSelectorContext, file_path: str) -> ClassDirectDeclarationIndex:
-        if not (targets_by_file := context.source_index.targets_by_file).contains_file(file_path): return cls(declarations_by_target_id={})
-        if (source := context.sources_by_file_path.get(file_path)) is None: return cls(declarations_by_target_id={})
+        if not (targets_by_file := context.source_index.targets_by_file).contains_file(file_path) or (source := context.sources_by_file_path.get(file_path)) is None: return cls(declarations_by_target_id={})
         source_segments = SourceLineSegmentAuthority(source)
         declarations_by_target_id: dict[str, Mapping[str, str]] = {}
         nodes_by_target_id = context.ast_target_nodes_by_id
-        for target in targets_by_file[file_path]:
-            if not target.node_kind.is_class or not isinstance((node := nodes_by_target_id.get(target.target_id)), ast.ClassDef): continue
-            declarations_by_target_id[target.target_id] = DirectClassDeclarationAuthority(source_segments=source_segments, node=node).declarations_by_name()
+        declarations_by_target_id.update({target.target_id: DirectClassDeclarationAuthority(source_segments=source_segments, node=node).declarations_by_name() for target in targets_by_file[file_path] if not (not target.node_kind.is_class or not isinstance((node := nodes_by_target_id.get(target.target_id)), ast.ClassDef))})
         return cls(declarations_by_target_id=declarations_by_target_id)

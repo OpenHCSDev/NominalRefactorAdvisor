@@ -1,10 +1,3 @@
-"""Detect `except` handlers naming a scanned class that does not inherit `BaseException` (PatternId 104).
-
-Catching a class that does not inherit `BaseException` raises
-`TypeError: catching classes that do not inherit from BaseException is not allowed`
-the first time the `try` block fails, silently turning an error boundary into a crash.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -29,7 +22,6 @@ def _builtin_exception_names() -> frozenset[str]:
         if (current := stack.pop()).__module__ == 'builtins': names.add(current.__name__)
         stack.extend(current.__subclasses__())
     return frozenset(names)
-
 _BUILTIN_EXCEPTION_NAMES = _builtin_exception_names()
 ClassBaseHierarchyFacts = declare_record('ClassBaseHierarchyFacts', [('class_bases', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 
@@ -56,7 +48,6 @@ def _caught_names_probe(node: ast.AST) -> list[str]:
         case _: return []
 
 def _iter_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
-    """Walk compound statement bodies without descending into expression subtrees."""
     stack: list[ast.stmt] = list(reversed(body))
     while stack:
         stmt = stack.pop()
@@ -89,12 +80,10 @@ def _except_handlers_in_module(parsed_module: ParsedModule) -> list[tuple[ast.Ex
         match stmt:
             case ast.Try(handlers=try_handlers) | ast.TryStar(handlers=try_handlers):
                 for handler in try_handlers:
-                    for exc_expr in exception_types(handler):
-                        for name in tuple(_caught_names_probe(exc_expr)): handlers.append((handler, name))
+                    for exc_expr in exception_types(handler): handlers.extend(((handler, name) for name in tuple(_caught_names_probe(exc_expr))))
     return handlers
 
 def _provably_non_exception_class_names(all_defs: dict[str, list[tuple[str, ...]]]) -> frozenset[str]:
-    """Return class names whose EVERY scanned declaration has a closed non-BaseException hierarchy."""
     cache: dict[str, bool] = {}
     def is_closed_non_exception(name: str, visiting: frozenset[str]) -> bool:
         if name in cache: return cache[name]
@@ -107,17 +96,16 @@ def _provably_non_exception_class_names(all_defs: dict[str, list[tuple[str, ...]
         if name in visiting or name not in all_defs: return False
         next_visiting = visiting | {name}
         for bases in all_defs[name]:
-            if not bases: continue
-            for base in bases:
-                if not is_closed_non_exception(base, next_visiting):
-                    cache[name] = False
-                    return False
+            if bases:
+                for base in bases:
+                    if not is_closed_non_exception(base, next_visiting):
+                        cache[name] = False
+                        return False
         cache[name] = True
         return True
     return frozenset((name for name in all_defs if is_closed_non_exception(name, frozenset())))
 
 class NonExceptionExceptHandlerSiteFamily(ScanSiteFamily[RestatingSite, ClassBaseHierarchyFacts]):
-    """Collect `except` handler target class names and scanned class base hierarchies."""
     item_type = ScanModule
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> ClassBaseHierarchyFacts: return ClassBaseHierarchyFacts(()) if 'class ' not in parsed_module.source else ClassBaseHierarchyFacts(tuple(_class_bases_in_module(parsed_module)))
@@ -127,13 +115,12 @@ class NonExceptionExceptHandlerSiteFamily(ScanSiteFamily[RestatingSite, ClassBas
         for handler, name in _except_handlers_in_module(parsed_module): yield cls.site(parsed_module, handler, name, name, (name,))
 
 class NonExceptionExceptHandlerDetector(GroupMembershipEscapeDetector[ClassBaseHierarchyFacts]):
-    """`except` handler catches a scanned class that does not inherit `BaseException`."""
     module_projection_family = NonExceptionExceptHandlerSiteFamily
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_sites = tuple((site for item in scope_context.target_items_by_family.get(NonExceptionExceptHandlerSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))
-        if not (frontier := {site.group for site in target_sites if site.group not in _BUILTIN_EXCEPTION_NAMES}): return {}
+        if not (frontier := {site.group for site in tuple((site for item in scope_context.target_items_by_family.get(NonExceptionExceptHandlerSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites)) if site.group not in _BUILTIN_EXCEPTION_NAMES}):
+            return {}
         req_mods = set(scope_context.target_module_names)
         class_sources = tuple(((mod_name, source) for mod_name, source in scope_context.sources_by_mod.items() if 'class ' in source))
         classes_by_leaf: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
@@ -146,17 +133,14 @@ class NonExceptionExceptHandlerDetector(GroupMembershipEscapeDetector[ClassBaseH
             for name in frontier:
                 for mod_name, bases in classes_by_leaf.get(name, ()):
                     req_mods.add(mod_name)
-                    for base in bases:
-                        if base not in resolved and base not in _BUILTIN_EXCEPTION_NAMES and (base not in _KNOWN_NON_EXCEPTION_BASES): next_frontier.add(base)
+                    next_frontier.update((base for base in bases if base not in resolved and base not in _BUILTIN_EXCEPTION_NAMES and (base not in _KNOWN_NON_EXCEPTION_BASES)))
             class_pat = re.compile('\\bclass\\s+(?:' + '|'.join((re.escape(name) for name in sorted(frontier))) + ')\\b(?:\\s*\\(([^:]*)\\))?\\s*:')
             for mod_name in scope_context.modules_defining_classes(frontier):
-                source = scope_context.sources_by_mod[mod_name]
                 matched_any = False
-                for match in class_pat.finditer(source):
+                for match in class_pat.finditer(scope_context.sources_by_mod[mod_name]):
                     matched_any = True
                     if (bases_text := match.group(1)):
-                        for tok in re.findall('[A-Za-z_]\\w*', bases_text):
-                            if tok not in resolved and tok not in _BUILTIN_EXCEPTION_NAMES and (tok not in _KNOWN_NON_EXCEPTION_BASES): next_frontier.add(tok)
+                        next_frontier.update((tok for tok in re.findall('[A-Za-z_]\\w*', bases_text) if tok not in resolved and tok not in _BUILTIN_EXCEPTION_NAMES and (tok not in _KNOWN_NON_EXCEPTION_BASES)))
                 if matched_any: req_mods.add(mod_name)
             frontier = next_frontier
         return {NonExceptionExceptHandlerSiteFamily: frozenset(req_mods)}
@@ -167,8 +151,5 @@ class NonExceptionExceptHandlerDetector(GroupMembershipEscapeDetector[ClassBaseH
         return _provably_non_exception_class_names(all_defs)
     restated = RestatedFact(fact='This `except` handler catches a scanned class whose closed inheritance hierarchy does not inherit `BaseException`: the first time the guarded block raises, Python crashes with `TypeError: catching classes that do not inherit from BaseException is not allowed` (BOUND-7 / IMPL-10).', owner='Exception classes must inherit `Exception` / `BaseException`, and `except` clauses must catch real exception types rather than plain records or aliases.', factoring='Either inherit `Exception` on the caught class (`class MyError(Exception): ...`) or replace the non-exception class in `except (...):` with the actual `BaseException` subclass raised by the `try` block.')
     finding_spec = restated.spec(PatternId.NON_EXCEPTION_EXCEPT_HANDLER, 'Except handler catches non-BaseException class', 'every `except` target inherits `BaseException`', '`except` handler names a scanned class with a closed non-`BaseException` hierarchy', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
-    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
-        names = _listed((f'`{site.group}`' for site in sites))
-        return f'{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {names} — guaranteed `TypeError` crash the first time the `try` block raises.'
-
+    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str: return f"{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {_listed((f'`{site.group}`' for site in sites))} — guaranteed `TypeError` crash the first time the `try` block raises."
 __all__ = ['ClassBaseHierarchyFacts', 'NonExceptionExceptHandlerDetector', 'NonExceptionExceptHandlerSiteFamily']

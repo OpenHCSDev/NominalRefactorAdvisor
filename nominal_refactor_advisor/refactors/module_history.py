@@ -1,4 +1,3 @@
-"""Replay recorded provider-module moves onto callers without loading either app."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.codemod_composed_imports import ModuleTree
@@ -30,7 +29,6 @@ from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 
 @dataclass(frozen=True)
 class _GitPythonRevision:
-    """Python package identities and source at one immutable Git revision."""
     repository: Repository
     revision: str
     @cached_property
@@ -54,13 +52,11 @@ class _GitPythonRevision:
 _NAMESPACE_DEPENDENT_NAMES: frozenset[str] = frozenset({'__name__', '__package__', '__file__', '__spec__', '__path__'})
 
 def _has_namespace_dependent_exports(before: ParsedModule, after: ParsedModule) -> bool:
-    """True when moving the module can change what dynamic exports it synthesizes."""
     index = before.fact(ModuleNodeIndex)
     return True if any((index.names(name) for name in _NAMESPACE_DEPENDENT_NAMES)) else bool(before.module_name.rpartition('.')[0] != after.module_name.rpartition('.')[0] and any((statement.level > 0 for statement in index.import_froms())))
 
 @dataclass(frozen=True)
 class _MovedProviderBindings(Mapping[str, str]):
-    """An actual required binding must still exist at its recorded destination."""
     source_names: frozenset[str]
     destination_names: frozenset[str]
     destination: str
@@ -76,30 +72,24 @@ class _MovedProviderBindings(Mapping[str, str]):
 
 @dataclass(frozen=True)
 class _HistoryImportBoundary(ModuleNameRedirect):
-    """An existing caller keeps its import at the same execution boundary."""
     @staticmethod
     def _sorted_block_import_ids(source: str, file_path: str, parsed: ParsedModule) -> frozenset[tuple[int, int]]: return frozenset()
-    def requires_original_binding(self, name: str) -> bool:
-        """Selected declaration imports alone belong to this redirect."""
-        return name in self.destinations
+    def requires_original_binding(self, name: str) -> bool: return name in self.destinations
     def has_original_binding(self, name: str, source_names: frozenset[str], context: CodemodSelectorContext) -> bool:
-        """Resolve an explicit, recorded, or indexed package-child binding."""
-        if name in source_names or name in self.destinations: return True
-        if Path(context.parsed_module_for_source_path(self.source_path).file_path).name != PACKAGE_INIT_FILE_NAME: return False
-        return (graph := context.module_import_graph).unique_source_file_for_module_name(f'{self.source_module_name(graph)}.{name}') is not None
+        return True if name in source_names or name in self.destinations else False if Path(context.parsed_module_for_source_path(self.source_path).file_path).name != PACKAGE_INIT_FILE_NAME else (graph := context.module_import_graph).unique_source_file_for_module_name(f'{self.source_module_name(graph)}.{name}') is not None
     def _validate_consumer_edits(self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]) -> None:
         super()._validate_consumer_edits(context, excluded_paths=excluded_paths)
         source_name = self.source_module_name(context.module_import_graph)
         original = context.parsed_module_for_source_path(self.source_path)
         source_names = ModuleSymbolTable(file_path=original.file_path, source=original.source, module=original.module).explicit_names
         for source, parsed in FilesReachingModule(context, source_name):
-            if source.file_path in excluded_paths: continue
-            for statement in parsed.fact(ModuleNodeIndex).import_froms():
-                if source.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level) != source_name: continue
-                for alias in statement.names:
-                    if alias.name == '*': raise ValueError('Historical star imports need an explicit import-order proof')
-                    if not self.requires_original_binding(alias.name): continue
-                    if not self.has_original_binding(alias.name, source_names, context): raise ValueError(f'Historical import {source_name}.{alias.name} has no recorded provider binding')
+            if source.file_path not in excluded_paths:
+                for statement in parsed.fact(ModuleNodeIndex).import_froms():
+                    if source.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level) == source_name:
+                        for alias in statement.names:
+                            if alias.name == '*': raise ValueError('Historical star imports need an explicit import-order proof')
+                            if not self.requires_original_binding(alias.name): continue
+                            if not self.has_original_binding(alias.name, source_names, context): raise ValueError(f'Historical import {source_name}.{alias.name} has no recorded provider binding')
 _HistoryModuleRedirect = declare_record('_HistoryModuleRedirect', _bases=(_HistoryImportBoundary, WholeModuleNameRedirect), namespace={'requires_original_binding': lambda self, name: True})
 _CallerManifestScope = declare_member('_CallerManifestScope', _annotations={'caller_root': 'str'}, caller_modules=lambda self, context: tuple((module for module in context.execution_snapshot().parsed_modules if Path(module.file_path).is_relative_to(Path(self.caller_root)))), project_manifests=lambda self, context: tuple((path for path in project_manifests_governing((module.file_path for module in self.caller_modules(context))) if path.is_relative_to(Path(self.caller_root)))))
 
@@ -121,29 +111,16 @@ class _DeclaredEntryPointGroup:
     def collect(cls, module: ParsedModule) -> tuple[_DeclaredEntryPointGroup, ...]:
         declarations = []
         for node in module.module.body:
-            if not isinstance(node, ast.ClassDef): continue
-            for statement in node.body:
-                match statement:
-                    case ast.AnnAssign(target=ast.Name(id='entry_point_group'), value=ast.Constant(value=str(value))): annotation = ast.dump(statement.annotation)
-                    case ast.Assign(targets=[ast.Name(id='entry_point_group')], value=ast.Constant(value=str(value))): annotation = ''
-                    case _: continue
-                declarations.append(cls(node.name, value, (annotation, *(ast.dump(part) for part in (*node.bases, *node.keywords, *node.decorator_list, *(part for part in node.body if part is not statement))))))
+            if isinstance(node, ast.ClassDef):
+                for statement in node.body:
+                    match statement:
+                        case ast.AnnAssign(target=ast.Name(id='entry_point_group'), value=ast.Constant(value=str(value))): annotation = ast.dump(statement.annotation)
+                        case ast.Assign(targets=[ast.Name(id='entry_point_group')], value=ast.Constant(value=str(value))): annotation = ''
+                        case _: continue
+                    declarations.append(cls(node.name, value, (annotation, *(ast.dump(part) for part in (*node.bases, *node.keywords, *node.decorator_list, *(part for part in node.body if part is not statement))))))
         return tuple(declarations)
 
-@dataclass(frozen=True)
-class _RecordedImportCutover(ABC):
-    before: ParsedModule
-    @property
-    @abstractmethod
-    def provider_modules(self) -> tuple[ParsedModule, ...]: ...
-    @property
-    @abstractmethod
-    def destination_module_names(self) -> frozenset[str]: ...
-    @property
-    @abstractmethod
-    def redirect(self) -> ModuleNameRedirect: ...
-    def consumer_edits(self, context: CodemodSourceSnapshot, providers: frozenset[str]) -> tuple[NominalSourceEdit, ...]: return self.redirect.consumer_edits(context, excluded_paths=providers)
-    def entry_point_groups(self, caller_root: str) -> tuple[_EntryPointGroupStrings, ...]: return ()
+_RecordedImportCutover = declare_record('_RecordedImportCutover', [('before', 'ParsedModule')], _bases=(ABC,), namespace={'provider_modules': property(abstractmethod(lambda self: None)), 'destination_module_names': property(abstractmethod(lambda self: None)), 'redirect': property(abstractmethod(lambda self: None)), 'consumer_edits': lambda self, context, providers: self.redirect.consumer_edits(context, excluded_paths=providers), 'entry_point_groups': lambda self, caller_root: ()})
 
 @dataclass(frozen=True)
 class _RecordedModuleMove(_RecordedImportCutover):
@@ -171,19 +148,12 @@ class _RecordedModuleMove(_RecordedImportCutover):
 
 @dataclass(frozen=True, kw_only=True)
 class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceReprovedOperation):
-    """Rewrite callers through recorded modules, never editing historical providers.
-
-    Records declare the intended import cutover. Binding availability and caller
-    rewrites are checked here; arbitrary provider execution equivalence is not.
-    """
     caller_root: str
     def __post_init__(self) -> None:
         if not (caller := Path(self.caller_root).resolve()).is_dir(): raise ValueError(f'Caller root is not a directory: {caller}')
         object.__setattr__(self, 'caller_root', str(caller))
     @abstractmethod
-    def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...]=()) -> tuple[_RecordedImportCutover, ...]:
-        """The immutable provider pairs declared by this operation."""
-        raise NotImplementedError
+    def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...]=()) -> tuple[_RecordedImportCutover, ...]: raise NotImplementedError
     def validate_moves(self, moves: tuple[_RecordedImportCutover, ...]) -> None:
         if (old_names := frozenset((move.before.module_name for move in moves))) & (new_names := frozenset((name for move in moves for name in move.destination_module_names))):
             raise ValueError('Recorded module moves overlap old and new namespaces')
@@ -206,12 +176,6 @@ class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceRepro
 
 @dataclass(frozen=True, kw_only=True)
 class ReplayGitModuleImportsOperation(RecordedModuleImportsOperation):
-    """Repair caller imports from Git-recorded moves; provider sources are read-only.
-
-    References resolve to immutable commits at construction, so applying a saved
-    plan cannot silently follow a branch that changed after planning. Package
-    identities come from the recorded package files, not the current checkout.
-    """
     provider_repository: str
     source_revision: str
     target_revision: str
@@ -230,7 +194,6 @@ class ReplayGitModuleImportsOperation(RecordedModuleImportsOperation):
 
 @dataclass(frozen=True)
 class GitModuleSource(CodemodPayloadRecord):
-    """A tracked module at one immutable commit, including its package identity."""
     repository: str
     revision: str
     path: str
@@ -246,19 +209,11 @@ class GitModuleSource(CodemodPayloadRecord):
     def parsed_module(self) -> ParsedModule: return _GitPythonRevision(Repository(Path(self.repository)), self.revision).module(self.path)
     @sheddable_lru_cache(maxsize=128)
     def binding_table(self) -> ModuleSymbolTable: return ModuleSymbolTable.from_parsed_module(self.parsed_module())
-    def import_root_relative(self) -> Path:
-        """The import root within a materialized copy of this Git tree."""
-        return (revision := _GitPythonRevision(Repository(Path(self.repository)), self.revision)).identity(self.path).declared_import_root.relative_to(revision.root)
+    def import_root_relative(self) -> Path: return (revision := _GitPythonRevision(Repository(Path(self.repository)), self.revision)).identity(self.path).declared_import_root.relative_to(revision.root)
 RecordedGitModuleMove = declare_record('RecordedGitModuleMove', [('before', 'GitModuleSource'), ('after', 'GitModuleSource')], _bases=(CodemodPayloadRecord,), namespace={'recorded_move': lambda self: _RecordedModuleMove(self.before.parsed_module(), self.after.parsed_module())})
 
 @dataclass(frozen=True, kw_only=True)
 class ReconcileGitModuleImportsOperation(RecordedModuleImportsOperation):
-    """Repair later callers of explicit historical module cutovers.
-
-    This supports deletion in one repository and addition in another, including
-    callers inside the original provider tree. The records name intended moves;
-    matching names alone never discovers or authorizes a cutover.
-    """
     moves: tuple[RecordedGitModuleMove, ...]
     def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...]=()) -> tuple[_RecordedModuleMove, ...]:
         if not self.moves: raise ValueError('Import reconciliation requires an explicit recorded module move')
@@ -266,7 +221,6 @@ class ReconcileGitModuleImportsOperation(RecordedModuleImportsOperation):
 
 @dataclass(frozen=True)
 class GitModuleBindingSource(ClassNamedDiscriminatorMixin, DiscriminatedPayloadRecord, metaclass=AutoRegisterMeta):
-    """An immutable module and the named binding whose source is checked."""
     __registry__: ClassVar[dict[str, type[GitModuleBindingSource]]] = {}
     registry_key_suffix: ClassVar[str] = 'Source'
     discriminator_field_name: ClassVar[str] = 'binding'
@@ -281,17 +235,11 @@ class GitModuleBindingSource(ClassNamedDiscriminatorMixin, DiscriminatedPayloadR
 
 @dataclass(frozen=True)
 class GitDeclarationSource(GitModuleBindingSource):
-    """One declaration owned by an immutable Git module, not an imported alias."""
     def require_bindings(self, bindings: tuple[ast.stmt, ...]) -> None:
         if len(bindings) != 1: raise ValueError(f'Recorded declaration {self.module.path}:{self.name} is ambiguous')
 
 @dataclass(frozen=True)
 class GitClassDecorationBindingSource(GitModuleBindingSource):
-    """A class definition followed by explicit unary self-decoration bindings.
-
-    This records the source chain, not decorator semantics. A generated-binding
-    endpoint must still observe its pinned generator and final class identity.
-    """
     def require_bindings(self, bindings: tuple[ast.stmt, ...]) -> None:
         match bindings:
             case [ast.ClassDef(name=declared_name), *decorations] if declared_name == self.name and decorations:
@@ -303,7 +251,6 @@ class GitClassDecorationBindingSource(GitModuleBindingSource):
 
 @dataclass(frozen=True)
 class RecordedGitDeclarationMove(CodemodPayloadRecord):
-    """An explicit same-name declaration cutover between recorded providers."""
     before: GitDeclarationSource
     after: GitDeclarationSource
     def __post_init__(self) -> None:
@@ -313,7 +260,6 @@ _RecordedBindingCutover = declare_record('_RecordedBindingCutover', [('declarati
 
 @dataclass(frozen=True, kw_only=True)
 class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
-    """Shared selective import surgery after each witness proves its bindings."""
     @abstractmethod
     def binding_cutovers(self) -> tuple[RecordedGitBindingCutover, ...]: raise NotImplementedError
     def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...]=()) -> tuple[_RecordedBindingCutover, ...]:
@@ -336,7 +282,6 @@ class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
 _DirectGitBindingImportsOperation = declare_record('_DirectGitBindingImportsOperation', [('moves', 'tuple[RecordedGitDeclarationMove | RecordedGitReexportMove, ...]')], _bases=(RecordedBindingImportsOperation,), kw_only=True, namespace={'binding_cutovers': lambda self: tuple((RecordedGitBindingCutover(move.before.module, move.after.module, move.before.name) for move in self.moves))})
 
 def discover_historical_declaration_moves(snapshot: CodemodSourceSnapshot, *, repository: Path, before_revision: str, after_revision: str='HEAD') -> tuple[RecordedGitDeclarationMove, ...]:
-    """Inventory imported names missing from their current provider module, confirm they were declared at `before_revision`, and emit unambiguous 1-to-1 moves to their current declaring module in `after_revision`."""
     repo_root = repository.resolve()
     repo = Repository(repo_root)
     before_tree = _GitPythonRevision(repo, before_revision)
@@ -367,7 +312,6 @@ def _reexport_import_step(module: GitModuleSource, name: str, revision: _GitPyth
 
 @dataclass(frozen=True)
 class GitReexportSource(CodemodPayloadRecord):
-    """An immutable re-export binding proved by following its from-import chain to a declaration."""
     module: GitModuleSource
     name: str
     def __post_init__(self) -> None:
@@ -387,7 +331,6 @@ class GitReexportSource(CodemodPayloadRecord):
 
 @dataclass(frozen=True)
 class RecordedGitReexportMove(CodemodPayloadRecord):
-    """An explicit cutover from a proved immutable re-export to its destination declaration."""
     before: GitReexportSource
     after: GitDeclarationSource
     def __post_init__(self) -> None:
