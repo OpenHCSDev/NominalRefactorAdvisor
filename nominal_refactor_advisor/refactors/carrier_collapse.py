@@ -3,64 +3,61 @@ import ast
 import copy
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, cast
 from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
-from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.carrier_collapse import CarrierCollapseCallEdge, CarrierCollapseParticipant, ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
-from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.parameter_conveyor import ClosedParameterConveyorComponentBuilder
 from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter, ModuleReferenceScope
+from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_index import AstTargetDigest
 
-class _CarrierCollapseNameLoadTransformer(ast.NodeTransformer):
-    def __init__(self, *, carrier_parameter_name: str, fields_by_parameter_name: Mapping[str, str]) -> None:
-        self.carrier_parameter_name = carrier_parameter_name
-        self.fields_by_parameter_name = fields_by_parameter_name
-    def visit_Name(self, node: ast.Name) -> ast.expr: return node if (field_name := self.fields_by_parameter_name.get(node.id)) is None or not isinstance(node.ctx, ast.Load) else ast.copy_location(ast.Attribute(value=ast.Name(id=self.carrier_parameter_name, ctx=ast.Load()), attr=field_name, ctx=ast.Load()), node)
+
+class _NameLoadToAttrTransformer(ast.NodeTransformer):
+    def __init__(self, carrier_name: str, fields_by_param: Mapping[str, str]) -> None:
+        self._carrier_name, self._fields_by_param = carrier_name, fields_by_param
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        if (field_name := self._fields_by_param.get(node.id)) is None or not isinstance(node.ctx, ast.Load): return node
+        return ast.copy_location(ast.Attribute(value=ast.Name(id=self._carrier_name, ctx=ast.Load()), attr=field_name, ctx=ast.Load()), node)
+
 
 @dataclass(frozen=True)
-class _CarrierCollapseParticipantRewrite:
+class _ParticipantRewrite:
     participant: CarrierCollapseParticipant
     target: AstTargetDigest
     node: ast.FunctionDef | ast.AsyncFunctionDef
-    field_mapping: tuple[tuple[str, str], ...]
-    carrier_parameter_name: str
+    fields_by_param: dict[str, str]
+    carrier_param: str
     carrier_annotation: ast.expr
-    @property
-    def fields_by_parameter_name(self) -> dict[str, str]: return {parameter_name: field_name for field_name, parameter_name in self.field_mapping}
-    @property
-    def mapped_parameter_names(self) -> frozenset[str]: return frozenset(self.fields_by_parameter_name)
-    @property
-    def transformer(self) -> _CarrierCollapseNameLoadTransformer: return _CarrierCollapseNameLoadTransformer(carrier_parameter_name=self.carrier_parameter_name, fields_by_parameter_name=self.fields_by_parameter_name)
-    @property
+
     def rewritten_arguments_source(self) -> str:
-        arguments = copy.deepcopy(self.node.args)
-        mapped_names = self.mapped_parameter_names
-        positional_parameters = (*arguments.posonlyargs, *arguments.args)
-        retained_positional = tuple(((parameter, default) for parameter, default in zip(positional_parameters, (*(None for _ in range(len(positional_parameters) - len(arguments.defaults))), *arguments.defaults), strict=True) if parameter.arg not in mapped_names))
-        retained_positional_only_count = sum((parameter.arg not in mapped_names for parameter in arguments.posonlyargs))
-        arguments.posonlyargs = [parameter for parameter, _default in retained_positional[:retained_positional_only_count]]
-        arguments.args = [parameter for parameter, _default in retained_positional[retained_positional_only_count:]]
-        arguments.defaults = [default for _parameter, default in retained_positional if default is not None]
-        retained_keyword_only = tuple(((parameter, default) for parameter, default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True) if parameter.arg not in mapped_names))
-        arguments.kwonlyargs = [parameter for parameter, _default in retained_keyword_only]
-        arguments.kw_defaults = [default for _parameter, default in retained_keyword_only]
-        arguments.kwonlyargs.append(ast.arg(arg=self.carrier_parameter_name, annotation=self.carrier_annotation))
-        arguments.kw_defaults.append(None)
-        return ast.unparse(arguments)
+        args = copy.deepcopy(self.node.args)
+        mapped = frozenset(self.fields_by_param)
+        pos = (*args.posonlyargs, *args.args)
+        kept_pos = [(p, d) for p, d in zip(pos, (*(None for _ in range(len(pos) - len(args.defaults))), *args.defaults), strict=True) if p.arg not in mapped]
+        posonly_n = sum(p.arg not in mapped for p in args.posonlyargs)
+        args.posonlyargs = [p for p, _ in kept_pos[:posonly_n]]
+        args.args = [p for p, _ in kept_pos[posonly_n:]]
+        args.defaults = [d for _, d in kept_pos if d is not None]
+        kept_kw = [(p, d) for p, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if p.arg not in mapped]
+        args.kwonlyargs = [*(p for p, _ in kept_kw), ast.arg(arg=self.carrier_param, annotation=self.carrier_annotation)]
+        args.kw_defaults = [*(d for _, d in kept_kw), None]
+        return ast.unparse(args)
+
 
 @dataclass(frozen=True)
 class _ClosedCarrierCollapseSourceRewrite:
@@ -68,114 +65,113 @@ class _ClosedCarrierCollapseSourceRewrite:
     component: ClosedCarrierCollapseComponent
     rationale: str
     _nested_scope_types: ClassVar[tuple[type[ast.AST], ...]] = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
     def __post_init__(self) -> None: self.component.require_rewrite_authority()
+
     @cached_property
-    def geometries_by_file_path(self) -> dict[str, SourceTextGeometry]: return {file_path: SourceTextGeometry(source) for file_path, source in self.context.sources_by_file_path.items()}
+    def geometries(self) -> dict[str, SourceTextGeometry]:
+        return {p: SourceTextGeometry(src) for p, src in self.context.sources_by_file_path.items()}
+
     @cached_property
     def authority_target(self) -> ResolvedClassTarget:
-        authority_symbol = self.component.authority.class_symbol
-        if len((matches := tuple((target for target in self.context.source_index.targets_matching_repository_symbol(authority_symbol) if target.node_kind.is_class)))) != 1:
-            raise ValueError(f'Carrier authority {authority_symbol!r} has {len(matches)} source targets')
-        target = matches[0]
-        if not isinstance((node := self.context.ast_target_nodes_by_id.get(target.target_id)), ast.ClassDef): raise ValueError(f'Carrier authority {authority_symbol!r} has no class node')
-        return ResolvedClassTarget.from_digest(target, node)
+        sym = self.component.authority.class_symbol
+        matches = tuple(t for t in self.context.source_index.targets_matching_repository_symbol(sym) if t.node_kind.is_class)
+        if len(matches) != 1: raise ValueError(f'Carrier authority {sym!r} has {len(matches)} source targets')
+        if not isinstance((node := self.context.ast_target_nodes_by_id.get(matches[0].target_id)), ast.ClassDef): raise ValueError(f'Carrier authority {sym!r} has no class node')
+        return ResolvedClassTarget.from_digest(matches[0], node)
+
     @cached_property
-    def participant_rewrites(self) -> tuple[_CarrierCollapseParticipantRewrite, ...]:
-        rewrites = []
-        for participant in self.component.participants:
-            declaration = participant.declaration
-            if len((matches := tuple((_target for _target in self.context.source_index.ast_targets if _target.node_kind.is_function_like and _target.file_path == participant.context.file_path and (_target.qualname == declaration.identity.qualname) and (_target.line == declaration.line))))) != 1:
-                raise ValueError(f'Participant {participant.symbol!r} has {len(matches)} source targets')
-            _target = matches[0]
-            if not isinstance((_node := self.context.ast_target_nodes_by_id.get(_target.target_id)), (ast.FunctionDef, ast.AsyncFunctionDef)): raise ValueError(f'Participant {participant.symbol!r} has no function node')
-            target, node = (_target, _node)
-            field_mapping = self.component.field_mapping_by_participant[participant.symbol]
-            if (geometry := self.geometries_by_file_path[target.file_path]).span_contains_comment(geometry.function_parameter_span(node)): raise ValueError(f'Participant {node.name!r} has comments inside its signature')
-            if tuple((nested for nested in walk_function_body_nodes(node.body) if isinstance(nested, self._nested_scope_types))): raise ValueError(f'Participant {node.name!r} contains nested lexical scopes')
-            if node.type_comment is not None: raise ValueError(f'Participant {node.name!r} has a function type comment')
-            rewrites.append(_CarrierCollapseParticipantRewrite(participant=participant, target=target, node=node, field_mapping=field_mapping, carrier_parameter_name=self._carrier_parameter_name(participant, node, frozenset((parameter_name for _field_name, parameter_name in field_mapping))), carrier_annotation=self._carrier_annotation(target, node)))
-        return tuple(rewrites)
-    def _carrier_annotation(self, target: AstTargetDigest, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr:
-        name = self.authority_target.name
-        return ast.Name(id=name, ctx=ast.Load()) if ModuleReferenceScope(self.context.module_nodes_by_file_path[target.file_path]).resolves(name, node.lineno, annotation=True, interpreter=DeclaredInterpreter.of(Path(target.file_path))) else ast.Constant(value=name)
-    @cached_property
-    def participant_rewrites_by_symbol(self) -> dict[str, _CarrierCollapseParticipantRewrite]: return {rewrite.participant.symbol: rewrite for rewrite in self.participant_rewrites}
-    @cached_property
-    def carrier_parameter_names(self) -> dict[str, str]: return {participant_symbol: rewrite.carrier_parameter_name for participant_symbol, rewrite in self.participant_rewrites_by_symbol.items()}
-    def source_edits(self) -> tuple[NominalSourceEdit, ...]:
-        call_replacements = tuple(((edge.resolved_call.context.file_path, self._call_replacement(edge)) for edge in self.component.edges))
-        call_spans_by_file_path: dict[str, list[SourceTextSpan]] = defaultdict(list)
-        replacements_by_file_path: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
-        for file_path, replacement in call_replacements:
-            call_spans_by_file_path[file_path].append(SourceTextSpan(replacement.start_offset, replacement.end_offset))
-            replacements_by_file_path[file_path].append(replacement)
-        for rewrite in self.participant_rewrites:
-            parameter_span = self.geometries_by_file_path[rewrite.target.file_path].function_parameter_span(rewrite.node)
-            replacements_by_file_path[rewrite.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=parameter_span.start_offset, end_offset=parameter_span.end_offset, replacement_source=rewrite.rewritten_arguments_source))
-            replacements_by_file_path[rewrite.target.file_path].extend(self._participant_name_replacements(rewrite, call_spans_by_file_path.get(rewrite.target.file_path, ())))
-        return (*self.import_mutations, *tuple((edit for file_path, replacements in sorted(replacements_by_file_path.items()) for edit in self.geometries_by_file_path[file_path].physical_edits(file_path=file_path, replacements=replacements, rationale=self.rationale or 'Replace a closed flat parameter component with its existing nominal carrier.'))))
-    @cached_property
-    def import_mutations(self) -> tuple[ModuleImportMutation, ...]:
-        imports_by_path_and_source = {(rewrite.target.file_path, import_source): ModuleImportMutation.from_source(file_path=rewrite.target.file_path, import_source=import_source, rationale=self.rationale or 'Import the nominal carrier used by a collapsed signature.') for rewrite in self.participant_rewrites if (import_source := ClassAuthorityReferenceProof.from_context(self.context, self.authority_target, rewrite.target.file_path).required_import_source(self.context)) is not None}
-        return tuple(imports_by_path_and_source.values())
-    def _carrier_parameter_name(self, participant: CarrierCollapseParticipant, node: ast.FunctionDef | ast.AsyncFunctionDef, mapped_parameter_names: frozenset[str]) -> str:
+    def participant_rewrites(self) -> tuple[_ParticipantRewrite, ...]:
+        rewrites: list[_ParticipantRewrite] = []
         stem = '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(self.component.authority.class_symbol.rsplit('.', 1)[-1])) or 'carrier'
-        occupied_names = {argument.arg for argument in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *variadic_parameters(node.args)) if argument.arg not in mapped_parameter_names}
-        occupied_names.update((name.id for name in walk_function_body_nodes(node.body) if isinstance(name, ast.Name) and name.id not in mapped_parameter_names))
-        occupied_names.update(participant.context.flow.mutations_by_root_name.keys() - mapped_parameter_names)
-        return require_fresh_declaration_name(stem, occupied_names, kind='carrier parameter', alternatives=('carrier',))
-    def _call_replacement(self, edge: CarrierCollapseCallEdge) -> SourceTextSpanReplacement:
-        resolved_call = edge.resolved_call
-        geometry = self.geometries_by_file_path[resolved_call.context.file_path]
-        source_span = resolved_call.call.source_span
-        start_offset, end_offset = geometry.byte_span_offsets(source_span)
-        if geometry.span_contains_comment(SourceTextSpan(start_offset, end_offset)): raise ValueError(f'Component call at {resolved_call.context.file_path}:{resolved_call.call.line} contains comments')
-        rewritten = copy.deepcopy(self._call_node(resolved_call.context.file_path, source_span))
-        mapped_names = frozenset((parameter_name for _field_name, parameter_name in edge.field_mapping))
-        positional_parameter_names = tuple((parameter.name for parameter in resolved_call.call_signature.parameters if parameter.kind.accepts_positional and (not parameter.kind.variadic)))
-        rewritten.args = [argument for index, argument in enumerate(rewritten.args) if index >= len(positional_parameter_names) or positional_parameter_names[index] not in mapped_names]
-        rewritten.keywords = [keyword for keyword in rewritten.keywords if keyword.arg not in mapped_names]
-        for source_participant_symbol in edge.carrier_source_participant_symbols:
-            transformer = self.participant_rewrites_by_symbol[source_participant_symbol].transformer
-            rewritten.args = [cast(ast.expr, transformer.visit(argument)) for argument in rewritten.args]
-            rewritten.keywords = [ast.keyword(arg=keyword.arg, value=cast(ast.expr, transformer.visit(keyword.value))) for keyword in rewritten.keywords]
-        rewritten.keywords.append(ast.keyword(arg=self.carrier_parameter_names[edge.callee_symbol], value=edge.carrier_value_reference(self.carrier_parameter_names).as_expression()))
-        return SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=ast.unparse(rewritten))
-    def _call_node(self, file_path: str, source_span: SourceByteSpan) -> ast.Call:
-        if len((matches := tuple((node for node in ast.walk(self.context.module_nodes_by_file_path[file_path]) if isinstance(node, ast.Call) and SourceByteSpan.from_node(node) == source_span)))) != 1:
-            raise ValueError(f'Component call span in {file_path!r} resolved to {len(matches)} nodes')
-        return matches[0]
-    def _participant_name_replacements(self, rewrite: _CarrierCollapseParticipantRewrite, call_spans: Iterable[SourceTextSpan]) -> tuple[SourceTextSpanReplacement, ...]:
-        geometry = self.geometries_by_file_path[rewrite.target.file_path]
-        excluded_spans = tuple(call_spans)
-        replacements = []
-        for node in walk_function_body_nodes(rewrite.node.body):
-            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in rewrite.fields_by_parameter_name)): continue
-            start_offset, end_offset = geometry.byte_span_offsets(SourceByteSpan.require_node(node))
-            if any((span.start_offset <= start_offset and end_offset <= span.end_offset for span in excluded_spans)): continue
-            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=f'{rewrite.carrier_parameter_name}.{rewrite.fields_by_parameter_name[node.id]}'))
-        return tuple(replacements)
+        auth_name = self.authority_target.name
+        for participant in self.component.participants:
+            decl = participant.declaration
+            matches = tuple(t for t in self.context.source_index.ast_targets if t.node_kind.is_function_like and t.file_path == participant.context.file_path and t.qualname == decl.identity.qualname and t.line == decl.line)
+            if len(matches) != 1: raise ValueError(f'Participant {participant.symbol!r} has {len(matches)} source targets')
+            target = matches[0]
+            if not isinstance((node := self.context.ast_target_nodes_by_id.get(target.target_id)), (ast.FunctionDef, ast.AsyncFunctionDef)): raise ValueError(f'Participant {participant.symbol!r} has no function node')
+            geom = self.geometries[target.file_path]
+            if geom.span_contains_comment(geom.function_parameter_span(node)): raise ValueError(f'Participant {node.name!r} has comments inside its signature')
+            if any(isinstance(n, self._nested_scope_types) for n in walk_function_body_nodes(node.body)): raise ValueError(f'Participant {node.name!r} contains nested lexical scopes')
+            if node.type_comment is not None: raise ValueError(f'Participant {node.name!r} has a function type comment')
+            fields_by_param = {pname: fname for fname, pname in self.component.field_mapping_by_participant[participant.symbol]}
+            mapped = frozenset(fields_by_param)
+            occupied = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *variadic_parameters(node.args)) if a.arg not in mapped}
+            occupied.update(n.id for n in walk_function_body_nodes(node.body) if isinstance(n, ast.Name) and n.id not in mapped)
+            occupied.update(participant.context.flow.mutations_by_root_name.keys() - mapped)
+            carrier_param = require_fresh_declaration_name(stem, occupied, kind='carrier parameter', alternatives=('carrier',))
+            ann: ast.expr = ast.Name(id=auth_name, ctx=ast.Load()) if ModuleReferenceScope(self.context.module_nodes_by_file_path[target.file_path]).resolves(auth_name, node.lineno, annotation=True, interpreter=DeclaredInterpreter.of(Path(target.file_path))) else ast.Constant(value=auth_name)
+            rewrites.append(_ParticipantRewrite(participant, target, node, fields_by_param, carrier_param, ann))
+        return tuple(rewrites)
+
+    def source_edits(self) -> tuple[NominalSourceEdit, ...]:
+        by_sym = {rw.participant.symbol: rw for rw in self.participant_rewrites}
+        carrier_params = {sym: rw.carrier_param for sym, rw in by_sym.items()}
+        call_spans: dict[str, list[SourceTextSpan]] = defaultdict(list)
+        repls: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
+        for edge in self.component.edges:
+            rep = self._call_replacement(edge, by_sym, carrier_params)
+            fp = edge.resolved_call.context.file_path
+            call_spans[fp].append(SourceTextSpan(rep.start_offset, rep.end_offset))
+            repls[fp].append(rep)
+        for rw in self.participant_rewrites:
+            geom = self.geometries[rw.target.file_path]
+            pspan = geom.function_parameter_span(rw.node)
+            repls[rw.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=pspan.start_offset, end_offset=pspan.end_offset, replacement_source=rw.rewritten_arguments_source()))
+            excluded = tuple(call_spans.get(rw.target.file_path, ()))
+            for node in walk_function_body_nodes(rw.node.body):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in rw.fields_by_param:
+                    so, eo = geom.byte_span_offsets(SourceByteSpan.require_node(node))
+                    if not any(sp.start_offset <= so and eo <= sp.end_offset for sp in excluded):
+                        repls[rw.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=so, end_offset=eo, replacement_source=f'{rw.carrier_param}.{rw.fields_by_param[node.id]}'))
+        imports = {(rw.target.file_path, src): ModuleImportMutation.from_source(file_path=rw.target.file_path, import_source=src, rationale=self.rationale or 'Import the nominal carrier used by a collapsed signature.') for rw in self.participant_rewrites if (src := ClassAuthorityReferenceProof.from_context(self.context, self.authority_target, rw.target.file_path).required_import_source(self.context)) is not None}
+        return (*imports.values(), *(edit for fp, rlist in sorted(repls.items()) for edit in self.geometries[fp].physical_edits(file_path=fp, replacements=rlist, rationale=self.rationale or 'Replace a closed flat parameter component with its existing nominal carrier.')))
+
+    def _call_replacement(self, edge: CarrierCollapseCallEdge, by_sym: dict[str, _ParticipantRewrite], carrier_params: dict[str, str]) -> SourceTextSpanReplacement:
+        rc = edge.resolved_call
+        fp, span = rc.context.file_path, rc.call.source_span
+        geom = self.geometries[fp]
+        so, eo = geom.byte_span_offsets(span)
+        if geom.span_contains_comment(SourceTextSpan(so, eo)): raise ValueError(f'Component call at {fp}:{rc.call.line} contains comments')
+        matches = tuple(n for n in ast.walk(self.context.module_nodes_by_file_path[fp]) if isinstance(n, ast.Call) and SourceByteSpan.from_node(n) == span)
+        if len(matches) != 1: raise ValueError(f'Component call span in {fp!r} resolved to {len(matches)} nodes')
+        rewritten = copy.deepcopy(matches[0])
+        mapped = frozenset(pn for _, pn in edge.field_mapping)
+        pos_names = tuple(p.name for p in rc.call_signature.parameters if p.kind.accepts_positional and not p.kind.variadic)
+        rewritten.args = [a for i, a in enumerate(rewritten.args) if i >= len(pos_names) or pos_names[i] not in mapped]
+        rewritten.keywords = [kw for kw in rewritten.keywords if kw.arg not in mapped]
+        for src_sym in edge.carrier_source_participant_symbols:
+            rw = by_sym[src_sym]
+            xf = _NameLoadToAttrTransformer(rw.carrier_param, rw.fields_by_param)
+            rewritten.args = [cast(ast.expr, xf.visit(a)) for a in rewritten.args]
+            rewritten.keywords = [ast.keyword(arg=kw.arg, value=cast(ast.expr, xf.visit(kw.value))) for kw in rewritten.keywords]
+        rewritten.keywords.append(ast.keyword(arg=carrier_params[edge.callee_symbol], value=edge.carrier_value_reference(carrier_params).as_expression()))
+        return SourceTextSpanReplacement.from_offsets(start_offset=so, end_offset=eo, replacement_source=ast.unparse(rewritten))
+
 
 @dataclass(frozen=True, kw_only=True)
 class CarrierCollapseOperationABC(RepositorySourceReprovedOperation):
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return tuple((edit for component in self._current_components(snapshot) for edit in _ClosedCarrierCollapseSourceRewrite(context=snapshot, component=component, rationale=self.rationale).source_edits()))
-    def _current_components(self, snapshot: CodemodSourceSnapshot) -> tuple[ClosedCarrierCollapseComponent, ...]:
-        _target_identifier, authority_target, _authority_node = self.target_node_from_context(snapshot)
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        _, authority_target, _ = self.target_node_from_context(snapshot)
         if not authority_target.node_kind.is_class: raise ValueError('carrier-collapse authority target must be a class')
         if not (components := self.current_components_for_authority(snapshot, authority_target)): raise ValueError(f'Authority {authority_target.qualname!r} has no current carrier-collapse components')
         for component in components: component.require_rewrite_authority()
-        return components
+        return tuple(edit for component in components for edit in _ClosedCarrierCollapseSourceRewrite(context=snapshot, component=component, rationale=self.rationale).source_edits())
+
     @abstractmethod
     def current_components_for_authority(self, snapshot: CodemodSourceSnapshot, authority_target: AstTargetDigest) -> tuple[ClosedCarrierCollapseComponent, ...]: raise NotImplementedError
+
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseClosedParameterConveyorOperation(CarrierCollapseOperationABC):
     def current_components_for_authority(self, snapshot: CodemodSourceSnapshot, authority_target: AstTargetDigest) -> tuple[ClosedCarrierCollapseComponent, ...]:
-        authority_symbol = snapshot.source_index.symbol_for_target(authority_target)
-        return tuple((component for component in ClosedParameterConveyorComponentBuilder.from_modules(snapshot.parsed_modules).assessed_components() if component.authority.class_symbol == authority_symbol))
+        sym = snapshot.source_index.symbol_for_target(authority_target)
+        return tuple(c for c in ClosedParameterConveyorComponentBuilder.from_modules(snapshot.parsed_modules).assessed_components() if c.authority.class_symbol == sym)
+
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseDeclaredCarrierExpansionOperation(CarrierCollapseOperationABC):
     def current_components_for_authority(self, snapshot: CodemodSourceSnapshot, authority_target: AstTargetDigest) -> tuple[ClosedCarrierCollapseComponent, ...]:
-        authority_symbol = snapshot.source_index.symbol_for_target(authority_target)
-        return tuple((assessment for assessment in DeclaredCarrierExpansionBuilder.from_modules(snapshot.parsed_modules).assessed_components() if assessment.component.carrier_class_symbol == authority_symbol))
+        sym = snapshot.source_index.symbol_for_target(authority_target)
+        return tuple(a for a in DeclaredCarrierExpansionBuilder.from_modules(snapshot.parsed_modules).assessed_components() if a.component.carrier_class_symbol == sym)

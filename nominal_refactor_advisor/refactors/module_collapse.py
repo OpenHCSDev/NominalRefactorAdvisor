@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, FunctionDefVisitorMixin
 import ast
 import collections.abc
 import os
@@ -9,10 +8,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, collect_family_items
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
+from nominal_refactor_advisor.codemod_module_declarations import is_script_guard
 from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_payload import BooleanPayloadValueCodec, StringArrayPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
@@ -21,7 +22,6 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceFileDeletion, SourceInsertion, SourceInsertionBoundary, SourceNodeSpan, SourceTextGeometry
-from nominal_refactor_advisor.codemod_module_declarations import is_script_guard
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionLayer
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements
@@ -30,223 +30,78 @@ from nominal_refactor_advisor.refactors.module_move import DissolvedModuleReport
 from nominal_refactor_advisor.refactors.module_move_redirects import FilesReachingModule, ModuleNameRedirect
 from nominal_refactor_advisor.relocation_observations import _name_id_or_none
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFacts, ModuleReferenceFamily, ProjectEntryPoints, TestCollection, UnreachedModules
-from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+
 _PACKAGE_ENTRY_FILENAMES: frozenset[str] = frozenset({'__init__.py', '__main__.py'})
-_IDENT_RE = re.compile('\\b[A-Za-z_][A-Za-z0-9_]*\\b')
+_IDENT_RE = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\b')
 _TYPING_COLLECTIONS_ABC_REEXPORTS: frozenset[str] = frozenset(collections.abc.__all__) & frozenset(typing.__all__)
 MODULE_IDENTITY_BOUND_BASES: frozenset[str] = frozenset({'ModuleMembers', 'Sealed'})
 CLASS_MODULE_IDENTITY_HOOKS: frozenset[str] = frozenset({'__init_subclass__', 'validate_module_name'})
 _METACLASS_MODULE_IDENTITY_HOOKS: frozenset[str] = frozenset({'__new__', '__init__'})
-_MODULE_IDENTITY_ATTRS: frozenset[str] = frozenset({'__module__'})
 _METACLASS_ROOT_BASES: frozenset[str] = frozenset({'type', 'ABCMeta'})
 _CLASS_FACTORY_NAMES: frozenset[str] = frozenset({'declare_record', 'declare_member', 'declare_dataclass_member', 'make_dataclass', 'namedtuple', 'new_class'})
 
-class _ModuleIdentityDependencyProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, *, hook_names: frozenset[str]=frozenset(), sensitive_globals: frozenset[str]=frozenset()) -> None:
-        self._hook_names = hook_names
-        self._sensitive_globals = sensitive_globals
-        self._active_hook = ''
-        self.matched = ''
-    def visit_Call(self, node: ast.Call) -> None:
-        if self.matched: return
-        if (node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else None) in _CLASS_FACTORY_NAMES and '__name__' in self._sensitive_globals:
-            self.visit(node.func)
-            for arg in node.args:
-                if not (isinstance(arg, ast.Name) and arg.id == '__name__'): self.visit(arg)
-            for kw in node.keywords:
-                if not (isinstance(kw.value, ast.Name) and kw.value.id == '__name__'): self.visit(kw.value)
-            return
-        self.generic_visit(node)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_hook_or_body(node)
-    def _visit_hook_or_body(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if self.matched: return
-        if self._hook_names:
-            if not self._active_hook and node.name in self._hook_names:
-                self._active_hook = node.name
-                self.generic_visit(node)
-                self._active_hook = ''
-            return
-        self.generic_visit(node)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if self.matched or self._hook_names: return
-        self.generic_visit(node)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self.matched: return
-        if self._active_hook and node.attr in _MODULE_IDENTITY_ATTRS:
-            self.matched = self._active_hook
-            return
-        self.generic_visit(node)
-    def visit_Name(self, node: ast.Name) -> None:
-        if self.matched or node.id not in self._sensitive_globals: return
-        if isinstance(node.ctx, ast.Load): self.matched = node.id
 
-def class_def_module_identity_hook(cls_node: ast.ClassDef, *, include_metaclass_hooks: bool=False) -> str | None:
-    probe = _ModuleIdentityDependencyProbe(hook_names=CLASS_MODULE_IDENTITY_HOOKS | _METACLASS_MODULE_IDENTITY_HOOKS if include_metaclass_hooks else CLASS_MODULE_IDENTITY_HOOKS)
+def class_def_module_identity_hook(cls_node: ast.ClassDef, *, include_metaclass_hooks: bool = False) -> str | None:
+    hooks = CLASS_MODULE_IDENTITY_HOOKS | _METACLASS_MODULE_IDENTITY_HOOKS if include_metaclass_hooks else CLASS_MODULE_IDENTITY_HOOKS
     for item in cls_node.body:
-        probe.visit(item)
-        if probe.matched: return probe.matched
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in hooks:
+            stack: list[ast.AST] = list(ast.iter_child_nodes(item))
+            while stack:
+                cur = stack.pop()
+                if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): continue
+                if isinstance(cur, ast.Attribute) and cur.attr == '__module__': return item.name
+                stack.extend(ast.iter_child_nodes(cur))
     return None
+
 
 def declarations_module_global_dependency(declarations: Sequence[ast.stmt], *, same_package: bool) -> str | None:
-    probe = _ModuleIdentityDependencyProbe(sensitive_globals=frozenset({'__file__', '__name__'}) if same_package else frozenset({'__file__', '__name__', '__package__'}))
-    for stmt in declarations:
-        probe.visit(stmt)
-        if probe.matched: return probe.matched
+    sensitive = frozenset({'__file__', '__name__'}) if same_package else frozenset({'__file__', '__name__', '__package__'})
+    stack: list[ast.AST] = list(reversed(declarations))
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.Name) and cur.id in sensitive and isinstance(cur.ctx, ast.Load): return cur.id
+        if isinstance(cur, ast.Call):
+            callee = cur.func.id if isinstance(cur.func, ast.Name) else cur.func.attr if isinstance(cur.func, ast.Attribute) else None
+            if callee in _CLASS_FACTORY_NAMES and '__name__' in sensitive:
+                children = [cur.func, *(a for a in cur.args if not (isinstance(a, ast.Name) and a.id == '__name__')), *(kw.value for kw in cur.keywords if not (isinstance(kw.value, ast.Name) and kw.value.id == '__name__'))]
+                stack.extend(reversed(children))
+                continue
+        stack.extend(reversed(list(ast.iter_child_nodes(cur))))
     return None
 
-def _top_level_class_defs(statements: Sequence[ast.stmt]) -> tuple[ast.ClassDef, ...]:
-    classifier = _TopLevelStatementClassifier(allow_docstring=True)
-    for idx, stmt in enumerate(statements): classifier.classify(stmt, is_first=idx == 0)
-    return tuple(classifier.class_defs)
 
-def _snapshot_module_identity_classes(snapshot: CodemodSourceSnapshot) -> tuple[Mapping[str, str], Mapping[str, str]]:
-    def _build() -> tuple[dict[str, str], dict[str, str]]:
-        class_hooks: dict[str, str] = {}
-        meta_hooks: dict[str, str] = {}
-        for parsed in snapshot.parsed_modules:
-            mod_name = parsed.module_name
-            for cls_node in _top_level_class_defs(parsed.module.body):
-                symbol = f'{mod_name}.{cls_node.name}'
-                if (hook := class_def_module_identity_hook(cls_node)): class_hooks[symbol] = hook
-                if (meta_hook := class_def_module_identity_hook(cls_node, include_metaclass_hooks=True)) and any((ExpressionReference.decoded(base).terminal_name in _METACLASS_ROOT_BASES for base in cls_node.bases)):
-                    meta_hooks[symbol] = meta_hook
-                    meta_hooks.setdefault(cls_node.name, meta_hook)
-        return (class_hooks, meta_hooks)
-    return snapshot.retained_operation_derivation(('module_identity_bound_classes',), _build)
+def _is_type_checking_guard(stmt: ast.If) -> bool:
+    if stmt.orelse: return False
+    t = stmt.test
+    return (isinstance(t, ast.Name) and t.id == 'TYPE_CHECKING') or (isinstance(t, ast.Attribute) and t.attr == 'TYPE_CHECKING')
 
-def _require_no_module_identity_bound_declarations(snapshot: CodemodSourceSnapshot, source_parsed: ParsedModule, dest_parsed: ParsedModule, declarations: Sequence[ast.stmt], moved_classes: Sequence[ast.ClassDef]) -> None:
-    if (global_dep := declarations_module_global_dependency(declarations, same_package=(source_module := source_parsed.module_name).rpartition('.')[0] == (dest_module := dest_parsed.module_name).rpartition('.')[0])):
-        raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: declaration reads module-bound global `{global_dep}`')
-    if not moved_classes: return
-    verdicts = snapshot.class_overlap_verdicts
-    class_hooks, meta_hooks = _snapshot_module_identity_classes(snapshot)
-    for cls_node in moved_classes:
-        cls_symbol = f'{source_module}.{cls_node.name}'
-        ancestor_symbols: list[str] = []
-        try: ancestor_symbols.extend(verdicts.linearized(cls_symbol))
-        except (ValueError, NeedsInput):
-            seen: set[str] = set()
-            queue: list[str] = [cls_symbol]
-            while queue:
-                if (cur := queue.pop(0)) in seen: continue
-                seen.add(cur)
-                ancestor_symbols.append(cur)
-                if (anc_cls := verdicts.ancestor(cur)) is not None: queue.extend(anc_cls.resolved_base_symbols)
-        candidate_base_names: list[str] = list(ancestor_symbols)
-        candidate_base_names.extend((leaf for base_expr in cls_node.bases if (leaf := ExpressionReference.decoded(base_expr).terminal_name)))
-        metaclass_names: list[str] = []
-        if (own_meta := next((ExpressionReference.decoded(kw.value).terminal_name for kw in cls_node.keywords if kw.arg == 'metaclass'), None)): metaclass_names.append(own_meta)
-        for anc_sym in ancestor_symbols:
-            if (hook := class_hooks.get(anc_sym)):
-                raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: `{cls_node.name}` inherits `{anc_sym.rsplit('.', 1)[-1]}` whose `{hook}` depends on `.__module__`")
-            if (anc_cls := verdicts.ancestor(anc_sym)) is not None:
-                candidate_base_names.extend(anc_cls.declared_base_names)
-                if anc_cls.metaclass_names: metaclass_names.extend(anc_cls.metaclass_names)
-        for name in candidate_base_names:
-            if (leaf := name.split('[', 1)[0].rsplit('.', 1)[-1]) in MODULE_IDENTITY_BOUND_BASES:
-                raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: `{cls_node.name}` inherits module-identity base `{leaf}`')
-        for meta_name in metaclass_names:
-            meta_leaf = meta_name.rsplit('.', 1)[-1]
-            if (meta_hook := (meta_hooks.get(meta_name) or meta_hooks.get(meta_leaf))):
-                raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: `{cls_node.name}` uses metaclass `{meta_leaf}` whose `{meta_hook}` depends on `.__module__`')
 
-def is_package_entry_path(file_path: str | Path) -> bool: return Path(file_path).name in _PACKAGE_ENTRY_FILENAMES
+def _is_docstring(stmt: ast.stmt) -> bool:
+    return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
 
-def _snapshot_module_reference_facts(snapshot: CodemodSourceSnapshot) -> tuple[ModuleReferenceFacts, ...]:
-    def _build() -> tuple[ModuleReferenceFacts, ...]:
-        modules = snapshot.parsed_modules
-        CollectedFamilyCacheContext.preload_family_batches(modules, ModuleReferenceFamily)
-        return tuple((fact for module in modules for fact in collect_family_items(module, ModuleReferenceFamily)))
-    return snapshot.retained_operation_derivation(('module_reference_facts',), _build)
 
-def _type_checking_test_visitor_fn(_target: ast.AST):
-    matched = False
-    match _target:
-        case ast.Name() as node: matched = node.id == 'TYPE_CHECKING'
-        case ast.Attribute() as node: matched = node.attr == 'TYPE_CHECKING'
-    return matched
+def _is_future_import(stmt: ast.stmt) -> bool:
+    return isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == '__future__'
 
-def _is_type_checking_guard(stmt: ast.If) -> bool: return False if stmt.orelse else _type_checking_test_visitor_fn(stmt.test)
 
-def _all_export_visitor(_root):
-    _s_is_all = False
-    _s_names = set()
-    def _h__collect_value(value: ast.expr):
-        nonlocal _s_is_all
-        try: evaluated = ast.literal_eval(value)
-        except (ValueError, TypeError): return
-        try: items = tuple(evaluated)
-        except TypeError: return
-        for item in items:
-            try: _s_names.add(item + '')
-            except TypeError: continue
-    def _visit(_node):
-        nonlocal _s_is_all
-        match _node:
-            case ast.Assign() as node:
-                if len(node.targets) != 1: return
-                if _name_id_or_none(node.targets[0]) == '__all__':
-                    _s_is_all = True
-                    _h__collect_value(node.value)
-            case ast.AnnAssign() as node:
-                if _name_id_or_none(node.target) == '__all__':
-                    _s_is_all = True
-                    if node.value: _h__collect_value(node.value)
-            case _: visit_children(_node, _visit)
-    if isinstance(_root, ast.AST): _visit(_root)
-    else:
-        for _item in _root: _visit(_item)
-    return (_s_is_all, _s_names)
+def _all_export_value(stmt: ast.stmt) -> tuple[bool, ast.expr | None]:
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and _name_id_or_none(stmt.targets[0]) == '__all__': return (True, stmt.value)
+    if isinstance(stmt, ast.AnnAssign) and _name_id_or_none(stmt.target) == '__all__': return (True, stmt.value)
+    return (False, None)
 
-def _is_all_assignment(stmt: ast.stmt) -> bool:
-    _visitor_is_all, _ = _all_export_visitor(stmt)
-    return _visitor_is_all
 
 def _explicit_all_names(module: ast.Module) -> frozenset[str]:
-    _, _visitor_names = _all_export_visitor(module.body)
-    return frozenset(_visitor_names)
+    names: set[str] = set()
+    for node in ast.walk(module):
+        is_all, val = _all_export_value(node) if isinstance(node, (ast.Assign, ast.AnnAssign)) else (False, None)
+        if not is_all or val is None: continue
+        try: items = tuple(ast.literal_eval(val))
+        except (ValueError, TypeError): continue
+        names.update(item for item in items if isinstance(item, str))
+    return frozenset(names)
 
-class _ImportBodyCollector(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.imports: list[ast.Import | ast.ImportFrom] = []
-        self.plain_imports: list[ast.Import] = []
-        self.from_imports: list[ast.ImportFrom] = []
-        self.non_imports: list[ast.stmt] = []
-    def visit_Import(self, node: ast.Import) -> None:
-        self.imports.append(node)
-        self.plain_imports.append(node)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.imports.append(node)
-        self.from_imports.append(node)
-    def generic_visit(self, node: ast.AST) -> None:
-        self.non_imports.append(node)  # type: ignore[arg-type]
 
-def _partition_import_statements(statements: Iterable[ast.Import | ast.ImportFrom]) -> tuple[tuple[ast.Import, ...], tuple[ast.ImportFrom, ...]]:
-    collector = _ImportBodyCollector()
-    for stmt in statements: collector.visit(stmt)
-    return (tuple(collector.plain_imports), tuple(collector.from_imports))
-
-def _is_future_import_stmt(stmt: ast.Import | ast.ImportFrom) -> bool:
-    _result = False
-    for node in iter_ast_nodes(stmt, ast.ImportFrom): _result = node.level == 0 and node.module == '__future__'
-    return _result
-
-def _module_docstring_detector(_root):
-    is_docstring = False
-    def _visit(_node):
-        nonlocal is_docstring
-        match _node:
-            case ast.Expr() as node: _visit(node.value)
-            case ast.Constant() as node:
-                try:
-                    _ = node.value + ''
-                    is_docstring = True
-                except TypeError: is_docstring = False
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return is_docstring
-
-class _TopLevelStatementClassifier(FunctionDefVisitorMixin, ast.NodeVisitor):
+class _TopLevelStatementClassifier:
     def __init__(self, *, allow_docstring: bool) -> None:
         self.allow_docstring = allow_docstring
         self.future_names: set[str] = set()
@@ -256,190 +111,234 @@ class _TopLevelStatementClassifier(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.class_defs: list[ast.ClassDef] = []
         self.declared_names: list[str] = []
         self.side_effect_lines: list[int] = []
-        self._current_lineno = 1
+
     def classify(self, stmt: ast.stmt, *, is_first: bool) -> None:
-        self._current_lineno = stmt.lineno
-        if is_first and self.allow_docstring and _module_docstring_detector(stmt) or _is_all_assignment(stmt): return
-        self.visit(stmt)
-    def visit_Import(self, node: ast.Import) -> None: self.runtime_imports.append(node)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.level == 0 and node.module == '__future__':
-            self.future_names.update((alias.name for alias in node.names))
-            return
-        self.runtime_imports.append(node)
-    def visit_If(self, node: ast.If) -> None:
-        if _is_type_checking_guard(node):
-            collector = _ImportBodyCollector()
-            for child in node.body: collector.visit(child)
-            if not collector.non_imports:
-                self.type_checking_imports.extend(collector.imports)
+        if (is_first and self.allow_docstring and _is_docstring(stmt)) or _all_export_value(stmt)[0]: return
+        match stmt:
+            case ast.Import():
+                self.runtime_imports.append(stmt)
+            case ast.ImportFrom():
+                if _is_future_import(stmt): self.future_names.update(a.name for a in stmt.names)
+                else: self.runtime_imports.append(stmt)
+            case ast.If():
+                if _is_type_checking_guard(stmt) and all(isinstance(c, (ast.Import, ast.ImportFrom)) for c in stmt.body):
+                    self.type_checking_imports.extend(c for c in stmt.body if isinstance(c, (ast.Import, ast.ImportFrom)))
+                else:
+                    self.side_effect_lines.append(stmt.lineno)
+            case ast.ClassDef():
+                self.declarations.append(stmt)
+                self.class_defs.append(stmt)
+                self.declared_names.append(stmt.name)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                self.declarations.append(stmt)
+                self.declared_names.append(stmt.name)
+            case ast.TypeAlias():
+                self.declarations.append(stmt)
+                self.declared_names.append(stmt.name.id)
+            case ast.Assign():
+                target_names: list[str] = []
+                for target in stmt.targets:
+                    if (tid := _name_id_or_none(target)) is None:
+                        self.side_effect_lines.append(stmt.lineno)
+                        return
+                    target_names.append(tid)
+                self.declarations.append(stmt)
+                self.declared_names.extend(target_names)
+            case ast.AnnAssign():
+                if (tid := _name_id_or_none(stmt.target)) is None:
+                    self.side_effect_lines.append(stmt.lineno)
+                    return
+                self.declarations.append(stmt)
+                self.declared_names.append(tid)
+            case ast.Pass():
                 return
-        self.side_effect_lines.append(node.lineno)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.declarations.append(node)
-        self.class_defs.append(node)
-        self.declared_names.append(node.name)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.declarations.append(node)
-        self.declared_names.append(node.name)
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        self.declarations.append(node)
-        self.declared_names.append(node.name.id)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        target_names: list[str] = []
-        for target in node.targets:
-            if (target_id := _name_id_or_none(target)) is None:
-                self.side_effect_lines.append(node.lineno)
-                return
-            target_names.append(target_id)
-        self.declarations.append(node)
-        self.declared_names.extend(target_names)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if (target_id := _name_id_or_none(node.target)) is None:
-            self.side_effect_lines.append(node.lineno)
-            return
-        self.declarations.append(node)
-        self.declared_names.append(target_id)
-    def visit_Pass(self, node: ast.Pass) -> None: del node
-    def generic_visit(self, node: ast.AST) -> None: self.side_effect_lines.append(self._current_lineno)
+            case _:
+                self.side_effect_lines.append(stmt.lineno)
+
+
+def _classify_statements(statements: Sequence[ast.stmt], *, allow_docstring: bool = True) -> _TopLevelStatementClassifier:
+    classifier = _TopLevelStatementClassifier(allow_docstring=allow_docstring)
+    for idx, stmt in enumerate(statements): classifier.classify(stmt, is_first=idx == 0)
+    return classifier
+
 
 def module_is_declaration_empty(module: ast.Module) -> bool:
-    classifier = _TopLevelStatementClassifier(allow_docstring=True)
-    for idx, stmt in enumerate(module.body): classifier.classify(stmt, is_first=idx == 0)
-    return not classifier.declarations and (not classifier.side_effect_lines)
+    c = _classify_statements(module.body)
+    return not c.declarations and not c.side_effect_lines
 
-def _referenced_identifier_collector(_roots: Iterable[ast.AST], *, defer_function_bodies: bool=False, defer_annotations: bool=False):
+
+def _snapshot_module_identity_classes(snapshot: CodemodSourceSnapshot) -> tuple[Mapping[str, str], Mapping[str, str]]:
+    def _build() -> tuple[dict[str, str], dict[str, str]]:
+        class_hooks: dict[str, str] = {}
+        meta_hooks: dict[str, str] = {}
+        for parsed in snapshot.parsed_modules:
+            mod_name = parsed.module_name
+            for cls_node in _classify_statements(parsed.module.body).class_defs:
+                symbol = f'{mod_name}.{cls_node.name}'
+                if (hook := class_def_module_identity_hook(cls_node)): class_hooks[symbol] = hook
+                if (meta_hook := class_def_module_identity_hook(cls_node, include_metaclass_hooks=True)) and any(ExpressionReference.decoded(b).terminal_name in _METACLASS_ROOT_BASES for b in cls_node.bases):
+                    meta_hooks[symbol] = meta_hook
+                    meta_hooks.setdefault(cls_node.name, meta_hook)
+        return (class_hooks, meta_hooks)
+    return snapshot.retained_operation_derivation(('module_identity_bound_classes',), _build)
+
+
+def _require_no_module_identity_bound_declarations(snapshot: CodemodSourceSnapshot, source_parsed: ParsedModule, dest_parsed: ParsedModule, declarations: Sequence[ast.stmt], moved_classes: Sequence[ast.ClassDef]) -> None:
+    source_module, dest_module = source_parsed.module_name, dest_parsed.module_name
+    if (global_dep := declarations_module_global_dependency(declarations, same_package=source_module.rpartition('.')[0] == dest_module.rpartition('.')[0])):
+        raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: declaration reads module-bound global `{global_dep}`')
+    if not moved_classes: return
+    verdicts = snapshot.class_overlap_verdicts
+    class_hooks, meta_hooks = _snapshot_module_identity_classes(snapshot)
+    for cls_node in moved_classes:
+        cls_symbol = f'{source_module}.{cls_node.name}'
+        try: ancestor_symbols = list(verdicts.linearized(cls_symbol))
+        except (ValueError, NeedsInput):
+            seen: set[str] = set()
+            ancestor_symbols = []
+            queue = [cls_symbol]
+            while queue:
+                if (cur := queue.pop(0)) in seen: continue
+                seen.add(cur)
+                ancestor_symbols.append(cur)
+                if (anc_cls := verdicts.ancestor(cur)) is not None: queue.extend(anc_cls.resolved_base_symbols)
+        candidate_base_names = [*ancestor_symbols, *(leaf for b in cls_node.bases if (leaf := ExpressionReference.decoded(b).terminal_name))]
+        metaclass_names = [m for kw in cls_node.keywords if kw.arg == 'metaclass' and (m := ExpressionReference.decoded(kw.value).terminal_name)]
+        for anc_sym in ancestor_symbols:
+            if (hook := class_hooks.get(anc_sym)):
+                raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: `{cls_node.name}` inherits `{anc_sym.rsplit('.', 1)[-1]}` whose `{hook}` depends on `.__module__`")
+            if (anc_cls := verdicts.ancestor(anc_sym)) is not None:
+                candidate_base_names.extend(anc_cls.declared_base_names)
+                metaclass_names.extend(anc_cls.metaclass_names)
+        for name in candidate_base_names:
+            if (leaf := name.split('[', 1)[0].rsplit('.', 1)[-1]) in MODULE_IDENTITY_BOUND_BASES:
+                raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: `{cls_node.name}` inherits module-identity base `{leaf}`')
+        for meta_name in metaclass_names:
+            meta_leaf = meta_name.rsplit('.', 1)[-1]
+            if (meta_hook := (meta_hooks.get(meta_name) or meta_hooks.get(meta_leaf))):
+                raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: `{cls_node.name}` uses metaclass `{meta_leaf}` whose `{meta_hook}` depends on `.__module__`')
+
+
+def is_package_entry_path(file_path: str | Path) -> bool: return Path(file_path).name in _PACKAGE_ENTRY_FILENAMES
+
+
+def _snapshot_module_reference_facts(snapshot: CodemodSourceSnapshot) -> tuple[ModuleReferenceFacts, ...]:
+    def _build() -> tuple[ModuleReferenceFacts, ...]:
+        modules = snapshot.parsed_modules
+        CollectedFamilyCacheContext.preload_family_batches(modules, ModuleReferenceFamily)
+        return tuple(fact for module in modules for fact in collect_family_items(module, ModuleReferenceFamily))
+    return snapshot.retained_operation_derivation(('module_reference_facts',), _build)
+
+
+def _referenced_names_in_nodes(nodes: Iterable[ast.AST], *, defer_function_bodies: bool = False, defer_annotations: bool = False) -> frozenset[str]:
     names: set[str] = set()
-    def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not defer_function_bodies:
-            _visit_children(node)
-            return
-        skip_ids = {id(stmt) for stmt in node.body}
-        if defer_annotations: skip_ids.add(id(node.returns))
-        for child in ast.iter_child_nodes(node):
-            if id(child) not in skip_ids: _visit(child)
-    def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
-    def _visit(_node: ast.AST) -> None:
-        match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef(): _visit_function(_node)
-            case ast.arg():
-                if not defer_annotations: _visit_children(_node)
-            case ast.Lambda():
-                if not defer_function_bodies:
-                    _visit_children(_node)
-                    return
-                _visit(_node.args)
-            case ast.Name(): names.add(_node.id)
-            case ast.Constant():
-                try: names.update(_IDENT_RE.findall(_node.value))
-                except TypeError: pass
-            case _: _visit_children(_node)
-    for _root in _roots: _visit(_root)
-    return names
+    stack: list[ast.AST] = list(nodes)
+    while stack:
+        cur = stack.pop()
+        match cur:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() if defer_function_bodies:
+                skip_ids = {id(s) for s in cur.body}
+                if defer_annotations: skip_ids.add(id(cur.returns))
+                stack.extend(c for c in ast.iter_child_nodes(cur) if id(c) not in skip_ids)
+            case ast.arg() if defer_annotations:
+                continue
+            case ast.Lambda() if defer_function_bodies:
+                stack.append(cur.args)
+            case ast.Name():
+                names.add(cur.id)
+            case ast.Constant() if isinstance(cur.value, str):
+                names.update(_IDENT_RE.findall(cur.value))
+            case _:
+                stack.extend(ast.iter_child_nodes(cur))
+    return frozenset(names)
 
-def _referenced_names_in_nodes(nodes: Iterable[ast.AST], *, defer_function_bodies: bool=False, defer_annotations: bool=False) -> frozenset[str]: return frozenset(_referenced_identifier_collector(nodes, defer_function_bodies=defer_function_bodies, defer_annotations=defer_annotations))
 
-def _non_import_top_level_collector(_roots):
-    (nodes): list[ast.AST] = []
-    def _generic_visit(node: ast.AST) -> None: nodes.append(node)
-    def _visit(_node):
-        match _node:
-            case ast.Import(): pass
-            case ast.ImportFrom(): pass
-            case ast.If() as node:
-                if _is_type_checking_guard(node):
-                    body_collector = _ImportBodyCollector()
-                    for child in node.body: body_collector.visit(child)
-                    nodes.extend(body_collector.non_imports)
-                    return
-                nodes.append(node)
-            case _: _generic_visit(_node)
-    for _item in _roots: _visit(_item)
-    return nodes
+def _non_import_stmts(stmts: Iterable[ast.stmt]) -> list[ast.stmt]:
+    out: list[ast.stmt] = []
+    for s in stmts:
+        if isinstance(s, (ast.Import, ast.ImportFrom)): continue
+        if isinstance(s, ast.If) and _is_type_checking_guard(s):
+            out.extend(c for c in s.body if not isinstance(c, (ast.Import, ast.ImportFrom)))
+        else:
+            out.append(s)
+    return out
 
-def _referenced_names_outside_imports(module: ast.Module) -> frozenset[str]: return _referenced_names_in_nodes(_non_import_top_level_collector(module.body))
 
-def _statement_has_suppression_comment(source_lines: tuple[str, ...], stmt: ast.stmt) -> bool:
-    for line in source_lines[max(stmt.lineno - 1, 0):min(stmt.end_lineno or stmt.lineno, len(source_lines))]:
-        if '# noqa' in (lower := line.lower()) or '# type: ignore' in lower: return True
-    return False
+def _referenced_names_outside_imports(module: ast.Module) -> frozenset[str]:
+    return _referenced_names_in_nodes(_non_import_stmts(module.body))
+
+
+def _has_suppression_comment(source_lines: tuple[str, ...], stmt: ast.stmt) -> bool:
+    return any('# noqa' in (low := line.lower()) or '# type: ignore' in low for line in source_lines[max(stmt.lineno - 1, 0):min(stmt.end_lineno or stmt.lineno, len(source_lines))])
+
 
 def _prunable_top_level_import_bindings(parsed: ParsedModule, snapshot: CodemodSourceSnapshot) -> dict[ModuleImportScope, tuple[str, ...]]:
-    module = parsed.module
     source_lines = tuple(parsed.source.splitlines())
-    protected = _explicit_all_names(module) | snapshot.names_imported_from_module(parsed.file_path, parsed.module_name)
-    by_scope: dict[ModuleImportScope, list[str]] = {}
+    protected = _explicit_all_names(parsed.module) | snapshot.names_imported_from_module(parsed.file_path, parsed.module_name)
+    by_scope: dict[ModuleImportScope, tuple[str, ...]] = {}
     for scope in ModuleImportScope:
-        eligible: list[str] = []
-        for stmt in scope.import_statements(module):
-            if _is_future_import_stmt(stmt) or _statement_has_suppression_comment(source_lines, stmt): continue
-            projection = ImportBoundNameProjection(stmt)
-            eligible.extend((bound for alias in stmt.names if not (alias.name == '*' or (bool(alias.asname) and alias.asname == alias.name) or (bound := projection.alias_bound_name(alias)) in protected)))
-        if eligible: by_scope[scope] = eligible
-    return {scope: tuple(dict.fromkeys(names)) for scope, names in by_scope.items()}
+        eligible = [
+            bound
+            for stmt in scope.import_statements(parsed.module)
+            if not _is_future_import(stmt) and not _has_suppression_comment(source_lines, stmt)
+            for proj in (ImportBoundNameProjection(stmt),)
+            for alias in stmt.names
+            if alias.name != '*' and not (alias.asname and alias.asname == alias.name) and (bound := proj.alias_bound_name(alias)) not in protected
+        ]
+        if eligible: by_scope[scope] = tuple(dict.fromkeys(eligible))
+    return by_scope
 
-def reexport_blocked_unused_imports(snapshot: CodemodSourceSnapshot, source_path: str, candidate_names: tuple[str, ...]=()) -> tuple[str, ...]:
-    if not (downstream := snapshot.names_imported_from_module(source_path, (parsed := snapshot.parsed_module_for_source_path(source_path)).module_name)): return ()
+
+def reexport_blocked_unused_imports(snapshot: CodemodSourceSnapshot, source_path: str, candidate_names: tuple[str, ...] = ()) -> tuple[str, ...]:
+    parsed = snapshot.parsed_module_for_source_path(source_path)
+    if not (downstream := snapshot.names_imported_from_module(source_path, parsed.module_name)): return ()
     protected = _referenced_names_outside_imports(parsed.module) | _explicit_all_names(parsed.module)
     allowed = frozenset(candidate_names) if candidate_names else None
     source_lines = tuple(parsed.source.splitlines())
-    blocked: list[str] = []
-    for scope in ModuleImportScope:
-        for stmt in scope.import_statements(parsed.module):
-            if _is_future_import_stmt(stmt) or _statement_has_suppression_comment(source_lines, stmt): continue
-            projection = ImportBoundNameProjection(stmt)
-            blocked.extend((bound for alias in stmt.names if not (alias.name == '*' or (bool(alias.asname) and alias.asname == alias.name) or (bound := projection.alias_bound_name(alias)) not in downstream or (bound in protected) or (allowed is not None and bound not in allowed))))
+    blocked = [
+        bound
+        for scope in ModuleImportScope
+        for stmt in scope.import_statements(parsed.module)
+        if not _is_future_import(stmt) and not _has_suppression_comment(source_lines, stmt)
+        for proj in (ImportBoundNameProjection(stmt),)
+        for alias in stmt.names
+        if alias.name != '*' and not (alias.asname and alias.asname == alias.name)
+        and (bound := proj.alias_bound_name(alias)) in downstream and bound not in protected and (allowed is None or bound in allowed)
+    ]
     return tuple(dict.fromkeys(blocked))
+
 
 def newly_unused_import_names(*, before_mod: ParsedModule, after_mod: ParsedModule, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
     used_before = _referenced_names_outside_imports(before_mod.module)
     used_after = _referenced_names_outside_imports(after_mod.module)
-    return tuple(dict.fromkeys([name for names in _prunable_top_level_import_bindings(after_mod, snapshot).values() for name in names if name in used_before and name not in used_after]))
+    return tuple(dict.fromkeys(name for names in _prunable_top_level_import_bindings(after_mod, snapshot).values() for name in names if name in used_before and name not in used_after))
 
-def _import_signature_formatter_fn(_target: ast.AST, parsed: ParsedModule, alias: ast.alias) -> tuple[tuple[str, str, str], str, tuple[str, ...]]:
-    signature: tuple[str, str, str] = ('', '', '')
-    rendered: str = ''
-    targets: tuple[str, ...] = ()
-    match _target:
-        case ast.Import() as node:
-            del node
-            as_suffix = f' as {alias.asname}' if alias.asname else ''
-            signature = ('import', alias.name, '')
-            rendered = f'import {alias.name}{as_suffix}'
-            targets = (alias.name,)
-        case ast.ImportFrom() as node:
-            resolved = parsed.module_path_identity.resolve_import_from_module(imported_module=node.module, level=node.level)
-            as_suffix = f' as {alias.asname}' if alias.asname else ''
-            signature = ('from', resolved or (node.module or ''), alias.name)
-            if resolved is None: raise ValueError(f'{parsed.file_path!r}:{node.lineno} has an unresolvable relative import')
-            rendered = f'from {resolved} import {alias.name}{as_suffix}'
-            targets = (resolved, f'{resolved}.{alias.name}')
-    return (signature, rendered, targets)
 
-def _canonical_import_binding_signature(parsed: ParsedModule, stmt: ast.Import | ast.ImportFrom, alias: ast.alias) -> tuple[str, str, str]:
-    _formatter_signature, _formatter_rendered, _formatter_targets = _import_signature_formatter_fn(stmt, parsed, alias)
-    return _formatter_signature
+def _import_binding_info(parsed: ParsedModule, stmt: ast.Import | ast.ImportFrom, alias: ast.alias) -> tuple[tuple[str, str, str], str, tuple[str, ...]]:
+    as_suffix = f' as {alias.asname}' if alias.asname else ''
+    if isinstance(stmt, ast.Import): return (('import', alias.name, ''), f'import {alias.name}{as_suffix}', (alias.name,))
+    resolved = parsed.module_path_identity.resolve_import_from_module(imported_module=stmt.module, level=stmt.level)
+    if resolved is None: raise ValueError(f'{parsed.file_path!r}:{stmt.lineno} has an unresolvable relative import')
+    return (('from', resolved, alias.name), f'from {resolved} import {alias.name}{as_suffix}', (resolved, f'{resolved}.{alias.name}'))
+
 
 def _top_level_import_signatures(parsed: ParsedModule) -> dict[str, tuple[tuple[str, str, str], ModuleImportScope]]:
     signatures: dict[str, tuple[tuple[str, str, str], ModuleImportScope]] = {}
     for scope in (ModuleImportScope.TYPE_CHECKING, ModuleImportScope.RUNTIME):
         for stmt in scope.import_statements(parsed.module):
-            if _is_future_import_stmt(stmt): continue
-            projection = ImportBoundNameProjection(stmt)
+            if _is_future_import(stmt): continue
+            proj = ImportBoundNameProjection(stmt)
             for alias in stmt.names:
-                if alias.name == '*': continue
-                bound = projection.alias_bound_name(alias)
-                signatures[bound] = (_canonical_import_binding_signature(parsed, stmt, alias), scope)
+                if alias.name != '*': signatures[proj.alias_bound_name(alias)] = (_import_binding_info(parsed, stmt, alias)[0], scope)
     return signatures
+
 
 def _module_binding_surface(snapshot: CodemodSourceSnapshot, file_path: str) -> tuple[Mapping[str, tuple[tuple[str, str, str], ModuleImportScope]], frozenset[str]]:
     def _build() -> tuple[dict[str, tuple[tuple[str, str, str], ModuleImportScope]], frozenset[str]]:
         parsed = snapshot.parsed_module_for_source_path(file_path)
-        classifier = _TopLevelStatementClassifier(allow_docstring=True)
-        for idx, stmt in enumerate(parsed.module.body): classifier.classify(stmt, is_first=idx == 0)
-        return (_top_level_import_signatures(parsed), frozenset(classifier.declared_names))
+        return (_top_level_import_signatures(parsed), frozenset(_classify_statements(parsed.module.body).declared_names))
     return snapshot.retained_operation_derivation(('module_binding_surface', file_path), _build)
+
 
 def _resolve_canonical_import_signature(snapshot: CodemodSourceSnapshot, sig: tuple[str, str, str]) -> tuple[str, str, str]:
     current = sig
@@ -447,21 +346,21 @@ def _resolve_canonical_import_signature(snapshot: CodemodSourceSnapshot, sig: tu
     graph = snapshot.module_import_graph
     while current not in seen:
         seen.add(current)
-        _kind, mod_name, symbol_name = current
+        kind, mod_name, symbol_name = current
         if not symbol_name: return current
-        if mod_name == 'typing' and symbol_name in _TYPING_COLLECTIONS_ABC_REEXPORTS: return (_kind, 'collections.abc', symbol_name)
+        if mod_name == 'typing' and symbol_name in _TYPING_COLLECTIONS_ABC_REEXPORTS: return (kind, 'collections.abc', symbol_name)
         if (source_file := graph.unique_source_file_for_module_name(mod_name)) is None: return current
         imports_by_bound, declared_names = _module_binding_surface(snapshot, source_file.file_path)
         if symbol_name in declared_names or (reexported := imports_by_bound.get(symbol_name)) is None: return current
         current = reexported[0]
     return current
 
+
 def _would_introduce_import_cycle_without_source(graph: SourceModuleImportGraph, *, dest_module: str, deleted_source_module: str, added_targets: Iterable[str]) -> tuple[str, ...] | None:
-    edges_by_mod = graph.import_edges_by_module
-    known = graph.known_module_names
-    if not (new_targets := {target for raw in added_targets for target in graph.known_import_targets(raw) if target in known and target != dest_module and (target != deleted_source_module)}): return None
+    edges_by_mod, known = graph.import_edges_by_module, graph.known_module_names
+    new_targets = {t for raw in added_targets for t in graph.known_import_targets(raw) if t in known and t != dest_module and t != deleted_source_module}
     for target in sorted(new_targets):
-        visited: set[str] = {target}
+        visited = {target}
         stack: list[tuple[str, tuple[str, ...]]] = [(target, (dest_module, target))]
         while stack:
             current, path = stack.pop()
@@ -473,67 +372,68 @@ def _would_introduce_import_cycle_without_source(graph: SourceModuleImportGraph,
                     stack.append((nxt, (*path, nxt)))
     return None
 
-def _is_pure_top_level_import_stmt(stmt: ast.stmt) -> bool: return not _non_import_top_level_collector((stmt,))
 
 def _top_level_import_stmt_matches(dest_parsed: ParsedModule, stmt: ast.stmt, *, source_module: str, referenced_by_decls: frozenset[str], carried_from_modules: frozenset[str]) -> bool:
-    classifier = _TopLevelStatementClassifier(allow_docstring=False)
-    classifier.classify(stmt, is_first=False)
-    if classifier.declarations or classifier.side_effect_lines: return False
-    plain_imports, from_imports = _partition_import_statements((*classifier.runtime_imports, *classifier.type_checking_imports))
-    for plain_stmt in plain_imports:
-        projection = ImportBoundNameProjection(plain_stmt)
-        if any((projection.alias_bound_name(alias) in referenced_by_decls for alias in plain_stmt.names)): return True
+    c = _classify_statements((stmt,), allow_docstring=False)
+    if c.declarations or c.side_effect_lines: return False
     identity = dest_parsed.module_path_identity
-    for from_stmt in from_imports:
-        if (resolved := (identity.resolve_import_from_module(imported_module=from_stmt.module, level=from_stmt.level) or (from_stmt.module or ''))) == source_module or resolved in carried_from_modules: return True
-        projection = ImportBoundNameProjection(from_stmt)
-        if any((projection.alias_bound_name(alias) in referenced_by_decls for alias in from_stmt.names)): return True
+    for imp in (*c.runtime_imports, *c.type_checking_imports):
+        if isinstance(imp, ast.ImportFrom):
+            resolved = identity.resolve_import_from_module(imported_module=imp.module, level=imp.level) or (imp.module or '')
+            if resolved == source_module or resolved in carried_from_modules: return True
+        proj = ImportBoundNameProjection(imp)
+        if any(proj.alias_bound_name(a) in referenced_by_decls for a in imp.names): return True
     return False
+
 
 def _declaration_insertion_index_and_line(dest_parsed: ParsedModule, dest_source: str, *, source_module: str, referenced_by_decls: frozenset[str], carried_from_modules: frozenset[str]) -> tuple[int, int]:
     geometry = SourceTextGeometry(dest_source)
     body = dest_parsed.module.body
-    first_script_guard_idx = next((idx for idx, stmt in enumerate(body) if is_script_guard(stmt)), None)
-    import_scan_end = first_script_guard_idx if first_script_guard_idx is not None else len(body)
-    last_required_import_idx = -1
-    for idx, stmt in enumerate(body[:import_scan_end]):
-        if not (idx == 0 and _module_docstring_detector(stmt)) and _is_pure_top_level_import_stmt(stmt) and _top_level_import_stmt_matches(dest_parsed, stmt, source_module=source_module, referenced_by_decls=referenced_by_decls, carried_from_modules=carried_from_modules):
-            last_required_import_idx = idx
-    for idx in range(last_required_import_idx + 1 if last_required_import_idx >= 0 else 0, import_scan_end):
+    first_script_guard_idx = next((idx for idx, s in enumerate(body) if is_script_guard(s)), None)
+    scan_end = first_script_guard_idx if first_script_guard_idx is not None else len(body)
+    last_req = -1
+    for idx, stmt in enumerate(body[:scan_end]):
+        if not (idx == 0 and _is_docstring(stmt)) and not _non_import_stmts((stmt,)) and _top_level_import_stmt_matches(dest_parsed, stmt, source_module=source_module, referenced_by_decls=referenced_by_decls, carried_from_modules=carried_from_modules):
+            last_req = idx
+    for idx in range(last_req + 1 if last_req >= 0 else 0, scan_end):
         stmt = body[idx]
-        if idx == 0 and _module_docstring_detector(stmt): continue
-        if not _is_pure_top_level_import_stmt(stmt): return (idx, geometry.node_start_line(SourceNodeSpan(stmt, Include)))
+        if idx == 0 and _is_docstring(stmt): continue
+        if _non_import_stmts((stmt,)): return (idx, geometry.node_start_line(SourceNodeSpan(stmt, Include)))
     return (first_script_guard_idx, geometry.node_start_line(SourceNodeSpan(body[first_script_guard_idx], Include))) if first_script_guard_idx is not None else (len(body), len(dest_source.splitlines()) + 1)
 
+
 def _extract_statement_block_source(source: str, declarations: tuple[ast.stmt, ...]) -> tuple[str, ...]:
-    geometry = SourceTextGeometry(source)
-    lines = source.splitlines(keepends=True)
+    geometry, lines = SourceTextGeometry(source), source.splitlines(keepends=True)
     blocks: list[str] = []
     for stmt in declarations:
-        line_span = geometry.node_line_span(SourceNodeSpan(stmt, Include))
-        if (block := ''.join(lines[line_span.start_line - 1:line_span.end_line])) and (not block.endswith('\n')): block += '\n'
-        blocks.append(block)
+        span = geometry.node_line_span(SourceNodeSpan(stmt, Include))
+        block = ''.join(lines[span.start_line - 1:span.end_line])
+        blocks.append(block if not block or block.endswith('\n') else f'{block}\n')
     return tuple('\n\n'.join(blocks).splitlines(keepends=True))
 
-def _actual_importer_paths(snapshot: CodemodSourceSnapshot, source_path: str, source_module: str) -> tuple[str, ...]: return tuple(sorted((fact.file_path for fact in _snapshot_module_reference_facts(snapshot) if fact.file_path != source_path and source_module in fact.imported)))
 
-def is_file_path_reached(file_path: str, reached_paths: set[str] | frozenset[str], *, stop_at: Path | None=None) -> bool:
+def _actual_importer_paths(snapshot: CodemodSourceSnapshot, source_path: str, source_module: str) -> tuple[str, ...]:
+    return tuple(sorted(f.file_path for f in _snapshot_module_reference_facts(snapshot) if f.file_path != source_path and source_module in f.imported))
+
+
+def is_file_path_reached(file_path: str, reached_paths: set[str] | frozenset[str], *, stop_at: Path | None = None) -> bool:
     if not reached_paths: return False
-    if str((path := Path(os.path.normpath(file_path)))) in reached_paths: return True
-    boundary = Path(os.path.normpath(str(stop_at))) if stop_at is not None else next((parent for parent in path.parents if (parent / 'pyproject.toml').is_file() or (parent / '.git').exists()), None)
+    path = Path(os.path.normpath(file_path))
+    if str(path) in reached_paths: return True
+    boundary = Path(os.path.normpath(str(stop_at))) if stop_at is not None else next((p for p in path.parents if (p / 'pyproject.toml').is_file() or (p / '.git').exists()), None)
     for parent in path.parents:
-        if boundary is not None and (parent == boundary or not parent.is_relative_to(boundary)) or (boundary is None and parent == parent.parent): break
+        if (boundary is not None and (parent == boundary or not parent.is_relative_to(boundary))) or (boundary is None and parent == parent.parent): break
         if str(parent) in reached_paths: return True
     return False
 
-def _require_not_public_or_dynamic_entry(snapshot: CodemodSourceSnapshot, source_parsed: ParsedModule, *, verb_label: str, dest_parsed: ParsedModule | None=None, allow_public_prefixes: bool=False) -> None:
-    source_path = source_parsed.file_path
-    source_module = source_parsed.module_name
+
+def _require_not_public_or_dynamic_entry(snapshot: CodemodSourceSnapshot, source_parsed: ParsedModule, *, verb_label: str, dest_parsed: ParsedModule | None = None, allow_public_prefixes: bool = False) -> None:
+    source_path, source_module = source_parsed.file_path, source_parsed.module_name
     if Path(source_path).name in _PACKAGE_ENTRY_FILENAMES: raise ValueError(f'cannot {verb_label} package entry file {source_path!r} ({source_module!r})')
     all_facts = _snapshot_module_reference_facts(snapshot)
-    if (own_fact := next((fact for fact in all_facts if fact.file_path == source_path), None)) is not None and own_fact.runs_as_script:
+    if (own := next((f for f in all_facts if f.file_path == source_path), None)) is not None and own.runs_as_script:
         raise ValueError(f"cannot {verb_label} {source_module!r}: module has an `if __name__ == '__main__':` guard")
-    entry_points = ProjectEntryPoints.declared_for((Path(fact.file_path) for fact in all_facts))
+    entry_points = ProjectEntryPoints.declared_for(Path(f.file_path) for f in all_facts)
     if entry_points.protects_entry_point(source_module) if allow_public_prefixes else entry_points.protects(source_module):
         raise ValueError(f"cannot {verb_label} {source_module!r}: {('declared as a pyproject entry point' if allow_public_prefixes else 'declared as a pyproject entry point or public-module (pass --allow-internal with --with to relax public-modules)')}")
     if TestCollection.declared_for(Path(source_path)).collects(source_path): raise ValueError(f'cannot {verb_label} {source_module!r}: collected as a test module')
@@ -541,52 +441,77 @@ def _require_not_public_or_dynamic_entry(snapshot: CodemodSourceSnapshot, source
         if fact.file_path == source_path: continue
         if source_module in fact.named: raise ValueError(f'cannot {verb_label} {source_module!r}: referenced by string in {fact.file_path!r}')
         if fact.paths and is_file_path_reached(source_path, frozenset(fact.reached_files())): raise ValueError(f'cannot {verb_label} {source_module!r}: file path referenced in {fact.file_path!r}')
-        if fact.enumerated and (not TestCollection.declared_for(Path(fact.file_path)).collects(fact.file_path)):
+        if fact.enumerated and not TestCollection.declared_for(Path(fact.file_path)).collects(fact.file_path):
             for walk in fact.enumerated:
-                if not (not (walk.walks(source_module) or walk.walks_file_path(source_path)) or (dest_parsed is not None and (walk.walks(dest_parsed.module_name) or walk.walks_file_path(dest_parsed.file_path)))):
+                if (walk.walks(source_module) or walk.walks_file_path(source_path)) and not (dest_parsed is not None and (walk.walks(dest_parsed.module_name) or walk.walks_file_path(dest_parsed.file_path))):
                     raise ValueError(f'cannot {verb_label} {source_module!r}: enumerated by a package walk in {fact.file_path!r}')
+
+
+def _check_module_object_imports(parsed: ParsedModule, file_path: str, source_module: str) -> list[ast.ImportFrom]:
+    package, _, leaf = source_module.rpartition('.')
+    identity = parsed.module_path_identity
+    from_imports: list[ast.ImportFrom] = []
+    for stmt in parsed.fact(ModuleImportStatements).imports:
+        if isinstance(stmt, ast.Import):
+            for a in stmt.names:
+                if a.name == source_module or a.name.startswith(f'{source_module}.'):
+                    raise ValueError(f'cannot inline {source_module!r}: {file_path!r}:{stmt.lineno} imports module object `{a.name}`')
+        else:
+            resolved = identity.resolve_import_from_module(imported_module=stmt.module, level=stmt.level)
+            if resolved == package and any(a.name == leaf for a in stmt.names):
+                raise ValueError(f'cannot inline {source_module!r}: {file_path!r}:{stmt.lineno} imports module object `{leaf}`')
+            if resolved == source_module: from_imports.append(stmt)
+    return from_imports
+
 
 @dataclass(frozen=True, kw_only=True)
 class _ModuleDeletionOperation(RepositorySourceReprovedOperation):
     deletion_action_label: ClassVar[str]
+
     def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
         source_path = self.required_source_path(context, self.operation_key())
         return (SourceFileDeletion(operation_type=type(self), file_path=source_path, rationale=self.rationale_text(f'{self.deletion_action_label} {source_path!r}.')),)
 
+
 @dataclass(frozen=True, kw_only=True)
 class DeleteDeadModuleOperation(_ModuleDeletionOperation):
     deletion_action_label: ClassVar[str] = 'Delete dead module'
+
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         try:
             self.source_edits(context)
             source_path = self.required_source_path(context, self.operation_key())
         except CodemodOperationPreflightError as error: return (error.report,)
         return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message=f'Proved dead module {source_path!r} has zero importers, entry points, or dynamic loaders', detail=DissolvedModuleReport(deleted_path=source_path, owner_paths_by_name=())),)
+
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         parsed = snapshot.parsed_module_for_source_path(source_path)
         source_module = parsed.module_name
         _require_not_public_or_dynamic_entry(snapshot, parsed, verb_label='delete dead module')
-        if (importers := _actual_importer_paths(snapshot, source_path, source_module)): raise ValueError(f"cannot delete {source_module!r}: imported by {len(importers)} module(s) ({', '.join(importers[:4])})")
+        if (importers := _actual_importer_paths(snapshot, source_path, source_module)):
+            raise ValueError(f"cannot delete {source_module!r}: imported by {len(importers)} module(s) ({', '.join(importers[:4])})")
         if source_module not in snapshot.retained_operation_derivation(('unreached_modules',), lambda: UnreachedModules.from_facts(_snapshot_module_reference_facts(snapshot))).module_names:
             raise ValueError(f'cannot delete {source_module!r}: module is reached by an enclosing repo consumer, path reference, or generic module loader')
         return ()
+
 
 @dataclass(frozen=True, kw_only=True)
 class InlineThinModuleOperation(_ModuleDeletionOperation):
     deletion_action_label: ClassVar[str] = 'Inline thin module'
     destination_path: str | None = None
     allow_internal: bool = False
+
     def _resolve_destination_path(self, snapshot: CodemodSourceSnapshot, source_parsed: ParsedModule) -> str:
-        source_path = source_parsed.file_path
-        source_module = source_parsed.module_name
+        source_path, source_module = source_parsed.file_path, source_parsed.module_name
         if self.destination_path is not None:
-            if (resolved := SourcePathResolutionAuthority(requested_path=self.destination_path, candidate_set=SourcePathCandidateSet.from_paths(snapshot.source_file_paths)).required_path()) == source_path:
-                raise ValueError(f'inline_thin_module destination must differ from source: {source_path!r}')
+            resolved = SourcePathResolutionAuthority(requested_path=self.destination_path, candidate_set=SourcePathCandidateSet.from_paths(snapshot.source_file_paths)).required_path()
+            if resolved == source_path: raise ValueError(f'inline_thin_module destination must differ from source: {source_path!r}')
             return resolved
         if not (importers := _actual_importer_paths(snapshot, source_path, source_module)): raise ValueError(f'{source_module!r} has 0 importers; use `delete-dead-module` instead')
         if len(importers) > 1: raise ValueError(f"{source_module!r} has {len(importers)} importers ({', '.join(importers[:4])}); pass --into DEST to inline")
         return importers[0]
+
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         try:
             self.source_edits(context)
@@ -595,9 +520,9 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
             source_parsed = snapshot.parsed_module_for_source_path(source_path)
             dest_path = self._resolve_destination_path(snapshot, source_parsed)
         except CodemodOperationPreflightError as error: return (error.report,)
-        classifier = _TopLevelStatementClassifier(allow_docstring=True)
-        for idx, stmt in enumerate(source_parsed.module.body): classifier.classify(stmt, is_first=idx == 0)
-        return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message=f'Inlined thin module {source_path!r} into {dest_path!r}', detail=DissolvedModuleReport(deleted_path=source_path, owner_paths_by_name=tuple(((name, dest_path) for name in dict.fromkeys(classifier.declared_names))))),)
+        c = _classify_statements(source_parsed.module.body)
+        return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message=f'Inlined thin module {source_path!r} into {dest_path!r}', detail=DissolvedModuleReport(deleted_path=source_path, owner_paths_by_name=tuple((name, dest_path) for name in dict.fromkeys(c.declared_names)))),)
+
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         source_parsed = snapshot.parsed_module_for_source_path(source_path)
@@ -606,153 +531,133 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
         dest_parsed = snapshot.parsed_module_for_source_path(dest_path)
         _require_not_public_or_dynamic_entry(snapshot, source_parsed, verb_label='inline thin module', dest_parsed=dest_parsed, allow_public_prefixes=self.allow_internal)
         dest_module = dest_parsed.module_name
-        source_classifier = _TopLevelStatementClassifier(allow_docstring=True)
-        for idx, stmt in enumerate(source_parsed.module.body): source_classifier.classify(stmt, is_first=idx == 0)
-        if source_classifier.side_effect_lines:
-            raise ValueError(f"cannot inline {source_module!r}: top-level side-effect statement(s) at line(s) {', '.join((str(line) for line in source_classifier.side_effect_lines[:4]))}")
-        if not source_classifier.declarations: return DissolveModuleOperation(target=self.target, successor_path=dest_path, rationale=self.rationale).source_edits_from_snapshot(snapshot)
-        _require_no_module_identity_bound_declarations(snapshot, source_parsed, dest_parsed, source_classifier.declarations, source_classifier.class_defs)
-        dest_classifier = _TopLevelStatementClassifier(allow_docstring=True)
-        for idx, stmt in enumerate(dest_parsed.module.body): dest_classifier.classify(stmt, is_first=idx == 0)
-        if 'annotations' in source_classifier.future_names and 'annotations' not in dest_classifier.future_names:
+        src_cls = _classify_statements(source_parsed.module.body)
+        if src_cls.side_effect_lines:
+            raise ValueError(f"cannot inline {source_module!r}: top-level side-effect statement(s) at line(s) {', '.join(str(ln) for ln in src_cls.side_effect_lines[:4])}")
+        if not src_cls.declarations: return DissolveModuleOperation(target=self.target, successor_path=dest_path, rationale=self.rationale).source_edits_from_snapshot(snapshot)
+        _require_no_module_identity_bound_declarations(snapshot, source_parsed, dest_parsed, src_cls.declarations, src_cls.class_defs)
+        dest_cls = _classify_statements(dest_parsed.module.body)
+        if 'annotations' in src_cls.future_names and 'annotations' not in dest_cls.future_names:
             raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: {source_module!r} uses `from __future__ import annotations` while {dest_module!r} does not')
-        if (decl_collisions := sorted((moved_name_set := frozenset((moved_names := tuple(dict.fromkeys(source_classifier.declared_names))))) & (dest_declared_set := frozenset(dest_classifier.declared_names)))):
+        moved_names = tuple(dict.fromkeys(src_cls.declared_names))
+        moved_name_set, dest_declared_set = frozenset(moved_names), frozenset(dest_cls.declared_names)
+        if (decl_collisions := sorted(moved_name_set & dest_declared_set)):
             raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: top-level name collision on {', '.join(decl_collisions)}")
         dest_import_sigs = _top_level_import_signatures(dest_parsed)
-        _dest_path = dest_parsed.file_path
-        identity = dest_parsed.module_path_identity
-        scoped_ids = {id(_stmt): scope for scope in ModuleImportScope for _stmt in scope.import_statements(dest_parsed.module)}
+        scoped_ids = {id(s): sc for sc in ModuleImportScope for s in sc.import_statements(dest_parsed.module)}
         removals: list[ModuleImportMutation] = []
-        imported_bound_names: set[str] = set()
-        plain_imports, from_imports = _partition_import_statements(dest_parsed.fact(ModuleImportStatements).imports)
-        for plain_stmt in plain_imports:
-            for alias in plain_stmt.names:
-                if alias.name == source_module or alias.name.startswith(f'{source_module}.'): raise ValueError(f'cannot inline {source_module!r}: {_dest_path!r}:{plain_stmt.lineno} imports module object `{alias.name}`')
-        package, _, leaf = source_module.rpartition('.')
-        for _stmt in from_imports:
-            if (resolved := identity.resolve_import_from_module(imported_module=_stmt.module, level=_stmt.level)) != source_module:
-                if resolved == package and any((alias.name == leaf for alias in _stmt.names)): raise ValueError(f'cannot inline {source_module!r}: {_dest_path!r}:{_stmt.lineno} imports module object `{leaf}`')
-                continue
-            if (scope := scoped_ids.get(id(_stmt))) is None: raise ValueError(f'cannot inline {source_module!r}: {_dest_path!r}:{_stmt.lineno} imports it inside a function/block')
+        imported_from_source: set[str] = set()
+        for stmt in _check_module_object_imports(dest_parsed, dest_path, source_module):
+            if (scope := scoped_ids.get(id(stmt))) is None: raise ValueError(f'cannot inline {source_module!r}: {dest_path!r}:{stmt.lineno} imports it inside a function/block')
             names_to_remove: list[str] = []
-            for alias in _stmt.names:
-                if alias.name == '*': raise ValueError(f'cannot inline {source_module!r}: {_dest_path!r}:{_stmt.lineno} uses a star import')
-                if bool(alias.asname) and alias.asname != alias.name: raise ValueError(f'cannot inline {source_module!r}: {_dest_path!r}:{_stmt.lineno} aliases `{alias.name} as {alias.asname}`')
-                if alias.name not in moved_name_set: raise ValueError(f'cannot inline {source_module!r}: {_dest_path!r}:{_stmt.lineno} imports re-exported `{alias.name}`')
-                names_to_remove.append(alias.name)
-                imported_bound_names.add(alias.name)
+            for a in stmt.names:
+                if a.name == '*': raise ValueError(f'cannot inline {source_module!r}: {dest_path!r}:{stmt.lineno} uses a star import')
+                if a.asname and a.asname != a.name: raise ValueError(f'cannot inline {source_module!r}: {dest_path!r}:{stmt.lineno} aliases `{a.name} as {a.asname}`')
+                if a.name not in moved_name_set: raise ValueError(f'cannot inline {source_module!r}: {dest_path!r}:{stmt.lineno} imports re-exported `{a.name}`')
+                names_to_remove.append(a.name)
+                imported_from_source.add(a.name)
             if names_to_remove:
-                removals.append(ModuleImportMutation.remove_bound_names(file_path=_dest_path, names=names_to_remove, scope=scope, rationale=self.rationale_text(f'Remove import of inlined thin module {source_module!r}.')))
-        dest_source_import_removals, dest_imported_from_source = (tuple(removals), frozenset(imported_bound_names))
-        if (import_collisions := sorted(moved_name_set & frozenset(dest_import_sigs) - dest_imported_from_source)):
+                removals.append(ModuleImportMutation.remove_bound_names(file_path=dest_path, names=names_to_remove, scope=scope, rationale=self.rationale_text(f'Remove import of inlined thin module {source_module!r}.')))
+        if (import_collisions := sorted(moved_name_set & frozenset(dest_import_sigs) - imported_from_source)):
             raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: moved declaration(s) collide with existing import(s) {', '.join(import_collisions)}")
-        referenced_by_decls = _referenced_names_in_nodes(source_classifier.declarations)
-        _source_module = source_parsed.module_name
-        _dest_module = dest_parsed.module_name
-        _dest_path_2 = dest_parsed.file_path
-        edits: list[ModuleImportMutation] = []
+        referenced_by_decls = _referenced_names_in_nodes(src_cls.declarations)
+        carried_edits: list[ModuleImportMutation] = []
         runtime_targets: list[str] = []
-        _carried_from_modules: set[str] = set()
-        for _scope, statements in ((ModuleImportScope.RUNTIME, source_classifier.runtime_imports), (ModuleImportScope.TYPE_CHECKING, source_classifier.type_checking_imports)):
-            for _stmt_2 in statements:
-                projection = ImportBoundNameProjection(_stmt_2)
-                for _alias in _stmt_2.names:
-                    if _alias.name == '*': raise ValueError(f'cannot inline {_source_module!r}: line {_stmt_2.lineno} uses a star import')
-                    if (bound := projection.alias_bound_name(_alias)) not in referenced_by_decls: continue
-                    if (sig := _canonical_import_binding_signature(source_parsed, _stmt_2, _alias))[1] == _dest_module:
-                        if _scope is ModuleImportScope.RUNTIME: raise ValueError(f'cannot inline {_source_module!r} into {_dest_module!r}: {_source_module!r} runtime-imports {_dest_module!r}')
-                        if bool(_alias.asname) and _alias.asname != _alias.name: raise ValueError(f'cannot inline {_source_module!r} into {_dest_module!r}: aliased self-import `{_alias.name} as {_alias.asname}`')
+        carried_from_modules: set[str] = set()
+        for scope, statements in ((ModuleImportScope.RUNTIME, src_cls.runtime_imports), (ModuleImportScope.TYPE_CHECKING, src_cls.type_checking_imports)):
+            for stmt in statements:
+                proj = ImportBoundNameProjection(stmt)
+                for alias in stmt.names:
+                    if alias.name == '*': raise ValueError(f'cannot inline {source_module!r}: line {stmt.lineno} uses a star import')
+                    if (bound := proj.alias_bound_name(alias)) not in referenced_by_decls: continue
+                    sig, rendered, targets = _import_binding_info(source_parsed, stmt, alias)
+                    if sig[1] == dest_module:
+                        if scope is ModuleImportScope.RUNTIME: raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: {source_module!r} runtime-imports {dest_module!r}')
+                        if alias.asname and alias.asname != alias.name: raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: aliased self-import `{alias.name} as {alias.asname}`')
                         continue
-                    if bound in dest_declared_set: raise ValueError(f'cannot inline {_source_module!r} into {_dest_module!r}: carried import `{bound}` collides with declaration in {_dest_module!r}')
-                    if (existing_entry := dest_import_sigs.get(bound)) is not None and bound not in dest_imported_from_source:
-                        existing_sig, existing_scope = existing_entry
+                    if bound in dest_declared_set: raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: carried import `{bound}` collides with declaration in {dest_module!r}')
+                    if (existing := dest_import_sigs.get(bound)) is not None and bound not in imported_from_source:
+                        existing_sig, existing_scope = existing
                         if _resolve_canonical_import_signature(snapshot, existing_sig) != _resolve_canonical_import_signature(snapshot, sig):
-                            raise ValueError(f'cannot inline {_source_module!r} into {_dest_module!r}: carried import `{bound}` conflicts with existing import in {_dest_module!r}')
-                        if _scope is ModuleImportScope.TYPE_CHECKING or existing_scope is ModuleImportScope.RUNTIME: continue
-                        edits.append(ModuleImportMutation.remove_bound_names(file_path=_dest_path_2, names=(bound,), scope=ModuleImportScope.TYPE_CHECKING, rationale=self.rationale_text(f'Promote `TYPE_CHECKING` import `{bound}` to runtime for inlined module {_source_module!r}.')))
-                    _formatter_signature, _formatter_rendered, _formatter_targets = _import_signature_formatter_fn(_stmt_2, source_parsed, _alias)
-                    rendered, targets = (_formatter_rendered, _formatter_targets)
-                    if _scope is ModuleImportScope.RUNTIME: runtime_targets.extend(targets)
-                    if sig[2]: _carried_from_modules.add(sig[1])
-                    edits.append(ModuleImportMutation.from_source(file_path=_dest_path_2, import_source=rendered, scope=_scope, rationale=self.rationale_text(f'Carry import `{bound}` from inlined module {_source_module!r}.')))
-        carried_import_edits, carried_runtime_targets, carried_from_modules = (tuple(edits), tuple(dict.fromkeys(runtime_targets)), frozenset(_carried_from_modules))
-        if (cycle := _would_introduce_import_cycle_without_source(snapshot.module_import_graph, dest_module=dest_module, deleted_source_module=source_module, added_targets=carried_runtime_targets)) is not None:
+                            raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: carried import `{bound}` conflicts with existing import in {dest_module!r}')
+                        if scope is ModuleImportScope.TYPE_CHECKING or existing_scope is ModuleImportScope.RUNTIME: continue
+                        carried_edits.append(ModuleImportMutation.remove_bound_names(file_path=dest_path, names=(bound,), scope=ModuleImportScope.TYPE_CHECKING, rationale=self.rationale_text(f'Promote `TYPE_CHECKING` import `{bound}` to runtime for inlined module {source_module!r}.')))
+                    if scope is ModuleImportScope.RUNTIME: runtime_targets.extend(targets)
+                    if sig[2]: carried_from_modules.add(sig[1])
+                    carried_edits.append(ModuleImportMutation.from_source(file_path=dest_path, import_source=rendered, scope=scope, rationale=self.rationale_text(f'Carry import `{bound}` from inlined module {source_module!r}.')))
+        if (cycle := _would_introduce_import_cycle_without_source(snapshot.module_import_graph, dest_module=dest_module, deleted_source_module=source_module, added_targets=tuple(dict.fromkeys(runtime_targets)))) is not None:
             raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: merging imports would create cycle {' -> '.join(cycle)}")
-        other_consumer_edits = self._redirect_other_consumers(snapshot=snapshot, source_path=source_path, source_module=source_module, dest_path=dest_path, moved_names=moved_names)
-        insertion_idx, insertion_line = _declaration_insertion_index_and_line(dest_parsed, snapshot.sources_by_file_path[dest_path], source_module=source_module, referenced_by_decls=referenced_by_decls, carried_from_modules=carried_from_modules)
-        dest_has_future_annotations = 'annotations' in dest_classifier.future_names
+        other_edits = self._redirect_other_consumers(snapshot=snapshot, source_path=source_path, source_module=source_module, dest_path=dest_path, moved_names=moved_names)
+        insertion_idx, insertion_line = _declaration_insertion_index_and_line(dest_parsed, snapshot.sources_by_file_path[dest_path], source_module=source_module, referenced_by_decls=referenced_by_decls, carried_from_modules=frozenset(carried_from_modules))
+        dest_future_ann = 'annotations' in dest_cls.future_names
         for idx, stmt in enumerate(dest_parsed.module.body[:insertion_idx]):
-            if not (idx == 0 and _module_docstring_detector(stmt) or _is_pure_top_level_import_stmt(stmt)) and (early_moved := sorted(_referenced_names_in_nodes((stmt,), defer_function_bodies=True, defer_annotations=dest_has_future_annotations) & moved_name_set)):
-                raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: statement at line {stmt.lineno} evaluates {', '.join(early_moved)} before required carried imports")
-        return (*dest_source_import_removals, *carried_import_edits, SourceInsertion(file_path=dest_path, insertion_line=insertion_line, inserted_lines=(*_extract_statement_block_source(snapshot.sources_by_file_path[source_path], tuple(source_classifier.declarations)), '\n', '\n'), leading_boundary=SourceInsertionBoundary.PRESERVE, layer=SourceInsertionLayer.BODY, declared_member_names=moved_names, rationale=self.rationale_text(f'Inline declarations from thin module {source_module!r}.')), *other_consumer_edits)
+            if not (idx == 0 and _is_docstring(stmt)) and _non_import_stmts((stmt,)) and (early := sorted(_referenced_names_in_nodes((stmt,), defer_function_bodies=True, defer_annotations=dest_future_ann) & moved_name_set)):
+                raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: statement at line {stmt.lineno} evaluates {', '.join(early)} before required carried imports")
+        return (*removals, *carried_edits, SourceInsertion(file_path=dest_path, insertion_line=insertion_line, inserted_lines=(*_extract_statement_block_source(snapshot.sources_by_file_path[source_path], tuple(src_cls.declarations)), '\n', '\n'), leading_boundary=SourceInsertionBoundary.PRESERVE, layer=SourceInsertionLayer.BODY, declared_member_names=moved_names, rationale=self.rationale_text(f'Inline declarations from thin module {source_module!r}.')), *other_edits)
+
     def _redirect_other_consumers(self, *, snapshot: CodemodSourceSnapshot, source_path: str, source_module: str, dest_path: str, moved_names: tuple[str, ...]) -> tuple[NominalSourceEdit, ...]:
-        if not (other_importers := tuple(((sf, parsed) for sf, parsed in FilesReachingModule(snapshot, source_module) if sf.file_path not in (source_path, dest_path)))): return ()
+        other_importers = tuple((sf, parsed) for sf, parsed in FilesReachingModule(snapshot, source_module) if sf.file_path not in (source_path, dest_path))
+        if not other_importers: return ()
         moved_name_set = frozenset(moved_names)
-        package, _, leaf = source_module.rpartition('.')
         for sf, parsed in other_importers:
-            identity = sf.module_path_identity
-            plain_imports, from_imports = _partition_import_statements(parsed.fact(ModuleImportStatements).imports)
-            for plain_stmt in plain_imports:
-                if any((a.name == source_module or a.name.startswith(f'{source_module}.') for a in plain_stmt.names)):
-                    raise ValueError(f'cannot inline {source_module!r}: {sf.file_path!r}:{plain_stmt.lineno} imports module object')
-            for stmt in from_imports:
-                if (resolved := identity.resolve_import_from_module(imported_module=stmt.module, level=stmt.level)) == package and any((a.name == leaf for a in stmt.names)):
-                    raise ValueError(f'cannot inline {source_module!r}: {sf.file_path!r}:{stmt.lineno} imports module object `{leaf}`')
-                if resolved != source_module: continue
-                if (unowned := tuple((a.name for a in stmt.names if a.name == '*' or a.name not in moved_name_set))):
+            for stmt in _check_module_object_imports(parsed, sf.file_path, source_module):
+                if (unowned := tuple(a.name for a in stmt.names if a.name == '*' or a.name not in moved_name_set)):
                     raise ValueError(f'cannot inline {source_module!r}: {sf.file_path!r}:{stmt.lineno} imports {unowned!r} not declared in {source_module!r}')
         return ModuleNameRedirect(source_path, {name: dest_path for name in moved_names}).consumer_edits(snapshot, excluded_paths=frozenset({source_path, dest_path}))
+
 
 @dataclass(frozen=True, kw_only=True)
 class PruneUnusedImportsOperation(RepositorySourceReprovedOperation):
     candidate_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
+
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         parsed = snapshot.parsed_module_for_source_path(source_path)
         used = _referenced_names_outside_imports(parsed.module)
-        eligible_by_scope = _prunable_top_level_import_bindings(parsed, snapshot)
-        allowed_filter = frozenset(self.candidate_names) if self.candidate_names else None
-        return tuple((ModuleImportMutation.remove_bound_names(file_path=source_path, names=to_remove, scope=scope, rationale=self.rationale_text(f"Prune unused import(s) {', '.join(to_remove)}.")) for scope, names in eligible_by_scope.items() if (to_remove := tuple((name for name in names if name not in used and (allowed_filter is None or name in allowed_filter))))))
+        allowed = frozenset(self.candidate_names) if self.candidate_names else None
+        return tuple(
+            ModuleImportMutation.remove_bound_names(file_path=source_path, names=to_remove, scope=scope, rationale=self.rationale_text(f"Prune unused import(s) {', '.join(to_remove)}."))
+            for scope, names in _prunable_top_level_import_bindings(parsed, snapshot).items()
+            if (to_remove := tuple(n for n in names if n not in used and (allowed is None or n in allowed)))
+        )
+
 
 @dataclass(frozen=True, kw_only=True)
 class RetargetReexportsOperation(RepositorySourceReprovedOperation):
     candidate_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     prune_source: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=True)
     destination_owner: str | None = None
+
     @staticmethod
     def _resolve_module_or_file(snapshot: CodemodSourceSnapshot, spec: str) -> str | None:
-        if (by_module := snapshot.module_import_graph.unique_source_file_for_module_name(spec)) is not None: return by_module.file_path
-        if len((matches := SourcePathResolutionAuthority(requested_path=spec, candidate_set=SourcePathCandidateSet.from_paths(snapshot.source_file_paths)).matching_paths())) == 1: return matches[0]
+        if (by_mod := snapshot.module_import_graph.unique_source_file_for_module_name(spec)) is not None: return by_mod.file_path
+        matches = SourcePathResolutionAuthority(requested_path=spec, candidate_set=SourcePathCandidateSet.from_paths(snapshot.source_file_paths)).matching_paths()
+        if len(matches) == 1: return matches[0]
         if len(matches) > 1: raise ValueError(f'destination_owner {spec!r} resolved to multiple indexed source files: {matches!r}')
         return None
+
     @classmethod
     def _resolve_explicit_owner_spec(cls, snapshot: CodemodSourceSnapshot, raw_spec: str) -> tuple[str, str | None]:
         if not (spec := raw_spec.strip()): raise ValueError('destination_owner cannot be empty')
         if ':' in spec:
-            owner_spec, explicit_symbol = spec.rsplit(':', 1)
-            if not explicit_symbol.isidentifier(): raise ValueError(f'destination_owner {raw_spec!r} has invalid symbol name {explicit_symbol!r}')
+            owner_spec, sym = spec.rsplit(':', 1)
+            if not sym.isidentifier(): raise ValueError(f'destination_owner {raw_spec!r} has invalid symbol name {sym!r}')
             if (resolved := cls._resolve_module_or_file(snapshot, owner_spec.strip())) is None: raise ValueError(f'destination_owner {raw_spec!r} did not resolve to a unique scanned module or file')
-            return (resolved, explicit_symbol)
+            return (resolved, sym)
         if (direct := cls._resolve_module_or_file(snapshot, spec)) is not None: return (direct, None)
         if '.' in spec:
-            module_part, symbol_part = spec.rsplit('.', 1)
-            if symbol_part.isidentifier() and (resolved := cls._resolve_module_or_file(snapshot, module_part)) is not None: return (resolved, symbol_part)
+            mod_part, sym_part = spec.rsplit('.', 1)
+            if sym_part.isidentifier() and (resolved := cls._resolve_module_or_file(snapshot, mod_part)) is not None: return (resolved, sym_part)
         raise ValueError(f'destination_owner {raw_spec!r} did not resolve to a unique scanned module or file')
-    @staticmethod
-    def _resolve_explicit_destination_target(snapshot: CodemodSourceSnapshot, source_path: str, name: str, dest_path: str, target_symbol: str) -> tuple[str, str]:
-        if dest_path == source_path: raise ValueError(f'cannot retarget {name!r} from {source_path!r} to itself')
-        dest_imports, dest_declared = _module_binding_surface(snapshot, dest_path)
-        if target_symbol in dest_declared: return (dest_path, target_symbol)
-        if (dest_binding := dest_imports.get(target_symbol)) is not None:
-            _kind, owner_module, owner_symbol = _resolve_canonical_import_signature(snapshot, dest_binding[0])
-            if owner_symbol and (owner_file := snapshot.module_import_graph.unique_source_file_for_module_name(owner_module)) is not None and (owner_file.file_path != source_path):
-                return (owner_file.file_path, owner_symbol)
-        raise ValueError(f'cannot retarget {name!r} to {dest_path!r}: {target_symbol!r} is not declared there')
+
     def _resolve_reexport_owners(self, snapshot: CodemodSourceSnapshot, source_path: str) -> tuple[dict[str, str], dict[str, str], dict[str, ModuleImportScope]]:
         imports_by_bound, declared_names = _module_binding_surface(snapshot, source_path)
         explicit_names = tuple(dict.fromkeys(self.candidate_names))
+        owners: dict[str, str] = {}
+        destination_names: dict[str, str] = {}
+        scopes: dict[str, ModuleImportScope] = {}
+        graph = snapshot.module_import_graph
         if self.destination_owner is not None:
-            assert self.destination_owner is not None
             dest_path, dest_symbol = self._resolve_explicit_owner_spec(snapshot, self.destination_owner)
             if explicit_names:
                 if dest_symbol is not None and len(explicit_names) != 1:
@@ -760,21 +665,20 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
                 target_names = explicit_names
             elif dest_symbol is not None: target_names = (dest_symbol,)
             else: raise ValueError(f'destination_owner {self.destination_owner!r} requires explicit candidate_names or a symbol suffix (`module:Symbol` or `module.Symbol`)')
-            _owners: dict[str, str] = {}
-            _destination_names: dict[str, str] = {}
-            _scopes: dict[str, ModuleImportScope] = {}
-            for _name in target_names:
-                if _name in declared_names: raise ValueError(f'cannot retarget {_name!r} from {source_path!r}: declared locally, not a re-export')
-                owner_path, _owner_symbol = self._resolve_explicit_destination_target(snapshot, source_path, _name, dest_path, dest_symbol or _name)
-                _owners[_name] = owner_path
-                if _owner_symbol != _name: _destination_names[_name] = _owner_symbol
-                if (_binding := imports_by_bound.get(_name)) is not None: _scopes[_name] = _binding[1]
-            return (_owners, _destination_names, _scopes)
-        graph = snapshot.module_import_graph
-        owners: dict[str, str] = {}
-        destination_names: dict[str, str] = {}
-        scopes: dict[str, ModuleImportScope] = {}
-        for name in explicit_names if explicit_names else tuple(imports_by_bound):
+            for name in target_names:
+                if name in declared_names: raise ValueError(f'cannot retarget {name!r} from {source_path!r}: declared locally, not a re-export')
+                if dest_path == source_path: raise ValueError(f'cannot retarget {name!r} from {source_path!r} to itself')
+                target_sym = dest_symbol or name
+                dest_imports, dest_declared = _module_binding_surface(snapshot, dest_path)
+                if target_sym in dest_declared: owner_path, owner_sym = dest_path, target_sym
+                elif (b := dest_imports.get(target_sym)) is not None and (canon := _resolve_canonical_import_signature(snapshot, b[0]))[2] and (of := graph.unique_source_file_for_module_name(canon[1])) is not None and of.file_path != source_path:
+                    owner_path, owner_sym = of.file_path, canon[2]
+                else: raise ValueError(f'cannot retarget {name!r} to {dest_path!r}: {target_sym!r} is not declared there')
+                owners[name] = owner_path
+                if owner_sym != name: destination_names[name] = owner_sym
+                if (binding := imports_by_bound.get(name)) is not None: scopes[name] = binding[1]
+            return (owners, destination_names, scopes)
+        for name in explicit_names or tuple(imports_by_bound):
             if name in declared_names:
                 if explicit_names: raise ValueError(f'cannot retarget {name!r} from {source_path!r}: declared locally, not a re-export')
                 continue
@@ -782,38 +686,30 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
                 if explicit_names: raise ValueError(f'cannot retarget {name!r} from {source_path!r}: not a top-level import (pass --to <module-or-file> to retarget an already-broken import)')
                 continue
             sig, scope = binding
-            _kind, owner_module, owner_symbol = _resolve_canonical_import_signature(snapshot, sig)
-            if not owner_symbol:
+            _kind, owner_mod, owner_sym = _resolve_canonical_import_signature(snapshot, sig)
+            if not owner_sym:
                 if explicit_names: raise ValueError(f'cannot retarget {name!r} from {source_path!r}: imports module object, not a symbol')
                 continue
-            if (owner_file := graph.unique_source_file_for_module_name(owner_module)) is None or owner_file.file_path == source_path:
-                if explicit_names: raise ValueError(f'cannot retarget {name!r} from {source_path!r}: owner module {owner_module!r} is outside scanned repositories')
+            if (of := graph.unique_source_file_for_module_name(owner_mod)) is None or of.file_path == source_path:
+                if explicit_names: raise ValueError(f'cannot retarget {name!r} from {source_path!r}: owner module {owner_mod!r} is outside scanned repositories')
                 continue
-            owners[name] = owner_file.file_path
-            if owner_symbol != name: destination_names[name] = owner_symbol
+            owners[name] = of.file_path
+            if owner_sym != name: destination_names[name] = owner_sym
             scopes[name] = scope
         return (owners, destination_names, scopes)
-    def _source_prune_edits(self, snapshot: CodemodSourceSnapshot, source_path: str, retargeted_scopes: dict[str, ModuleImportScope]) -> list[NominalSourceEdit]:
-        if not self.prune_source or not retargeted_scopes or (is_package_entry_path(source_path) and (not self.candidate_names)): return []
-        parsed = snapshot.parsed_module_for_source_path(source_path)
-        used = _referenced_names_outside_imports(parsed.module)
-        protected = _explicit_all_names(parsed.module)
-        source_lines = tuple(parsed.source.splitlines())
-        suppressed: set[str] = set()
-        for scope in ModuleImportScope:
-            for stmt in scope.import_statements(parsed.module):
-                if not _statement_has_suppression_comment(source_lines, stmt): continue
-                projection = ImportBoundNameProjection(stmt)
-                suppressed.update((projection.alias_bound_name(alias) for alias in stmt.names))
-        preserved = used | protected | suppressed
-        by_scope: dict[ModuleImportScope, list[str]] = {}
-        for name, scope in retargeted_scopes.items():
-            if name not in preserved: by_scope.setdefault(scope, []).append(name)
-        return [ModuleImportMutation.remove_bound_names(file_path=source_path, names=tuple(names), scope=scope, rationale=self.rationale_text(f"Prune retargeted unused re-export(s) {', '.join(names)}.")) for scope, names in by_scope.items()]
+
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         owners, destination_names, scopes = self._resolve_reexport_owners(snapshot, source_path)
         if not owners: return ()
         edits: list[NominalSourceEdit] = list(ModuleNameRedirect(source_path, owners, destination_names=destination_names).consumer_edits(snapshot, excluded_paths=frozenset({source_path})))
-        edits.extend(self._source_prune_edits(snapshot, source_path, scopes))
+        if self.prune_source and scopes and not (is_package_entry_path(source_path) and not self.candidate_names):
+            parsed = snapshot.parsed_module_for_source_path(source_path)
+            source_lines = tuple(parsed.source.splitlines())
+            suppressed = {ImportBoundNameProjection(stmt).alias_bound_name(a) for sc in ModuleImportScope for stmt in sc.import_statements(parsed.module) if _has_suppression_comment(source_lines, stmt) for a in stmt.names}
+            preserved = _referenced_names_outside_imports(parsed.module) | _explicit_all_names(parsed.module) | suppressed
+            by_scope: dict[ModuleImportScope, list[str]] = {}
+            for name, scope in scopes.items():
+                if name not in preserved: by_scope.setdefault(scope, []).append(name)
+            edits.extend(ModuleImportMutation.remove_bound_names(file_path=source_path, names=tuple(names), scope=scope, rationale=self.rationale_text(f"Prune retargeted unused re-export(s) {', '.join(names)}.")) for scope, names in by_scope.items())
         return tuple(edits)
