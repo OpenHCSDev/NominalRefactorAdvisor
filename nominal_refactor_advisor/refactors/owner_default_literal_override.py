@@ -1,13 +1,9 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, TypeAlias
-from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -99,49 +95,6 @@ def _extract_class_owner_defaults(class_node: ast.ClassDef, owner_symbol: str, o
         bound[param_name] = OwnerDefaultConstant(owner_symbol=owner_symbol, owner_qualname=owner_qualname, owner_file_path=owner_file_path, constant_line=const_line, constant_name=matched_const, param_name=param_name, literal_value=const_val, literal_repr=const_repr)
     return bound
 
-def _reference_parts(expr: ast.expr) -> tuple[str, ...] | None: return chain if (chain := ExpressionReference.decoded(expr).attribute_chain) else None
-
-def find_owner_default_literal_overrides(modules: Sequence[ParsedModule]) -> tuple[OwnerDefaultLiteralOverrideSite, ...]:
-    parsed_tuple = tuple(modules)
-    class_resolver = CompactClassReferenceResolver.from_index(CompactModuleClassHeader.from_modules(parsed_tuple), CompactClassFamilyIndex.from_modules(parsed_tuple))
-    defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
-    for module in parsed_tuple:
-        if _is_test_path(module.file_path): continue
-        def _collect_classes(stmts: Sequence[ast.stmt], prefix: str) -> None:
-            for stmt in stmts:
-                match stmt:
-                    case ast.ClassDef(name=cls_name, body=body):
-                        qualname = f'{prefix}.{cls_name}' if prefix else cls_name
-                        if (owner_defaults := _extract_class_owner_defaults(stmt, owner_symbol=(symbol := f'{module.module_name}.{qualname}'), owner_qualname=qualname, owner_file_path=module.file_path)):
-                            defaults_by_symbol[symbol] = owner_defaults
-                        _collect_classes(body, qualname)
-        _collect_classes(module.module.body, '')
-    if not defaults_by_symbol: return ()
-    sites: list[OwnerDefaultLiteralOverrideSite] = []
-    for module in parsed_tuple:
-        if _is_test_path(module.file_path): continue
-        def _walk_scope(node: ast.AST, enclosing_classes: frozenset[str], scope_label: str) -> None:
-            match node:
-                case ast.ClassDef(name=cls_name, body=body):
-                    next_label = f'{scope_label}.{cls_name}' if scope_label else cls_name
-                    next_classes = enclosing_classes | {f'{module.module_name}.{next_label}'}
-                    for child in body: _walk_scope(child, next_classes, next_label)
-                    return
-                case ast.FunctionDef(name=fn_name, body=body) | ast.AsyncFunctionDef(name=fn_name, body=body):
-                    next_label = f'{scope_label}.{fn_name}' if scope_label else fn_name
-                    for child in body: _walk_scope(child, enclosing_classes, next_label)
-                    return
-                case ast.Call(func=func_expr, keywords=keywords):
-                    if (parts := _reference_parts(func_expr)) is not None and keywords and ((resolved := class_resolver.symbol_for(module_name=module.module_name, reference_parts=parts)) is not None) and (resolved not in enclosing_classes) and ((owner_defaults := defaults_by_symbol.get(resolved)) is not None):
-                        for kw in keywords:
-                            match kw:
-                                case ast.keyword(arg=str() as kw_arg, value=kw_val) if kw_arg in owner_defaults:
-                                    if (decoded_arg := _decode_scalar_literal(kw_val)) is None: continue
-                                    sites.append(OwnerDefaultLiteralOverrideSite(call_file_path=module.file_path, caller_symbol=scope_label or '<module>', call_line=node.lineno, call_col=node.col_offset, owner_default=owner_defaults[kw_arg], arg_value=decoded_arg[0], arg_repr=decoded_arg[1]))
-            for child in ast.iter_child_nodes(node): _walk_scope(child, enclosing_classes, scope_label)
-        for stmt in module.module.body: _walk_scope(stmt, frozenset(), '')
-    return tuple(sites)
-
 def _remove_keyword_arg_source(source_text: str, geometry: SourceTextGeometry, call_node: ast.Call, target_kw: ast.keyword) -> tuple[int, int, str]:
     call_start, call_end = geometry.required_node_offsets(call_node)
     kw_start, kw_end = geometry.required_node_offsets(target_kw)
@@ -182,4 +135,4 @@ class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
         call_start, call_end = geometry.required_node_offsets(call_node)
         ast.parse(call_source[call_start:start_offset] + replacement + call_source[end_offset:call_end], mode='eval')
         return (geometry.nominal_edit(file_path=self.site.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement),), rationale=self.rationale_text(f'Drop redundant `{self.site.param_name}={arg_repr}` matching `{owner.qualname}.{self.site.constant_name}`.')),)
-__all__ = ('DropRedundantOwnerDefaultArgOperation', 'OwnerDefaultCallSiteSpec', 'OwnerDefaultConstant', 'OwnerDefaultLiteralOverrideFindingRecipeSynthesizer', 'OwnerDefaultLiteralOverrideSite', 'find_owner_default_literal_overrides')
+__all__ = ('DropRedundantOwnerDefaultArgOperation', 'OwnerDefaultCallSiteSpec', 'OwnerDefaultConstant', 'OwnerDefaultLiteralOverrideFindingRecipeSynthesizer', 'OwnerDefaultLiteralOverrideSite')

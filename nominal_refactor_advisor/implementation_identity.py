@@ -42,24 +42,6 @@ def declaration_implementation_module_names(declarations: Iterable[type[object]]
 _PACKAGE_ROOT = Path(__file__).resolve().parent
 _PACKAGE_PREFIX = __package__ or 'nominal_refactor_advisor'
 
-def _package_tree_fingerprint(package_root: Path) -> str:
-    resolved_root = package_root.resolve()
-    rel_paths: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(resolved_root):
-        dirnames[:] = [name for name in dirnames if name != '__pycache__']
-        for filename in filenames:
-            if not filename.endswith('.py'): continue
-            full_path = os.path.join(dirpath, filename)
-            rel_paths.append(os.path.relpath(full_path, resolved_root))
-    rel_paths.sort()
-    hasher = hashlib.blake2s(digest_size=16)
-    hasher.update(f'{sys.version_info.major}.{sys.version_info.minor}\n'.encode())
-    for rel in rel_paths:
-        full_path = os.path.join(resolved_root, rel)
-        try: payload = Path(full_path).read_bytes()
-        except OSError: continue
-        hasher.update(f'{rel}\x00{hashlib.blake2s(payload, digest_size=12).hexdigest()}\n'.encode())
-    return hasher.hexdigest()
 
 def _declaration_cache_key(declaration_tuple: tuple[type[object], ...], package_root: Path, package_prefix: str) -> str | None:
     if not declaration_tuple: return None

@@ -222,8 +222,7 @@ class AnalysisContextRootResolver:
             if cls._is_src_layout_container(child, container=container, repo_root=repo_root):
                 siblings.extend(cls._discover_container_siblings(child, skip=skip, repo_root=repo_root, include_tests=include_tests))
                 continue
-            if (child / PACKAGE_INIT_FILE_NAME).is_file() or find_cfg.includes(name): siblings.append(child)
-            elif name.isidentifier() and _contains_python_sources(child): siblings.append(child)
+            if (child / PACKAGE_INIT_FILE_NAME).is_file() or find_cfg.includes(name) or name.isidentifier() and _contains_python_sources(child): siblings.append(child)
         return siblings
     @staticmethod
     def _is_src_layout_container(child: Path, *, container: Path, repo_root: Path) -> bool:

@@ -123,8 +123,7 @@ def _supplied_base_args(cls_def: ast.ClassDef, cls_rec: QueryClassRecord, base_r
     for idx, base_expr in enumerate(cls_def.bases):
         sub_base = as_ast(base_expr, ast.Subscript)
         matched = False
-        if idx < len(resolved_bases) and resolved_bases[idx] == base_rec.fqn: matched = True
-        elif ast.unparse(sub_base.value if sub_base is not None else base_expr).rsplit('.', 1)[-1] == base_rec.short_name and base_rec.fqn in resolved_bases: matched = True
+        if idx < len(resolved_bases) and resolved_bases[idx] == base_rec.fqn or ast.unparse(sub_base.value if sub_base is not None else base_expr).rsplit('.', 1)[-1] == base_rec.short_name and base_rec.fqn in resolved_bases: matched = True
         if not matched: continue
         return (_subscript_args_extractor(sub_base), sub_base.lineno) if sub_base is not None else ((), base_expr.lineno)
     return (None, cls_def.lineno)

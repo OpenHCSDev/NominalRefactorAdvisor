@@ -125,7 +125,6 @@ def _rewrite_caller_scope(*, scope_node: ast.FunctionDef | ast.AsyncFunctionDef,
 
 def _annotation_is_nullable(annotation_text: str) -> bool: return True if (normalized := annotation_text.strip()) == 'None' or normalized.startswith(('Optional[', 'typing.Optional[')) else len((parts := [part.strip() for part in normalized.split('|')])) > 1 and 'None' in parts
 
-def _nullable_field_names(field_names: tuple[str, ...], ann_types: tuple[str, ...]) -> tuple[str, ...]: return tuple((fname for fname, ftype in zip(field_names, ann_types, strict=True) if _annotation_is_nullable(ftype)))
 
 @dataclass(frozen=True, kw_only=True)
 class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
@@ -174,7 +173,7 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
             for _qual, caller_fn, _cls in caller_defs:
                 if not (file_path == self.target.file_path and caller_fn is fn_node) and (edits := _rewrite_caller_scope(scope_node=caller_fn, target_fn_name=fn_node.name, field_names=field_names, desired_stem=desired_stem, geometry=caller_geom, file_path=file_path)):
                     replacements_by_file[file_path].extend(edits)
-        nullable_fields = _nullable_field_names(field_names, ann_types)
+        nullable_fields = tuple((fname for fname, ftype in zip(field_names, ann_types, strict=True) if _annotation_is_nullable(ftype)))
         default_rationale = f'Introduce frozen return record `{self.record_name}` for `{fn_node.name}`.'
         if nullable_fields:
             default_rationale = f"""{default_rationale} {f"Note: `{self.record_name}` is an initial flat-record migration step, not a whole clean-family completion — nullable field(s) {', '.join((f'`{name}`' for name in nullable_fields))} may surface consumer foreign_absence probes until optional behavior is owned by capability mixins or nominal state subclasses."}"""

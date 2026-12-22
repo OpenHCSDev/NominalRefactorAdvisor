@@ -13,7 +13,7 @@ class NamedAssignmentSelection:
     def statements(self, body: Iterable[ast.stmt]) -> tuple[ast.stmt, ...]:
         requested = frozenset(self.names)
         selected = []
-        occurrences = {name: 0 for name in requested}
+        occurrences = dict.fromkeys(requested, 0)
         for statement in body:
             if not (matched := (requested & (names := frozenset((projection := AssignmentStatementNameProjection(statement)).names)))): continue
             if names - requested: raise ValueError(f'Selected assignment statement also declares unselected names {tuple(sorted(names - requested))!r}')

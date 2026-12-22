@@ -8,9 +8,9 @@ import keyword as keyword_module
 import re
 import tokenize
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Generic, TypeVar, cast
+from typing import cast
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, kwarg_parameters, match_guards, match_patterns, optional_values, vararg_parameters, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, LOOP_CONTROL_BOUNDARY_NODES, LOOP_CONTROL_NODES, RECEIVER_EXPRESSION_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES, ExpressionReference, ast_node_covers_line
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, PythonSourcePathPolicy
@@ -2318,20 +2318,13 @@ def _matching_existing_dispatch_methods(snapshot: CodemodSourceSnapshot, source_
     return tuple(matched)
 
 
-_ProofT = TypeVar('_ProofT', contravariant=True)
-
-
 @dataclass(frozen=True)
-class ProofMethodTargetABC(Generic[_ProofT], ABC):
+class DispatchMethodTarget(ABC):
     method_name: str
-    @abstractmethod
-    def rationale(self, proof: _ProofT) -> str:
-        raise NotImplementedError
-
-
-@dataclass(frozen=True)
-class DispatchMethodTarget(ProofMethodTargetABC['TypeTestDispatchProof']):
     docstring = ConstantProperty[str | None](None)
+    @abstractmethod
+    def rationale(self, proof: TypeTestDispatchProof) -> str:
+        raise NotImplementedError
     def consumer_replacement(self, proof: TypeTestDispatchProof, line_indent: str) -> str:
         call_args = ', '.join(arg.call_expr for arg in proof.captured_args)
         subject, method_name = proof.site.subject, self.method_name
@@ -2703,7 +2696,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
                 win_idx = idx
             if arm_idx is None and any(s in b_order for s in arm_symbols):
                 arm_idx = idx
-        return None if win_idx is None or arm_idx is None or arm_idx <= win_idx else (target_cls, (*range(0, win_idx), arm_idx, *range(win_idx, arm_idx), *range(arm_idx + 1, len(decl.base_references))))
+        return None if win_idx is None or arm_idx is None or arm_idx <= win_idx else (target_cls, (*range(win_idx), arm_idx, *range(win_idx, arm_idx), *range(arm_idx + 1, len(decl.base_references))))
     @staticmethod
     def _verify_reorder_lookup_neutral(snapshot: CodemodSourceSnapshot, old_authority: ClassMroAuthority, new_authority: ClassMroAuthority, compact_classes: Mapping[str, CompactIndexedClass], affected_symbols: Sequence[str]) -> bool:
         slots_cache: dict[str, bool] = {}

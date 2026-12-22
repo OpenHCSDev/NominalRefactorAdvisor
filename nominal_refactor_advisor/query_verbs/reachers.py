@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
-from nominal_refactor_advisor.ast_projection import CallNodeCollector, ExpressionReference
+from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
 from nominal_refactor_advisor.query_callers import CallerEdge, DefaultFactoryEdge, ReportedKind, StaticCallers, TypedReceiverEdge
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -38,10 +39,8 @@ class _SiteSyntax:
     calls_by_line: dict[str, dict[int, tuple[ast.Call, ...]]] = field(default_factory=dict)
     def calls(self, src_path: str, line: int, name: str) -> tuple[ast.Call, ...]:
         if src_path not in self.calls_by_line:
-            collector = CallNodeCollector()
-            collector.visit(ast.parse(Path(src_path).read_text(encoding='utf-8', errors='replace')))
             grouped: dict[int, list[ast.Call]] = defaultdict(list)
-            for call in collector.calls: grouped[call.lineno].append(call)
+            for call in iter_ast_nodes(ast.parse(Path(src_path).read_text(encoding='utf-8', errors='replace')), ast.Call): grouped[call.lineno].append(call)
             self.calls_by_line[src_path] = {lineno: tuple(calls) for lineno, calls in grouped.items()}
         return tuple((call for call in self.calls_by_line[src_path].get(line, ()) if ExpressionReference.decoded(call).called_name == name))
     def called_on_the_spot(self, src_path: str, call: ast.Call) -> bool: return any((other.func is call for other in self.calls_by_line[src_path].get(call.lineno, ())))

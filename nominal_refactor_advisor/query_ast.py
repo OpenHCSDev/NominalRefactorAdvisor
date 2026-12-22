@@ -7,13 +7,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from functools import partial
 from nominal_refactor_advisor.ast_field_decoders import capture_names, declared_annotations, end_line_numbers, import_modules, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.class_creation_store import CreatedClassStore, module_callees
 from nominal_refactor_advisor.class_index import ModuleNominalBindingTimeline
 from nominal_refactor_advisor.class_symbols import SyntheticClassDef, _synthetic_dynamic_class_def
 from nominal_refactor_advisor.import_cycle_cuts import collect_module_lightweight_declarations
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
-from nominal_refactor_advisor.query_ast_probes import _ConstantValueAdapter, _FirstUseIndex, _ModuleSyntaxProbe, _bare_name_id, _collect_bound_targets, _constant_str_values, _dotted_name, _is_property_decorator, _name_or_attr_tail
+from nominal_refactor_advisor.query_ast_probes import _ConstantValueAdapter, _FirstUseIndex, _bare_name_id, _collect_bound_targets, _constant_str_values, _dotted_name, _is_property_decorator, _name_or_attr_tail
 from nominal_refactor_advisor.query_collector import _ReferenceAndFieldCollector, first_docstring_line
 from nominal_refactor_advisor.query_compilation import CompiledModuleSummary, ForeignSyntaxSkip, ModuleCompilationOutcome, ModuleSummary, PendingModuleSummary, SummaryInput
 from nominal_refactor_advisor.query_records import AssignmentDecl, AsyncFunctionDecl, ClassDecl, ClassMemberTuple, DataclassFieldTuple, DefaultFactoryTuple, FamilyKeySpecTuple, FunctionDecl, ImportEdgeTuple, InstanceFieldTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, TypeAliasDecl, _BUILTIN_NAMES, _ENUM_BASE_NAMES, _MEMBER_ROSTER_ATTR_NAMES, _STDLIB_ROOTS
@@ -340,8 +339,7 @@ def _collect_top_level_names(decls: Sequence[tuple[ast.stmt, tuple[str, ...]]]) 
     names: set[str] = set()
     for stmt, _guard in decls:
         if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)): names.add(stmt.name)
-        elif isinstance(stmt, ast.AnnAssign) and (ident := _bare_name_id(stmt.target)): names.add(ident)
-        elif isinstance(stmt, ast.TypeAlias) and (ident := _bare_name_id(stmt.name)): names.add(ident)
+        elif isinstance(stmt, ast.AnnAssign) and (ident := _bare_name_id(stmt.target)) or isinstance(stmt, ast.TypeAlias) and (ident := _bare_name_id(stmt.name)): names.add(ident)
         elif isinstance(stmt, ast.Assign): names.update(ident for t in stmt.targets if (ident := _bare_name_id(t)))
         elif isinstance(stmt, ast.Expr) and (synth := _synthetic_dynamic_class_def(stmt)) is not None: names.add(synth.name)
     return frozenset(names)
@@ -411,20 +409,6 @@ def member_source_spans(tree: ast.Module, source: str) -> dict[int, tuple[int, i
         elif isinstance(node, (ast.Assign, ast.AnnAssign)): spans.setdefault(node.lineno, (node.lineno, _node_end_line(node)))
     return spans
 
-class _RuntimeClassBases(_ModuleSyntaxProbe):
-    def __init__(self, tree: ast.Module) -> None:
-        super().__init__(tree)
-        self._bases: list[ast.expr] = []
-    @property
-    def bases(self) -> list[ast.expr]:
-        _ = self.collected
-        return self._bases
-    def visit_Call(self, node: ast.Call) -> None:
-        self._bases.extend(BuiltinCall.decoded(node).created_class_bases)
-        super().visit_Call(node)
-
-class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases): """Original use positions and dynamic class bases share one syntax walk."""
-
 def compile_summary_request(request: PendingModuleSummary) -> ModuleCompilationOutcome:
     try: inputs, source_text, syntax, tree = request.prepare()
     except SyntaxError as error: return ForeignSyntaxSkip(source_path=error.filename or request.display_source_path, lineno=error.lineno, reason=error.msg or 'invalid syntax')
@@ -463,7 +447,7 @@ def _summarize_module(inputs: SummaryInput, tree: ast.Module, source_text: Query
     top_level_decls = tuple(_flatten_top_level_decls(tree.body, free_name_facts))
     local_top_level = _collect_top_level_names(top_level_decls)
     local_class_names = frozenset(c.name for c in _collect_class_defs([s for s, _ in top_level_decls]))
-    runtime_bases = _ModuleSyntaxFacts.of(tree)
+    runtime_bases = _FirstUseIndex.of(tree, collect_runtime_bases=True)
     collector = _ReferenceAndFieldCollector(module_name=module_name, module_bindings=ModuleNominalBindingTimeline.from_syntax(tree, inputs), top_bindings=top_bindings, local_top_level=local_top_level, local_class_names=local_class_names, first_uses=runtime_bases)
     collector.precollect_module(tree)
     collector.visit(tree)

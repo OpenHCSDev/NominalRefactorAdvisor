@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import end_column_offsets
-from nominal_refactor_advisor.ast_projection import ast_line_span, FunctionDefVisitorMixin, iter_ast_preorder
+from nominal_refactor_advisor.ast_projection import ast_line_span, iter_ast_preorder
 from nominal_refactor_advisor.codemod_import_scopes import ImportStatement, ModuleImportScope, TypeCheckingGuardProjection
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import KeyedSourceEditCoalescence, PhysicalSourceEdit, PhysicalSourceEditConflictError, SingleFileNominalSourceEditABC, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceSpanReplacement, SourceTextGeometry, SourceTextSpan
@@ -139,24 +139,19 @@ ImportNameRemoval = declare_record('ImportNameRemoval', [('module_name', 'Import
 ImportBoundNameRemoval = declare_record('ImportBoundNameRemoval', [('name', 'str'), ('scope', 'ModuleImportScope', ModuleImportScope.RUNTIME)])
 type _AstNodeSpan = tuple[int, int, int, int]
 
-class _TopLevelImportSectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
+class _TopLevelImportSectionScanner:
     def __init__(self, guard_ids: frozenset[int]) -> None:
         self.guard_ids = guard_ids
         self.pre_bootstrap: list[ImportStatement] = []
         self.post_bootstrap: list[ImportStatement] = []
         self.saw_bootstrap = False
         self.stopped = False
-    def scan_statement(self, statement: ast.stmt) -> None: self.visit(statement)
-    def _record_import(self, node: ImportStatement) -> None:
-        if self.saw_bootstrap: self.post_bootstrap.append(node)
-        else: self.pre_bootstrap.append(node)
-    def visit_Import(self, node: ast.Import) -> None: self._record_import(node)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self._record_import(node)
-    def visit_If(self, node: ast.If) -> None:
-        if id(node) not in self.guard_ids: self.saw_bootstrap = True
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self.stopped = True
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self.stopped = True
-    def generic_visit(self, node: ast.AST) -> None: self.saw_bootstrap = True
+    def scan_statement(self, statement: ast.stmt) -> None:
+        match statement:
+            case ast.Import() | ast.ImportFrom(): (self.post_bootstrap if self.saw_bootstrap else self.pre_bootstrap).append(statement)
+            case ast.If() if id(statement) in self.guard_ids: return
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): self.stopped = True
+            case _: self.saw_bootstrap = True
 
 def _function_def_collector(_root: ast.AST):
     functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []

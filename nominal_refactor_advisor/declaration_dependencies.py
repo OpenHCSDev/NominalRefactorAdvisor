@@ -15,7 +15,7 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference, NoState
 from nominal_refactor_advisor.annotation_semantics import ModuleNameReferenceScope, StringizedAnnotationSurface
 from nominal_refactor_advisor.assignment_projection import NamedAssignmentSelection, SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.lexical_scopes import ClassNamespaceScope, FunctionBindingProjection as FunctionBindingProjection, LexicalNameResolution, LexicalScopeContext as LexicalScopeContext, ModuleNamespaceScope, TypeParameterScope
-from nominal_refactor_advisor.lexical_bindings import DictionaryEvaluationVisitor, FunctionAnnotationVisitor, ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector, _store_names
+from nominal_refactor_advisor.lexical_bindings import FunctionAnnotationVisitor, ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector, _store_names
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 MovableDeclaration: TypeAlias = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.Assign | ast.AnnAssign | ast.TypeAlias | ast.If
@@ -457,7 +457,7 @@ class _AnnotatedAssignmentReads(StatementValueQuestion[None]):
 
 _TypeAliasAnnotatedAssignmentReads = declare_record('_TypeAliasAnnotatedAssignmentReads', _bases=(_AnnotatedAssignmentReads,), namespace={'_visit_value': lambda self, value: (self.collector.visit_annotation(value), None)[1]})
 
-class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeContext, DictionaryEvaluationVisitor[None]):
+class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeContext):
     def visit_unordered_annotations(self, roots: tuple[ast.expr, ...]) -> None:
         if (scope := self._active_class_scope) is None:
             super().visit_unordered_annotations(roots)

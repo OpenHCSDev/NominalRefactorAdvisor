@@ -48,7 +48,6 @@ from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof
 from nominal_refactor_advisor.refactors.module_move import RelocateSymbolsToModuleOperation, RelocateSymbolsToNewModuleOperation
 from nominal_refactor_advisor.refactors.class_overlap import MixinCreation, OverlapClass, RelocationStep, in_order_edits, in_order_states, obsolete_import_edits, owner_import, relocation_to, require_declared_before, require_static_c3
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 _ABC_META = f'{ABCMeta.__module__}.{ABCMeta.__name__}'
 _INERT_COMPOSITE_METACLASSES: frozenset[str] = frozenset({_ABC_META, ABSTRACT_HOOKS_META})
@@ -135,84 +134,49 @@ class ExplicitTargetIntrospectionSite(DirectBaseIntrospectionSite):
         if (fqn := resolve_parts(self.target_parts)) is not None: probed.add(fqn)
 EnclosingClassIntrospectionSite = declare_record('EnclosingClassIntrospectionSite', [('enclosing_class', 'str')], _bases=(DirectBaseIntrospectionSite,), slots=True, namespace={'matched_bundle_symbols': lambda self, *, readers, parsed, bundle, lineage_by_base: tuple((sym for sym, lineage in lineage_by_base.items() if self.enclosing_class in lineage)), 'record_query_targets': lambda self, *, resolve_parts, probed, cls_probed_roots: (cls_probed_roots.add(self.enclosing_class), None)[1]})
 
-class _DirectBaseIntrospectionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, module_name: str) -> None:
-        self._module_name = module_name
-        self._class_stack: list[str] = []
-        self._classmethod_cls_param = ''
-        self._current_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-        self._recursive_subclasses_fn: bool | None = None
-        self.sites: list[DirectBaseIntrospectionSite] = []
-    def _in_recursive_subclasses_fn(self) -> bool:
-        if self._recursive_subclasses_fn is None:
-            fn = self._current_fn
-            self._recursive_subclasses_fn = False if fn is None else self._function_is_recursive_subclasses_walker(fn)
-        return self._recursive_subclasses_fn
-    @staticmethod
-    def _function_is_recursive_subclasses_walker(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-        subclasses_calls = 0
-        calls_self_name = False
-        while_walks_subclasses = False
-        for child in ast.walk(node):
-            match child:
-                case ast.Call(func=ast.Attribute(attr='__subclasses__')): subclasses_calls += 1
-                case ast.Call(func=ast.Attribute(attr=attr_name)) if attr_name == node.name: calls_self_name = True
-                case ast.Call(func=ast.Name(id=fn_name)) if fn_name == node.name: calls_self_name = True
-                case ast.While(body=loop_body):
-                    for stmt in loop_body:
-                        for sub in ast.walk(stmt):
-                            match sub:
-                                case ast.Call(func=ast.Attribute(attr='__subclasses__')): while_walks_subclasses = True
-        return True if subclasses_calls >= 2 or while_walks_subclasses else subclasses_calls >= 1 and calls_self_name
-    @staticmethod
-    def _is_classmethod_def(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-        for dec in node.decorator_list:
-            match dec:
-                case ast.Name(id='classmethod'): return True
-        return False
-    def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        prev_cls_param = self._classmethod_cls_param
-        prev_fn = self._current_fn
-        prev_recursive = self._recursive_subclasses_fn
-        self._classmethod_cls_param = ''
-        if self._class_stack and self._is_classmethod_def(node) and node.args.args: self._classmethod_cls_param = node.args.args[0].arg
-        self._current_fn = node
-        self._recursive_subclasses_fn = None
-        try: self.generic_visit(node)
-        finally:
-            self._classmethod_cls_param = prev_cls_param
-            self._current_fn = prev_fn
-            self._recursive_subclasses_fn = prev_recursive
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_stack.append(node.name)
-        try: self.generic_visit(node)
-        finally: self._class_stack.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_fn(node)
-    def _record_target(self, expr: ast.expr, lineno: int, node: ast.AST, reason: str) -> None:
-        if not (parts := _dotted_name_parts(expr)): return
-        snippet = ast.unparse(node)
-        if len(parts) == 1 and parts[0] == self._classmethod_cls_param:
-            enclosing = f"{self._module_name}.{'.'.join(self._class_stack)}"
-            self.sites.append(EnclosingClassIntrospectionSite(lineno, snippet, reason, enclosing))
-            return
-        self.sites.append(ExplicitTargetIntrospectionSite(lineno, snippet, reason, expr, parts))
-    def visit_Compare(self, node: ast.Compare) -> None:
-        match node:
-            case ast.Compare(left=tested, ops=[ast.In() | ast.NotIn()], comparators=[ast.Attribute(attr='__bases__')]): self._record_target(tested, node.lineno, node, 'checks direct `__bases__` membership')
-        self.generic_visit(node)
-    def visit_Call(self, node: ast.Call) -> None:
-        match node:
-            case ast.Call(func=ast.Attribute(value=recv, attr='__subclasses__')):
-                if not self._in_recursive_subclasses_fn(): self._record_target(recv, node.lineno, node, 'enumerates direct `__subclasses__()`')
-        self.generic_visit(node)
+def _is_recursive_subclasses_walker(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    sub_calls, calls_self, while_sub = 0, False, False
+    for child in ast.walk(node):
+        match child:
+            case ast.Call(func=ast.Attribute(attr='__subclasses__')): sub_calls += 1
+            case ast.Call(func=ast.Attribute(attr=a)) if a == node.name: calls_self = True
+            case ast.Call(func=ast.Name(id=n)) if n == node.name: calls_self = True
+            case ast.While(body=lb) if any(isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == '__subclasses__' for st in lb for sub in ast.walk(st)): while_sub = True
+    return sub_calls >= 2 or while_sub or (sub_calls >= 1 and calls_self)
 
 def collect_direct_base_introspection_sites(tree: ast.AST, *, module_name: str) -> tuple[DirectBaseIntrospectionSite, ...]:
-    collector = _DirectBaseIntrospectionCollector(module_name)
-    collector.visit(tree)
-    return tuple(collector.sites)
+    sites: list[DirectBaseIntrospectionSite] = []
+    class_stack: list[str] = []
+    def record(expr: ast.expr, lineno: int, node: ast.AST, reason: str, cls_param: str) -> None:
+        if not (parts := _dotted_name_parts(expr)): return
+        snippet = ast.unparse(node)
+        if len(parts) == 1 and parts[0] == cls_param:
+            sites.append(EnclosingClassIntrospectionSite(lineno, snippet, reason, f"{module_name}.{'.'.join(class_stack)}"))
+        else: sites.append(ExplicitTargetIntrospectionSite(lineno, snippet, reason, expr, parts))
+    def walk(node: ast.AST, cls_param: str, cur_fn: ast.FunctionDef | ast.AsyncFunctionDef | None, in_rec: bool | None) -> None:
+        match node:
+            case ast.ClassDef(name=name):
+                class_stack.append(name)
+                try:
+                    for ch in ast.iter_child_nodes(node): walk(ch, cls_param, cur_fn, in_rec)
+                finally: class_stack.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                cp = node.args.args[0].arg if class_stack and node.args.args and any(isinstance(d, ast.Name) and d.id == 'classmethod' for d in node.decorator_list) else ''
+                for ch in ast.iter_child_nodes(node): walk(ch, cp, node, None)
+            case ast.Compare(left=tested, ops=[ast.In() | ast.NotIn()], comparators=[ast.Attribute(attr='__bases__')]):
+                record(tested, node.lineno, node, 'checks direct `__bases__` membership', cls_param)
+                for ch in ast.iter_child_nodes(node): walk(ch, cls_param, cur_fn, in_rec)
+            case ast.Call(func=ast.Attribute(value=recv, attr='__subclasses__')):
+                if in_rec is None: in_rec = False if cur_fn is None else _is_recursive_subclasses_walker(cur_fn)
+                if not in_rec: record(recv, node.lineno, node, 'enumerates direct `__subclasses__()`', cls_param)
+                for ch in ast.iter_child_nodes(node): walk(ch, cls_param, cur_fn, in_rec)
+            case _:
+                for ch in ast.iter_child_nodes(node): walk(ch, cls_param, cur_fn, in_rec)
+    walk(tree, '', None, None)
+    return tuple(sites)
 
 def _snapshot_direct_base_introspection_sites(snapshot: CodemodSourceSnapshot) -> tuple[tuple[ParsedModule, tuple[DirectBaseIntrospectionSite, ...]], ...]:
-    return snapshot.retained_operation_derivation((_DirectBaseIntrospectionCollector, 'snapshot_sites'), lambda: tuple(((parsed, collect_direct_base_introspection_sites(parsed.module, module_name=parsed.module_name)) for parsed in snapshot.parsed_modules if '__bases__' in parsed.source or '__subclasses__' in parsed.source)))
+    return snapshot.retained_operation_derivation((collect_direct_base_introspection_sites, 'snapshot_sites'), lambda: tuple(((parsed, collect_direct_base_introspection_sites(parsed.module, module_name=parsed.module_name)) for parsed in snapshot.parsed_modules if '__bases__' in parsed.source or '__subclasses__' in parsed.source)))
 
 def _direct_base_introspection_refusals(snapshot: CodemodSourceSnapshot, bundle: frozenset[str]) -> list[NeedsInput]:
     readers = BasesReaders(snapshot)
@@ -484,7 +448,7 @@ class CompositeSlot:
                 owner_module = snapshot.parsed_module_for_source_path(overlap_cls.file_path)
                 _nodes: list[ast.AST] = []
                 stack: list[ast.AST] = list(overlap_cls.node.body)
-                _parents: dict[ast.AST, ast.AST] = {stmt: overlap_cls.node for stmt in overlap_cls.node.body}
+                _parents: dict[ast.AST, ast.AST] = dict.fromkeys(overlap_cls.node.body, overlap_cls.node)
                 while stack:
                     if isinstance((current := stack.pop()), ast.ClassDef): continue
                     _nodes.append(current)
@@ -651,8 +615,7 @@ def _pure_init_class_names(module: ParsedModule, *, extra_calls: frozenset[str]=
             if '__init__' in methods:
                 if (params := (init_fn := methods['__init__']).args.args) and _body_only_binds_receiver_attrs(init_fn.body, params[0].arg, extra_calls=extra_calls): pure.add(stmt.name)
             elif '__post_init__' not in methods:
-                if not stmt.bases: pure.add(stmt.name)
-                elif _is_dataclass_class_def(stmt) and all((_dataclass_base_has_no_creation_hooks(module, base, class_defs) for base in stmt.bases)): pure.add(stmt.name)
+                if not stmt.bases or _is_dataclass_class_def(stmt) and all((_dataclass_base_has_no_creation_hooks(module, base, class_defs) for base in stmt.bases)): pure.add(stmt.name)
     pure.update((name for name, callee in module_callees(module.module.body).items() if not (not callee.binds_receiver or not (params := callee.function.args.args)) if _body_only_binds_receiver_attrs(callee.function.body, params[0].arg, extra_calls=extra_calls)))
     return frozenset(pure)
 
@@ -677,7 +640,7 @@ def _method_body_is_pure_read(method: ast.FunctionDef, *, allowed_calls: frozens
     local_containers: set[str] = set()
     params = [a.arg for a in (*method.args.posonlyargs, *method.args.args)]
     receiver_name = params[0] if params else None
-    return all((not not _pure_helper_stmt(stmt, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for stmt in method.body))
+    return all((bool(_pure_helper_stmt(stmt, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield)) for stmt in method.body))
 
 def _dotted_local_container(expr: ast.expr) -> str | None:
     match expr:
@@ -790,7 +753,7 @@ def _metaclass_inert_for_empty_composite(snapshot: CodemodSourceSnapshot, meta: 
     new_fn = methods['__new__']
     if len((new_params := [arg.arg for arg in (*new_fn.args.posonlyargs, *new_fn.args.args)])) < 3: return False
     filter_var, filter_callee = _declaration_filter_new_pattern(new_fn.body, new_params[2])
-    return False if filter_var is None or filter_callee is None or (not _declaration_filter_returns_empty_for_meta_and_plain(meta_module, filter_callee, meta_name=meta_node.name)) else all((not not _base_excluded_from_family_declaration_filter(snapshot, base_sym, meta) for base_sym in direct_bases))
+    return False if filter_var is None or filter_callee is None or (not _declaration_filter_returns_empty_for_meta_and_plain(meta_module, filter_callee, meta_name=meta_node.name)) else all((bool(_base_excluded_from_family_declaration_filter(snapshot, base_sym, meta)) for base_sym in direct_bases))
 
 def _metaclass_only_validates_own_namespace_prefix(snapshot: CodemodSourceSnapshot, meta: str) -> bool:
     if (indexed := (verdicts := snapshot.class_overlap_verdicts).ancestor(meta)) is None: return False

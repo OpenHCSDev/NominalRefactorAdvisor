@@ -366,7 +366,7 @@ class SourceModuleImportGraph:
             else: path_by_module[module_name] = path
         members = frozenset(path_by_module)
         edges = self.import_edges_by_module
-        in_degree: dict[str, int] = {mod: 0 for mod in members}
+        in_degree: dict[str, int] = dict.fromkeys(members, 0)
         dependents: dict[str, list[str]] = {mod: [] for mod in members}
         for mod in members:
             deps = (edges.get(mod, frozenset()) & members) - {mod}

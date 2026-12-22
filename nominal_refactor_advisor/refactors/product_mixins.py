@@ -4,7 +4,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import keyword as keyword_module
-from nominal_refactor_advisor.class_index import ClassBodyDeclarationKind, CompactIndexedClass
+from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_authority_claims import AuthorityClaim, SemanticAuthorityKind, ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -143,26 +143,4 @@ def plan_from_bundles(snapshot: CodemodSourceSnapshot, family_base_symbol: str, 
         selected_axes.append(DiscoveredProductAxis(anchor=source_rewrite_target(anchor_indexed), member_names=clean_members, composers=tuple((source_rewrite_target(item) for item in indexed_composers)), composer_symbols=symbols_tuple, has_method=has_method, recommended_home_module=home_module))
     return None if len(selected_axes) < 2 or (gap := certify_crossing_gap(axis_extents)).crossing_pair_count == 0 or gap.single_parent_gap == 0 else ProductFactorizationPlan(family_base_symbol=family_base_symbol, axes=tuple(selected_axes), gap=gap, crossing_class_count=sum((1 for count in membership_counts.values() if count >= 2)), restated_declarations_deleted=restated_deleted)
 
-def discover_product_mixin_axes(snapshot: CodemodSourceSnapshot, family_base_symbol: str) -> ProductFactorizationPlan | None:
-    if len((descendants := (index := snapshot.compact_class_index).descendant_symbols(family_base_symbol))) < 3: return None
-    decl_to_classes: dict[tuple[str, str], set[str]] = defaultdict(set)
-    decl_is_method: dict[tuple[str, str], bool] = {}
-    for sym in descendants:
-        if (indexed := index.classes_by_symbol.get(sym)) is not None:
-            for decl in indexed.body_declarations:
-                if decl.name.startswith('__'): continue
-                key = (decl.name, decl.digest)
-                decl_to_classes[key].add(sym)
-                decl_is_method[key] = decl.kind is ClassBodyDeclarationKind.METHOD
-    extent_members: dict[frozenset[str], list[tuple[str, bool]]] = defaultdict(list)
-    for key, classes in decl_to_classes.items():
-        if len(classes) >= 2: extent_members[frozenset(classes)].append((key[0], decl_is_method[key]))
-    bundles: list[tuple[tuple[str, ...], tuple[str, ...], bool]] = []
-    for extent, items in extent_members.items():
-        has_method = any((is_method for _name, is_method in items))
-        names = tuple(sorted({name for name, _is_method in items}))
-        if not has_method and len(names) < 2: continue
-        bundles.append((tuple(sorted(extent)), names, has_method))
-    bundles.sort(key=lambda item: (-len(item[0]) * len(item[1]), item[1], item[0]))
-    return plan_from_bundles(snapshot, family_base_symbol, bundles)
-__all__ = ('DiscoveredProductAxis', 'FactorProductMixinsOperation', 'ManualProductEnumerationFindingRecipeSynthesizer', 'ProductAxisGeometry', 'ProductFactorizationPlan', 'ProductMixinAxisSpec', 'ProductMixinFactorizationProof', 'certify_crossing_gap', 'discover_product_mixin_axes', 'plan_from_bundles')
+__all__ = ('DiscoveredProductAxis', 'FactorProductMixinsOperation', 'ManualProductEnumerationFindingRecipeSynthesizer', 'ProductAxisGeometry', 'ProductFactorizationPlan', 'ProductMixinAxisSpec', 'ProductMixinFactorizationProof', 'certify_crossing_gap', 'plan_from_bundles')

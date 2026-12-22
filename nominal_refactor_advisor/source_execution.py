@@ -277,7 +277,7 @@ class SourceFunctionActivationABC(ClassArgumentTransportABC):
 class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC):
     def initializer_signature_projection(self) -> None:
         self.callee.require_closed()
-        return None
+        return
     @property
     def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]: return (self.callee.declaration,)
     @cached_property
@@ -587,9 +587,8 @@ class SourceInitializerActivation(SourceFunctionActivationABC):
     callee = AliasProperty[SourceCreatedFunctionCapture]("signature_call.initializer")
     @cached_property
     def receiver(self) -> SourceAllocatedInstance: return SourceAllocatedInstance(self)
-    caller_prefix = AliasProperty[AdmittedExecutionPrefixABC]("_caller_prefix")
     @cached_property
-    def _caller_prefix(self) -> AdmittedExecutionPrefixABC:
+    def caller_prefix(self) -> AdmittedExecutionPrefixABC:
         prefix = self.callee.require_available_for(self.construction)
         self.callee.execution.entry.require_external_noninterference(prefix)
         return prefix

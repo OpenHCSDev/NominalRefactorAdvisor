@@ -593,8 +593,7 @@ class ClassOverlapVerdicts(DeclaredC3):
         direct_changed: set[str] = set()
         line_only_changed: set[str] = set()
         for sym in old_symbols | new_symbols:
-            if sym not in old_symbols or sym not in new_symbols: direct_changed.add(sym)
-            elif not _class_semantics_equal(sym): direct_changed.add(sym)
+            if sym not in old_symbols or sym not in new_symbols or not _class_semantics_equal(sym): direct_changed.add(sym)
             elif base_index.class_for(sym) != cur_index.class_for(sym): line_only_changed.add(sym)
         mro_changed: set[str] = set(direct_changed)
         for sym in direct_changed:
@@ -755,7 +754,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                     if summary.reads or summary.handed
                 }
                 if old_active != new_active:
-                    changed_order_syms: list[tuple[str, FunctionOrderSummary | None, FunctionOrderSummary | None]] = []
+                    changed_order_syms: list[tuple[str, object, object]] = []
                     for sym in old_active.keys() | new_active.keys():
                         os_ = old_active.get(sym)
                         ns_ = new_active.get(sym)

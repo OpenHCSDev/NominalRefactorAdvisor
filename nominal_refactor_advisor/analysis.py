@@ -100,75 +100,10 @@ def _slot_setters_for_dataclass(
     return tuple(setters)
 
 def _make_fast_slotted_setstate(owner: type[object], setters: tuple[Callable[[object, object], None], ...], fallback: Callable[[object, object], None]) -> Callable[[object, Sequence[object]], None]:
-    if (count := len(setters)) == 1:
-        s0, = setters
-        def _set1(self: object, state: Sequence[object]) -> None:
-            if type(self) is not owner:
-                fallback(self, state)
-                return
-            s0(self, state[0])
-        return _set1
-    if count == 2:
-        s0, s1 = setters
-        def _set2(self: object, state: Sequence[object]) -> None:
-            if type(self) is not owner:
-                fallback(self, state)
-                return
-            s0(self, state[0])
-            s1(self, state[1])
-        return _set2
-    if count == 3:
-        s0, s1, s2 = setters
-        def _set3(self: object, state: Sequence[object]) -> None:
-            if type(self) is not owner:
-                fallback(self, state)
-                return
-            s0(self, state[0])
-            s1(self, state[1])
-            s2(self, state[2])
-        return _set3
-    if count == 4:
-        s0, s1, s2, s3 = setters
-        def _set4(self: object, state: Sequence[object]) -> None:
-            if type(self) is not owner:
-                fallback(self, state)
-                return
-            s0(self, state[0])
-            s1(self, state[1])
-            s2(self, state[2])
-            s3(self, state[3])
-        return _set4
-    if count == 5:
-        s0, s1, s2, s3, s4 = setters
-        def _set5(self: object, state: Sequence[object]) -> None:
-            if type(self) is not owner:
-                fallback(self, state)
-                return
-            s0(self, state[0])
-            s1(self, state[1])
-            s2(self, state[2])
-            s3(self, state[3])
-            s4(self, state[4])
-        return _set5
-    if count == 6:
-        s0, s1, s2, s3, s4, s5 = setters
-        def _set6(self: object, state: Sequence[object]) -> None:
-            if type(self) is not owner:
-                fallback(self, state)
-                return
-            s0(self, state[0])
-            s1(self, state[1])
-            s2(self, state[2])
-            s3(self, state[3])
-            s4(self, state[4])
-            s5(self, state[5])
-        return _set6
-    def _set_many(self: object, state: Sequence[object]) -> None:
-        if type(self) is not owner:
-            fallback(self, state)
-            return
-        for setter, val in zip(setters, state, strict=True): setter(self, val)
-    return _set_many
+    ns: dict[str, object] = {'owner': owner, 'fallback': fallback, **{f's{i}': fn for i, fn in enumerate(setters)}}
+    calls = '\n    '.join(f's{i}(self, state[{i}])' for i in range(len(setters)))
+    exec(f'def _set(self, state):\n    if type(self) is not owner:\n        fallback(self, state)\n        return\n    {calls or "pass"}', ns)
+    return ns['_set']  # type: ignore[return-value]
 
 def _ensure_fast_slotted_dataclass_setstates() -> None:
     global _LAST_OPTIMIZED_SYS_MODULES_COUNT

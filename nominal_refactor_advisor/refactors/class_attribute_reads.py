@@ -44,10 +44,8 @@ def _class_owner_symbol(module: ParsedModule, parents: Mapping[ast.AST, ast.AST]
         cursor = parents.get(cursor)
     return f"{module.module_name}.{'.'.join(reversed(parts))}" if isinstance(cursor, ast.Module) else None
 
-def _has_key_extractor_read(tree: ast.AST) -> bool:
-    return any((isinstance(n, ast.Attribute) and n.attr == _KEY_EXTRACTOR_ATTRIBUTE and isinstance(n.ctx, ast.Load)) or (isinstance(n, ast.Constant) and n.value == _KEY_EXTRACTOR_ATTRIBUTE) for n in ast.walk(tree))
 
-_ModuleKeyExtractorReads = declare_record('_ModuleKeyExtractorReads', [('has_reads', 'bool')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(has_reads=False) if _KEY_EXTRACTOR_ATTRIBUTE not in module.source else cls(has_reads=_has_key_extractor_read(module.module)))})
+_ModuleKeyExtractorReads = declare_record('_ModuleKeyExtractorReads', [('has_reads', 'bool')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(has_reads=False) if _KEY_EXTRACTOR_ATTRIBUTE not in module.source else cls(has_reads=any((isinstance(n, ast.Attribute) and n.attr == _KEY_EXTRACTOR_ATTRIBUTE and isinstance(n.ctx, ast.Load) or (isinstance(n, ast.Constant) and n.value == _KEY_EXTRACTOR_ATTRIBUTE) for n in ast.walk(module.module)))))})
 _KeyExtractorAttributeReads = declare_record('_KeyExtractorAttributeReads', [('has_reads', 'bool')], _bases=(ParsedModuleSetFact,), namespace={'derive': classmethod(lambda cls, modules: cls(has_reads=any(m.fact(_ModuleKeyExtractorReads).has_reads for m in modules)))})
 
 @dataclass(frozen=True)

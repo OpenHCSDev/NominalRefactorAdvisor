@@ -14,18 +14,16 @@ from operator import attrgetter
 from pathlib import Path
 from typing import Any, Callable, ClassVar, Concatenate, Generic, Iterable, ParamSpec, Self, Sequence, TypeAlias, TypeVar, Unpack, cast
 from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConfig
-from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, end_line_numbers, optional_values
+from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, end_line_numbers
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import BuilderCallShape, CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSet, SourceModule, _builder_call_shape, _walk_nodes, collect_family_items, statements_without_docstring, structural_ast_hash, walk_function_body_nodes
-from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass
 from nominal_refactor_advisor.class_index import ClsRegistryMembership, CompactClassFamilyIndex, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactRepeatedKeyedFamilyRoot, DeclaredFamilyBase, LatentRosterMatch, LatentRosterObservation, ModuleNominalBindingAuthority, RegistryLookupShape, RegistryLookupStyle, build_compact_class_family_index, repository_settled_projections
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ClassAliasProperty, ConstantProperty
-from nominal_refactor_advisor.detectors._substrate_support import _IGNORED_ANCESTOR_NAMES, _class_methods, _constant_string, _declared_base_names, _descendant_classes, _direct_assignments, _display_name, _display_names, _is_abstract_class, _is_abstract_method, _is_dataclass_class, _is_dataclass_decorator, _method_named
+from nominal_refactor_advisor.detectors._substrate_support import _IGNORED_ANCESTOR_NAMES, _class_methods, _constant_string, _declared_base_names, _direct_assignments, _is_abstract_class, _is_dataclass_class, _is_dataclass_decorator, _method_named
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.implementation_identity import AnswerDeclaration
@@ -1217,14 +1215,10 @@ def _assigned_self_attr_from_param(node: NamedFunctionNode) -> dict[str, str]:
     param_names = {item.arg for item in (*node.args.posonlyargs, *node.args.args)}
     return {attr: val_name for sub in _walk_nodes(node) if (assign := as_ast(sub, ast.Assign)) is not None if (attr := _self_attr_name(single_assign_target(assign))) is not None if (val_name := name_id(assign.value)) in param_names}
 
-def _method_names(node: ast.ClassDef) -> frozenset[str]:
-    return frozenset((item.name for item in FunctionDefinition.within(node.body)))
 
 def _parameter_names(node: NamedFunctionNode) -> tuple[str, ...]:
     return tuple((a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs) if a.arg not in {'self', 'cls'}))
 
-def _annotated_parameter_names(node: NamedFunctionNode) -> frozenset[str]:
-    return frozenset((p.arg for p in ParameterAnnotations.of((*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)).annotated if p.arg not in {'self', 'cls'}))
 
 def _shared_record_base_names(node: ast.ClassDef) -> tuple[str, ...]:
     return tuple((name for name in _declared_base_names(node) if name not in _IGNORED_ANCESTOR_NAMES))
@@ -1245,8 +1239,6 @@ def _module_level_named_values(module: ParsedModule) -> dict[str, tuple[int, ast
 def _module_level_named_sequences(module: ParsedModule) -> ModuleNamedSequenceMap:
     return {b.name: (b.line, tuple(b.value.elts)) for b in _module_named_value_bindings(module) if isinstance(b.value, (ast.Tuple, ast.List))}
 
-def _module_level_named_instances(module: ParsedModule, value_type: type[_AstValueT]) -> dict[str, tuple[int, _AstValueT]]:
-    return {name: (line, cast(_AstValueT, val)) for name, (line, val) in _module_level_named_values(module).items() if isinstance(val, value_type)}
 
 def _identifier_name_overlap(left_name: str, right_name: str) -> float:
     lt, rt = (CLASS_NAME_ALGEBRA.token_set(left_name), CLASS_NAME_ALGEBRA.token_set(right_name))
@@ -1424,7 +1416,7 @@ def _module_keyed_selection_helper_candidates(module: ParsedModule) -> tuple[Mod
             if ret_sub is not None and name_id(ret_sub.value) is not None and (name_id(ret_sub.slice) is not None) and isinstance(handler, ast.ExceptHandler) and (name_id(handler.type) == 'KeyError') and isinstance(single_item(handler.body), ast.Raise): lookup_shapes.append((fn.name, fn.lineno))
     if not helper_shapes or not lookup_shapes: return ()
     named_sequences = _module_level_named_sequences(module)
-    named_calls = _module_level_named_instances(module, ast.Call)
+    named_calls = ({name: (line, cast(_AstValueT, val)) for name, (line, val) in _module_level_named_values(module).items() if isinstance(val, ast.Call)})
     candidates: list[ModuleKeyedSelectionHelperCandidate] = []
     for node in module.module.body:
         if not isinstance(node, ast.ClassDef) or not _is_dataclass_class(node) or len((fnames := _class_annassign_target_names(node))) != 2 or (fnames[0] != 'key'): continue
@@ -1786,12 +1778,12 @@ def _shared_abstract_nominal_authority(classes: tuple[ast.ClassDef, ...], *, cla
     return bool(sets) and all(sets) and bool(set.intersection(*sets))
 
 def _structural_confusability_candidates_for_function(module: ParsedModule, qualname: str, function: NamedFunctionNode, class_nodes: Sequence[ast.ClassDef], class_lookup: dict[str, ast.ClassDef]) -> Iterable[StructuralConfusabilityCandidate]:
-    annotated = _annotated_parameter_names(function)
+    annotated = frozenset((p.arg for p in ParameterAnnotations.of((*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs)).annotated if p.arg not in {'self', 'cls'}))
     for param in _parameter_names(function):
         if param in annotated: continue
         obs = sorted_tuple({n.func.attr for n in _walk_nodes(function) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and (n.func.value.id == param)})
         if len(obs) < 2: continue
-        confusable = tuple((n for n in class_nodes if set(obs) <= _method_names(n)))
+        confusable = tuple((n for n in class_nodes if set(obs) <= frozenset((item.name for item in FunctionDefinition.within(n.body)))))
         if len(confusable) >= 2 and (not _shared_abstract_nominal_authority(confusable, class_lookup=class_lookup)):
             yield StructuralConfusabilityCandidate(file_path=module.file_path, line=function.lineno, subject_name=qualname, name_family=tuple((n.name for n in confusable)), parameter_name=param, observed_method_names=obs)
 
@@ -1872,12 +1864,13 @@ GuardedDelegatorCandidate = declare_record('GuardedDelegatorCandidate', [('metho
 StructuralObservationPropertyCandidate = declare_record('StructuralObservationPropertyCandidate', [('property_name', 'str'), ('constructor_name', 'str')], _bases=(WitnessCarrierCandidate,), namespace={'keyword_names': AliasProperty[tuple[str, ...]]('name_family')})
 
 @dataclass(frozen=True)
-class ClassNameLineNumbersGroup(RegistryProtocolMixin, ABC, metaclass=AutoRegisterMeta):
+class ClassLineNumbersGroup(RegistryProtocolMixin, ABC, metaclass=AutoRegisterMeta):
     class_names: tuple[str, ...]
     line_numbers: tuple[int, ...]
-
+    file_path: str
     def evidence_for_file(self, file_path: str) -> tuple[SourceLocation, ...]: return _zipped_evidence(file_path, self.line_numbers, self.class_names)
-ClassLineNumbersGroup = declare_record('ClassLineNumbersGroup', [('file_path', 'str')], _bases=(ClassNameLineNumbersGroup,), namespace={'evidence': property(lambda self: self.evidence_for_file(self.file_path))})
+    @property
+    def evidence(self) -> tuple[SourceLocation, ...]: return self.evidence_for_file(self.file_path)
 
 @dataclass(frozen=True)
 class ClassMethodFamilyCandidate(RegistryProtocolMixin, ABC, metaclass=AutoRegisterMeta):

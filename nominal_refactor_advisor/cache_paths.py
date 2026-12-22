@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import shutil
 import sqlite3
 import subprocess
 import threading
@@ -137,61 +136,10 @@ class AdvisorCacheRetention:
         subprocess.Popen(ChildSearchPath.this_package().isolated_argv(_SWEEP_IN_CHILD, str(self.cache_home), str(active_cache_base)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=ChildSearchPath.this_package().environment())
     @property
     def _maintenance_stamp_path(self) -> Path: return self.cache_home / self._maintenance_stamp_name
-    @property
-    def _maintenance_lock_path(self) -> Path: return self.cache_home / self._maintenance_lock_name
     def _maintenance_due(self) -> bool:
         try: age_seconds = time() - self._maintenance_stamp_path.stat().st_mtime
         except OSError: return True
         return age_seconds >= self.policy.maintenance_interval_seconds
-    def _acquire_lock(self) -> int | None:
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-        try: return os.open(self._maintenance_lock_path, flags, 384)
-        except FileExistsError:
-            try:
-                if time() - self._maintenance_lock_path.stat().st_mtime < self.policy.active_lock_seconds: return None
-                self._maintenance_lock_path.unlink()
-                return os.open(self._maintenance_lock_path, flags, 384)
-            except (FileExistsError, FileNotFoundError, OSError): return None
-        except OSError: return None
-    @staticmethod
-    def _modified_time(path: Path) -> float:
-        try: return path.stat().st_mtime
-        except OSError: return 0.0
-    @staticmethod
-    def _tree_usage(root: Path) -> tuple[int, int]:
-        total_bytes = 0
-        file_count = 0
-        for directory_path, _, file_names in os.walk(root, followlinks=False):
-            for file_name in file_names:
-                file_path = Path(directory_path) / file_name
-                try:
-                    total_bytes += file_path.stat(follow_symlinks=False).st_size
-                    file_count += 1
-                except OSError: continue
-        return (total_bytes, file_count)
-    def _prune_root_files(self, root: Path, *, target_bytes: int, current_bytes: int, target_files: int | None=None, current_files: int=0) -> tuple[int, int]:
-        candidates: list[tuple[float, int, Path]] = []
-        for directory_path, _, file_names in os.walk(root, followlinks=False):
-            for file_name in file_names:
-                if file_name.endswith(('.lock', '.tmp', '.sqlite', '.sqlite3', '.sqlite-wal', '.sqlite-shm', '.db', '.db-wal', '.db-shm')): continue
-                file_path = Path(directory_path) / file_name
-                try: stat = file_path.stat(follow_symlinks=False)
-                except OSError: continue
-                candidates.append((stat.st_mtime, stat.st_size, file_path))
-        removed_file_count = 0
-        removed_bytes = 0
-        for _, file_size, file_path in sorted(candidates):
-            if current_bytes - removed_bytes <= target_bytes and (target_files is None or current_files - removed_file_count <= target_files): break
-            try: file_path.unlink()
-            except OSError: continue
-            removed_file_count += 1
-            removed_bytes += file_size
-        return (removed_file_count, removed_bytes)
-    @staticmethod
-    def _remove_root(root: Path) -> bool:
-        try: shutil.rmtree(root)
-        except OSError: return False
-        return True
 
 # The detached sweep imports the same package copy as its parent (`ChildSearchPath.this_package`), so it is right
 # under `nra --from CHECKOUT` too.

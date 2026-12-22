@@ -50,8 +50,7 @@ class HiddenImportCycleDetector(PrimaryEvidenceActionKeysMixin, SourceContextFin
         has_retype = False
         for finding in findings:
             if not (finding.detector_id != cls.effective_detector_id() or (evidence := finding.primary_evidence) is None):
-                if (plans := cuts.plans_for_hub(evidence.symbol)) and isinstance(next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]), HubRetype): has_retype = True
-                elif isinstance(finding.metrics, DeclaredBasePickMetrics) and finding.metrics.picked_base is not None: has_retype = True
+                if (plans := cuts.plans_for_hub(evidence.symbol)) and isinstance(next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]), HubRetype) or isinstance(finding.metrics, DeclaredBasePickMetrics) and finding.metrics.picked_base is not None: has_retype = True
         if has_retype and TypeErrors.is_available(): _ = snapshot.type_errors
     @classmethod
     def parallel_synthesis_priority(cls, finding: RefactorFinding, snapshot: CodemodSourceSnapshot | None=None) -> int:

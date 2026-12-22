@@ -199,21 +199,15 @@ class RawRecordShapes(PerFileMeasure):
         return sum((1 for facts in package.functions[filename] for _finding in RawShape.from_facts(facts, package)))
 
 class FunctionLocalImport(PerFileMeasure, LocatedSource):
-    class Collector(ast.NodeVisitor):
-        def __init__(self) -> None:
-            self.depth = 0
-            self.found: list[int] = []
-        def generic_visit(self, node: ast.AST) -> None:
-            nested = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            self.depth += nested
-            if self.depth and isinstance(node, (ast.Import, ast.ImportFrom)): self.found.append(node.lineno)
-            super().generic_visit(node)
-            self.depth -= nested
     @classmethod
     def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]:
-        collector = cls.Collector()
-        collector.visit(cls.tree(source, filename))
-        return collector.found
+        found: list[int] = []
+        def walk(node: ast.AST, depth: int) -> None:
+            nd = depth + isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            if nd and isinstance(node, (ast.Import, ast.ImportFrom)): found.append(node.lineno)
+            for child in ast.iter_child_nodes(node): walk(child, nd)
+        walk(cls.tree(source, filename), 0)
+        return found
 
 class EnumDeclaration(PerFileOccurrenceMeasure, NodeCount):
     node_types = ClassDefinition.members

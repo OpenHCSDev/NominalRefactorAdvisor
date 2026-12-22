@@ -64,133 +64,25 @@ def _dataclass_slot_setter(cls: type) -> Callable[[object, tuple[object, ...]], 
         else: descriptors.append(found)
     if has_missing_descriptor:
         if any(('__dict__' in owner.__dict__ for owner in cls.__mro__)) and (not descriptors):
-            if len(names) == 1:
-                k0 = names[0]
-                def _dict_set1(obj: object, state: tuple[object, ...]) -> None:
-                    v0, = state
-                    obj.__dict__[k0] = v0
-                return _dict_set1
-            if len(names) == 2:
-                k0, k1 = names
-                def _dict_set2(obj: object, state: tuple[object, ...]) -> None:
-                    v0, v1 = state
-                    d = obj.__dict__
-                    d[k0] = v0
-                    d[k1] = v1
-                return _dict_set2
-            if len(names) == 3:
-                k0, k1, k2 = names
-                def _dict_set3(obj: object, state: tuple[object, ...]) -> None:
-                    v0, v1, v2 = state
-                    d = obj.__dict__
-                    d[k0] = v0
-                    d[k1] = v1
-                    d[k2] = v2
-                return _dict_set3
-            if len(names) == 4:
-                k0, k1, k2, k3 = names
-                def _dict_set4(obj: object, state: tuple[object, ...]) -> None:
-                    v0, v1, v2, v3 = state
-                    d = obj.__dict__
-                    d[k0] = v0
-                    d[k1] = v1
-                    d[k2] = v2
-                    d[k3] = v3
-                return _dict_set4
-            if len(names) == 6:
-                k0, k1, k2, k3, k4, k5 = names
-                def _dict_set6(obj: object, state: tuple[object, ...]) -> None:
-                    v0, v1, v2, v3, v4, v5 = state
-                    d = obj.__dict__
-                    d[k0] = v0
-                    d[k1] = v1
-                    d[k2] = v2
-                    d[k3] = v3
-                    d[k4] = v4
-                    d[k5] = v5
-                return _dict_set6
-            if len(names) == 11:
-                k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10 = names
-                def _dict_set11(obj: object, state: tuple[object, ...]) -> None:
-                    v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10 = state
-                    d = obj.__dict__
-                    d[k0] = v0
-                    d[k1] = v1
-                    d[k2] = v2
-                    d[k3] = v3
-                    d[k4] = v4
-                    d[k5] = v5
-                    d[k6] = v6
-                    d[k7] = v7
-                    d[k8] = v8
-                    d[k9] = v9
-                    d[k10] = v10
-                return _dict_set11
-            def _dict_setn(obj: object, state: tuple[object, ...], _names: tuple[str, ...]=names) -> None: obj.__dict__.update(zip(_names, state, strict=True))
-            return _dict_setn
+            n = len(names)
+            if n == 0:
+                return lambda obj, state: None
+            ns: dict[str, object] = {f'k{i}': k for i, k in enumerate(names)}
+            body = '; '.join(f'd[k{i}] = state[{i}]' for i in range(n))
+            exec(f'def _dict_set(obj, state): d = obj.__dict__; {body}', ns)
+            return ns['_dict_set']  # type: ignore[return-value]
         def _fallback_setstate(obj: object, state: tuple[object, ...], _names: tuple[str, ...]=names) -> None:
             for field_name, value in zip(_names, state, strict=True): object.__setattr__(obj, field_name, value)
         return _fallback_setstate
-    if (n := len(descriptors)) == 0:
+    n = len(descriptors)
+    if n == 0:
         def _set0(obj: object, state: tuple[object, ...]) -> None:
-            del obj
             if state: raise ValueError(f'Expected 0 slot values, got {len(state)}')
         return _set0
-    if n == 1:
-        s0 = descriptors[0]
-        def _set1(obj: object, state: tuple[object, ...]) -> None:
-            v0, = state
-            s0(obj, v0)
-        return _set1
-    if n == 2:
-        s0, s1 = descriptors
-        def _set2(obj: object, state: tuple[object, ...]) -> None:
-            v0, v1 = state
-            s0(obj, v0)
-            s1(obj, v1)
-        return _set2
-    if n == 3:
-        s0, s1, s2 = descriptors
-        def _set3(obj: object, state: tuple[object, ...]) -> None:
-            v0, v1, v2 = state
-            s0(obj, v0)
-            s1(obj, v1)
-            s2(obj, v2)
-        return _set3
-    if n == 4:
-        s0, s1, s2, s3 = descriptors
-        def _set4(obj: object, state: tuple[object, ...]) -> None:
-            v0, v1, v2, v3 = state
-            s0(obj, v0)
-            s1(obj, v1)
-            s2(obj, v2)
-            s3(obj, v3)
-        return _set4
-    if n == 5:
-        s0, s1, s2, s3, s4 = descriptors
-        def _set5(obj: object, state: tuple[object, ...]) -> None:
-            v0, v1, v2, v3, v4 = state
-            s0(obj, v0)
-            s1(obj, v1)
-            s2(obj, v2)
-            s3(obj, v3)
-            s4(obj, v4)
-        return _set5
-    if n == 6:
-        s0, s1, s2, s3, s4, s5 = descriptors
-        def _set6(obj: object, state: tuple[object, ...]) -> None:
-            v0, v1, v2, v3, v4, v5 = state
-            s0(obj, v0)
-            s1(obj, v1)
-            s2(obj, v2)
-            s3(obj, v3)
-            s4(obj, v4)
-            s5(obj, v5)
-        return _set6
-    setters = tuple(descriptors)
-    def _setn(obj: object, state: tuple[object, ...]) -> None:
-        for setter, value in zip(setters, state, strict=True): setter(obj, value)
-    return _setn
+    ns = {f's{i}': fn for i, fn in enumerate(descriptors)}
+    body = '; '.join(f's{i}(obj, state[{i}])' for i in range(n))
+    exec(f'def _set(obj, state): {body}', ns)
+    return ns['_set']  # type: ignore[return-value]
 
 def _fast_slotted_getstate(self: object) -> tuple[object, ...]:
     cls: type = type(self)

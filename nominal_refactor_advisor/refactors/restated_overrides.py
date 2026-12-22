@@ -276,7 +276,7 @@ class NamespaceReaders(ClassAttributeReaders):
                 continue
             if (desc_val := single_assigned_class_constant_str(self.snapshot.parsed_module_for_source_path(desc_indexed.file_path), desc_indexed.qualname, attr_name)) is None or desc_val in deleted: return False
         owner_mro_universe = verdicts.mro_universe_for_family(owner_symbol)
-        return all((not not self._write_value_avoids(entry, deleted) for entry in self.snapshot.module_set.fact(AttributeWriteIndex).writes_by_attribute.get(attr_name, ()) if not self._write_receiver_outside_universe(entry, owner_mro_universe)))
+        return all((bool(self._write_value_avoids(entry, deleted)) for entry in self.snapshot.module_set.fact(AttributeWriteIndex).writes_by_attribute.get(attr_name, ()) if not self._write_receiver_outside_universe(entry, owner_mro_universe)))
     def _key_asks_other(self, module: ParsedModule, read: ast.expr, key: ast.AST | None, indexed: CompactIndexedClass, deleted: frozenset[str]) -> bool:
         if isinstance(key, ast.Constant) and isinstance(key.value, str): return key.value not in deleted
         match key:

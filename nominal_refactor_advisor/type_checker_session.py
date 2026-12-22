@@ -41,13 +41,11 @@ from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, ClassVar, TypeVar, cast
 from uuid import uuid4
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout, open_wal_sqlite
-from nominal_refactor_advisor.cache_paths import open_wal_sqlite
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.ast_annotation_types import AstAnnotationResolver, build_ast_resolver_for_files, is_unresolved_any_type
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, suspend_cyclic_gc, PythonModuleInputs, SourceModule
 from nominal_refactor_advisor.audit.checkers import CheckerSite
-from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.heavy_run_reservations import HostMemory
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets, ModuleImportStatements
@@ -841,38 +839,36 @@ def _ancestor_modules(module_name: str) -> tuple[str, ...]:
     parts = module_name.split('.')
     return tuple(('.'.join(parts[:end]) for end in range(1, len(parts))))
 
-class _ImportedReachVisitor(ast.NodeVisitor):
-    def __init__(self, bound_targets: Mapping[str, set[str]], modules: set[str], packages: set[str]) -> None:
-        self._bound_targets = bound_targets
-        self._modules = modules
-        self._packages = packages
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        attrs: list[str] = [node.attr]
-        cur: ast.expr = node.value
-        while isinstance(cur, ast.Attribute):
-            attrs.append(cur.attr)
-            cur = cur.value
-        if isinstance(cur, ast.Name) and isinstance(cur.ctx, ast.Load) and (prefixes := self._bound_targets.get(cur.id)):
-            attrs.reverse()
-            for prefix in prefixes:
-                acc = prefix
-                for attr in attrs:
-                    acc = f'{acc}.{attr}'
-                    self._modules.add(acc)
-            return
-        self.visit(cur)
-    def visit_Name(self, node: ast.Name) -> None:
-        if (prefixes := self._bound_targets.get(node.id)) and isinstance(node.ctx, ast.Load): self._packages.update(prefixes)
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if not isinstance((value := node.value), str) or '.' not in value: return
-        for token in _DOTTED_IDENT_RE.findall(value):
-            head, _, tail = token.partition('.')
-            if not (matched_prefixes := self._bound_targets.get(head)): continue
-            for prefix in matched_prefixes:
-                acc = prefix
-                for attr in tail.split('.'):
-                    acc = f'{acc}.{attr}'
-                    self._modules.add(acc)
+def _collect_imported_reach(tree: ast.AST, bound_targets: Mapping[str, set[str]], modules: set[str], packages: set[str]) -> None:
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Attribute):
+            attrs: list[str] = [node.attr]
+            cur: ast.expr = node.value
+            while isinstance(cur, ast.Attribute):
+                attrs.append(cur.attr)
+                cur = cur.value
+            if isinstance(cur, ast.Name) and isinstance(cur.ctx, ast.Load) and (prefixes := bound_targets.get(cur.id)):
+                attrs.reverse()
+                for prefix in prefixes:
+                    acc = prefix
+                    for attr in attrs:
+                        acc = f'{acc}.{attr}'
+                        modules.add(acc)
+            else: stack.append(cur)
+        elif isinstance(node, ast.Name):
+            if (prefixes := bound_targets.get(node.id)) and isinstance(node.ctx, ast.Load): packages.update(prefixes)
+        elif isinstance(node, ast.Constant):
+            if isinstance((value := node.value), str) and '.' in value:
+                for token in _DOTTED_IDENT_RE.findall(value):
+                    head, _, tail = token.partition('.')
+                    for prefix in bound_targets.get(head, ()):
+                        acc = prefix
+                        for attr in tail.split('.'):
+                            acc = f'{acc}.{attr}'
+                            modules.add(acc)
+        else: stack.extend(ast.iter_child_nodes(node))
 
 @dataclass(frozen=True)
 class MypyImportReach(ParsedModuleFact):
@@ -906,7 +902,7 @@ class MypyImportReach(ParsedModuleFact):
                 local = alias.asname or alias.name
                 bound_targets.setdefault(local, set()).add(fq)
         if bound_targets:
-            with parsed_module.transient_ast() as module_ast: _ImportedReachVisitor(bound_targets, modules, packages).visit(module_ast)
+            with parsed_module.transient_ast() as module_ast: _collect_imported_reach(module_ast, bound_targets, modules, packages)
         return cls(frozenset(modules), frozenset(packages))
 
 class ScannedBuild(ABC):
@@ -2221,7 +2217,7 @@ def _deserialized_builtins_plugins(options: Options) -> list[Plugin]:
         repair.modules = modules
     def repair_hook(self: Plugin, fullname: str) -> None:
         if not repair.done: repair.repair()
-        return None
+        return
     return [type('_DeserializedBuiltinsPropertyPlugin', (plugin_base,), {'set_modules': set_modules, 'get_type_analyze_hook': repair_hook, 'get_attribute_hook': repair_hook})(options)]
 
 def _finalize_deserialized_builtins_repair(manager: BuildManager) -> None:

@@ -13,7 +13,7 @@ from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarg
 from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.import_pruning import prune_unused_imports_for_removed_nodes
-from nominal_refactor_advisor.refactors.severed_cooperative_super import _find_method_on_class, _is_abstract_method, _MethodBodyDefaultProbe
+from nominal_refactor_advisor.refactors.severed_cooperative_super import _classify_method_body_default, _find_method_on_class, _is_abstract_method
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 
@@ -120,7 +120,7 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
         target_symbol = target_class.required_symbol(snapshot)
         method_node = NeedsInput.require_some(_find_method_on_class(target_class.node, self.method_name), f'`{target_class.qualname}` no longer declares `{self.method_name}`.', NeededInput.SOURCE_CHANGE)
         NeedsInput.fail_if(_is_abstract_method(method_node), f'`{target_class.qualname}.{self.method_name}` is abstract, not an inert no-op hook.', NeededInput.PROOF)
-        is_noop, _, _ = _MethodBodyDefaultProbe().classify(method_node)
+        is_noop, _, _ = _classify_method_body_default(method_node)
         NeedsInput.fail_if(not is_noop, f'`{target_class.qualname}.{self.method_name}` has non-noop behavior.', NeededInput.PROOF)
         family_index = snapshot.compact_class_index
         classes_by_symbol = family_index.classes_by_symbol

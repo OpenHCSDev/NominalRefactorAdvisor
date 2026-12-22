@@ -19,7 +19,7 @@ from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION, Inconsi
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
-from nominal_refactor_advisor.refactors.import_pruning import _RemainingNameReferenceCollector, prune_unused_imports_for_removed_nodes
+from nominal_refactor_advisor.refactors.import_pruning import _collect_remaining_name_refs, prune_unused_imports_for_removed_nodes
 from nominal_refactor_advisor.refactors.target_deletion import DeleteTargetOperation
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
@@ -556,7 +556,7 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
         target_symbol = target_class.required_symbol(snapshot)
         NeedsInput.fail_if('.' in target_class.qualname, f'delete_unused_base requires a module-level class; got {target_class.qualname!r}', NeededInput.PROOF)
         NeedsInput.fail_if(target_node.decorator_list or target_node.keywords, f'`{target_class.qualname}` declares decorators or class keywords and is not a plain marker base (to delete an unused decorated class, use `delete_unused_declaration_operation` / `nra codemod delete-unused-declaration`; to drop a redundant base while keeping the class, use `drop_restated_bases_operation`)', NeededInput.PROOF)
-        NeedsInput.fail_if(not all((not not _memberless_statement_probe(stmt) for stmt in target_node.body[1 if ast.get_docstring(target_node) is not None else 0:])), f'`{target_class.qualname}` declares members and is not an empty marker base (to delete an unused class, use `delete_unused_declaration_operation` / `nra codemod delete-unused-declaration`; to drop a redundant base while keeping the class, use `drop_restated_bases_operation`)', NeededInput.PROOF)
+        NeedsInput.fail_if(not all((bool(_memberless_statement_probe(stmt)) for stmt in target_node.body[1 if ast.get_docstring(target_node) is not None else 0:])), f'`{target_class.qualname}` declares members and is not an empty marker base (to delete an unused class, use `delete_unused_declaration_operation` / `nra codemod delete-unused-declaration`; to drop a redundant base while keeping the class, use `drop_restated_bases_operation`)', NeededInput.PROOF)
         NeedsInput.fail_if((target_indexed := (overlap_index := snapshot.overlap_class_index).classes_by_symbol.get(target_symbol)) is None, f'`{target_class.qualname}` is absent from the class index', NeededInput.PROOF)
         neutral_declared = frozenset(('object', 'ABC', 'abc.ABC'))
         non_neutral_bases = tuple((base for base in target_indexed.resolved_base_symbols if base not in _INERT_EXTERNAL_BASES))
@@ -599,9 +599,8 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
                         if identity.imported_name == target_class.name: imported_names.add(binding.name)
                         elif target_module_name is not None and (attr_ref := identity.attribute_reference_for_symbol(target_module_name, target_class.name)): check_attr = attr_ref
                 if not (bound_names := frozenset(imported_names)) and (not check_attr): continue
-            collector = _RemainingNameReferenceCollector(target_names=bound_names, excluded_node_ids=excluded_ids, target_attribute=check_attr)
-            collector.visit(module)
-            NeedsInput.fail_if(collector.remaining or collector.remaining_attribute_refs, f'`{target_class.qualname}` is still referenced outside subclass base lists in {file_path!r}', NeededInput.PROOF)
+            remaining, remaining_attribute_refs = _collect_remaining_name_refs(module, target_names=bound_names, excluded_node_ids=excluded_ids, target_attribute=check_attr)
+            NeedsInput.fail_if(remaining or remaining_attribute_refs, f'`{target_class.qualname}` is still referenced outside subclass base lists in {file_path!r}', NeededInput.PROOF)
             public_export = ModulePublicExportSourceAuthority.from_module(module)
             for bound_name in sorted(bound_names):
                 NeedsInput.fail_if(public_export is not None and bool(public_export.name_references(bound_name)), f'`{target_class.qualname}` is listed in `__all__` in {file_path!r}', NeededInput.SOURCE_CHANGE)
@@ -612,11 +611,10 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
         target_module = snapshot.module_nodes_by_file_path[target_class.file_path]
         target_table = ModuleSymbolTable(file_path=target_class.file_path, source=snapshot.sources_by_file_path[target_class.file_path], module=target_module)
         if (base_dep_names := DeclarationDependencyProjection.from_declarations((target_node,)).names):
-            target_collector = _RemainingNameReferenceCollector(target_names=frozenset(base_dep_names), excluded_node_ids=frozenset((id(target_node),)))
-            target_collector.visit(target_module)
+            target_remaining, _ = _collect_remaining_name_refs(target_module, target_names=frozenset(base_dep_names), excluded_node_ids=frozenset((id(target_node),)))
             target_public = ModulePublicExportSourceAuthority.from_module(target_module)
             for dep_name in sorted(base_dep_names):
-                if dep_name in target_collector.remaining or dep_name in target_table.explicit_reexport_bound_names or (target_public is not None and bool(target_public.name_references(dep_name))): continue
+                if dep_name in target_remaining or dep_name in target_table.explicit_reexport_bound_names or (target_public is not None and bool(target_public.name_references(dep_name))): continue
                 bindings = target_table.import_bindings_by_name.get(dep_name, ())
                 import_cleanup_edits.extend((ModuleImportMutation.remove_bound_names(file_path=target_class.file_path, names=(dep_name,), scope=scope, rationale=self.rationale_text(f'Remove import {dep_name!r} used only by deleted marker {target_class.name!r}.')) for scope in dict.fromkeys((binding.request.scope for binding in bindings))))
         return (*subclass_edits, *import_cleanup_edits, *DeleteTargetOperation(target=self.target, rationale=self.rationale_text(f'Delete unread capability marker {target_class.name!r}.')).source_edits(snapshot))

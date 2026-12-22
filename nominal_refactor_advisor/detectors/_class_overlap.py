@@ -4,7 +4,7 @@ from dataclasses import fields as dataclass_fields
 from pathlib import Path
 import re
 from typing import ClassVar, TypeVar, cast
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ScanCache, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, suspend_cyclic_gc
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.class_body import ClassBodyIndex, ClassBodyOverlap
 from nominal_refactor_advisor.class_families.declarative import declare_member

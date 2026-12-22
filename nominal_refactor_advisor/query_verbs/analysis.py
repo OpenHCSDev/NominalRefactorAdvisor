@@ -348,7 +348,6 @@ def _score_motif_pair(prof_a: _ScopeMotifProfile, prof_b: _ScopeMotifProfile, *,
         contain_score = 0.85 * (0.72 * (dot / smaller_norm_sq if smaller_norm_sq > 0.0 else 0.0) + 0.28 * (shared_bg / min_bg_len if min_bg_len > 0 else 0.0))
     return (max(sym_score, contain_score), shared_count)
 
-def _candidate_joins_seed_cluster(*, seed_neighbours: int, strong_edge: float, shares_sole_kernel: bool, min_similarity: float) -> bool: return seed_neighbours >= 2 or strong_edge >= min_similarity + 0.08 or shares_sole_kernel
 
 def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str, min_ops: int, min_similarity: float, min_cluster: int, convergent_only: bool, edge_scope: type[_MotifEdgeScope], profiles: Sequence[_ScopeMotifProfile] | None=None, locator_cache: dict[str, tuple[str, _CallableMap]] | None=None, cache_dir: Path | None=None) -> list[_MotifClusterRow]:
     if (n_scopes := len((profiles := (list(profiles) if profiles is not None else _extract_scope_motifs(index, subtrees, min_ops=min_ops))))) < 2: return []
@@ -417,7 +416,7 @@ def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequenc
         for cand, _deg in sorted(candidates.items(), key=lambda kv: (-kv[1], -max(adj[kv[0]].get(seed_a, 0.0), adj[kv[0]].get(seed_b, 0.0)))):
             if len(members_idx) >= _MAX_CLUSTER_MEMBERS: break
             if cand in assigned: continue
-            if _candidate_joins_seed_cluster(seed_neighbours=candidates[cand], strong_edge=max(adj[cand].get(seed_a, 0.0), adj[cand].get(seed_b, 0.0)), shares_sole_kernel=any(((min(cand, seed), max(cand, seed)) in sole_kernel_pairs for seed in (seed_a, seed_b))), min_similarity=min_similarity):
+            if (candidates[cand] >= 2 or max(adj[cand].get(seed_a, 0.0), adj[cand].get(seed_b, 0.0)) >= min_similarity + 0.08 or any(((min(cand, seed), max(cand, seed)) in sole_kernel_pairs for seed in (seed_a, seed_b)))):
                 members_idx.append(cand)
                 assigned.add(cand)
         if len(members_idx) >= min_cluster: raw_clusters.append((edge_score, members_idx))

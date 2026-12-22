@@ -517,10 +517,8 @@ def format_raw_findings_suppressed_markdown(findings: list[RefactorFinding]) -> 
         lines.append(f"   - Zero a class across this scope: nra <paths> --class {histogram.split(' ', 1)[0]} --expect-zero")
     return '\n'.join(lines)
 
-class MarkdownReportRenderer(ABC):
-    @property
-    @abstractmethod
-    def section_separator(self) -> str: raise NotImplementedError
+class MarkdownReportRenderer:
+    section_separator: str = '\n\n'
     def join_sections(self, sections: list[str]) -> str: return self.section_separator.join((section for section in sections if section))
     def semantic_gate_report(self, findings: list[RefactorFinding]) -> SemanticRefactorGateReport: return SemanticRefactorGateReport.from_findings(tuple(findings))
     def report(self, findings: list[RefactorFinding], plans: list[RefactorPlan] | None=None, execution_plan: RefactorExecutionPlanReport | None=None, economics: RefactorEvidenceEconomics | None=None, change_budget: RepositoryChangeBudget | None=None, timing: ScanTiming | None=None, structural_overlap: StructuralOverlapReport | None=None, architecture_guard_report: ArchitectureGuardReport | None=None, raw_findings: bool=False) -> str:
@@ -613,9 +611,8 @@ class MarkdownReportRenderer(ABC):
         lines.extend(self.scan_proof(report.repository_scan))
         lines.append(report.change_budget.markdown_line())
         return '\n'.join(lines)
-StandardMarkdownReportRenderer = declare_member('StandardMarkdownReportRenderer', (MarkdownReportRenderer,), section_separator=ConstantProperty[str]('\n\n'))
-SourceBackedMarkdownReportRenderer = declare_record('SourceBackedMarkdownReportRenderer', [('semantic_descent_source', 'JsonSemanticDescentPayloadSource')], _bases=(StandardMarkdownReportRenderer,), namespace={'semantic_gate_report': lambda self, findings: self.semantic_descent_source.semantic_refactor_gate(tuple(findings))})
-MARKDOWN_RENDERER = StandardMarkdownReportRenderer()
+SourceBackedMarkdownReportRenderer = declare_record('SourceBackedMarkdownReportRenderer', [('semantic_descent_source', 'JsonSemanticDescentPayloadSource')], _bases=(MarkdownReportRenderer,), namespace={'semantic_gate_report': lambda self, findings: self.semantic_descent_source.semantic_refactor_gate(tuple(findings))})
+MARKDOWN_RENDERER = MarkdownReportRenderer()
 
 def proof_exit_code_authority_exit_code(report: EconomicsProofReport, fail_on_proof_regression: bool) -> int: return 1 if fail_on_proof_regression and (not report.proof_passes) else 0
 

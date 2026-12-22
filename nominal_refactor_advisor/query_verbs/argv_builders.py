@@ -57,8 +57,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
                 if (wire := member_fqn_to_wire.get((raw_ref := ref[len('@member:'):]))) is None: wire = member_short_to_wire.get(raw_ref.rsplit('.', 1)[-1])
                 if wire is not None: matched_members.append(f'{wire} (@member)')
                 continue
-            if ref == owner_rel or ref.endswith(f'/{owner_name}'): matched_scripts.append(ref)
-            elif ref == owner_name or ref == f'-m {owner_module}': matched_scripts.append(ref)
+            if ref == owner_rel or ref.endswith(f'/{owner_name}') or ref == owner_name or ref == f'-m {owner_module}': matched_scripts.append(ref)
         if not matched_members and (bool(matched_scripts) or cls._preview_allows_python_subcommand(preview)):
             matched_members.extend((wire for wire in sorted(member_names) if not len(wire) < 3 if re.search(f'(?<![A-Za-z0-9_-]){re.escape(wire)}(?![A-Za-z0-9_-])', preview)))
         matched_flags = sorted(set(flags) & family_flags)

@@ -28,14 +28,14 @@ from nominal_refactor_advisor.resident_store import ResidentRepoStore, Singleton
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, end_line_numbers, optional_values, variadic_parameters
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope, TypeCheckingGuardProjection
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.ast_projection import CallKeyword, ExpressionReference, CallKeywords, KeyT, NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue, single_name_targets, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import CallKeyword, ExpressionReference, CallKeywords, KeyT, NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue, single_name_targets
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, StableCacheDigest, fast_portable_cache_digest, CollectedFamilyCacheContext, CompactModuleIdentity, CollectedFamily, suspend_cyclic_gc, CollectedFamilyDemand, LexicalSyntaxScope, ModuleAnnotationEvaluationMode, ParsedModule, ParsedModuleFact, SourceModule, collect_family_items, fast_ast_dump, statements_without_docstring
 from nominal_refactor_advisor.class_method_facets import CompactClassMethod, DecoratorBindings, _compact_class_methods, _is_classmethod
 from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary
 from nominal_refactor_advisor.class_references import ClassReferenceRole, CompactClassReference, CompactScriptScope, reads_as_type, subclass_test_subject
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _UniqueKnownSymbolSuffixIndex, referenced_bases, _terminal_reference_name, _unique_known_symbol_by_suffix, followed_reexports, iter_class_definitions
-from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration, CompactClassSyntaxFacets, CompactKeyedTableAxis, CompactNamedProjectionSurface, CompactClosedAxisBranchFunction, CompactNamedProjectionSurface, CompactSortedKeyCall, CompactSourceLocation, ModuleClassSyntaxFacets, ModuleClassSyntaxFacetsWithoutAutoregister, _class_nominal_reference_root_names, _class_reference_root_names, _compact_base_argument_sources, _compact_base_key_type_names, _compact_class_member_declarations, _compact_keyed_table_axes, _compact_named_projection_surfaces, _compact_sorted_key_calls, _trim_leading_docstring
+from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration, CompactClassSyntaxFacets, CompactKeyedTableAxis, CompactClosedAxisBranchFunction, CompactNamedProjectionSurface, CompactSortedKeyCall, CompactSourceLocation, ModuleClassSyntaxFacets, ModuleClassSyntaxFacetsWithoutAutoregister, _class_nominal_reference_root_names, _class_reference_root_names, _compact_base_argument_sources, _compact_base_key_type_names, _compact_class_member_declarations, _compact_keyed_table_axes, _compact_named_projection_surfaces, _compact_sorted_key_calls, _trim_leading_docstring
 from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplicityProjection, SequenceViews, UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.class_mro import ClassMroAuthority, NativeMroBase, DeclarationMroType, DeclaredBases, ProvedCreationBases
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
@@ -1777,15 +1777,14 @@ class _ModuleStarImportOrigins(ParsedModuleFact):
     def derive(cls, parsed_module: ParsedModule) -> Self:
         if '*' not in parsed_module.source: return cls(())
         origins: list[CompactModuleStarImportOrigin] = []
-        class ModuleScopeStarImportCollector(ast.NodeVisitor):
-            def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        stack: list[ast.AST] = list(reversed(parsed_module.module.body))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)): continue
+            if isinstance(node, ast.ImportFrom):
                 if any((alias.name == '*' for alias in node.names)):
                     origins.append(CompactModuleStarImportOrigin.resolved_as(parsed_module.module_path_identity.resolve_import_from_module(imported_module=node.module, level=node.level)))
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> None: return
-            visit_AsyncFunctionDef = visit_FunctionDef
-            def visit_ClassDef(self, node: ast.ClassDef) -> None: return
-            def visit_Lambda(self, node: ast.Lambda) -> None: return
-        ModuleScopeStarImportCollector().visit(parsed_module.module)
+            else: stack.extend(reversed(list(ast.iter_child_nodes(node))))
         return cls(tuple(origins))
 
 def module_star_import_origins(parsed_module: ParsedModule) -> tuple[CompactModuleStarImportOrigin, ...]: return parsed_module.fact(_ModuleStarImportOrigins).origins
@@ -2717,32 +2716,24 @@ def _field_member_collision_lines(node: ast.ClassDef, fields: tuple[CompactDatac
         seen_field_bindings.update(bound_fields)
     return tuple(sorted(collision_lines))
 
-class _DynamicSchemaVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    _ANNOTATION_MUTATORS = frozenset((('__annotations__', 'clear'), ('__annotations__', 'pop'), ('__annotations__', 'popitem'), ('__annotations__', 'setdefault'), ('__annotations__', 'update')))
-    def __init__(self, lines: set[int]) -> None: self._lines = lines
-    def visit_ClassDef(self, child: ast.ClassDef) -> None: return None
-    def visit_FunctionDef(self, child: ast.FunctionDef) -> None: return None
-    def visit_Lambda(self, child: ast.Lambda) -> None: return None
-    def visit_AnnAssign(self, child: ast.AnnAssign) -> None: self._lines.add(child.lineno)
-    def visit_Name(self, child: ast.Name) -> None:
-        if child.id == '__annotations__' and isinstance(child.ctx, ast.Store): self._lines.add(child.lineno)
-    def visit_Subscript(self, child: ast.Subscript) -> None:
-        if isinstance(child.ctx, ast.Store | ast.Del) and isinstance(child.value, ast.Name) and (child.value.id == '__annotations__'): self._lines.add(child.lineno)
-        self.generic_visit(child)
-    def visit_Call(self, child: ast.Call) -> None:
-        if (called_parts := ExpressionReference.decoded(child.func).attribute_chain) == ('exec',) or called_parts in self._ANNOTATION_MUTATORS: self._lines.add(child.lineno)
-        elif len(called_parts or ()) == 2 and called_parts[-1] in {'setdefault', 'update'} and isinstance(child.func, ast.Attribute) and isinstance(child.func.value, ast.Call) and (ExpressionReference.decoded(child.func.value.func).attribute_chain in {('locals',), ('vars',)}):
-            self._lines.add(child.lineno)
-        self.generic_visit(child)
+_ANNOTATION_MUTATORS = frozenset((('__annotations__', 'clear'), ('__annotations__', 'pop'), ('__annotations__', 'popitem'), ('__annotations__', 'setdefault'), ('__annotations__', 'update')))
 
 def _dynamic_dataclass_schema_lines(node: ast.ClassDef) -> tuple[int, ...]:
     lines: set[int] = set()
-    visitor: _DynamicSchemaVisitor | None = None
+    def walk(cur: ast.AST) -> None:
+        match cur:
+            case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda(): return
+            case ast.AnnAssign(): lines.add(cur.lineno); return
+            case ast.Name(id='__annotations__', ctx=ast.Store()): lines.add(cur.lineno); return
+            case ast.Subscript(ctx=ast.Store() | ast.Del(), value=ast.Name(id='__annotations__')): lines.add(cur.lineno)
+            case ast.Call():
+                if (cp := ExpressionReference.decoded(cur.func).attribute_chain) == ('exec',) or cp in _ANNOTATION_MUTATORS or (len(cp or ()) == 2 and cp[-1] in {'setdefault', 'update'} and isinstance(cur.func, ast.Attribute) and isinstance(cur.func.value, ast.Call) and ExpressionReference.decoded(cur.func.value.func).attribute_chain in {('locals',), ('vars',)}):
+                    lines.add(cur.lineno)
+        for ch in ast.iter_child_nodes(cur): walk(ch)
     for statement in node.body:
         match statement:
             case ast.AnnAssign() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Pass() | ast.Expr(value=ast.Constant()): continue
-        if visitor is None: visitor = _DynamicSchemaVisitor(lines)
-        visitor.visit(statement)
+        walk(statement)
     return tuple(sorted(lines))
 
 def _dataclass_declaration(module_binding_snapshot: ModuleNominalBindingSnapshot, module_name: str, qualname: str, node: ast.ClassDef, *, type_checking_import_aliases: Mapping[str, str]=_EMPTY_STR_MAPPING, module_type_variable_names: frozenset[str]=frozenset(), module_literal_constants: frozenset[str]=frozenset()) -> CompactDataclassFacet:

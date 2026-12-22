@@ -2,7 +2,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from functools import lru_cache, cached_property
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import fcntl
@@ -720,12 +720,10 @@ class AnalysisFindingCache:
             return
         def validated_chunks() -> Iterator[tuple[RefactorFinding, ...]]:
             for chunk in chunk_iterator:
-                for offset in range(0, len(chunk), storage.finding_chunk_size): yield self._validated_rebased_chunk(identity, list(chunk[offset:offset + storage.finding_chunk_size]))
+                for offset in range(0, len(chunk), storage.finding_chunk_size): yield _rebase_findings(require_findings(list(chunk[offset:offset + storage.finding_chunk_size]), cache_surface=AnalysisFindingCacheEntryPayload.__name__), identity.presentation_roots, identity.presentation_roots)
         try: storage.store_finding_chunks_atomic(storage.entry_path(identity), identity, finding_count, validated_chunks())
         except (OSError, CacheCheckoutPathError):
             for _chunk in chunk_iterator: pass
-    @staticmethod
-    def _validated_rebased_chunk(identity: AnalysisCacheEntryIdentity, findings: list[RefactorFinding]) -> tuple[RefactorFinding, ...]: return _rebase_findings(require_findings(findings, cache_surface=AnalysisFindingCacheEntryPayload.__name__), identity.presentation_roots, identity.presentation_roots)
     def store(self, identity: AnalysisCacheEntryIdentity, findings: list[RefactorFinding], *, latest_pointer_policy: AnalysisLatestPointerPolicy=AnalysisLatestPointerPolicy.UPDATE) -> None:
         if (storage := self.storage()) is None: return
         try:

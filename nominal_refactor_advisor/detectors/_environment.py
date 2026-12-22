@@ -43,8 +43,6 @@ def _import_aliases_from_module(module: ast.Module) -> _ImportAliases:
             for alias in statement.names: imported_members.setdefault(alias.name, set()).add(ImportBoundNameProjection(statement).alias_bound_name(alias))
     return (frozenset(os_modules), {k: frozenset(v) for k, v in imported_members.items()})
 
-def _aliases_read_names(aliases: _ImportAliases) -> frozenset[str]:
-    return aliases[0] | frozenset((name for read_kind in EnvironmentReadKind for name in aliases[1].get(read_kind.os_member_name, frozenset())))
 
 def _assignment_nodes(nodes: Iterable[ast.AST]) -> tuple[ast.Assign | ast.AnnAssign, ...]:
     return tuple((node for node, _supplied in StatementValues.keyed(((node, node) for node in nodes if isinstance(node, (ast.Assign, ast.AnnAssign)))).supplied))
@@ -251,7 +249,7 @@ class _EnvironmentBooleanModuleProjection:
     wrapper_facts: tuple[_FixedKeyAuthorityWrapperFact, ...]
     @classmethod
     def from_scopes(cls, scopes: tuple[_FunctionScope, ...], aliases: _ImportAliases) -> _EnvironmentBooleanModuleProjection:
-        read_names = _aliases_read_names(aliases)
+        read_names = (aliases[0] | frozenset((name for read_kind in EnvironmentReadKind for name in aliases[1].get(read_kind.os_member_name, frozenset()))))
         return cls(
             parser_sites=tuple((site for scope in scopes if any((isinstance(n, ast.Name) and n.id in read_names for n in scope.nodes)) for site in _environment_boolean_parser_sites(scope, aliases))) if read_names else (),
             authorities=tuple((_DeclaredEnvironmentFlagAuthority(scope.module.file_path, scope.node.lineno, scope.symbol, scope.authority_selectors) for scope in scopes if _scope_has_declared_authority_shape(scope))),

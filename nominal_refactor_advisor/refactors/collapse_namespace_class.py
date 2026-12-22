@@ -20,7 +20,7 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import _TextSpanEdit
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind, _DECORATOR_BINDINGS
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.semantic_match import as_ast, is_load_context, is_store_context, name_id
+from nominal_refactor_advisor.semantic_match import is_load_context, is_store_context, name_id
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _DISALLOWED_METHOD_DECORATORS: frozenset[str] = frozenset({'property', 'cached_property', 'abstractmethod', 'abstractclassmethod', 'abstractstaticmethod'})

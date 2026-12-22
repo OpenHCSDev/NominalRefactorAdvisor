@@ -180,11 +180,7 @@ class _ModuleFamily:
     def is_registry_family(self) -> bool:
         for kw in self.base.keywords:
             if kw.arg == 'metaclass' and ast.unparse(kw.value).rsplit('.', 1)[-1] == 'AutoRegisterMeta': return True
-        probe = _RegistryDeclProbe()
-        for stmt in self.base.body:
-            probe.visit(stmt)
-            if probe.declares_registry: return True
-        return False
+        return any((ExpressionReference.decoded(stmt.target).identifier == '__registry__' if isinstance(stmt, ast.AnnAssign) else isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and ExpressionReference.decoded(stmt.targets[0]).identifier == '__registry__' for stmt in self.base.body))
     @property
     def is_dispatch_strategy_family(self) -> bool: return any((stmt.args.args and stmt.args.args[0].arg == '_dispatch_strategy' for owner in self.declared for stmt in FunctionDefinition.within(owner.body)))
     @property
@@ -200,14 +196,6 @@ class _ModuleFamily:
     def empty_key_siblings(self) -> tuple[str, ...]: return tuple((member.name for member in self.members if not any(FunctionDefinition.within(member.body))))
     @property
     def is_two_member_optional_wrapper(self) -> bool: return False if len(self.members) != 2 or not any((stmt.name == 'from_optional' for stmt in FunctionDefinition.within(self.base.body))) else sorted((_instance_field_count_probe(member.body) for member in self.members)) == [0, 1]
-
-class _RegistryDeclProbe(ast.NodeVisitor):
-    def __init__(self) -> None: self.declares_registry = False
-    def generic_visit(self, node: ast.AST) -> None: return
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if ExpressionReference.decoded(node.target).identifier == '__registry__': self.declares_registry = True
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1 and ExpressionReference.decoded(node.targets[0]).identifier == '__registry__': self.declares_registry = True
 
 def _constant_key_assign_probe(node: ast.AST):
     if (node := as_ast(node, ast.Assign)) is None: return ''

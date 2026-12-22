@@ -98,7 +98,7 @@ class CallsQueryVerb(SubtreeScoped):
             unresolved_receivers[typed.token] = unresolved
         hits.sort(key=lambda item: (-item[5], item[0], item[1], item[3], item[6]))
         in_loop_count = sum((1 for item in hits if item[5] > 0))
-        counts_by_target: dict[str, int] = {tok: 0 for tok in targets}
+        counts_by_target: dict[str, int] = dict.fromkeys(targets, 0)
         for item in hits: counts_by_target[item[3]] = counts_by_target.get(item[3], 0) + 1
         breakdown = ', '.join((f'{tok}={counts_by_target[tok]}' for tok in targets))
         scope_note = f" --in {','.join(subtrees)}" if subtrees else ''

@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
-from typing import Generic, TypeAlias, TypeVar, cast
+from typing import TypeVar, cast
 from nominal_refactor_advisor.annotation_semantics import CLASSVAR_ANNOTATION_AUTHORITY, TypeWrapper
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, end_line_numbers, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, StatementValue, StatementValues, single_name_targets
@@ -15,7 +15,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule, ScopedAstObservatio
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, build_compact_class_family_index
-from nominal_refactor_advisor.class_method_facets import CompactClassMethod, CompactClassMethodSemanticProfile, CompactMethodSemanticCoordinate, CompactMethodSemanticCoordinateKind, MethodFamilyResidueRole
+from nominal_refactor_advisor.class_method_facets import CompactClassMethod, CompactMethodSemanticCoordinate, CompactMethodSemanticCoordinateKind, MethodFamilyResidueRole
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.class_syntax_facets import annotation_type_names
 from nominal_refactor_advisor.collection_algebra import sorted_tuple

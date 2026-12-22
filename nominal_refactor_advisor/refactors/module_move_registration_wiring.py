@@ -1,7 +1,7 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, CallNodeCollector, ExpressionReference, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ExpressionReference
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from ..module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 import ast
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from abc import ABC, abstractmethod
@@ -23,7 +23,6 @@ from nominal_refactor_advisor.declaration_dependencies import DeclarationDepende
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.package_walks import _TopLevelClassCollector
 from nominal_refactor_advisor.refactors.answered_method import bound_constant_string
 from nominal_refactor_advisor.refactors.module_move_redirects import FilesReachingModule, _RunOnlyImports
 from nominal_refactor_advisor.value_expression import CompactValueExpression
@@ -187,26 +186,19 @@ def _record_hook_target_write(probe: _InitSubclassEscapeProbe, target: ast.expr,
         if probe.binds_on_owned(target): probe.owned.add(probe.path(target))
         elif not probe.is_owned(target.value): probe.escape_through(target)
     elif isinstance(target, ast.Subscript) and not probe.is_owned(target.value): probe.escape_through(target.value)
-_SkipsNestedScopes = declare_member('_SkipsNestedScopes', (FunctionDefVisitorMixin, ast.NodeVisitor), visit_FunctionDef=lambda self, node: None, visit_Lambda=lambda self, node: None)
-
-class _InitSubclassEscapeProbe(_SkipsNestedScopes):
+class _InitSubclassEscapeProbe:
     def __init__(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         positional = (*function.args.posonlyargs, *function.args.args)
         self.cls_name = positional[0].arg if positional else 'cls'
         self.owned = {self.cls_name}
         self.escapes = False
         self.escaped_attributes: set[str] = set()
-        'The class attributes (`Base.registry`, `cls._registry`) writes escape into.'
         self.escapes_opaquely = False
-        'Whether a write escapes into anything but a class attribute.'
     def escape_through(self, receiver: ast.expr) -> None:
         if len((chain := (ExpressionReference.decoded(receiver).attribute_chain or ()))) >= 2:
-            self.escapes = True
-            self.escaped_attributes.add(chain[-1])
+            self.escapes = True; self.escaped_attributes.add(chain[-1])
         else: self.escape_opaquely()
-    def escape_opaquely(self) -> None:
-        self.escapes = True
-        self.escapes_opaquely = True
+    def escape_opaquely(self) -> None: self.escapes = self.escapes_opaquely = True
     @staticmethod
     def path(node: ast.expr) -> str: return ExpressionReference.decoded(node).qualified_name or ''
     def is_owned(self, node: ast.expr) -> bool: return _is_fresh_value(node) or self.path(node) in self.owned
@@ -214,40 +206,40 @@ class _InitSubclassEscapeProbe(_SkipsNestedScopes):
     def binds_on_owned(self, target: ast.expr) -> bool: return len((chain := (ExpressionReference.decoded(target).attribute_chain or ()))) == 2 and chain[0] in self.owned
     def _write(self, target: ast.expr, value: ast.expr) -> None: _record_hook_target_write(self, target, value_owned=self.is_owned(value))
     def _write_unowned(self, target: ast.expr) -> None: _record_hook_target_write(self, target, value_owned=False)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if all((self.binds_on_owned(target) for target in node.targets)): self._visit_kept_construction(node.value)
-        else: self.visit(node.value)
-        for target in node.targets: self._write(target, node.value)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if node.value is None:
-            self.generic_visit(node)
-            self._write_unowned(node.target)
-            return
-        if self.binds_on_owned(node.target): self._visit_kept_construction(node.value)
-        else: self.visit(node.value)
-        self._write(node.target, node.value)
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        self.visit(node.value)
-        _record_hook_target_write(self, node.target, value_owned=self.is_owned(node.target))
-    def visit_Delete(self, node: ast.Delete) -> None:
-        for target in node.targets: self._write_unowned(target)
-    def visit_Global(self, node: ast.Global) -> None: self.escape_opaquely()
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None: self.escape_opaquely()
-    def visit_For(self, node: ast.For) -> None:
-        self.visit(node.iter)
-        self._write_unowned(node.target)
-        for statement in (*node.body, *node.orelse): self.visit(statement)
-    def _visit_kept_construction(self, value: ast.expr) -> None:
-        for child in _call_arguments_probe_fn(value): self.visit(child)
-    def visit_Call(self, node: ast.Call) -> None:
-        self.generic_visit(node)
-        if (reference := ExpressionReference.decoded((func := node.func))).identifier in _CLASS_LOCAL_BUILTIN_CALLS: return
-        for receiver in _attribute_receiver_probe(func):
-            if _is_super_call(receiver) or self.is_owned(receiver): return
-            if reference.terminal_name in _MUTATING_METHOD_NAMES:
-                self.escape_through(receiver)
-                return
-        if any((self.hands_owned(argument) for argument in (*node.args, *(keyword.value for keyword in node.keywords)))): self.escape_opaquely()
+    def visit(self, node: ast.AST) -> None:
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda(): return
+            case ast.Assign(targets=tgts, value=val):
+                if all(self.binds_on_owned(t) for t in tgts):
+                    for ch in _call_arguments_probe_fn(val): self.visit(ch)
+                else: self.visit(val)
+                for t in tgts: self._write(t, val)
+            case ast.AnnAssign(target=tgt, value=val):
+                if val is None:
+                    for ch in ast.iter_child_nodes(node): self.visit(ch)
+                    self._write_unowned(tgt)
+                else:
+                    if self.binds_on_owned(tgt):
+                        for ch in _call_arguments_probe_fn(val): self.visit(ch)
+                    else: self.visit(val)
+                    self._write(tgt, val)
+            case ast.AugAssign(target=tgt, value=val):
+                self.visit(val); _record_hook_target_write(self, tgt, value_owned=self.is_owned(tgt))
+            case ast.Delete(targets=tgts):
+                for t in tgts: self._write_unowned(t)
+            case ast.Global() | ast.Nonlocal(): self.escape_opaquely()
+            case ast.For(iter=it, target=tgt, body=body, orelse=orelse):
+                self.visit(it); self._write_unowned(tgt)
+                for st in (*body, *orelse): self.visit(st)
+            case ast.Call(func=func):
+                for ch in ast.iter_child_nodes(node): self.visit(ch)
+                if (ref := ExpressionReference.decoded(func)).identifier in _CLASS_LOCAL_BUILTIN_CALLS: return
+                for recv in _attribute_receiver_probe(func):
+                    if _is_super_call(recv) or self.is_owned(recv): return
+                    if ref.terminal_name in _MUTATING_METHOD_NAMES: self.escape_through(recv); return
+                if any(self.hands_owned(a) for a in (*node.args, *(kw.value for kw in node.keywords))): self.escape_opaquely()
+            case _:
+                for ch in ast.iter_child_nodes(node): self.visit(ch)
     @classmethod
     def _hook_probes(cls, class_node: ast.ClassDef, hook_names: frozenset[str]) -> Iterator[_InitSubclassEscapeProbe]:
         for hook in (s for s in class_node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name in hook_names):
@@ -433,37 +425,38 @@ class _RegistryRead:
     scope: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef
     scope_name: str
     def preceding_calls(self) -> tuple[ast.Call, ...]:
-        probe = _CallsProbe()
-        for statement in self.scope.body:
-            if (statement.end_lineno or statement.lineno) < self.line: probe.visit(statement)
-        return tuple(probe.calls)
-_CallsProbe = declare_member('_CallsProbe', (_SkipsNestedScopes, CallNodeCollector))
+        calls: list[ast.Call] = []
+        stack: list[ast.AST] = [s for s in self.scope.body if (s.end_lineno or s.lineno) < self.line]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): continue
+            if isinstance(node, ast.Call): calls.append(node)
+            stack.extend(reversed(list(ast.iter_child_nodes(node))))
+        return tuple(calls)
 
-class _RegistryReadProbe(ast.NodeVisitor):
-    def __init__(self, context: CodemodSelectorContext, file_path: str, family: _RegisteredFamily) -> None:
-        self.binding_proof = context.execution_snapshot().module_binding_proof
-        self.file_path = file_path
-        self.module = context.parsed_module_for_source_path(file_path)
-        self.family = family
-        self.scope: list[str] = []
-        self.functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        self.reads: list[_RegistryRead] = []
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if f"{self.module.module_name}.{'.'.join((*self.scope, node.name))}" in self.family.declaring_symbols: return
-        self.scope.append(node.name)
-        self.generic_visit(node)
-        self.scope.pop()
-    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self.scope.append(node.name)
-        self.functions.append(node)
-        self.generic_visit(node)
-        self.functions.pop()
-        self.scope.pop()
-    visit_FunctionDef = visit_AsyncFunctionDef = _function
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in self.family.registry_attributes and isinstance(node.ctx, ast.Load) and ((witness := self.binding_proof.reference_witness_at(self.module, node.value, line=node.lineno)) is not None) and (witness.qualified_name in self.family.module_by_symbol):
-            self.reads.append(_RegistryRead(file_path=self.file_path, line=node.lineno, module_name=self.module.module_name, reference=ast.unparse(node), family_module_name=self.family.module_by_symbol[witness.qualified_name], scope=self.functions[-1] if self.functions else self.module.module, scope_name='.'.join(self.scope) or self.module.module_name))
-        self.generic_visit(node)
+def _collect_registry_reads(context: CodemodSelectorContext, file_path: str, family: _RegisteredFamily) -> list[_RegistryRead]:
+    binding_proof = context.execution_snapshot().module_binding_proof
+    module = context.parsed_module_for_source_path(file_path)
+    reads: list[_RegistryRead] = []
+    scope: list[str] = []
+    functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, ast.ClassDef):
+            if f"{module.module_name}.{'.'.join((*scope, node.name))}" in family.declaring_symbols: return
+            scope.append(node.name)
+            for child in ast.iter_child_nodes(node): walk(child)
+            scope.pop()
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope.append(node.name); functions.append(node)
+            for child in ast.iter_child_nodes(node): walk(child)
+            functions.pop(); scope.pop()
+            return
+        if isinstance(node, ast.Attribute) and node.attr in family.registry_attributes and isinstance(node.ctx, ast.Load) and ((witness := binding_proof.reference_witness_at(module, node.value, line=node.lineno)) is not None) and (witness.qualified_name in family.module_by_symbol):
+            reads.append(_RegistryRead(file_path=file_path, line=node.lineno, module_name=module.module_name, reference=ast.unparse(node), family_module_name=family.module_by_symbol[witness.qualified_name], scope=functions[-1] if functions else module.module, scope_name='.'.join(scope) or module.module_name))
+        for child in ast.iter_child_nodes(node): walk(child)
+    walk(module.module)
+    return reads
 
 @dataclass(frozen=True)
 class _RegisteredFamily:
@@ -495,12 +488,7 @@ class _RegisteredFamily:
         for module_name in set(self.module_by_symbol.values()):
             if (owner := import_graph.unique_source_file_for_module_name(module_name)) is not None: file_paths.add(owner.file_path)
             file_paths.update((source_file.file_path for source_file, _parsed in FilesReachingModule(context, module_name)))
-        reads: list[_RegistryRead] = []
-        for file_path in sorted(file_paths - excluded_paths):
-            probe = _RegistryReadProbe(context, file_path, self)
-            probe.visit(probe.module.module)
-            reads.extend(probe.reads)
-        return tuple(reads)
+        return tuple(read for file_path in sorted(file_paths - excluded_paths) for read in _collect_registry_reads(context, file_path, self))
 _STRING_IMPORT_CALL_NAMES = frozenset(('import_module', '__import__'))
 _StringImport = declare_record('_StringImport', [('file_path', 'str'), ('call', 'ast.Call'), ('module_names', 'frozenset[str]')], eq=False, namespace={'resolved': classmethod(lambda cls, context, file_path, call: cls(file_path=file_path, call=call, module_names=frozenset((name for argument in call.args[:1] for name in _string_module_names(context, file_path, argument))))), 'site': property(lambda self: f'{self.file_path}:{self.call.lineno} `{ast.unparse(self.call)}`')})
 
@@ -512,22 +500,20 @@ def _string_module_names(context: CodemodSelectorContext, file_path: str, argume
 
 def _is_string_import(call: ast.Call) -> bool: return ExpressionReference.decoded(call.func).terminal_name in _STRING_IMPORT_CALL_NAMES
 
-class _StringImportLoaderProbe(ast.NodeVisitor):
-    def __init__(self, module_name: str) -> None:
-        self.scope = [module_name]
-        self.calls_by_function: dict[str, list[ast.Call]] = {}
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.scope.append(node.name)
-        self.generic_visit(node)
-        self.scope.pop()
-    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self.scope.append(node.name)
-        self.generic_visit(node)
-        self.scope.pop()
-    visit_FunctionDef = visit_AsyncFunctionDef = _function
-    def visit_Call(self, node: ast.Call) -> None:
-        if _is_string_import(node) and len(self.scope) > 1: self.calls_by_function.setdefault('.'.join(self.scope), []).append(node)
-        self.generic_visit(node)
+def _collect_string_import_calls(module_name: str, tree: ast.AST) -> dict[str, list[ast.Call]]:
+    scope = [module_name]
+    calls_by_function: dict[str, list[ast.Call]] = {}
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope.append(node.name)
+            for child in ast.iter_child_nodes(node): walk(child)
+            scope.pop()
+            return
+        if isinstance(node, ast.Call) and _is_string_import(node) and len(scope) > 1:
+            calls_by_function.setdefault('.'.join(scope), []).append(node)
+        for child in ast.iter_child_nodes(node): walk(child)
+    walk(tree)
+    return calls_by_function
 
 @dataclass(frozen=True)
 class _StringAnchorLoaders:
@@ -537,9 +523,7 @@ class _StringAnchorLoaders:
         imports_by_function: dict[str, tuple[_StringImport, ...]] = {}
         for source_file in context.source_index.files:
             if 'import_module' not in (source := context.sources_by_file_path.get(source_file.file_path, '')) and '__import__' not in source: continue
-            probe = _StringImportLoaderProbe(source_file.module_name)
-            probe.visit(context.parsed_module_for_source_path(source_file.file_path).module)
-            for function, calls in probe.calls_by_function.items():
+            for function, calls in _collect_string_import_calls(source_file.module_name, context.parsed_module_for_source_path(source_file.file_path).module).items():
                 loads = tuple((string_import for call in calls if (string_import := _StringImport.resolved(context, source_file.file_path, call)).module_names & frozenset(anchor_modules)))
                 if loads: imports_by_function[function] = loads
         return cls(imports_by_function=imports_by_function)
@@ -742,10 +726,13 @@ def _family_walk_registers_destination(context: CodemodSelectorContext, source_p
 
 def _moved_selection_is_self_owned_registration_family(context: CodemodSelectorContext, source_table: ModuleSymbolTable, selection: SourceTopLevelSymbolMoveSelection) -> bool:
     source_module = context.parsed_module_for_source_path(source_table.file_path)
-    collector = _TopLevelClassCollector()
-    for declaration in selection.declarations:
-        for stmt in declaration.statements: collector.visit(stmt)
-    if not (moved_class_stmts := collector.classes): return False
+    moved_class_stmts: list[ast.ClassDef] = []
+    stack: list[ast.AST] = [stmt for declaration in selection.declarations for stmt in declaration.statements]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.ClassDef): moved_class_stmts.append(node)
+        else: stack.extend(ast.iter_child_nodes(node))
+    if not moved_class_stmts: return False
     moved_by_symbol = {f'{source_module.module_name}.{stmt.name}': stmt for stmt in moved_class_stmts}
     saw_registering = False
     for symbol, class_node in moved_by_symbol.items():

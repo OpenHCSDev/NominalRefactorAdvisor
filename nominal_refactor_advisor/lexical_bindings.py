@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import ClassVar, Generic, Self, TypeVar
 from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
-from nominal_refactor_advisor.ast_field_decoders import alias_names, capture_names, declared_annotations, import_modules, kwarg_parameters, vararg_parameters
+from nominal_refactor_advisor.ast_field_decoders import alias_names, declared_annotations, import_modules, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace, PythonModulePathIdentity
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
@@ -83,31 +83,27 @@ class FunctionParameterSource(FunctionArgumentSource, ABC):
 DefaultedParameterSource = declare_record('DefaultedParameterSource', [('default', 'ast.expr')], _bases=(FunctionParameterSource,), slots=True, namespace={'answer': lambda self, question: question.defaulted(self)})
 UndefaultedParameterSource = declare_record('UndefaultedParameterSource', _bases=(FunctionParameterSource,), slots=True, namespace={'answer': lambda self, question: question.undefaulted(self)})
 
-class DictionaryEvaluationVisitor[DictionaryResultT](ast.NodeVisitor):
-    def visit_Dict(self, node: ast.Dict) -> DictionaryResultT | None:
+class FunctionAnnotationVisitor:
+    __slots__ = ()
+    @staticmethod
+    def default_roots(arguments: ast.arguments) -> tuple[ast.expr, ...]: return tuple((default for default in (*arguments.defaults, *arguments.kw_defaults) if default is not None))
+    def visit(self, node: ast.AST) -> object: return getattr(self, 'visit_' + type(node).__name__, self.generic_visit)(node)
+    def generic_visit(self, node: ast.AST) -> object:
+        for child in ast.iter_child_nodes(node): self.visit(child)
+        return None
+    def visit_argument_defaults(self, arguments: ast.arguments) -> None:
+        for default in self.default_roots(arguments): self.visit(default)
+    def visit_Lambda(self, node: ast.Lambda) -> None: self.visit_argument_defaults(node.args)
+    def visit_Dict(self, node: ast.Dict) -> object:
         for key, value in zip(node.keys, node.values):
             if key is not None: self.visit(key)
             self.visit(value)
         return None
-
-AsyncCompoundStatementVisitor = declare_member('AsyncCompoundStatementVisitor', (ast.NodeVisitor,), visit_AsyncFunctionDef=lambda self, node: (self.visit_FunctionDef(node), None)[1], visit_AsyncFor=lambda self, node: (self.visit_For(node), None)[1], visit_AsyncWith=lambda self, node: (self.visit_With(node), None)[1], visit_TryStar=lambda self, node: (self.visit_Try(node), None)[1])
-
-class FunctionDefaultVisitor(ast.NodeVisitor):
-    __slots__ = ()
-    @staticmethod
-    def default_roots(arguments: ast.arguments) -> tuple[ast.expr, ...]: return tuple((default for default in (*arguments.defaults, *arguments.kw_defaults) if default is not None))
-    def visit_argument_defaults(self, arguments: ast.arguments) -> None:
-        for default in self.default_roots(arguments): self.visit(default)
-    def visit_Lambda(self, node: ast.Lambda) -> None: self.visit_argument_defaults(node.args)
-
-class FunctionAnnotationVisitor(FunctionDefaultVisitor):
     def visit_function_annotations(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: self.visit_unordered_annotations(FunctionArgumentSource.annotation_roots(FunctionArgumentSource.from_arguments(node.args), node))
     def visit_annotation(self, expression: ast.expr) -> None: self.visit(expression)
     def visit_ordered_annotations(self, roots: tuple[ast.expr, ...]) -> None:
         for expression in roots: self.visit_annotation(expression)
-    def visit_unordered_annotations(self, roots: tuple[ast.expr, ...]) -> None:
-        # Inventory consumers retain all roots without asserting execution order.
-        self.visit_ordered_annotations(roots)
+    def visit_unordered_annotations(self, roots: tuple[ast.expr, ...]) -> None: self.visit_ordered_annotations(roots)
 
 def _member_order(name: str) -> tuple[int, str, str]: return (0 if name.isupper() and len(name) > 1 else 1 if name[:1].isupper() else 2, name.lower(), name)
 
@@ -242,70 +238,44 @@ class ImportBoundNameProjection:
         return "".join(ImportAlias.from_alias(alias).bound_names_in(self.declaration))
 
 @dataclass(slots=True)
-class ScopeBindingCollector(ast.NodeVisitor):
+class ScopeBindingCollector:
     bound_names: set[str] = field(default_factory=set)
     global_names: set[str] = field(default_factory=set)
     nonlocal_names: set[str] = field(default_factory=set)
     binding_nodes: dict[str, list[ast.AST]] = field(default_factory=dict)
-    """Each bound name's binding statements or targets, so a read can ask which of
-    them can run before it."""
     synchronous_function_nodes: list[ast.FunctionDef] = field(default_factory=list, init=False, repr=False)
-    """Synchronous declarations retained at the AST visitor boundary, not call targets."""
-    def visit(self, node: ast.AST) -> None:
-        if type(self) is not ScopeBindingCollector:
-            super(ScopeBindingCollector, self).visit(node)
-            return
-        _collect_scope_bindings((node,), self.bound_names, self.binding_nodes, self.global_names, self.nonlocal_names, self.synchronous_function_nodes)
-    def bind(self, names: Iterable[str], node: ast.AST) -> None:
-        for name in names:
-            self.bound_names.add(name)
-            self.binding_nodes.setdefault(name, []).append(node)
-    def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, (ast.Store, ast.Del)): self.bind((node.id,), node)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.synchronous_function_nodes.append(node)
-        self._visit_function_header(node)
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None: self._visit_function_header(node)
-    def _visit_function_header(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self.bind((node.name,), node)
-        for decorator in node.decorator_list: self.visit(decorator)
-        self.visit(node.args)
-        for declared_annotation in declared_annotations(node): self.visit(declared_annotation)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.bind((node.name,), node)
-        for expression in (*node.decorator_list, *node.bases, *node.keywords): self.visit(expression)
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None: self.bind((node.name.id,), node)
-    def visit_Lambda(self, node: ast.Lambda) -> None: self.visit(node.args)
-    def visit_Import(self, node: ast.Import) -> None: self.bind(ImportBoundNameProjection(node).names(), node)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self.bind(ImportBoundNameProjection(node).names(), node)
-    def visit_Global(self, node: ast.Global) -> None: self.global_names.update(node.names)
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None: self.nonlocal_names.update(node.names)
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        self.bind(capture_names(node), node)
-        self.generic_visit(node)
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        self.bind(capture_names(node), node)
-        self.generic_visit(node)
-    def visit_MatchStar(self, node: ast.MatchStar) -> None: self.bind(capture_names(node), node)
-    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-        self.bind(capture_names(node), node)
-        self.generic_visit(node)
-    def visit_ListComp(self, node: ast.ListComp) -> None: _ComprehensionContainingScopeBindingCollector(self.bound_names, binding_nodes=self.binding_nodes).generic_visit(node)
-    visit_SetComp = visit_ListComp
-    visit_DictComp = visit_ListComp
-    visit_GeneratorExp = visit_ListComp
+    def visit(self, node: ast.AST) -> None: _collect_scope_bindings((node,), self.bound_names, self.binding_nodes, self.global_names, self.nonlocal_names, self.synchronous_function_nodes)
 
-ImportSeparatingScopeBindingCollector = declare_record('ImportSeparatingScopeBindingCollector', [('imports', 'list[ast.Import | ast.ImportFrom]', field(default_factory=list))], _bases=(ScopeBindingCollector,), frozen=False, slots=True, namespace={'visit_Import': lambda self, node: (self.imports.append(node), None)[1], 'visit_ImportFrom': lambda self, node: (self.imports.append(node), None)[1]})
-
-class _ComprehensionContainingScopeBindingCollector(ScopeBindingCollector):
-    def visit_Name(self, node: ast.Name) -> None: return
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        self.bind(_store_names(node.target), node)
-        self.visit(node.value)
+@dataclass(slots=True)
+class ImportSeparatingScopeBindingCollector(ScopeBindingCollector):
+    imports: list[ast.Import | ast.ImportFrom] = field(default_factory=list)
+    def visit(self, node: ast.AST) -> None: _collect_scope_bindings((node,), self.bound_names, self.binding_nodes, self.global_names, self.nonlocal_names, self.synchronous_function_nodes, self.imports)
 
 def _store_names(target: ast.expr) -> tuple[str, ...]: return AssignmentTargetNameProjection(target).names
 
-def _collect_scope_bindings(nodes: Iterable[ast.AST], bound_names: set[str], binding_nodes: dict[str, list[ast.AST]] | None=None, global_names: set[str] | None=None, nonlocal_names: set[str] | None=None, sync_funcs: list[ast.FunctionDef] | None=None) -> None:
+def _collect_comprehension_bindings(comp: ast.AST, bound_names: set[str], binding_nodes: dict[str, list[ast.AST]] | None) -> None:
+    stack: list[ast.AST] = list(ast.iter_child_nodes(comp))
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.NamedExpr):
+            for name in _store_names(cur.target):
+                bound_names.add(name)
+                if binding_nodes is not None: binding_nodes.setdefault(name, []).append(cur)
+            stack.append(cur.value)
+        elif isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            bound_names.add(cur.name)
+            if binding_nodes is not None: binding_nodes.setdefault(cur.name, []).append(cur)
+            stack.extend(cur.decorator_list)
+            stack.append(cur.args)
+            if cur.returns is not None: stack.append(cur.returns)
+        elif isinstance(cur, ast.ClassDef):
+            bound_names.add(cur.name)
+            if binding_nodes is not None: binding_nodes.setdefault(cur.name, []).append(cur)
+            stack.extend(cur.decorator_list); stack.extend(cur.bases); stack.extend(cur.keywords)
+        elif isinstance(cur, ast.Lambda): stack.append(cur.args)
+        elif not isinstance(cur, ast.Name): stack.extend(ast.iter_child_nodes(cur))
+
+def _collect_scope_bindings(nodes: Iterable[ast.AST], bound_names: set[str], binding_nodes: dict[str, list[ast.AST]] | None=None, global_names: set[str] | None=None, nonlocal_names: set[str] | None=None, sync_funcs: list[ast.FunctionDef] | None=None, separated_imports: list[ast.Import | ast.ImportFrom] | None=None, skip_if_body: Callable[[ast.expr], bool] | None=None) -> None:
     ast_type, list_type = ast.AST, list
     name_type, store_type, del_type = ast.Name, ast.Store, ast.Del
     func_type, async_func_type, class_type, type_alias_type, lambda_type = ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.TypeAlias, ast.Lambda
@@ -349,6 +319,9 @@ def _collect_scope_bindings(nodes: Iterable[ast.AST], bound_names: set[str], bin
             stack_append(cur.args)  # type: ignore[attr-defined]
             continue
         if cur_type is import_type or cur_type is import_from_type:
+            if separated_imports is not None:
+                separated_imports.append(cur)  # type: ignore[arg-type]
+                continue
             for alias in cur.names:  # type: ignore[attr-defined]
                 if cur_type is import_type: imp_name = alias.asname or alias.name.split('.', 1)[0]
                 elif alias.name != '*': imp_name = alias.asname or alias.name
@@ -369,7 +342,12 @@ def _collect_scope_bindings(nodes: Iterable[ast.AST], bound_names: set[str], bin
                 if binding_nodes is not None: binding_nodes.setdefault(cap, []).append(cur)
             if cur_type is match_star_type: continue
         elif cur_type in comp_types:
-            _ComprehensionContainingScopeBindingCollector(bound_names, binding_nodes=binding_nodes if binding_nodes is not None else {}).generic_visit(cur)
+            _collect_comprehension_bindings(cur, bound_names, binding_nodes)
+            continue
+        elif skip_if_body is not None and cur_type is ast.If:
+            stack_append(cur.test)  # type: ignore[attr-defined]
+            if not skip_if_body(cur.test): stack.extend(cur.body)  # type: ignore[attr-defined]
+            stack.extend(cur.orelse)  # type: ignore[attr-defined]
             continue
         node_dict = cur.__dict__
         for field_name in cur_type._fields:

@@ -21,7 +21,7 @@ class ImportClosure:
         def dependencies(module: str) -> list[str]:
             parents = [module.rsplit('.', depth)[0] for depth in range(1, module.count('.') + 1)]
             return [*sorted(upstream.get(module, ())), *(p for p in parents if p in known)]
-        importer: dict[str, str] = {start: '' for start in starts}
+        importer: dict[str, str] = dict.fromkeys(starts, '')
         boundary: dict[str, set[str]] = defaultdict(set)
         queue = deque(starts)
         while queue:

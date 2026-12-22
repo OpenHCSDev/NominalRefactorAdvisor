@@ -679,8 +679,7 @@ def _optional_callback_trampoline_reason(body: tuple[ast.stmt, ...], receiver: s
     def _visit(node: ast.AST) -> None:
         nonlocal has_other
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1 and isinstance(node.ops[0], (ast.Is, ast.IsNot)):
-            if _is_none_const_expr(node.comparators[0]) and (a := _recv_attr(node.left, receiver)) is not None: probed.add(a)
-            elif _is_none_const_expr(node.left) and (a := _recv_attr(node.comparators[0], receiver)) is not None: probed.add(a)
+            if _is_none_const_expr(node.comparators[0]) and (a := _recv_attr(node.left, receiver)) is not None or _is_none_const_expr(node.left) and (a := _recv_attr(node.comparators[0], receiver)) is not None: probed.add(a)
         elif isinstance(node, ast.Call):
             if (callee := _expr_name_id(node.func)) is not None and callee in param_names: cb_calls.append((node, callee))
             else:

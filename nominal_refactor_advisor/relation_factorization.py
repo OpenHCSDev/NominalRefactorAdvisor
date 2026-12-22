@@ -254,7 +254,7 @@ def factor_provider_cover(relation: RequiredRelation, *, limits: ExactSearchLimi
     _validate_relation_limits(relation, limits)
     intent_count = 1 << len(sorted_tuple(frozenset((_pair.consumer for _pair in relation.pairs))))
     _bounded('fca_intent_subsets', intent_count, limits.max_fca_intent_subsets)
-    lattice = FormalConceptLattice.from_rows(tuple((FactorizationRow.from_mapping(implementation_key, {consumer: True for consumer in relation.consumers_for(implementation_key)}) for implementation_key in relation.implementation_keys)))
+    lattice = FormalConceptLattice.from_rows(tuple((FactorizationRow.from_mapping(implementation_key, dict.fromkeys(relation.consumers_for(implementation_key), True)) for implementation_key in relation.implementation_keys)))
     exact_candidates = tuple((_rectangle for _rectangle in sorted_tuple({ProviderRectangle(implementation_keys=sorted_tuple(concept.extent), consumers=sorted_tuple((attribute_name for attribute_name, attribute_value in concept.intent if attribute_value is True))) for concept in lattice.concepts if concept.extent and any((attribute_value is True for _, attribute_value in concept.intent))}) if _rectangle.pairs <= frozenset(relation.pairs)))
     _bounded('provider_candidates', len(exact_candidates), limits.max_provider_candidates)
     candidates, formal_statistics = (exact_candidates, FormalConceptSearchStatistics(intent_subsets_examined=intent_count, maximal_biclique_candidates=len(exact_candidates)))

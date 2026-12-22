@@ -5,8 +5,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -59,34 +57,23 @@ def _default_return_expr_probe(_root):
 
 def _ellipsis_expr_probe(node: ast.AST): return False if (node := as_ast(node, ast.Constant)) is None else node.value is Ellipsis
 
-class _MethodBodyDefaultProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self._non_delete_count = 0
-        self._all_noop = True
-        self._saw_raise = False
-        self._saw_falsy_return = False
-    def classify(self, func: FunctionNode) -> tuple[bool, bool, bool]:
-        for stmt in _strip_leading_docstring(func.body): self.visit(stmt)
-        return (True, False, False) if self._non_delete_count == 0 else (self._all_noop, self._non_delete_count == 1 and self._saw_raise, self._non_delete_count == 1 and self._saw_falsy_return)
-    def visit_Delete(self, node: ast.Delete) -> None: return
-    def visit_Pass(self, node: ast.Pass) -> None: self._non_delete_count += 1
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self._non_delete_count += 1
-        if not _ellipsis_expr_probe(node.value): self._all_noop = False
-    def visit_Return(self, node: ast.Return) -> None:
-        self._non_delete_count += 1
-        if not (value := node.value): return
-        _probe_is_none, _probe_is_falsy_default = _default_return_expr_probe(value)
-        if _probe_is_none: return
-        self._all_noop = False
-        if _probe_is_falsy_default: self._saw_falsy_return = True
-    def visit_Raise(self, node: ast.Raise) -> None:
-        self._non_delete_count += 1
-        self._all_noop = False
-        self._saw_raise = True
-    def generic_visit(self, node: ast.AST) -> None:
-        self._non_delete_count += 1
-        self._all_noop = False
+def _classify_method_body_default(func: FunctionNode) -> tuple[bool, bool, bool]:
+    non_delete, all_noop, saw_raise, saw_falsy = 0, True, False, False
+    for stmt in _strip_leading_docstring(func.body):
+        if isinstance(stmt, ast.Delete): continue
+        non_delete += 1
+        if isinstance(stmt, ast.Pass): continue
+        if isinstance(stmt, ast.Expr):
+            if not _ellipsis_expr_probe(stmt.value): all_noop = False
+        elif isinstance(stmt, ast.Return):
+            if stmt.value is not None:
+                is_none, is_falsy = _default_return_expr_probe(stmt.value)
+                if not is_none:
+                    all_noop = False
+                    if is_falsy: saw_falsy = True
+        elif isinstance(stmt, ast.Raise): all_noop, saw_raise = False, True
+        else: all_noop = False
+    return (True, False, False) if non_delete == 0 else (all_noop, non_delete == 1 and saw_raise, non_delete == 1 and saw_falsy)
 
 def _body_non_nested_nodes(func: FunctionNode) -> list[ast.AST]:
     found: list[ast.AST] = []
@@ -162,55 +149,6 @@ def _render_forwarded_super_call(subclass_method: FunctionNode, mixin_method: Fu
         case ast.arguments(kwarg=ast.arg(arg=kwarg_name)): parts.append(f'**{kwarg_name}')
     return f"super().{subclass_method.name}({', '.join(parts)})"
 
-def _collect_class_methods_by_symbol(modules: Sequence[ParsedModule], class_index: CompactClassFamilyIndex) -> tuple[dict[str, dict[str, FunctionNode]], dict[str, ast.ClassDef]]:
-    methods_by_symbol: dict[str, dict[str, FunctionNode]] = {}
-    class_nodes: dict[str, ast.ClassDef] = {}
-    for module in modules:
-        def _walk(stmts: Sequence[ast.stmt], prefix: tuple[str, ...]) -> None:
-            for stmt in stmts:
-                match stmt:
-                    case ast.ClassDef(name=cls_name, body=body):
-                        if (sym := class_index.symbol_for(file_path=module.file_path, qualname='.'.join((*prefix, cls_name)))) is not None:
-                            class_nodes[sym] = stmt
-                            cls_methods: dict[str, FunctionNode] = {}
-                            for item in body:
-                                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)): cls_methods[item.name] = item
-                            methods_by_symbol[sym] = cls_methods
-                        _walk(body, (*prefix, cls_name))
-        _walk(module.module.body, ())
-    return (methods_by_symbol, class_nodes)
-
-def find_severed_cooperative_supers(modules: Sequence[ParsedModule]) -> tuple[SeveredCooperativeSuperSite, ...]:
-    class_index = CompactClassFamilyIndex.from_modules(modules)
-    methods_by_symbol, class_nodes = _collect_class_methods_by_symbol(modules, class_index)
-    cooperative_methods: dict[tuple[str, str], tuple[FunctionNode, bool]] = {}
-    for sym, methods in methods_by_symbol.items():
-        ancestors = class_index.ancestor_symbols(sym)
-        for method_name, func in methods.items():
-            if method_name.startswith('__') or _is_abstract_method(func) or (not any((_is_super_call_to(node, method_name) for node in _body_non_nested_nodes(func)))): continue
-            is_pure_mixin = not any((method_name in (anc_methods := methods_by_symbol.get(anc, {})) and (not _is_abstract_method(anc_methods[method_name])) for anc in ancestors))
-            cooperative_methods[sym, method_name] = (func, is_pure_mixin)
-    sites: list[SeveredCooperativeSuperSite] = []
-    for sym, methods in sorted(methods_by_symbol.items()):
-        if (indexed_sub := class_index.class_for(sym)) is None: continue
-        sub_node = class_nodes.get(sym)
-        is_multi_parent = sub_node is not None and len(sub_node.bases) >= 2
-        ancestors = class_index.ancestor_symbols(sym)
-        ancestor_simple_names = frozenset((anc_cls.simple_name for anc_sym in ancestors if (anc_cls := class_index.class_for(anc_sym)) is not None))
-        for method_name, func in sorted(methods.items()):
-            if method_name.startswith('__') or _is_abstract_method(func): continue
-            coop_ancestors: list[tuple[CompactIndexedClass, FunctionNode]] = []
-            for anc_sym in ancestors:
-                if (entry := cooperative_methods.get((anc_sym, method_name))) is None: continue
-                mixin_func, is_pure_mixin = entry
-                if not is_pure_mixin and (not is_multi_parent): continue
-                if (indexed_mixin := class_index.class_for(anc_sym)) is not None: coop_ancestors.append((indexed_mixin, mixin_func))
-            if not coop_ancestors or _method_calls_super_or_mixin(methods, method_name, method_name, ancestor_simple_names): continue
-            primary_mixin, primary_mixin_func = coop_ancestors[0]
-            sites.append(SeveredCooperativeSuperSite(spec=SeveredCooperativeSuperSpec(file_path=indexed_sub.file_path, line=func.lineno, subclass_qualname=indexed_sub.qualname, method_name=method_name, mixin_qualname=primary_mixin.qualname), mixin_file_path=primary_mixin.file_path, mixin_method_line=primary_mixin_func.lineno))
-    sites.sort(key=lambda s: (s.spec.file_path, s.spec.line, s.spec.method_name))
-    return tuple(sites)
-
 def _find_method_on_class(class_node: ast.ClassDef, method_name: str) -> FunctionNode | None:
     for stmt in class_node.body:
         match stmt:
@@ -266,4 +204,4 @@ class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
             insert_line = _body_stmts[0].lineno
             return (SourceInsertion(file_path=file_path, insertion_line=insert_line, inserted_lines=SourceTargetEditor.source_lines(f"{geometry.line_indent(geometry.line_anchor_offset(insert_line))}{('await ' if isinstance(subclass_method, ast.AsyncFunctionDef) else '')}{call_src}\n"), rationale=rationale),)
         raise NeedsInput(f'cooperative mixin `{mixin_qualname}.{subclass_method.name}` wraps or guards `super().{subclass_method.name}`; restore MRO chaining or move the subclass specialization to a hook in source', NeededInput.SOURCE_CHANGE)
-__all__ = ('RestoreCooperativeSuperOperation', 'SeveredCooperativeSuperFindingRecipeSynthesizer', 'SeveredCooperativeSuperSite', 'SeveredCooperativeSuperSpec', 'find_severed_cooperative_supers')
+__all__ = ('RestoreCooperativeSuperOperation', 'SeveredCooperativeSuperFindingRecipeSynthesizer', 'SeveredCooperativeSuperSite', 'SeveredCooperativeSuperSpec')

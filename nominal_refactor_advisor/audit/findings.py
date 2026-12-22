@@ -98,29 +98,28 @@ RuleTerm = declare_member('RuleTerm', (TermKind,), pattern='IMPL-14', clean_form
 ChainProfile = declare_record('ChainProfile', [('kinds', 'tuple[tuple[str, int], ...]')], namespace={'of': classmethod(lambda cls, chain: cls(tuple(((kind.family_name, count) for kind, count in sorted(collections.Counter((TermKind.of(term) for term in chain.values)).items(), key=lambda item: (-item[1], item[0].declared_position())))))), 'dominant': property(lambda self: TermKind.decode(self.kinds[0][0])), 'lead': property(lambda self: self.dominant.pattern or 'OPEN: inspect predicate ownership'), 'render': lambda self: ', '.join((f'{name} {count}' for name, count in self.kinds))})
 
 @dataclass
-class FunctionFacts(ast.NodeVisitor):
+class FunctionFacts:
     node: ast.FunctionDef | ast.AsyncFunctionDef
     qualname: str
     size: int
     keys: dict[str, set[str]] = field(default_factory=lambda: collections.defaultdict(set))
     literal_sets: list[tuple[str, ...]] = field(default_factory=list)
     constructed: set[str] = field(default_factory=set)
-    def visit_Compare(self, node: ast.Compare) -> None:
-        for op, comparator in zip(node.ops, node.comparators):
-            match (op, comparator):
-                case [ast.In() | ast.NotIn(), ast.Set(elts=elements) | ast.Tuple(elts=elements) | ast.List(elts=elements)]:
-                    if (values := _string_literals(elements)): self.literal_sets.append(values)
-        self.generic_visit(node)
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        match node:
-            case ast.Subscript(value=container, slice=ast.Constant(value=str() as key)): self.keys[ast.unparse(container)[:30]].add(key)
-        self.generic_visit(node)
-    def visit_Call(self, node: ast.Call) -> None:
-        match node.func:
-            case ast.Name(id=callee) | ast.Attribute(attr=callee): self.constructed.add(callee)
-        match node:
-            case ast.Call(func=ast.Attribute(value=container, attr='get'), args=[ast.Constant(value=str() as key), *_]): self.keys[ast.unparse(container)[:30]].add(key)
-        self.generic_visit(node)
+    def collect(self) -> Self:
+        for child in ast.walk(self.node):
+            if child is self.node: continue
+            if isinstance(child, ast.Compare):
+                for op, comp in zip(child.ops, child.comparators):
+                    if isinstance(op, (ast.In, ast.NotIn)) and isinstance(comp, (ast.Set, ast.Tuple, ast.List)) and (values := _string_literals(comp.elts)):
+                        self.literal_sets.append(values)
+            elif isinstance(child, ast.Subscript) and isinstance(child.slice, ast.Constant) and isinstance(child.slice.value, str):
+                self.keys[ast.unparse(child.value)[:30]].add(child.slice.value)
+            elif isinstance(child, ast.Call):
+                match child.func:
+                    case ast.Name(id=callee) | ast.Attribute(attr=callee): self.constructed.add(callee)
+                if isinstance(child.func, ast.Attribute) and child.func.attr == 'get' and child.args and isinstance(child.args[0], ast.Constant) and isinstance(child.args[0].value, str):
+                    self.keys[ast.unparse(child.func.value)[:30]].add(child.args[0].value)
+        return self
 
 def _string_literals(elements: list[ast.expr]) -> tuple[str, ...]:
     values = []
@@ -155,9 +154,7 @@ class Package:
             for node in ast.walk(module.module):
                 match node:
                     case ast.FunctionDef(name=name, lineno=start, end_lineno=int() as end) | ast.AsyncFunctionDef(name=name, lineno=start, end_lineno=int() as end):
-                        visitor = FunctionFacts(node, f'{module.file_path}::{name}', end - start + 1)
-                        visitor.generic_visit(node)
-                        collected.append(visitor)
+                        collected.append(FunctionFacts(node, f'{module.file_path}::{name}', end - start + 1).collect())
             facts[module.file_path] = tuple(collected)
         return facts
     @cached_property

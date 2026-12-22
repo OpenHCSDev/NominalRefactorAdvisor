@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
-from nominal_refactor_advisor.ast_projection import CallNodeCollector, CallKeywords, ExpressionReference, visit_children
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, visit_children
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
@@ -282,9 +283,7 @@ class RenameFunctionParameterOperation(AnnotatedRenamePayloadMixin, RepositorySo
                 target_symbol, qualname, parameter_name, new_name, out = (f'{snapshot.parsed_module_for_source_path(target.file_path).module_name}.{fn_node.name}', target.qualname, self.parameter_name, self.new_name, replacements_by_file)
                 for parsed in snapshot.parsed_modules:
                     authority = ModuleNominalBindingAuthority(parsed)
-                    collector = CallNodeCollector()
-                    collector.visit(parsed.module)
-                    for node in collector.calls:
+                    for node in iter_ast_nodes(parsed.module, ast.Call):
                         if authority.qualified_name_at(node.func, line=node.lineno) == target_symbol:
                             _collect_call_keyword_replacements(parsed.file_path, geometry_for(snapshot, geometries, parsed.file_path), node, qualname, parameter_name, new_name, out)
         rationale = self.rationale or f'Rename parameter {self.parameter_name!r} to {self.new_name!r} on `{target.qualname}`.'

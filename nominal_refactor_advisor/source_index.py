@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, Generic, TypeAlias, TypeVar
-from nominal_refactor_advisor.ast_tools import ClassFunctionStackNodeVisitor, CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, PythonModulePathAuthority, flush_family_sqlite_stores, frozen_gc_scope, release_process_heap_pages
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, PythonModulePathAuthority, flush_family_sqlite_stores, frozen_gc_scope, release_process_heap_pages
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_field_metadata, json_report_property
 from nominal_refactor_advisor.models import RefactorFinding
@@ -259,43 +259,6 @@ def iter_statement_definition_nodes(statements: Iterable[ast.stmt]) -> Iterable[
             if statement.orelse: yield from iter_statement_definition_nodes(statement.orelse)
             if statement.finalbody: yield from iter_statement_definition_nodes(statement.finalbody)
 
-class _AstTargetDigestVisitor(ClassFunctionStackNodeVisitor):
-    def __init__(self, file_id: str, file_path: str) -> None:
-        super().__init__()
-        self.file_id = file_id
-        self.file_path = file_path
-        self.targets: list[AstTargetDigest] = []
-        self.target_node_index = UniqueIdentityIndexAuthority[str, AstTargetDigest, AstTargetNode]()
-    def visit_Module(self, node: ast.Module) -> None:
-        for statement in node.body:
-            if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)): self.visit(statement)
-            elif isinstance(statement, _COMPOUND_TOP_LEVEL_STATEMENTS): self.generic_visit(statement)
-    def traverse_statements(self, body: list[ast.stmt]) -> None:
-        for node in iter_statement_definition_nodes(body): self.visit(node)
-    def before_visit_class(self, node: ast.ClassDef) -> None: self._append_target(node, AstTargetNodeKind.CLASS)
-    def before_visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: self._append_target(node, AstTargetNodeKind.METHOD if self.class_stack else AstTargetNodeKind.FUNCTION)
-    def traverse_class_body(self, node: ast.ClassDef) -> None: self.traverse_statements(node.body)
-    def traverse_function_body(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: self.traverse_statements(node.body)
-    def _append_target(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, node_kind: AstTargetNodeKind) -> None:
-        qualname = '.'.join((*self.class_stack, *self.function_stack, node.name))
-        line = node.lineno
-        end_line = node.end_lineno or line
-        parameters = self._parameters(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ()
-        decorators = SURFACE_NAME_PROJECTION.project(node.decorator_list, expand_calls=True)
-        base_names = SURFACE_NAME_PROJECTION.project(node.bases, expand_subscripts=True) if isinstance(node, ast.ClassDef) else ()
-        target_id = STABLE_ID_AUTHORITY.ast_target_id(file_path=self.file_path, node_kind=node_kind, qualname=qualname, line=line, end_line=end_line)
-        target = AstTargetDigest(target_id=target_id, file_id=self.file_id, file_path=self.file_path, node_kind=node_kind, name=node.name, qualname=qualname, line=line, end_line=end_line, parameters=parameters, decorators=decorators, base_names=base_names)
-        self.targets.append(target)
-        self.target_node_index.add(target_id, target, node)
-    @staticmethod
-    def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
-        args = [arg.arg for arg in node.args.posonlyargs]
-        args.extend((arg.arg for arg in node.args.args))
-        if node.args.vararg is not None: args.append(f'*{node.args.vararg.arg}')
-        args.extend((arg.arg for arg in node.args.kwonlyargs))
-        if node.args.kwarg is not None: args.append(f'**{node.args.kwarg.arg}')
-        return tuple(args)
-
 @dataclass(frozen=True)
 class SurfaceNameProjection:
     def project(self, nodes: Iterable[ast.expr], *, expand_calls: bool=False, expand_subscripts: bool=False) -> tuple[str, ...]:
@@ -309,9 +272,41 @@ class SurfaceNameProjection:
 SURFACE_NAME_PROJECTION = SurfaceNameProjection()
 
 def ast_target_digests_authority_artifacts(module: ParsedModule, file_digest: SourceFileDigest) -> AstTargetBuildArtifacts:
-    visitor = _AstTargetDigestVisitor(file_digest.file_id, file_digest.file_path)
-    visitor.visit(module.module)
-    return AstTargetBuildArtifacts(targets=(ast_target_digests_authority_module_target_digest(module, file_digest), *visitor.targets), node_index=AstTargetNodeIndex(visitor.target_node_index.values_by_handle()))
+    targets: list[AstTargetDigest] = [ast_target_digests_authority_module_target_digest(module, file_digest)]
+    node_index = UniqueIdentityIndexAuthority[str, AstTargetDigest, AstTargetNode]()
+    file_id, file_path = file_digest.file_id, file_digest.file_path
+    cls_stack: list[str] = []
+    fn_stack: list[str] = []
+    def record(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, kind: AstTargetNodeKind) -> None:
+        qualname = '.'.join((*cls_stack, *fn_stack, node.name))
+        line, end_line = node.lineno, node.end_lineno or node.lineno
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = node.args
+            params = (*(x.arg for x in a.posonlyargs), *(x.arg for x in a.args), *((f'*{a.vararg.arg}',) if a.vararg else ()), *(x.arg for x in a.kwonlyargs), *((f'**{a.kwarg.arg}',) if a.kwarg else ()))
+            bases: tuple[str, ...] = ()
+        else: params, bases = (), SURFACE_NAME_PROJECTION.project(node.bases, expand_subscripts=True)
+        tid = STABLE_ID_AUTHORITY.ast_target_id(file_path=file_path, node_kind=kind, qualname=qualname, line=line, end_line=end_line)
+        t = AstTargetDigest(target_id=tid, file_id=file_id, file_path=file_path, node_kind=kind, name=node.name, qualname=qualname, line=line, end_line=end_line, parameters=params, decorators=SURFACE_NAME_PROJECTION.project(node.decorator_list, expand_calls=True), base_names=bases)
+        targets.append(t); node_index.add(tid, t, node)
+    def walk_defs(body: list[ast.stmt]) -> None:
+        for node in iter_statement_definition_nodes(body):
+            if isinstance(node, ast.ClassDef):
+                record(node, AstTargetNodeKind.CLASS); cls_stack.append(node.name)
+                try: walk_defs(node.body)
+                finally: cls_stack.pop()
+            else:
+                record(node, AstTargetNodeKind.METHOD if cls_stack else AstTargetNodeKind.FUNCTION); fn_stack.append(node.name)
+                try: walk_defs(node.body)
+                finally: fn_stack.pop()
+    def walk_mod(stmts: list[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)): walk_defs([stmt])
+            elif isinstance(stmt, _COMPOUND_TOP_LEVEL_STATEMENTS):
+                for ch in ast.iter_child_nodes(stmt):
+                    if isinstance(ch, ast.stmt): walk_mod([ch])
+                    elif isinstance(ch, ast.ExceptHandler) or isinstance(ch, ast.match_case): walk_mod(ch.body)
+    walk_mod(module.module.body)
+    return AstTargetBuildArtifacts(targets=tuple(targets), node_index=AstTargetNodeIndex(node_index.values_by_handle()))
 
 def ast_target_digests_authority_module_target_digest(module: ParsedModule, file_digest: SourceFileDigest) -> AstTargetDigest:
     node_kind = AstTargetNodeKind.MODULE

@@ -836,7 +836,7 @@ class _DeferredBranchEntry(_PendingTrajectoryEntry):
     source_state_id_value: str
     depth_value: int
     parent_scan: CodemodWorkflowScan
-    parent_stages: tuple[CodemodRefactorTrajectoryStage, ...]
+    parent_stages: tuple[CodemodRefactorGoalStage, ...]
     class_plan_report: FindingRecipeClassPlanReport
     simulation: CodemodPlanDocumentSimulation
     reproof_reader: int

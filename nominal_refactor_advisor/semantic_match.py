@@ -5,7 +5,7 @@ import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from typing import Any, Callable, ClassVar, Generic, Sequence, TypeVar, cast, overload, Never
+from typing import Any, Callable, Generic, Sequence, TypeVar, cast, overload, Never
 T = TypeVar('T')
 U = TypeVar('U')
 V = TypeVar('V')

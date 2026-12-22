@@ -124,35 +124,19 @@ def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
                     if (ident := ExpressionReference.decoded(_node.target).identifier) is not None: matched_names.update((ident for val in optional_values(_node) if _match_ast(producer_ast, val, {})))
     return matched_names
 
-class _PatternScanner(ast.NodeVisitor):
-    def __init__(self, compiled: _CompiledExpressionPattern) -> None:
-        self.compiled = compiled
-        self.bound_locals: frozenset[str] = frozenset()
-        self.matches: list[tuple[ast.expr, dict[str, ast.expr]]] = []
-    def scope_for_body(self, body: list[ast.stmt]) -> frozenset[str]: return frozenset()
-    def accepts(self, bindings: dict[str, ast.expr], bound_locals: frozenset[str]) -> bool: return True
-    def visit(self, node: ast.AST) -> None:
+def _scan_pattern_matches(module: ast.Module, compiled: _CompiledExpressionPattern, producer_ast: ast.expr | None) -> list[tuple[ast.expr, dict[str, ast.expr]]]:
+    matches: list[tuple[ast.expr, dict[str, ast.expr]]] = []
+    def walk(node: ast.AST, bound_locals: frozenset[str]) -> None:
         if (adapted_expr := _ExprNodeAdapter.decoded(node)) is not None:
             expr = cast(ast.expr, adapted_expr.node)
             bindings: dict[str, ast.expr] = {}
-            if _match_ast(self.compiled.pattern_ast, expr, bindings) and self.accepts(bindings, self.bound_locals):
-                self.matches.append((expr, bindings))
+            if _match_ast(compiled.pattern_ast, expr, bindings) and (producer_ast is None or not compiled.metavars or ((primary := bindings.get(compiled.metavars[0])) is not None and (ident := ExpressionReference.decoded(primary).identifier) is not None and ident in bound_locals)):
+                matches.append((expr, bindings))
                 return
-        super().visit(node)
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        previous = self.bound_locals
-        self.bound_locals = self.scope_for_body(node.body)
-        try: self.generic_visit(node)
-        finally: self.bound_locals = previous
-    visit_FunctionDef = _visit_function
-    visit_AsyncFunctionDef = _visit_function
-
-class _ProducerScopedPatternScanner(_PatternScanner):
-    def __init__(self, compiled: _CompiledExpressionPattern, producer_ast: ast.expr) -> None:
-        super().__init__(compiled)
-        self.producer_ast = producer_ast
-    def scope_for_body(self, body: list[ast.stmt]) -> frozenset[str]: return frozenset(_local_binding_visitor(body, self.producer_ast))
-    def accepts(self, bindings: dict[str, ast.expr], bound_locals: frozenset[str]) -> bool: return True if not self.compiled.metavars else False if (primary := bindings.get(self.compiled.metavars[0])) is None else (ident := ExpressionReference.decoded(primary).identifier) is not None and ident in bound_locals
+        next_bound = frozenset(_local_binding_visitor(node.body, producer_ast)) if producer_ast is not None and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else bound_locals
+        for child in ast.iter_child_nodes(node): walk(child, next_bound)
+    walk(module, frozenset(_local_binding_visitor(module.body, producer_ast)) if producer_ast is not None else frozenset())
+    return matches
 
 def _line_indentation_for_offset(source: str, offset: int) -> str:
     line_start = source.rfind('\n', 0, offset) + 1
@@ -250,10 +234,7 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
         edits: list[NominalSourceEdit] = []
         total_matches = 0
         for parsed in self._selected_modules(snapshot):
-            scanner: _PatternScanner = _ProducerScopedPatternScanner(compiled, producer_ast) if producer_ast is not None else _PatternScanner(compiled)
-            scanner.bound_locals = scanner.scope_for_body(parsed.module.body)
-            scanner.visit(parsed.module)
-            if not (matches := scanner.matches): continue
+            if not (matches := _scan_pattern_matches(parsed.module, compiled, producer_ast)): continue
             total_matches += len(matches)
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[parsed.file_path])
             replacements = [SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=compiled.render(geometry, bindings, line_indentation=_line_indentation_for_offset(geometry.source, start))) for expr, bindings in matches for start, end in (geometry.required_node_offsets(expr),)]
