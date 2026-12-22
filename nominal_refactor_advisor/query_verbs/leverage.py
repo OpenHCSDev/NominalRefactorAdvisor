@@ -71,7 +71,7 @@ _PARALLEL_CONCEPT_SUFFIXES = ('CliCommand', 'Command', 'Options', 'Result', 'Too
 _SUBSYSTEM_ROLLUP_KINDS = frozenset({'dto_overlap', 'converter_chain', 'motif', 'unrooted_contract', 'shared_members', 'collapse_hollow_to_enum', 'collapse_stateful_leaves_to_enum', 'collapse_hollow_subclasses', 'collapse_mixin', 'collapse_phantom_abc', 'collapse_wrapper_tower', 'collapse_shadow_enum_strategy'})
 _DEFAULT_DEAD_MODULE_BUILD_HOOKS = frozenset({'hatch_build.py', 'setup.py', 'conftest.py'})
 _DEFAULT_DEAD_MODULE_NON_PROD_DIRS = frozenset({'docs', 'examples', 'benchmarks', 'tools'})
-_FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain'})
+_FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain', 'method-to-classvar'})
 _ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset({'delete-member', 'inline-forwarder', 'adopt-mixin', 'extract-mixin'})
 _THIN_LEAF_MAX_LOC, _CLASS_DENSE_MIN_CLASSES, _CLASS_DENSE_MAX_AVG_LOC = 15, 25, 35.0
 _THIN_MODULE_MAX_LINES, _THIN_MODULE_MAX_SYMBOLS, _DEFAULT_FULL_MAX_MODULES = 120, 6, 400
@@ -590,9 +590,10 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         if subtrees and not matches_subtrees(rel, subtrees) or not (dsubs := index.direct_subclasses.get(cls_rec.fqn, ())) or (len(dsubs) > 1 and sum(cls_rec.fqn in ch.resolved_bases for ch in dsubs) != 1): continue
         sole_child = dsubs[0]
         if sole_child.is_dynamic_factory: continue
-        if not (len(sole_child.raw_bases) >= 2 or any(b in index.classes_by_fqn for b in cls_rec.resolved_bases) or any(mk in cls_rec.short_name for mk in _WRAPPER_COLLAPSE_MARKERS)): continue
         refs = index.references_to(cls_rec.fqn, short_name='')
         if any(k == 'call' for _, _, _, k, _ in refs): continue
+        non_base_paths = {rp for rp, _, _, k, _ in refs if k not in ('base', 'import')}
+        if any(cls_rec.short_name in _module_runtime_value_names(rp) for rp in non_base_paths): continue
         own_prefixes = (cls_rec.fqn, *(ch.fqn for ch in dsubs))
         non_base = sum(1 for _, _, sc, k, _ in refs if k != 'base' and not any(sc == p or sc.startswith(f'{p}.') for p in own_prefixes))
         base_refs = sum(k == 'base' for _, _, _, k, _ in refs)
@@ -923,15 +924,16 @@ def _find_namespace_class_collapses(ctx: _LeverageContext, subtrees: Sequence[st
 
 def _inspect_enum_collapse_base_mro(ctx: _LeverageContext, base_mro: Sequence[str], *, check_anc_subclasses: bool) -> tuple[bool, bool]:
     uses_df = False
+    df_names = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
     for af in base_mro:
-        if (leaf := af.rsplit('.', 1)[-1]) == DeclaredFamily.__name__: uses_df = True; continue
+        if (leaf := af.rsplit('.', 1)[-1]) in df_names: uses_df = True; continue
         if leaf in _HOLLOW_ENUM_EXCLUDED_BASES: return (uses_df, True)
         if (anc := ctx.index.classes_by_fqn.get(af)) is not None:
-            if not check_anc_subclasses and (anc.short_name == DeclaredFamily.__name__ or any(rb.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for rb in anc.raw_bases)): uses_df = True
+            if anc.short_name in df_names or any(rb.rsplit('.', 1)[-1] in df_names for rb in anc.raw_bases): uses_df = True
             elif any(m[0] in ('__init_subclass__', *_REGISTRATION_AUTHORITY_MEMBERS) and m[5] for m in anc.members): return (uses_df, True)
             if check_anc_subclasses and (anc.short_name in ctx.subclasses_dunder_receivers or anc.fqn in ctx.subclasses_dunder_receivers): return (uses_df, True)
             for rb in anc.raw_bases:
-                if (rl := rb.rsplit('.', 1)[-1]) == DeclaredFamily.__name__: uses_df = True
+                if (rl := rb.rsplit('.', 1)[-1]) in df_names: uses_df = True
                 elif rl in _HOLLOW_ENUM_EXCLUDED_BASES: return (uses_df, True)
     return (uses_df, False)
 
@@ -1029,6 +1031,48 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
             stateful_rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', -max(est - (4 if full else 8), 2), -(len(lrecs) - (0 if full else 1)), base_abs, cmd, step, base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(lrecs), 'total_subclass_count': len(dsubs), 'executable': exec_ok}))
         stateful_rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
     return (hollow_rows, stateful_rows)
+
+
+def _find_method_to_classvar_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[_CollapseRow]:
+    index = ctx.index
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    rows: list[_CollapseRow] = []
+    def _returns_const(fn: ast.FunctionDef) -> bool:
+        if len(fn.args.args) != 1 or fn.args.posonlyargs or fn.args.kwonlyargs or fn.args.vararg or fn.args.kwarg: return False
+        if fn.decorator_list and not (len(fn.decorator_list) == 1 and isinstance(fn.decorator_list[0], ast.Name) and fn.decorator_list[0].id in ('classmethod', 'abstractmethod')): return False
+        body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+        if len(body) != 1 or not isinstance(body[0], ast.Return) or body[0].value is None: return False
+        v = body[0].value
+        return isinstance(v, ast.Constant) or (isinstance(v, (ast.Tuple, ast.List, ast.Set)) and all(isinstance(e, ast.Constant) for e in v.elts))
+    for base in index.classes_by_fqn.values():
+        if base.is_dynamic_factory: continue
+        base_abs = str(index.module_source_path(base.owner_module))
+        base_rel = index.relpath(base_abs)
+        if subtrees and not matches_subtrees(base_rel, subtrees): continue
+        subs = index.all_subclasses(base.fqn)
+        if len(subs) < 2 or any(s.is_dynamic_factory for s in subs): continue
+        cand_methods = [m[0] for m in base.members if m[5] and m[1] in ('method', 'classmethod') and not m[0].startswith('__')]
+        if not cand_methods: continue
+        _, bnodes = _load_class_nodes_by_line(base_abs, ast_cache)
+        if (bnode := bnodes.get(base.start_line)) is None: continue
+        for mname in cand_methods:
+            sub_fns = []
+            ok = True
+            for s in subs:
+                if not any(m[0] == mname and m[5] for m in s.members): continue
+                _, snodes = _load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache)
+                if (snode := snodes.get(s.start_line)) is None: ok = False; break
+                fn = next((st for st in snode.body if isinstance(st, ast.FunctionDef) and st.name == mname), None)
+                if fn is None or not _returns_const(fn): ok = False; break
+                sub_fns.append(fn)
+            if not ok or len(sub_fns) < 2: continue
+            bfn = next((st for st in bnode.body if isinstance(st, ast.FunctionDef) and st.name == mname), None)
+            if bfn is None: continue
+            is_abs = any(isinstance(d, ast.Name) and d.id == 'abstractmethod' for d in bfn.decorator_list)
+            if not is_abs and not _returns_const(bfn): continue
+            rows.append(_CollapseRow(f'{base_rel}:{bfn.lineno}', -max(len(sub_fns), 2), 0, base_abs, f'nra codemod method-to-classvar --root {index.root} {base_rel} {base.local_qualname} {mname}', ('method-to-classvar', base_abs, base.local_qualname, mname), base.fqn, f'{base.local_qualname}.{mname}', extra={'override_count': len(sub_fns)}))
+    rows.sort(key=lambda r: (r.estimated_net_loc, r.cls_fqn))
+    return rows
 
 
 def _find_enum_switch_pushes(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> list[_CollapseRow]:
@@ -1684,6 +1728,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         for hc in (_find_hollow_subclass_collapses(ctx, norm_sub) if 'collapse-hollow-subclasses' in allowed else ()):
             if f'{hc.file_path}:{hc.local_qualname}' in dropped: continue
             _add(1, hc.step, 'collapse-hollow-subclasses', hc.estimated_net_loc, hc.net_classes, 12); dropped.update(hc.extra['target_specs'])  # type: ignore[arg-type]
+        for mc in (_find_method_to_classvar_collapses(ctx, norm_sub) if 'method-to-classvar' in allowed else ()):
+            _add(1, mc.step, 'method-to-classvar', mc.estimated_net_loc, 0, 11)
         for esp in (_find_enum_switch_pushes(index, norm_sub) if 'push-enum-switch' in allowed else ()): _add(1, esp.step, 'push-enum-switch', esp.estimated_net_loc, 0, 10)
         for tsw in (_find_dispatch_switches(index, norm_sub) if 'push-type-switch' in allowed else ()):
             if (st := tsw.chain_step(index.root)) is not None: _add(1, st, 'push-type-switch', -max(tsw.span_lines - 2, 1), 0, 9)
