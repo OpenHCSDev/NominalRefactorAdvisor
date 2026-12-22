@@ -1,4 +1,3 @@
-"""What a class's own syntax declares: its bases, members, keyed tables and projection surfaces, read once per class."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -21,7 +20,6 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.semantic_match import is_ast
 
 class CompactClassMemberDeclaration(NamedTuple):
-    """One direct class binding from which all member projections descend."""
     name: str
     line: int
     expression: str | None
@@ -39,7 +37,6 @@ class CompactClassMemberDeclaration(NamedTuple):
         if (text := self.value.constant_string) is not None: out.append((self.name, text))
     @property
     def annotation_reference_parts(self) -> tuple[str, ...] | None:
-        """Project the one nominal type named by this member annotation."""
         if self.annotation_expression is None: return None
         try: annotation = ast.parse(self.annotation_expression, mode='eval').body
         except SyntaxError: return None
@@ -50,10 +47,8 @@ class CompactClassMemberDeclaration(NamedTuple):
         return NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_parts_or_none(annotation)
     @property
     def is_proved_non_callable_binding(self) -> bool:
-        """Whether this class-body binding is proved to hold a non-callable value."""
         return False if self.expression is not None and _is_lambda_source(self.expression) else not NOMINAL_ANNOTATION_SOURCE_AUTHORITY.annotation_allows_callable(self.annotation_expression) if self.annotation_expression is not None else False if self.constructor_name is not None or self.expression is None else _is_non_callable_literal_source(self.expression)
     def for_member_public_boolean_class_member(self, node, module, caller) -> bool | None:
-        """Handle member presence for SourceProductFlowRepository.public_boolean_class_member."""
         if self.annotation_expression is None or (annotation := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(ast.parse(self.annotation_expression, mode='eval').body)) is None: return False
         class_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
         wrapper = caller.reference_or_builtin_witness_at(module, annotation.value, line=self.line, preceding_class_bound_names=class_names)
@@ -99,7 +94,6 @@ class CompactExactTypeGuard(CompactQualifiedSourceLocation):
         return membership if self.matches_exact_type_when_true else f'not {membership}'
 
 def _compact_base_argument_sources(node: ast.ClassDef) -> tuple[tuple[str, ...], ...]:
-    """The subscript arguments of each referenced base, aligned with its base references."""
     sources: list[tuple[str, ...]] = []
     for base, _parts in referenced_bases(node):
         match base:
@@ -108,16 +102,11 @@ def _compact_base_argument_sources(node: ast.ClassDef) -> tuple[tuple[str, ...],
             case _: sources.append(())
     return tuple(sources)
 
-def _compact_base_key_type_names(node: ast.ClassDef) -> tuple[str | None, ...]:
-    """The key type each referenced base's subscript names first (`Family[Key]`), aligned with its base references."""
-    return tuple((next(iter(annotation_type_names(base.slice)), None) if isinstance(base, ast.Subscript) else None for base, _parts in referenced_bases(node)))
+def _compact_base_key_type_names(node: ast.ClassDef) -> tuple[str | None, ...]: return tuple((next(iter(annotation_type_names(base.slice)), None) if isinstance(base, ast.Subscript) else None for base, _parts in referenced_bases(node)))
 
-def _class_nominal_reference_root_names(parsed_module: ParsedModule) -> frozenset[str]:
-    """Return module bindings queried while projecting class declarations."""
-    return frozenset((name for _qualname, class_node in iter_class_definitions(list(parsed_module.module.body)) for name in _class_reference_root_names(class_node)))
+def _class_nominal_reference_root_names(parsed_module: ParsedModule) -> frozenset[str]: return frozenset((name for _qualname, class_node in iter_class_definitions(list(parsed_module.module.body)) for name in _class_reference_root_names(class_node)))
 
 def _class_reference_root_names(class_node: ast.ClassDef) -> frozenset[str]:
-    """The module bindings one class declaration reads while it is projected."""
     reference_nodes: list[ast.AST] = []
     for class_node in (class_node,):
         reference_nodes.extend(class_node.bases)
@@ -142,16 +131,11 @@ def _compact_named_projection_surfaces(parsed_module: ParsedModule) -> tuple[Com
     surfaces: list[CompactNamedProjectionSurface] = []
     for surface_name, (line, value) in named_sequences.items():
         surfaces.append(CompactNamedProjectionSurface(file_path=parsed_module.file_path, surface_name=surface_name, line=line, sequence_references=tuple((reference for element in value.elts if (reference := _compact_projection_reference(element)) is not None))))
-    for surface_name, (line, value) in named_values.items():
-        if isinstance(value, ast.Dict):
-            surfaces.append(CompactNamedProjectionSurface(file_path=parsed_module.file_path, surface_name=surface_name, line=line, dict_key_references=tuple((reference for key in value.keys if key is not None if (reference := _compact_projection_reference(key)) is not None)), dict_value_references=tuple((reference for item in value.values if (reference := _compact_projection_reference(item)) is not None))))
+    surfaces.extend((CompactNamedProjectionSurface(file_path=parsed_module.file_path, surface_name=surface_name, line=line, dict_key_references=tuple((reference for key in value.keys if key is not None if (reference := _compact_projection_reference(key)) is not None)), dict_value_references=tuple((reference for item in value.values if (reference := _compact_projection_reference(item)) is not None))) for surface_name, (line, value) in named_values.items() if isinstance(value, ast.Dict)))
     return tuple(surfaces)
 
 def _compact_projection_reference(node: ast.AST) -> tuple[str, str | None] | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str): return (node.value, None)
-    if isinstance(node, ast.Name): return (node.id, node.id)
-    if isinstance(node, ast.Attribute): return (ast.unparse(node), None) if (parts := ExpressionReference.decoded(node).attribute_chain) is None else ('.'.join(parts), parts[0])
-    return None
+    return (node.value, None) if isinstance(node, ast.Constant) and isinstance(node.value, str) else (node.id, node.id) if isinstance(node, ast.Name) else ((ast.unparse(node), None) if (parts := ExpressionReference.decoded(node).attribute_chain) is None else ('.'.join(parts), parts[0])) if isinstance(node, ast.Attribute) else None
 
 def annotation_type_names(node: ast.AST) -> tuple[str, ...]:
     if CompactValueExpression.project(cast(ast.expr, node)).value_is_none_literal: return ()
@@ -210,14 +194,12 @@ def _fail_loud_block(statements: list[ast.stmt]) -> bool:
 
 @dataclass
 class _BranchReferenceTally(ABC):
-    """Per-function branch-site counts for one projection of attribute chains."""
     fact_type: ClassVar[type]
     site_counts: dict[int, dict[str, int]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(int)))
     names: dict[int, dict[str, set[str]]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(set)))
     @abstractmethod
     def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None: """The key and name one attribute chain contributes, if any."""
     def add(self, function_id: int, branch: Iterable[ast.AST], receiver: str | None) -> None:
-        """Count one branch site whose tests and patterns are ``branch``."""
         names_by_key: dict[str, set[str]] = defaultdict(set)
         for node in branch:
             for subnode in self.referenced_nodes(node):
@@ -225,13 +207,10 @@ class _BranchReferenceTally(ABC):
         for key, names in names_by_key.items():
             self.site_counts[function_id][key] += 1
             self.names[function_id][key].update(names)
-    def referenced_nodes(self, branch_node: ast.AST) -> Iterator[ast.AST]:
-        """Every node of one test or pattern whose chain may name a reference."""
-        return ast.walk(branch_node)
+    def referenced_nodes(self, branch_node: ast.AST) -> Iterator[ast.AST]: return ast.walk(branch_node)
     def facts(self, function_id: int) -> tuple: return tuple((self.fact_type(key, site_count, sorted_tuple(self.names[function_id][key])) for key, site_count in sorted(self.site_counts[function_id].items())))
 
 def _attribute_chain_parts(node: ast.Attribute) -> tuple[str, ...] | None:
-    """Fast `a.b.c` chain extractor for an `ast.Attribute` matching `ExpressionReference.decoded`."""
     val = node.value
     val_type = type(val)
     if val_type is ast.Name:
@@ -255,12 +234,6 @@ def _attribute_chain_parts(node: ast.Attribute) -> tuple[str, ...] | None:
 _TALLY_SKIP_LEAF_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del))
 
 class _EnumMemberBranchTally(_BranchReferenceTally):
-    """``Key.CASE`` references, keyed by the chain's penultimate name.
-
-    A case is recovered only where a branch compares a value against it or
-    matches it as a pattern. A member used as a call receiver or argument is a
-    constant query about something else, not a decision between cases.
-    """
     fact_type = CompactClosedAxisBranchFact
     def add(
         self,
@@ -320,7 +293,6 @@ class _EnumMemberBranchTally(_BranchReferenceTally):
     def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None: return None if len(parts) < 2 else (parts[-2], f'{parts[-2]}.{parts[-1]}')
 
 class _ReceiverFieldBranchTally(_BranchReferenceTally):
-    """``receiver.field.attribute`` reads, keyed by the receiver's field."""
     fact_type = CompactReceiverFieldBranchRead
     def add(
         self,
@@ -357,10 +329,7 @@ class _ReceiverFieldBranchTally(_BranchReferenceTally):
             self.names[function_id][key].update(names)
     def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None: return None if len(parts) != 3 or parts[0] != receiver else (parts[1], parts[2])
 
-def _method_receiver(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
-    """The first positional parameter, which binds the receiver of a method."""
-    if any((ExpressionReference.decoded(decorator).attribute_chain == ('staticmethod',) for decorator in function.decorator_list)): return None
-    return positional[0].arg if (positional := (*function.args.posonlyargs, *function.args.args)) else None
+def _method_receiver(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None: return None if any((ExpressionReference.decoded(decorator).attribute_chain == ('staticmethod',) for decorator in function.decorator_list)) else positional[0].arg if (positional := (*function.args.posonlyargs, *function.args.args)) else None
 
 _CompactAutoRegisterFunctionReferenceBuilder = declare_record('_CompactAutoRegisterFunctionReferenceBuilder', [('qualname', 'str'), ('receiver_attribute_refs', 'set[tuple[str, str]]')], frozen=False)
 
@@ -374,7 +343,6 @@ def _compact_autoregister_reference_projection(builders: tuple[_CompactAutoRegis
 
 @dataclass(frozen=True)
 class ModuleFunctionScopeBindings(ParsedModuleFact):
-    """Demanded module and function bindings, owned by one parsed source snapshot."""
     parsed_module: ParsedModule
     _function_bound_names: dict[int, frozenset[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
     @classmethod
@@ -427,8 +395,7 @@ def _compact_class_syntax_facets(parsed_module: ParsedModule, *, collect_autoreg
         branch = tuple((part for case in node.cases for part in (case.pattern, case.guard) if part is not None))
         for tally in (enum_member_tally, receiver_field_tally): tally.add(active_function_id, branch, receivers_by_function_id[active_function_id])
     for node_index in indices_by_type.get(ast.If, ()) if is_test_module else merge(indices_by_type.get(ast.If, ()), indices_by_type.get(ast.Assert, ())):
-        if not active_function_ids_by_scope[(scope_id := syntax_index.scope_ids[node_index])]: continue
-        if (predicate := _exact_type_predicate((node := syntax_index.depth_first_nodes[node_index]).test)) is None: continue
+        if not active_function_ids_by_scope[(scope_id := syntax_index.scope_ids[node_index])] or (predicate := _exact_type_predicate((node := syntax_index.depth_first_nodes[node_index]).test)) is None: continue
         if isinstance(node, ast.If):
             if not (not (matches_exact_type_when_true := predicate[2]) and _fail_loud_block(node.body) or (matches_exact_type_when_true and _fail_loud_block(node.orelse))): continue
         elif not predicate[2]: continue
@@ -468,7 +435,7 @@ def _compact_sorted_key_calls(parsed_module: ParsedModule) -> tuple[CompactSorte
             if keyword.arg != 'key': continue
             key_attribute_names.update((child.attr for child in ast.walk(keyword.value) if isinstance(child, ast.Attribute)))
             for child in ast.walk(keyword.value):
-                if not (isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and (child.func.id == 'attrgetter')): continue
-                key_attribute_names.update((argument.value for argument in child.args if isinstance(argument, ast.Constant) and isinstance(argument.value, str)))
+                if isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and (child.func.id == 'attrgetter'):
+                    key_attribute_names.update((argument.value for argument in child.args if isinstance(argument, ast.Constant) and isinstance(argument.value, str)))
         if key_attribute_names: calls.append(CompactSortedKeyCall(file_path=parsed_module.file_path, line=node.lineno, registry_owner_names=registry_owner_names, key_attribute_names=sorted_tuple(key_attribute_names)))
     return tuple(calls)

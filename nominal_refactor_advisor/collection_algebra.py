@@ -1,4 +1,3 @@
-"""Typed collection normalization helpers."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
@@ -12,7 +11,6 @@ IdentityDeclarationT = TypeVar('IdentityDeclarationT')
 IdentityValueT = TypeVar('IdentityValueT')
 
 class IdentityHandleCollisionError(ValueError):
-    """One compact handle resolved to two unequal declarations."""
     def __init__(self, handle: object, existing_declaration: object, colliding_declaration: object) -> None:
         self.handle = handle
         self.existing_declaration = existing_declaration
@@ -20,12 +18,6 @@ class IdentityHandleCollisionError(ValueError):
         super().__init__(f'Identity handle {handle!r} resolves to unequal declarations: {existing_declaration!r} and {colliding_declaration!r}')
 
 class DeferredBatchSequence(Sequence[ItemT], ABC):
-    """Reiterable batches retaining only successful original materializations.
-
-    Iteration reads batches on demand. Length, indexing, hashing and
-    serialization request the complete sequence, with ordinary tuple
-    semantics. Failed or recursive reads never publish partial batches.
-    """
     def __init__(self) -> None:
         self._materialized_batches: dict[int, tuple[ItemT, ...]] = {}
         self._pending_batches: set[int] = set()
@@ -56,17 +48,9 @@ class DeferredBatchSequence(Sequence[ItemT], ABC):
     def __repr__(self) -> str: return repr(tuple(self))
     def __reduce__(self) -> tuple[type[tuple], tuple[tuple[ItemT, ...]]]: return (tuple, (tuple(self),))
     @cached_property
-    def views(self) -> SequenceViews[ItemT]:
-        """Views derived from this sequence, shared by every consumer holding it."""
-        return SequenceViews(self)
+    def views(self) -> SequenceViews[ItemT]: return SequenceViews(self)
 
 class SequenceViews(Generic[ItemT]):
-    """Views derived from one sequence, each built once while this holder lives.
-
-    A deferred sequence holds its own, so every consumer of the same projections
-    shares one view and it is released with them. Any other sequence is decoded
-    into a fresh holder per request, which builds the view for that request.
-    """
     def __init__(self, sequence: Sequence[ItemT]) -> None:
         self.sequence = sequence
         self._views: dict[Callable[[Sequence[ItemT]], object], object] = {}
@@ -74,14 +58,11 @@ class SequenceViews(Generic[ItemT]):
         if derive not in self._views: self._views[derive] = derive(self.sequence)
         return cast(ViewT, self._views[derive])
     @staticmethod
-    def of(sequence: Sequence[ItemT]) -> SequenceViews[ItemT]:
-        """The boundary decoder: a deferred sequence's own views, else a fresh holder."""
-        return sequence.views if isinstance(sequence, DeferredBatchSequence) else SequenceViews(sequence)
+    def of(sequence: Sequence[ItemT]) -> SequenceViews[ItemT]: return sequence.views if isinstance(sequence, DeferredBatchSequence) else SequenceViews(sequence)
 
 IdentityHandleMultiplicityProjection = declare_record('IdentityHandleMultiplicityProjection', [('unambiguous_declarations_by_handle', 'dict[IdentityHandleT, IdentityDeclarationT]'), ('ambiguous_handles', 'frozenset[IdentityHandleT]')], _bases=(Generic[IdentityHandleT, IdentityDeclarationT],))
 
 class UniqueIdentityIndexAuthority(Generic[IdentityHandleT, IdentityDeclarationT, IdentityValueT]):
-    """Build a handle index while proving every handle has one declaration."""
     _declarations_by_handle: dict[IdentityHandleT, IdentityDeclarationT]
     _values_by_handle: dict[IdentityHandleT, IdentityValueT]
     def __init__(self) -> None:
@@ -100,12 +81,9 @@ class UniqueIdentityIndexAuthority(Generic[IdentityHandleT, IdentityDeclarationT
         for declaration in declarations: index.add(handle_for(declaration), declaration, declaration)
         return index.values_by_handle()
     @classmethod
-    def unambiguous_declarations_by_handle(cls, declarations: Iterable[IdentityDeclarationT], handle_for: Callable[[IdentityDeclarationT], IdentityHandleT]) -> dict[IdentityHandleT, IdentityDeclarationT]:
-        """Project only handles represented by exactly one declaration row."""
-        return cls.declaration_multiplicity_by_handle(declarations, handle_for).unambiguous_declarations_by_handle
+    def unambiguous_declarations_by_handle(cls, declarations: Iterable[IdentityDeclarationT], handle_for: Callable[[IdentityDeclarationT], IdentityHandleT]) -> dict[IdentityHandleT, IdentityDeclarationT]: return cls.declaration_multiplicity_by_handle(declarations, handle_for).unambiguous_declarations_by_handle
     @classmethod
     def declaration_multiplicity_by_handle(cls, declarations: Iterable[IdentityDeclarationT], handle_for: Callable[[IdentityDeclarationT], IdentityHandleT]) -> IdentityHandleMultiplicityProjection[IdentityHandleT, IdentityDeclarationT]:
-        """Derive unique rows and ambiguous handles from one declaration stream."""
         declarations_by_handle: dict[IdentityHandleT, IdentityDeclarationT] = {}
         duplicate_handles: set[IdentityHandleT] = set()
         for declaration in declarations:

@@ -1,4 +1,3 @@
-"""Safe checkout-relative identities for relocatable derived caches."""
 from __future__ import annotations
 import io
 import os
@@ -14,11 +13,6 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 
 @dataclass(frozen=True)
 class CheckoutRoot:
-    """Current filesystem facts needed by lexical checkout admission.
-
-    Capture is deliberately uncached: changing a root between file and directory
-    must invalidate an otherwise identical path query within the same scan.
-    """
     path: Path
     is_file: bool
     @cached_property
@@ -35,17 +29,11 @@ class CheckoutRoot:
         if self.is_file: return Path('.') if candidate == self.path else None
         try: return candidate.relative_to(self.path)
         except ValueError: return None
-    def relative_text(self, candidate_posix: str) -> str | None:
-        """Fast POSIX prefix match avoiding `Path.relative_to` allocations."""
-        if self.is_file: return '.' if candidate_posix == self.posix_text else None
-        return candidate_posix[len(prefix):] if candidate_posix.startswith((prefix := self.posix_prefix)) else '.' if candidate_posix == self.posix_text else None
+    def relative_text(self, candidate_posix: str) -> str | None: return ('.' if candidate_posix == self.posix_text else None) if self.is_file else candidate_posix[len(prefix):] if candidate_posix.startswith((prefix := self.posix_prefix)) else '.' if candidate_posix == self.posix_text else None
     def resolved_relative_text(self, resolved_candidate_posix: str) -> str | None:
-        """Fallback POSIX prefix match after symlink resolution of roots or parent directories."""
-        if self.is_file: return '.' if resolved_candidate_posix == self.resolved_posix_text else None
-        return resolved_candidate_posix[len(prefix):] if resolved_candidate_posix.startswith((prefix := self.resolved_posix_prefix)) else '.' if resolved_candidate_posix == self.resolved_posix_text else None
+        return ('.' if resolved_candidate_posix == self.resolved_posix_text else None) if self.is_file else resolved_candidate_posix[len(prefix):] if resolved_candidate_posix.startswith((prefix := self.resolved_posix_prefix)) else '.' if resolved_candidate_posix == self.resolved_posix_text else None
 
 def _resolved_candidate_forms(candidate_posix: str, roots: tuple[CheckoutRoot, ...]) -> tuple[str, ...]:
-    """Candidate spellings for symlink-mismatch fallback without dereferencing outside file symlinks."""
     forms: list[str] = [candidate_posix]
     parent_dir, sep, leaf = candidate_posix.rpartition('/')
     if (sep and leaf) and (dir_resolved := (f'/{leaf}' if (resolved_parent := Path(parent_dir or '/').resolve().as_posix()) == '/' else f"{resolved_parent.rstrip('/')}/{leaf}")) not in forms: forms.append(dir_resolved)
@@ -67,9 +55,7 @@ def _admitted_checkout_text(candidate_posix: str, roots: tuple[CheckoutRoot, ...
 _NON_SIMPLE_REL_RE = re.compile('//|\\\\|\\.\\.|/\\./|^\\./|/\\.$')
 
 @ScanCache.cached
-def _absolute_path_value(absolute_text: str) -> Path:
-    """Reuse immutable spelling only after the caller resolves its current cwd."""
-    return Path(absolute_text)
+def _absolute_path_value(absolute_text: str) -> Path: return Path(absolute_text)
 
 class CacheCheckoutPathError(ValueError): """A cached path has no unambiguous address in the declared root slots."""
 
@@ -77,7 +63,6 @@ class CacheCheckoutPathError(ValueError): """A cached path has no unambiguous ad
 def _resolved_root_info(root_text: str) -> tuple[Path, str]: return ((resolved := Path(root_text).resolve()), resolved.as_posix().rstrip('/') + '/')
 
 def relative_posix_path(path_text: str | Path, root: Path) -> str:
-    """Return `path_text` relative to `root` in POSIX form without redundant `resolve()` syscalls."""
     raw = os.fspath(path_text)
     if not os.path.isabs(raw): return Path(raw).as_posix()
     raw_posix = raw.replace('\\', '/')
@@ -89,16 +74,9 @@ def relative_posix_path(path_text: str | Path, root: Path) -> str:
     try: return path.resolve().relative_to(resolved_root).as_posix()
     except ValueError: return path.as_posix()
 
-def presentation_root_texts(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
-    """Return canonical lexical absolute presentation roots without dereferencing symlinks."""
-    return tuple((str(lexical_absolute_path(root)) for root in roots))
+def presentation_root_texts(roots: tuple[Path | str, ...]) -> tuple[str, ...]: return tuple((str(lexical_absolute_path(root)) for root in roots))
 
 def semantic_root_labels(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
-    """Keep ordered reader slots and nested geometry without checkout prefixes.
-
-    Two nested context selections can list identical files but assign different
-    import names. Their relative root positions must not share a cache key.
-    """
     paths = tuple((lexical_absolute_path(root) for root in roots))
     slots: dict[Path, int] = {}
     for index, path in enumerate(paths): slots.setdefault(path, index)
@@ -112,36 +90,28 @@ def semantic_root_labels(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
     return tuple(result)
 
 def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]:
-    """Infer one presentation root for APIs that are not given scan roots."""
     if not paths: return ()
-    lexical_parents = tuple((str(lexical_absolute_path(path).parent) for path in paths))
-    return (Path(os.path.commonpath(lexical_parents)),)
+    return (Path(os.path.commonpath(tuple((str(lexical_absolute_path(path).parent) for path in paths)))),)
 
 def _checkout_relative_with_roots(path: Path | str, observed_roots: tuple[CheckoutRoot, ...]) -> str:
     raw = os.fspath(path)
     if os.path.isabs(raw):
-        if False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..')): return _admitted_checkout_text(raw.rstrip('/') if raw != '/' else '/', observed_roots)
-        return _admitted_checkout_text(lexical_absolute_path(raw).as_posix(), observed_roots)
+        return _admitted_checkout_text(raw.rstrip('/') if raw != '/' else '/', observed_roots) if (False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..'))) else _admitted_checkout_text(lexical_absolute_path(raw).as_posix(), observed_roots)
     candidate_path = Path(raw)
     _validate_relative_text(candidate_path.as_posix())
     if len(observed_roots) != 1: raise CacheCheckoutPathError(f'relative path {candidate_path} is ambiguous across {len(observed_roots)} roots')
     root, = observed_roots
     cwd_lexical = lexical_absolute_path(candidate_path)
-    lexical_path = root.path if root.is_file and (candidate_path == Path(root.path.name) or cwd_lexical == root.path) else cwd_lexical if not root.is_file and root.relative_path(cwd_lexical) is not None else lexical_absolute_path(root.path / candidate_path)
-    return _admitted_checkout_text(lexical_path.as_posix(), observed_roots)
+    return _admitted_checkout_text((root.path if root.is_file and (candidate_path == Path(root.path.name) or cwd_lexical == root.path) else cwd_lexical if not root.is_file and root.relative_path(cwd_lexical) is not None else lexical_absolute_path(root.path / candidate_path)).as_posix(), observed_roots)
 
-def checkout_relative_path(path: Path | str, roots: tuple[Path | str, ...]) -> str:
-    """Encode a path under the current complete root set, preserving lexical links."""
-    return _checkout_relative_with_roots(path, tuple((CheckoutRoot.capture(root) for root in roots)))
+def checkout_relative_path(path: Path | str, roots: tuple[Path | str, ...]) -> str: return _checkout_relative_with_roots(path, tuple((CheckoutRoot.capture(root) for root in roots)))
 
 def checkout_relative_paths(paths: Sequence[Path | str], roots: tuple[Path | str, ...]) -> tuple[str, ...]:
-    """Encode a batch of paths while capturing `CheckoutRoot` filesystem state once."""
     if not paths: return ()
     observed_roots = tuple((CheckoutRoot.capture(root) for root in roots))
     return tuple((_checkout_relative_with_roots(path, observed_roots) for path in paths))
 
 def absolute_checkout_path(logical_path: str, roots: tuple[Path | str, ...]) -> str:
-    """Resolve a validated logical cache path under its current presentation root."""
     root_index, relative_text = _parse_logical_path(logical_path)
     if root_index >= len(roots): raise CacheCheckoutPathError(f'logical root {root_index} is absent from {len(roots)} admitted roots')
     if (lexical_root := lexical_absolute_path(roots[root_index])).is_file():
@@ -153,10 +123,8 @@ def absolute_checkout_path(logical_path: str, roots: tuple[Path | str, ...]) -> 
     return str(lexical_path)
 
 def rebase_checkout_path(path: Path | str, source_roots: tuple[Path | str, ...], target_roots: tuple[Path | str, ...]) -> str:
-    """Rebase an admitted source path onto equivalent ordered target roots."""
     if len(source_roots) != len(target_roots): raise CacheCheckoutPathError('cached and requested checkout root counts do not match')
-    logical_path = checkout_relative_path(path, source_roots)
-    return str(path) if presentation_root_texts(source_roots) == presentation_root_texts(target_roots) else absolute_checkout_path(logical_path, target_roots)
+    return str(path) if presentation_root_texts(source_roots) == presentation_root_texts(target_roots) else absolute_checkout_path(checkout_relative_path(path, source_roots), target_roots)
 
 def _parse_logical_path(logical_path: str) -> tuple[int, str]:
     root_text, separator, relative_text = logical_path.partition(':')
@@ -170,28 +138,15 @@ def _validate_relative_text(relative_text: str) -> None:
     if (relative_path := PurePosixPath(relative_text)).is_absolute() or '..' in relative_path.parts: raise CacheCheckoutPathError(f'unsafe checkout-relative path {relative_text!r}')
     if relative_text != relative_path.as_posix(): raise CacheCheckoutPathError(f'non-canonical checkout-relative path {relative_text!r}')
 
-def lexical_absolute_path(path: Path | str) -> Path:
-    """Canonicalize current spelling without dereferencing a source symlink."""
-    return _absolute_path_value(os.path.abspath(os.fspath(path)))
+def lexical_absolute_path(path: Path | str) -> Path: return _absolute_path_value(os.path.abspath(os.fspath(path)))
 
 @dataclass(frozen=True)
 class CheckoutRelocation:
-    """One checkout's paths, stored relative to it so every checkout of the tree reads them.
-
-    A checkout is the nearest directory holding `.git` (a linked worktree holds a
-    `.git` file). Derived state about a module names the module's own checkout as
-    strings and paths beginning with the checkout root; stored relative and rebased
-    on load, an entry computed in one worktree is the entry every other worktree at
-    the same content would compute. A payload that still spells the root after
-    relocation (inside a longer string, say) is not portable and stays bound to
-    the checkout that wrote it.
-    """
     root: Path
     @classmethod
     def containing(cls, path: Path | str) -> CheckoutRelocation | None: return _checkout_containing(str(lexical_absolute_path(path).parent))
     @cached_property
     def root_texts(self) -> tuple[str, ...]:
-        """Lexical spelling first, then the resolved one when a link differs."""
         lexical = str(self.root)
         return (lexical,) if lexical == (resolved := str(self.root.resolve())) else (lexical, resolved)
     def relative_text(self, path: Path | str) -> str: return f"checkout:{lexical_absolute_path(path).relative_to(self.root).as_posix()}"
@@ -209,21 +164,17 @@ class CheckoutRelocation:
         return text if kind is None else kind(text)
     def is_mentioned_in(self, data: bytes) -> bool: return any(root.encode("utf-8") in data for root in self.root_texts)
     def portable_dumps(self, value: object) -> tuple[bytes, bool]:
-        """The relocated pickle, or the plain one when relocation leaves the root."""
         if not self.is_mentioned_in((raw := pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL))) and b'pathlib' not in raw: return (raw, True)
         buffer = io.BytesIO()
         _RelocatingPickler(buffer, self).dump(value)
         return (data, True) if not self.is_mentioned_in((data := buffer.getvalue())) else (raw, False)
     _CHECKOUT_PERSISTENT_TAG: bytes = b"\x8c\x08checkout"
-    def stream_needs_relocation(self, data: bytes, start: int=0) -> bool:
-        """Return whether a protocol-4/5 pickle stream carries a checkout persistent_id."""
-        return data.find(self._CHECKOUT_PERSISTENT_TAG, start) != -1
+    def stream_needs_relocation(self, data: bytes, start: int=0) -> bool: return data.find(self._CHECKOUT_PERSISTENT_TAG, start) != -1
     def fast_portable_dumps(
         self,
         value: object,
         file_path_types: tuple[type, ...] = (),
     ) -> bytes | None:
-        """Serialize with native C pickle + dispatch_table, verifying no root text remains."""
         buffer = io.BytesIO()
         pickler = pickle.Pickler(buffer, protocol=pickle.HIGHEST_PROTOCOL)
         root_texts = self.root_texts
@@ -319,10 +270,7 @@ class _RelocatingUnpickler(pickle.Unpickler):
         if not isinstance(pid, tuple) or len(pid) != 3: raise pickle.UnpicklingError('unknown persistent reference')
         return self._relocation.restored(pid)
 
-def checkout_identity_text(path: Path | str) -> str:
-    """A path as identity: where it sits in its checkout, else as spelled. A relative path names no location, so it is its own identity."""
-    if not Path(path).is_absolute(): return str(path)
-    return str(path) if (checkout := CheckoutRelocation.containing(path)) is None else checkout.relative_text(path)
+def checkout_identity_text(path: Path | str) -> str: return str(path) if not Path(path).is_absolute() else str(path) if (checkout := CheckoutRelocation.containing(path)) is None else checkout.relative_text(path)
 
 _PROJECT_ROOT_MARKERS: tuple[str, ...] = ('pyproject.toml', 'setup.cfg', 'setup.py')
 

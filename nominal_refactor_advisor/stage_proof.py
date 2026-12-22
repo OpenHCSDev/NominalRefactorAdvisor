@@ -1,11 +1,3 @@
-"""How a goal run proves a concept's stages.
-
-A stage is proved by rerunning the concept's own detectors over its projected
-sources. A concept declares which per-module findings a stage carries, and
-whether a state with no targets left is certified again by a scan of every
-detector over the whole tree.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 from abc import ABC, abstractmethod
@@ -15,35 +7,23 @@ ScanT = TypeVar('ScanT')
 ChangeT = TypeVar('ChangeT')
 
 class TrajectoryScans(ABC, Generic[ScanT]):
-    """What a goal run can rescan: every detector over one source state, or some detectors over the files the stages rewrote."""
     @abstractmethod
     def exact_scan(self, scan: ScanT) -> ScanT: raise NotImplementedError
     @abstractmethod
-    def settled(self, scan: ScanT) -> ScanT:
-        """`scan` with every finding its coverage still owes paid."""
-        raise NotImplementedError
+    def settled(self, scan: ScanT) -> ScanT: raise NotImplementedError
 
 class StageProof(ABC):
-    """What proves each stage of a concept's trajectory and its terminal state."""
     prewarms_full_rescan: ClassVar[bool] = False
     @classmethod
     @abstractmethod
-    def carried_detector_ids(cls, per_module: frozenset[str]) -> frozenset[str]:
-        """Per-module detectors whose findings a stage carries forward and recomputes only for the files it touched."""
-        raise NotImplementedError
+    def carried_detector_ids(cls, per_module: frozenset[str]) -> frozenset[str]: raise NotImplementedError
     @classmethod
     @abstractmethod
-    def certified(cls, scans: TrajectoryScans[ScanT], scan: ScanT) -> ScanT:
-        """The scan a terminal state and its report are judged on."""
-        raise NotImplementedError
+    def certified(cls, scans: TrajectoryScans[ScanT], scan: ScanT) -> ScanT: raise NotImplementedError
     @classmethod
-    def reprove_complete_branch(cls, scans: TrajectoryScans[ScanT], unproved: Callable[[], ScanT], projected: Callable[[], ScanT]) -> ScanT:
-        """Re-prove a lone branch whose plan covers every current target."""
-        return projected()
+    def reprove_complete_branch(cls, scans: TrajectoryScans[ScanT], unproved: Callable[[], ScanT], projected: Callable[[], ScanT]) -> ScanT: return projected()
     @classmethod
-    def unjustified(cls, increased: tuple[ChangeT, ...]) -> tuple[ChangeT, ...]:
-        """The finding classes a terminal state grew that its stages answer for: every one, since a stage may have written what a new finding cites."""
-        return increased
+    def unjustified(cls, increased: tuple[ChangeT, ...]) -> tuple[ChangeT, ...]: return increased
 
 RescannedStages = declare_member('RescannedStages', (StageProof,), prewarms_full_rescan=True, carried_detector_ids=classmethod(lambda cls, per_module: frozenset()), certified=classmethod(lambda cls, scans, scan: scans.exact_scan(scan)), reprove_complete_branch=classmethod(lambda cls, scans, unproved, projected: scans.exact_scan(unproved())))
 OperationCertifiedStages = declare_member('OperationCertifiedStages', (StageProof,), carried_detector_ids=classmethod(lambda cls, per_module: per_module), certified=classmethod(lambda cls, scans, scan: scans.settled(scan)))

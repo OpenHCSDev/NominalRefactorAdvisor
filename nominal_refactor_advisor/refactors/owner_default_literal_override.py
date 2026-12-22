@@ -1,15 +1,3 @@
-"""Detect and drop bare-literal call-site overrides of owner class default constants.
-
-When a class owns an `ALL_CAPS` scalar default constant (e.g.
-`AnchorInjectionGate.DEFAULT_REENTRY_ALPHA_INIT = 0.0`) bound as the default for
-an `__init__` or dataclass field parameter, passing a bare scalar literal for that
-keyword argument at a consumer call site either:
-- duplicates the owner's default (TIME-7), which `DropRedundantOwnerDefaultArgOperation`
-  deletes directly so the caller inherits the owner constant, or
-- silently overrides the owner's declared invariant with a competing magic number
-  (TIME-7 / Paper1 Theorem 4.13), which surfaces as an explicit `SOURCE_CHANGE`
-  naming the owner constant and colliding bare literal.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -31,14 +19,11 @@ ScalarLiteralValue: TypeAlias = int | float | str | bool
 OwnerDefaultConstant = declare_record('OwnerDefaultConstant', [('owner_symbol', 'str'), ('owner_qualname', 'str'), ('owner_file_path', 'str'), ('constant_line', 'int'), ('constant_name', 'str'), ('param_name', 'str'), ('literal_value', 'ScalarLiteralValue'), ('literal_repr', 'str')])
 OwnerDefaultLiteralOverrideSite = declare_record('OwnerDefaultLiteralOverrideSite', [('call_file_path', 'str'), ('caller_symbol', 'str'), ('call_line', 'int'), ('call_col', 'int'), ('owner_default', 'OwnerDefaultConstant'), ('arg_value', 'ScalarLiteralValue'), ('arg_repr', 'str')], namespace={'matches_owner_default': property(lambda self: _scalar_values_equal(self.arg_value, self.owner_default.literal_value))})
 
-def _is_test_path(file_path: str) -> bool:
-    if 'tests' in (parts := set((path := Path(file_path)).parts)) or 'test' in parts: return True
-    return (name := path.name).startswith('test_') or name.endswith('_test.py')
+def _is_test_path(file_path: str) -> bool: return True if 'tests' in (parts := set((path := Path(file_path)).parts)) or 'test' in parts else (name := path.name).startswith('test_') or name.endswith('_test.py')
 
 def _is_all_caps_constant_name(name: str) -> bool: return bool(name) and (not name.startswith('_')) and (name == name.upper()) and any((ch.isalpha() for ch in name))
 
 def _decode_scalar_literal(expr: ast.expr) -> tuple[ScalarLiteralValue, str] | None:
-    """Decode a bare scalar literal (`int`, `float`, `str`, `bool`, or signed number)."""
     match expr:
         case ast.Constant(value=bool() as value): return (value, repr(value))
         case ast.Constant(value=int() | float() | str() as value): return (value, repr(value))
@@ -65,7 +50,6 @@ def _constant_ref_name(expr: ast.expr, class_name: str, self_name: str, constant
     return None
 
 def _is_param_none_check(test: ast.expr, param_name: str) -> bool | None:
-    """Return `True` for `param is None`, `False` for `param is not None`, else `None`."""
     match test:
         case ast.Compare(left=ast.Name(id=name), ops=[ast.Is()], comparators=[ast.Constant(value=None)]) if name == param_name: return True
         case ast.Compare(left=ast.Name(id=name), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]) if name == param_name: return False
@@ -87,8 +71,7 @@ def _extract_class_owner_defaults(class_node: ast.ClassDef, owner_symbol: str, o
     pos_defaults = list(init_node.args.defaults)
     pos_offset = len(pos_params) - len(pos_defaults)
     param_defaults: list[tuple[str, ast.expr]] = [(pos_params[pos_offset + index].arg, default_expr) for index, default_expr in enumerate(pos_defaults)]
-    for kw_arg, kw_default in zip(init_node.args.kwonlyargs, init_node.args.kw_defaults, strict=True):
-        if kw_default is not None: param_defaults.append((kw_arg.arg, kw_default))
+    param_defaults.extend(((kw_arg.arg, kw_default) for kw_arg, kw_default in zip(init_node.args.kwonlyargs, init_node.args.kw_defaults, strict=True) if kw_default is not None))
     for param_name, default_expr in param_defaults:
         if param_name.startswith('_'): continue
         if (matched_const := _constant_ref_name(default_expr, class_node.name, 'self', constants)) is None:
@@ -119,7 +102,6 @@ def _extract_class_owner_defaults(class_node: ast.ClassDef, owner_symbol: str, o
 def _reference_parts(expr: ast.expr) -> tuple[str, ...] | None: return chain if (chain := ExpressionReference.decoded(expr).attribute_chain) else None
 
 def find_owner_default_literal_overrides(modules: Sequence[ParsedModule]) -> tuple[OwnerDefaultLiteralOverrideSite, ...]:
-    """Find consumer constructor calls overriding an owner class default constant with a bare literal."""
     parsed_tuple = tuple(modules)
     class_resolver = CompactClassReferenceResolver.from_index(CompactModuleClassHeader.from_modules(parsed_tuple), CompactClassFamilyIndex.from_modules(parsed_tuple))
     defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
@@ -164,14 +146,11 @@ def _locate_call_with_keyword(module_node: ast.Module, call_line: int, param_nam
     matched: list[tuple[ast.Call, ast.keyword]] = []
     for node in ast.walk(module_node):
         match node:
-            case ast.Call(lineno=lineno, keywords=keywords) if lineno == call_line:
-                for kw in keywords:
-                    if kw.arg == param_name: matched.append((node, kw))
-    if len(matched) != 1: raise NeedsInput(f'call at line {call_line} with keyword `{param_name}` did not resolve uniquely', NeededInput.PROOF)
+            case ast.Call(lineno=lineno, keywords=keywords) if lineno == call_line: matched.extend(((node, kw) for kw in keywords if kw.arg == param_name))
+    NeedsInput.fail_if(len(matched) != 1, f'call at line {call_line} with keyword `{param_name}` did not resolve uniquely', NeededInput.PROOF)
     return matched[0]
 
 def _remove_keyword_arg_source(source_text: str, geometry: SourceTextGeometry, call_node: ast.Call, target_kw: ast.keyword) -> tuple[int, int, str]:
-    """Compute `(start, end, replacement)` deleting `target_kw` from `call_node` cleanly."""
     call_start, call_end = geometry.required_node_offsets(call_node)
     kw_start, kw_end = geometry.required_node_offsets(target_kw)
     call_src = source_text[call_start:call_end]
@@ -185,7 +164,6 @@ OwnerDefaultCallSiteSpec = declare_record('OwnerDefaultCallSiteSpec', [('file_pa
 
 @dataclass(frozen=True, kw_only=True)
 class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
-    """Drop a redundant bare-literal kwarg matching its owner class's declared default constant."""
     operation_key_value: ClassVar[str] = 'drop_redundant_owner_default_arg'
     target: SourceRewriteTarget
     site: OwnerDefaultCallSiteSpec
@@ -193,9 +171,8 @@ class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
         owner = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         if (owner_default := _extract_class_owner_defaults(owner.node, owner_symbol=owner.qualname, owner_qualname=owner.qualname, owner_file_path=owner.file_path).get(self.site.param_name)) is None or owner_default.constant_name != self.site.constant_name:
             raise NeedsInput(f'owner `{owner.qualname}` no longer binds `{self.site.param_name}` to `{self.site.constant_name}`', NeededInput.PROOF)
-        call_module = snapshot.module_nodes_by_file_path.get(self.site.file_path)
-        call_source = snapshot.sources_by_file_path.get(self.site.file_path)
-        if call_module is None or call_source is None: raise NeedsInput(f'call source `{self.site.file_path}` is unavailable', NeededInput.PROOF)
+        if (call_module := snapshot.module_nodes_by_file_path.get(self.site.file_path)) is None or (call_source := snapshot.sources_by_file_path.get(self.site.file_path)) is None:
+            raise NeedsInput(f'call source `{self.site.file_path}` is unavailable', NeededInput.PROOF)
         call_node, target_kw = _locate_call_with_keyword(call_module, self.site.line, self.site.param_name)
         if (decoded_arg := _decode_scalar_literal(target_kw.value)) is None: raise NeedsInput(f'keyword `{self.site.param_name}` at {self.site.file_path}:{self.site.line} is not a bare scalar literal', NeededInput.PROOF)
         arg_value, arg_repr = decoded_arg
@@ -205,6 +182,5 @@ class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
         start_offset, end_offset, replacement = _remove_keyword_arg_source(call_source, geometry, call_node, target_kw)
         call_start, call_end = geometry.required_node_offsets(call_node)
         ast.parse(call_source[call_start:start_offset] + replacement + call_source[end_offset:call_end], mode='eval')
-        rationale = self.rationale_text(f'Drop redundant `{self.site.param_name}={arg_repr}` matching `{owner.qualname}.{self.site.constant_name}`.')
-        return (geometry.nominal_edit(file_path=self.site.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement),), rationale=rationale),)
+        return (geometry.nominal_edit(file_path=self.site.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement),), rationale=self.rationale_text(f'Drop redundant `{self.site.param_name}={arg_repr}` matching `{owner.qualname}.{self.site.constant_name}`.')),)
 __all__ = ('DropRedundantOwnerDefaultArgOperation', 'OwnerDefaultCallSiteSpec', 'OwnerDefaultConstant', 'OwnerDefaultLiteralOverrideFindingRecipeSynthesizer', 'OwnerDefaultLiteralOverrideSite', 'find_owner_default_literal_overrides')

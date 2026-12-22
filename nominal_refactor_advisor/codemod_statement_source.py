@@ -1,4 +1,3 @@
-"""Exact extraction, replacement and removal of statements within Python scopes."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -14,13 +13,8 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 @dataclass(frozen=True)
 class PythonBlockSource(SourceTextGeometry):
-    """An authored Python suite whose structural indentation can be relocated."""
     @cached_property
-    def leading_indentation(self) -> str:
-        for token in self.iter_tokens():
-            if token.type in (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE): continue
-            return token.string if token.type == tokenize.INDENT else ''
-        return ''
+    def leading_indentation(self) -> str: return next((token.string if token.type == tokenize.INDENT else '' for token in self.iter_tokens() if token.type not in (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE)), '')
     @property
     def parse_prefix(self) -> str: return 'if True:\n' if self.leading_indentation else ''
     @cached_property
@@ -33,7 +27,6 @@ class PythonBlockSource(SourceTextGeometry):
             statements = cast(ast.If, statements[0]).body
         return tuple(statements)
     def indented_source(self, indentation: str) -> str:
-        """Relocate code and comments while preserving complete literal spans."""
         if not self.statements: raise ValueError('Replacement source block must contain a statement')
         continuation_lines = self.literal_continuation_lines(self.parsed_module)
         return ''.join((indentation + line.removeprefix(self.leading_indentation) if number not in continuation_lines and line.strip() else line for number, line in enumerate(self.lines, start=1 + self.parse_prefix.count('\n'))))
@@ -41,11 +34,9 @@ StatementScopeSource = declare_record('StatementScopeSource', [('node', 'ast.Mod
 
 @dataclass(frozen=True)
 class StatementDeletionSource(StatementScopeSource):
-    """Remove selected statements and their separators, not neighbouring code."""
     def replacements_for_statements(self, statements: tuple[ast.stmt, ...]) -> tuple[SourceTextSpanReplacement, ...]:
         selected = frozenset(statements)
-        body = self.node.body
-        if len(selected) != len(statements) or not selected.issubset(body): raise ValueError('Statement deletion requires unique direct scope members')
+        if len(selected) != len(statements) or not selected.issubset((body := self.node.body)): raise ValueError('Statement deletion requires unique direct scope members')
         replacements = []
         for is_selected, group in groupby(enumerate(body), key=lambda item: item[1] in selected):
             if not is_selected: continue
@@ -67,29 +58,18 @@ class StatementDeletionSource(StatementScopeSource):
                 start, end = self.separator_owned_span(body, first_index, last_index, line_start, line_end)
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement))
         return tuple(replacements)
-    def deleted_run_start_line(self, body: list[ast.stmt], first_index: int) -> int:
-        """The line a deleted run starts on: its first statement's, decorators included."""
-        return self.node_start_line(SourceNodeSpan(body[first_index], Include))
+    def deleted_run_start_line(self, body: list[ast.stmt], first_index: int) -> int: return self.node_start_line(SourceNodeSpan(body[first_index], Include))
     def separator_owned_span(self, body: list[ast.stmt], first_index: int, last_index: int, start: int, end: int) -> tuple[int, int]:
-        """Let a deleted run take one blank separator so two never meet.
-
-                With blank lines on both sides, or none before because the run opens
-                the body, the run takes the ones after it; when it closes the body it
-                takes the ones before it. Comments are never blank, so a separator
-                holding one stays.
-                """
         preceding_start = start
         if first_index > 0 and ((previous_line_end := self.line_offsets[(previous := body[first_index - 1]).end_lineno or previous.lineno]) < start and (not self.source[previous_line_end:start].strip())):
             preceding_start = previous_line_end
         if last_index + 1 < len(body):
-            following = self.node_start_line(SourceNodeSpan(body[last_index + 1], Include))
-            following_start = self.line_offsets[following - 1]
+            following_start = self.line_offsets[self.node_start_line(SourceNodeSpan(body[last_index + 1], Include)) - 1]
             return (start, following_start) if (first_index == 0 or preceding_start < start) and (following_start > end and (not self.source[end:following_start].strip())) else (start, end)
         return (preceding_start, end)
 
 @dataclass(frozen=True)
 class AttachedCommentDeletionSource(StatementDeletionSource):
-    """Remove selected statements with the comment block written right above each run: the contiguous `#` lines (`#:` included) at the statement's own indentation between it and the code before it."""
     def deleted_run_start_line(self, body: list[ast.stmt], first_index: int) -> int:
         line = super().deleted_run_start_line(body, first_index)
         floor = body[first_index - 1].end_lineno or 0 if first_index else 0
@@ -101,7 +81,6 @@ AssignmentDeletionSource = declare_record('AssignmentDeletionSource', _bases=(St
 
 @dataclass(frozen=True)
 class AssignmentSource(SourceTextGeometry):
-    """One authored direct-name assignment, including an annotation-only field."""
     @cached_property
     def statement(self) -> ast.Assign | ast.AnnAssign:
         try: module = ast.parse(self.source)
@@ -120,7 +99,6 @@ class AssignmentSource(SourceTextGeometry):
 
 @dataclass(frozen=True)
 class AssignmentReplacementSource(StatementScopeSource):
-    """Replace one complete assignment without owning its neighbours or suffix."""
     def replacement(self, name: str, replacement: AssignmentSource) -> SourceTextSpanReplacement:
         statement, = NamedAssignmentSelection((name,)).statements(self.node.body)
         if self.span_contains_comment((span := SourceTextSpan(*self.required_node_offsets(statement)))): raise ValueError('Assignment replacement would discard comments')
@@ -128,7 +106,6 @@ class AssignmentReplacementSource(StatementScopeSource):
 
 @dataclass(frozen=True)
 class StatementSource(SourceTextGeometry):
-    """Project one statement into a destination indentation without its neighbours."""
     node: ast.stmt
     def member_source(self, indentation: str) -> str:
         span = SourceNodeSpan(self.node, Include)

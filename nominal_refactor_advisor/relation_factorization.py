@@ -1,10 +1,3 @@
-"""Exact finite certificates for required-relation factorization.
-
-The module factors a closed, explicitly-carried finite relation.  It never
-infers semantic authority: callers supply the admitted implementation and
-consumer carriers and the exact required pairs.
-"""
-
 from __future__ import annotations
 import hashlib
 import json
@@ -29,13 +22,11 @@ def _validated_name(value: str, field_name: str) -> str:
     return value
 
 def _canonical_names(values: Iterable[str], field_name: str) -> tuple[str, ...]:
-    raw = tuple(values)
-    if len(set((normalized := tuple((_validated_name(value, field_name) for value in raw))))) != len(normalized): raise ValueError(f'{field_name} contains duplicate values')
+    if len(set((normalized := tuple((_validated_name(value, field_name) for value in tuple(values)))))) != len(normalized): raise ValueError(f'{field_name} contains duplicate values')
     return sorted_tuple(normalized)
 
 @dataclass(frozen=True, order=True)
 class RequiredRelationPair(DataclassJsonRow):
-    """One exact required relation row."""
     implementation_key: str
     consumer: str
     def __post_init__(self) -> None:
@@ -44,7 +35,6 @@ class RequiredRelationPair(DataclassJsonRow):
 
 @dataclass(frozen=True, init=False)
 class RequiredRelation(DataclassJsonReport):
-    """A finite relation with explicit zero-degree endpoint carriers."""
     implementation_keys: tuple[str, ...]
     consumers: tuple[str, ...]
     pairs: tuple[RequiredRelationPair, ...]
@@ -77,7 +67,6 @@ class RequiredRelation(DataclassJsonReport):
 
 @dataclass(frozen=True)
 class ExactSearchLimits(DataclassJsonReport):
-    """Caller-owned finite ceilings for every exponential search phase."""
     max_pairs: int = 16
     max_implementation_keys: int = 16
     max_consumers: int = 16
@@ -88,11 +77,9 @@ class ExactSearchLimits(DataclassJsonReport):
     def __post_init__(self) -> None:
         for name, value in self.__dict__.items():
             if not isinstance(value, int) or isinstance(value, bool) or value < 1: raise ValueError(f'{name} must be a positive integer')
-
 _DEFAULT_EXACT_SEARCH_LIMITS = ExactSearchLimits()
 
 class ExactSearchLimitExceeded(RuntimeError):
-    """One exact phase exceeded a declared finite ceiling."""
     def __init__(self, phase: str, required: int, limit: int) -> None:
         self.phase = phase
         self.required = required
@@ -107,16 +94,13 @@ def _validate_relation_limits(relation: RequiredRelation, limits: ExactSearchLim
     _bounded('implementation_carrier', len(relation.implementation_keys), limits.max_implementation_keys)
     _bounded('consumer_carrier', len(relation.consumers), limits.max_consumers)
 
-def _is_laminar(relation: RequiredRelation) -> bool:
-    scopes = tuple((relation.consumers_for(key) for key in relation.implementation_keys))
-    return all((not (left & right and (not (left <= right or right <= left))) for left, right in combinations(scopes, 2)))
+def _is_laminar(relation: RequiredRelation) -> bool: return all((not (left & right and (not (left <= right or right <= left))) for left, right in combinations(tuple((relation.consumers_for(key) for key in relation.implementation_keys)), 2)))
 
 def _expected_parent_maps(retained: RequiredRelation) -> tuple[tuple[tuple[str, str | None], ...], tuple[tuple[str, str | None], ...]]:
     scopes = {key: retained.consumers_for(key) for key in retained.implementation_keys}
     ordered_keys = sorted_tuple(retained.implementation_keys, key=lambda key: (len(scopes[key]), sorted_tuple(scopes[key]), key))
     implementation_parents: list[tuple[str, str | None]] = [(child, next((candidate for candidate in ordered_keys[index + 1:] if scopes[child] <= scopes[candidate]), None)) for index, child in enumerate(ordered_keys)]
-    consumer_parents = tuple(((consumer, next((key for key in ordered_keys if consumer in scopes[key]), None)) for consumer in retained.consumers))
-    return (sorted_tuple(implementation_parents), sorted_tuple(consumer_parents))
+    return (sorted_tuple(implementation_parents), sorted_tuple(tuple(((consumer, next((key for key in ordered_keys if consumer in scopes[key]), None)) for consumer in retained.consumers))))
 
 def _descendant_consumers(implementation_key: str, implementation_parents: Mapping[str, str | None], consumer_parents: Mapping[str, str | None]) -> frozenset[str]:
     def descends_from(candidate: str, ancestor: str) -> bool:
@@ -132,12 +116,6 @@ def _descendant_consumers(implementation_key: str, implementation_parents: Mappi
 
 @dataclass(frozen=True)
 class SingleParentArrangement(DataclassJsonReport):
-    """Canonical single-parent witness validated against one retained relation.
-
-    ``retained`` is construction-only validation context.  It is deliberately
-    not stored or serialized, so the arrangement cannot become a second
-    writable relation authority.
-    """
     implementation_parents: tuple[tuple[str, str | None], ...]
     consumer_parents: tuple[tuple[str, str | None], ...]
     tie_break: str
@@ -218,7 +196,6 @@ class LaminarRepairCertificate(DataclassJsonReport):
         if self != factor_laminar_relation(self.required, limits=self.search_limits): raise ValueError('laminar repair certificate does not recompute exactly')
 
 def factor_laminar_relation(relation: RequiredRelation, *, limits: ExactSearchLimits=_DEFAULT_EXACT_SEARCH_LIMITS) -> LaminarRepairCertificate:
-    """Return the exact maximum-cardinality deletion-only laminar repair."""
     _validate_relation_limits(relation, limits)
     state_count = 1 << len(relation.pairs)
     _bounded('laminar_subsets', state_count, limits.max_laminar_subsets)
@@ -239,7 +216,6 @@ def factor_laminar_relation(relation: RequiredRelation, *, limits: ExactSearchLi
 
 @dataclass(frozen=True, order=True)
 class ProviderRectangle(DataclassJsonRow):
-    """One nonempty maximal biclique in the residual relation."""
     implementation_keys: tuple[str, ...]
     consumers: tuple[str, ...]
     def __post_init__(self) -> None:
@@ -285,13 +261,11 @@ def _provider_candidates(relation: RequiredRelation, limits: ExactSearchLimits) 
     intent_count = 1 << len(sorted_tuple(frozenset((pair.consumer for pair in relation.pairs))))
     _bounded('fca_intent_subsets', intent_count, limits.max_fca_intent_subsets)
     lattice = FormalConceptLattice.from_rows(tuple((FactorizationRow.from_mapping(implementation_key, {consumer: True for consumer in relation.consumers_for(implementation_key)}) for implementation_key in relation.implementation_keys)))
-    candidates = {ProviderRectangle(implementation_keys=sorted_tuple(concept.extent), consumers=sorted_tuple((attribute_name for attribute_name, attribute_value in concept.intent if attribute_value is True))) for concept in lattice.concepts if concept.extent and any((attribute_value is True for _, attribute_value in concept.intent))}
-    exact_candidates = tuple((rectangle for rectangle in sorted_tuple(candidates) if rectangle.pairs <= frozenset(relation.pairs)))
+    exact_candidates = tuple((rectangle for rectangle in sorted_tuple({ProviderRectangle(implementation_keys=sorted_tuple(concept.extent), consumers=sorted_tuple((attribute_name for attribute_name, attribute_value in concept.intent if attribute_value is True))) for concept in lattice.concepts if concept.extent and any((attribute_value is True for _, attribute_value in concept.intent))}) if rectangle.pairs <= frozenset(relation.pairs)))
     _bounded('provider_candidates', len(exact_candidates), limits.max_provider_candidates)
     return (exact_candidates, FormalConceptSearchStatistics(intent_subsets_examined=intent_count, maximal_biclique_candidates=len(exact_candidates)))
 
 def factor_provider_cover(relation: RequiredRelation, *, limits: ExactSearchLimits=_DEFAULT_EXACT_SEARCH_LIMITS) -> ProviderCoverCertificate:
-    """Return the exact minimum cover by maximal residual bicliques."""
     _validate_relation_limits(relation, limits)
     candidates, formal_statistics = _provider_candidates(relation, limits)
     if not (target := frozenset(relation.pairs)):
@@ -324,7 +298,6 @@ class OwnerInvalidationSurface(DataclassJsonReport):
 
 @dataclass(frozen=True)
 class RelationFactorizationCertificate(DataclassJsonReport):
-    """One atomic, self-recomputing finite factorization certificate."""
     SCHEMA: ClassVar[str] = CERTIFICATE_SCHEMA
     relation: RequiredRelation
     laminar_repair: LaminarRepairCertificate
@@ -350,9 +323,8 @@ class RelationFactorizationCertificate(DataclassJsonReport):
         if not residual_pairs: lines.append(f'Relation factorization: single-parent hierarchy covers all {total_pairs} pair(s) ({len(choke_surfaces)} choke-point owner(s), 0 mixin providers needed)')
         else:
             lines.append(f'Relation factorization: single-parent hierarchy covers {retained_pairs}/{total_pairs} pair(s); {residual_pairs} residual pair(s) require {len(self.provider_cover.rectangles)} minimum provider cover(s)')
-        for surface in choke_surfaces:
-            if len(surface.derived_consumers) >= 2: lines.append(f"Declare `{surface.implementation_key}` once on a shared base/owner for: {', '.join(surface.derived_consumers)}")
-        for rectangle in self.provider_cover.rectangles: lines.append(f"Factor `{', '.join(rectangle.implementation_keys)}` onto a shared provider/mixin for: {', '.join(rectangle.consumers)}")
+        lines.extend((f"Declare `{surface.implementation_key}` once on a shared base/owner for: {', '.join(surface.derived_consumers)}" for surface in choke_surfaces if len(surface.derived_consumers) >= 2))
+        lines.extend((f"Factor `{', '.join(rectangle.implementation_keys)}` onto a shared provider/mixin for: {', '.join(rectangle.consumers)}" for rectangle in self.provider_cover.rectangles))
         return tuple(lines)
     def compounding_choke_count(self) -> int: return sum((1 for surface in self.invalidation_surfaces if surface.is_choke_point and len(surface.derived_consumers) >= 2)) + len(self.provider_cover.rectangles)
     def headline_action(self) -> str: return prescriptions[1] if len((prescriptions := self.prescription_lines())) >= 2 else prescriptions[0] if prescriptions else ''

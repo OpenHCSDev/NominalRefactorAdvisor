@@ -1,4 +1,3 @@
-"""Root-cause cascade grouping and tail-first summary helpers for diff reports."""
 from __future__ import annotations
 import re
 from collections.abc import Sequence
@@ -13,7 +12,6 @@ def _finding_loc(finding: RefactorFinding) -> tuple[str, int, str]: return ('', 
 
 @dataclass(frozen=True, slots=True)
 class RootCauseErrorGroup:
-    """One root cause collapsing one or more cascading type/name diagnostics."""
     kind: str
     root_label: str
     findings: tuple[RefactorFinding, ...]
@@ -23,16 +21,11 @@ class RootCauseErrorGroup:
         first = self.findings[0]
         file_path, line, _symbol = _finding_loc(first)
         if len(self.findings) == 1: return f'  - [{first.detector_id}] {file_path}:{line} — {self.root_label}'
-        locations = ', '.join((f'{_finding_loc(f)[0]}:{_finding_loc(f)[1]}' for f in self.findings[:4]))
-        suffix = f' (+{len(self.findings) - 4} more)' if len(self.findings) > 4 else ''
-        return f'  - [{self.kind}] {self.root_label} ({len(self.findings)} diagnostics: {locations}{suffix})'
+        return f"  - [{self.kind}] {self.root_label} ({len(self.findings)} diagnostics: {', '.join((f'{_finding_loc(f)[0]}:{_finding_loc(f)[1]}' for f in self.findings[:4]))}{(f' (+{len(self.findings) - 4} more)' if len(self.findings) > 4 else '')})"
 
-def is_type_or_name_cascade(finding: RefactorFinding) -> bool:
-    """Return True when a finding is a mypy type error or ruff unresolved-name error."""
-    return finding.detector_id in _TYPE_AND_NAME_DETECTORS
+def is_type_or_name_cascade(finding: RefactorFinding) -> bool: return finding.detector_id in _TYPE_AND_NAME_DETECTORS
 
 def partition_new_findings(findings: Sequence[RefactorFinding]) -> tuple[tuple[RefactorFinding, ...], tuple[RefactorFinding, ...]]:
-    """Split NEW findings into (structural_findings, type_and_name_findings)."""
     structural: list[RefactorFinding] = []
     type_and_name: list[RefactorFinding] = []
     for finding in findings:
@@ -51,7 +44,6 @@ def _extract_root_cause_key(finding: RefactorFinding) -> tuple[str, str, str]:
     return (finding.detector_id, f'{file_path}:{line}:{finding.summary}', finding.summary)
 
 def group_type_and_name_cascades(findings: Sequence[RefactorFinding]) -> tuple[RootCauseErrorGroup, ...]:
-    """Group cascading mypy/ruff diagnostics under their single root cause."""
     buckets: dict[tuple[str, str], tuple[str, list[RefactorFinding]]] = {}
     for finding in findings:
         kind, key, label = _extract_root_cause_key(finding)
@@ -60,7 +52,6 @@ def group_type_and_name_cascades(findings: Sequence[RefactorFinding]) -> tuple[R
     return tuple((RootCauseErrorGroup(kind=kind, root_label=label, findings=tuple(items)) for (kind, _key), (label, items) in buckets.items()))
 
 def format_grouped_type_errors(findings: Sequence[RefactorFinding]) -> tuple[str, ...]:
-    """Format grouped root-cause type/name errors for the diff report."""
     if not findings: return ()
     groups = group_type_and_name_cascades(findings)
     lines: list[str] = [f'### Root-Cause Type/Name Errors ({len(groups)} root cause(s) from {len(findings)} diagnostic(s))' if len(groups) < len(findings) else f'### Type/Name Errors ({len(findings)})']
@@ -73,7 +64,6 @@ def format_grouped_type_errors(findings: Sequence[RefactorFinding]) -> tuple[str
     return tuple(lines)
 
 def format_compact_new_summary(structural: Sequence[RefactorFinding], type_groups: Sequence[RootCauseErrorGroup]) -> tuple[str, ...]:
-    """Format a 1-line-per-finding summary for the very bottom of stdout."""
     total_structural = len(structural)
     total_type_raw = sum((group.count for group in type_groups))
     if total_structural == 0 and total_type_raw == 0: return ()
@@ -81,5 +71,5 @@ def format_compact_new_summary(structural: Sequence[RefactorFinding], type_group
     for finding in structural:
         file_path, line, symbol = _finding_loc(finding)
         lines.append(f'  - [structural:{finding.detector_id}] {file_path}:{line} ({symbol or finding.title})')
-    for group in type_groups: lines.append(group.compact_summary_line())
+    lines.extend((group.compact_summary_line() for group in type_groups))
     return tuple(lines)

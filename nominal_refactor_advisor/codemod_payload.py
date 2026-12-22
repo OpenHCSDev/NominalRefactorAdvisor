@@ -1,11 +1,9 @@
-"""Declaration-owned JSON payload semantics for the codemod DSL."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import MISSING, dataclass
-from dataclasses import fields as dataclass_fields
+from dataclasses import MISSING, dataclass, fields as dataclass_fields
 from enum import StrEnum
 from functools import lru_cache
 from nominal_refactor_advisor.case_root import Case
@@ -16,12 +14,10 @@ from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin, su
 from nominal_refactor_advisor.source_location import SourceLineReference
 
 class ClassNamedDiscriminatorMixin(RegistryProtocolMixin):
-    """Class-name registry keys used as payload discriminators."""
     __key_extractor__ = suffix_trimmed_class_name_registry_key
     registry_key: ClassVar[str]
     @classmethod
     def discriminator_key(cls) -> str: return cls.registry_key
-
 PayloadOwnerT = TypeVar('PayloadOwnerT')
 PayloadValueT = TypeVar('PayloadValueT')
 ResolveInputT = TypeVar('ResolveInputT', contravariant=True)
@@ -31,73 +27,53 @@ StringPayloadValueT = TypeVar('StringPayloadValueT', bound=str | None)
 IntegerPayloadValueT = TypeVar('IntegerPayloadValueT', bound=int | None)
 
 class DataclassPayloadProjection(DataclassJsonReport):
-    """JSON projection derived completely from nominal dataclass fields."""
     __slots__ = ()
     omit_none_payload_values: ClassVar[bool] = False
-    def records_of_type(self, record_type: type[PayloadProjectionT]) -> tuple[PayloadProjectionT, ...]:
-        """Traverse nominal records through their declared payload codecs."""
-        return ((self,) if isinstance(self, record_type) else ()) + tuple((record for binding in self.payload_bindings() for child in binding.nested_records(self) for record in child.records_of_type(record_type)))
+    def records_of_type(self, record_type: type[PayloadProjectionT]) -> tuple[PayloadProjectionT, ...]: return ((self,) if isinstance(self, record_type) else ()) + tuple((record for binding in self.payload_bindings() for child in binding.nested_records(self) for record in child.records_of_type(record_type)))
     @classmethod
     @lru_cache(maxsize=None)
     def payload_bindings(cls) -> PayloadBindingSet[Self, object]: return PayloadBindingSet.from_dataclass(cls).require_complete_dataclass_fields(cls)
     @classmethod
-    def from_payload_fields(cls, payload: Mapping[str, JsonValue]) -> Self:
-        """Construct this projection through its declaration-owned bindings."""
-        return cls(**cls.payload_bindings().constructor_kwargs(payload))
+    def from_payload_fields(cls, payload: Mapping[str, JsonValue]) -> Self: return cls(**cls.payload_bindings().constructor_kwargs(payload))
     @classmethod
     def project_json_object(cls, record: Self) -> JsonObject: return cls.payload_bindings().payload(record, omit_none=cls.omit_none_payload_values)
 
 class CodemodPayloadRecord(DataclassPayloadProjection):
-    """Nominal JSON record that owns both decoding and encoding semantics."""
     __slots__ = ()
     @classmethod
     def payload_fields(cls, value: JsonValue) -> Mapping[str, JsonValue]:
-        """Read this nominal record's object payload."""
         if not isinstance(value, Mapping): raise ValueError(f'{cls.__name__} payload must be an object')
         return cast(Mapping[str, JsonValue], value)
     @classmethod
-    def accepted_payload_field_names(cls) -> tuple[str, ...]:
-        """Return the complete input schema derived from this declaration."""
-        return cls.payload_bindings().payload_field_names
+    def accepted_payload_field_names(cls) -> tuple[str, ...]: return cls.payload_bindings().payload_field_names
     @classmethod
     def require_supported_payload_fields(cls, payload: Mapping[str, JsonValue]) -> None:
-        """Reject fields absent from this record's declaration-owned schema."""
         if (unsupported_fields := tuple(sorted(set(payload) - set(cls.accepted_payload_field_names())))):
             raise ValueError(f"Unsupported {cls.__name__} payload field(s): {', '.join((repr(field) for field in unsupported_fields))}")
     @classmethod
     def from_json_value(cls, value: JsonValue) -> Self:
-        """Decode one record through its declaration-owned field bindings."""
         payload = cls.payload_fields(value)
         cls.require_supported_payload_fields(payload)
         return cls.from_payload_fields(payload)
 
 class ResolvableCodemodPayloadRecord(CodemodPayloadRecord, Generic[ResolveInputT, ResolveOutputT], ABC):
-    """Nominal payload record that resolves against a typed source context."""
     @abstractmethod
     def resolve(self, target: ResolveInputT) -> ResolveOutputT: raise NotImplementedError
 
 class PayloadValueCodec(Generic[PayloadValueT], ABC):
-    """Nominal owner of one payload value's wire semantics."""
     @abstractmethod
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> PayloadValueT: raise NotImplementedError
     @abstractmethod
     def serialize(self, value: object) -> JsonValue: raise NotImplementedError
-    def payload_field_names(self, field_name: str) -> tuple[str, ...]:
-        """Return the wire fields projected by this codec."""
-        return (field_name,)
-    def nested_records(self, value: object) -> tuple[DataclassPayloadProjection, ...]:
-        """Scalar codecs expose no child records."""
-        return ()
+    def payload_field_names(self, field_name: str) -> tuple[str, ...]: return (field_name,)
+    def nested_records(self, value: object) -> tuple[DataclassPayloadProjection, ...]: return ()
     def payload_items(self, value: object, field_name: str, *, omit_none: bool=False) -> tuple[tuple[str, JsonValue], ...]:
-        """Project one runtime value into its wire fields."""
         serialized = self.serialize(value)
         return () if omit_none and serialized is None else ((field_name, serialized),)
-
 PayloadProjectionT = TypeVar('PayloadProjectionT', bound=DataclassPayloadProjection)
 
 @dataclass(frozen=True)
 class SinglePayloadRecordValueCodecABC(PayloadValueCodec[PayloadProjectionT], Generic[PayloadProjectionT]):
-    """Own validation and traversal for one declared nominal record."""
     record_type: type[PayloadProjectionT]
     def required_record(self, value: object) -> PayloadProjectionT:
         if not isinstance(value, self.record_type): raise TypeError(f'record payload codec requires {self.record_type.__name__}')
@@ -107,7 +83,6 @@ class SinglePayloadRecordValueCodecABC(PayloadValueCodec[PayloadProjectionT], Ge
 
 @dataclass(frozen=True)
 class FlattenedPayloadRecordValueCodec(SinglePayloadRecordValueCodecABC[PayloadProjectionT]):
-    """Flatten one nested nominal record into its enclosing object payload."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> PayloadProjectionT: return self.record_type.from_payload_fields(payload)
     def payload_field_names(self, field_name: str) -> tuple[str, ...]: return self.record_type.payload_bindings().payload_field_names
     def payload_items(self, value: object, field_name: str, *, omit_none: bool=False) -> tuple[tuple[str, JsonValue], ...]:
@@ -115,19 +90,13 @@ class FlattenedPayloadRecordValueCodec(SinglePayloadRecordValueCodecABC[PayloadP
         return tuple(self.record_type.payload_bindings().payload(value, omit_none=omit_none).items())
 
 class StringPayloadValueCodec(PayloadValueCodec[StringPayloadValueT], Generic[StringPayloadValueT]):
-    """Shared wire mechanics for the supported nominal string policies."""
     @abstractmethod
-    def value_when_missing(self, field_name: str) -> StringPayloadValueT:
-        """Return the declared missing-field value or reject its absence."""
-        raise NotImplementedError
+    def value_when_missing(self, field_name: str) -> StringPayloadValueT: raise NotImplementedError
     def validate_present_value(self, value: str, field_name: str | None) -> None:
-        """Validate one present value under the non-empty string policy."""
         if not value:
             if field_name is None: raise ValueError('string payload codec does not permit an empty value')
             raise ValueError(f'Expected non-empty string field {field_name!r}')
-    def serialize_missing(self) -> JsonValue:
-        """Reject missing values unless a nominal leaf declares them valid."""
-        raise TypeError('string payload codec requires a string value')
+    def serialize_missing(self) -> JsonValue: raise TypeError('string payload codec requires a string value')
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> StringPayloadValueT:
         if (value := payload.get(field_name)) is None: return self.value_when_missing(field_name)
         if not isinstance(value, str): raise ValueError(f'Expected string field {field_name!r}')
@@ -141,28 +110,21 @@ class StringPayloadValueCodec(PayloadValueCodec[StringPayloadValueT], Generic[St
 
 @dataclass(frozen=True)
 class RequiredStringPayloadValueCodec(StringPayloadValueCodec[str]):
-    """Require a present, non-empty string payload value."""
     def value_when_missing(self, field_name: str) -> str: raise ValueError(f'Expected non-empty string field {field_name!r}')
 
 class DiscriminatedPayloadRecord(CodemodPayloadRecord):
-    """Nominal record family selected by one declaration-owned wire key."""
     __registry__: ClassVar[Mapping[str, type[DiscriminatedPayloadRecord]]]
     discriminator_field_name: ClassVar[str]
     discriminator_label: ClassVar[str]
     @classmethod
-    def payload_value_codec(cls) -> PayloadRecordValueCodec[Self]:
-        """Decode this family through its discriminator, including abstract roots."""
-        return PayloadRecordValueCodec(cls)
+    def payload_value_codec(cls) -> PayloadRecordValueCodec[Self]: return PayloadRecordValueCodec(cls)
     @classmethod
     def record_type_for_discriminator(cls, discriminator: str) -> type[Self]:
-        """Resolve a registered nominal descendant for one wire key."""
         if (record_type := cls.__registry__.get(discriminator)) is None or not issubclass(record_type, cls): raise ValueError(f'Unsupported {cls.discriminator_label}: {discriminator}')
         return cast(type[Self], record_type)
     @classmethod
     @abstractmethod
-    def discriminator_key(cls) -> str:
-        """Return this concrete declaration's wire key."""
-        raise NotImplementedError
+    def discriminator_key(cls) -> str: raise NotImplementedError
     @classmethod
     def accepted_payload_field_names(cls) -> tuple[str, ...]: return (cls.discriminator_field_name, *super().accepted_payload_field_names())
     @classmethod
@@ -173,7 +135,6 @@ class DiscriminatedPayloadRecord(CodemodPayloadRecord):
         return record_type.from_payload_fields(payload)
     @classmethod
     def project_json_object(cls, record: Self) -> JsonObject: return JsonObject({cls.discriminator_field_name: cls.discriminator_key(), **cls.payload_bindings().payload(record, omit_none=cls.omit_none_payload_values)})
-
 _MissingDefaultStringPayloadValueCodec = declare_record('_MissingDefaultStringPayloadValueCodec', [('missing_value', 'StringPayloadValueT')], _bases=(StringPayloadValueCodec[StringPayloadValueT], Generic[StringPayloadValueT]), namespace={'value_when_missing': lambda self, field_name: self.missing_value, 'serialize_missing': lambda self: None})
 DefaultedStringPayloadValueCodec = declare_record('DefaultedStringPayloadValueCodec', _bases=(_MissingDefaultStringPayloadValueCodec[str],))
 _AllowEmptyDefaultStringPayloadValueCodec = declare_record('_AllowEmptyDefaultStringPayloadValueCodec', _bases=(_MissingDefaultStringPayloadValueCodec[StringPayloadValueT],), namespace={'validate_present_value': lambda self, value, field_name: None})
@@ -181,7 +142,6 @@ EmptyDefaultStringPayloadValueCodec = declare_record('EmptyDefaultStringPayloadV
 OptionalStringPayloadValueCodec = declare_record('OptionalStringPayloadValueCodec', [('missing_value', 'str | None', None)], _bases=(_AllowEmptyDefaultStringPayloadValueCodec[str | None],))
 
 class _StrEnumPayloadValueCodec(PayloadValueCodec[PayloadValueT], Generic[StrEnumT, PayloadValueT]):
-    """Shared wire mechanics for typed string-enum payload policies."""
     enum_type: type[StrEnumT]
     @abstractmethod
     def value_when_missing(self) -> PayloadValueT: raise NotImplementedError
@@ -198,7 +158,6 @@ class _StrEnumPayloadValueCodec(PayloadValueCodec[PayloadValueT], Generic[StrEnu
 
 @dataclass(frozen=True)
 class CasePayloadValueCodec(PayloadValueCodec[type[Case]]):
-    """One case of a folded family, read from its value and written back as it."""
     case_root: type[Case]
     declared_default: type[Case]
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> type[Case]:
@@ -211,27 +170,23 @@ class CasePayloadValueCodec(PayloadValueCodec[type[Case]]):
 
 @dataclass(frozen=True)
 class RequiredStrEnumPayloadValueCodec(_StrEnumPayloadValueCodec[StrEnumT, StrEnumT], Generic[StrEnumT]):
-    """Require one present member of a declared string-enum authority."""
     enum_type: type[StrEnumT]
     def value_when_missing(self) -> StrEnumT: raise ValueError(f'Expected string enum field for {self.enum_type.__name__}')
 
 @dataclass(frozen=True)
 class StrEnumPayloadValueCodec(_StrEnumPayloadValueCodec[StrEnumT, StrEnumT], Generic[StrEnumT]):
-    """Typed string-enum payload semantics with a declared default."""
     enum_type: type[StrEnumT]
     declared_default: StrEnumT
     def value_when_missing(self) -> StrEnumT: return self.declared_default
 
 @dataclass(frozen=True)
 class OptionalStrEnumPayloadValueCodec(_StrEnumPayloadValueCodec[StrEnumT, StrEnumT | None], Generic[StrEnumT]):
-    """Optional typed string-enum payload semantics."""
     enum_type: type[StrEnumT]
     def value_when_missing(self) -> None: return None
     def serialize_missing(self) -> None: return None
 
 @dataclass(frozen=True)
 class StringArrayPayloadValueCodec(PayloadValueCodec[tuple[str, ...]]):
-    """Required array-of-string payload semantics."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[str, ...]:
         if field_name not in payload or payload[field_name] is None: raise ValueError(f'Expected string array field {field_name!r}')
         if not isinstance((value := payload[field_name]), (list, tuple)) or not all((isinstance(item, str) for item in value)): raise ValueError(f'Expected string array field {field_name!r}')
@@ -242,12 +197,10 @@ class StringArrayPayloadValueCodec(PayloadValueCodec[tuple[str, ...]]):
 
 @dataclass(frozen=True)
 class OptionalStringArrayPayloadValueCodec(StringArrayPayloadValueCodec):
-    """Array-of-string payload semantics with an empty missing-field value."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[str, ...]: return () if field_name not in payload or payload[field_name] is None else super().read(payload, field_name)
 
 @dataclass(frozen=True)
 class BooleanPayloadValueCodec(PayloadValueCodec[bool]):
-    """Optional boolean payload semantics with one declared default."""
     declared_default: bool = False
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> bool:
         if field_name not in payload: return self.declared_default
@@ -259,14 +212,9 @@ class BooleanPayloadValueCodec(PayloadValueCodec[bool]):
 
 @dataclass(frozen=True)
 class NonNegativeIntegerPayloadValueCodec(PayloadValueCodec[IntegerPayloadValueT], Generic[IntegerPayloadValueT]):
-    """Shared wire mechanics for non-negative integer payload values."""
     @abstractmethod
-    def value_when_missing(self, field_name: str) -> IntegerPayloadValueT:
-        """Return the declared missing-field value or reject its absence."""
-        raise NotImplementedError
-    def serialize_missing(self) -> JsonValue:
-        """Reject a missing value unless a leaf declares it valid."""
-        raise TypeError('integer payload codec requires a non-negative integer')
+    def value_when_missing(self, field_name: str) -> IntegerPayloadValueT: raise NotImplementedError
+    def serialize_missing(self) -> JsonValue: raise TypeError('integer payload codec requires a non-negative integer')
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> IntegerPayloadValueT:
         if (value := payload.get(field_name)) is None: return self.value_when_missing(field_name)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0: raise ValueError(f'Expected non-negative integer field {field_name!r}')
@@ -275,17 +223,14 @@ class NonNegativeIntegerPayloadValueCodec(PayloadValueCodec[IntegerPayloadValueT
         if value is None: return self.serialize_missing()
         if isinstance(value, bool) or not isinstance(value, int) or value < 0: raise TypeError('integer payload codec requires a non-negative integer')
         return value
-
 IntegerPayloadValueCodec = declare_record('IntegerPayloadValueCodec', _bases=(NonNegativeIntegerPayloadValueCodec[int | None],), namespace={'value_when_missing': lambda self, field_name: None, 'serialize_missing': lambda self: None})
 
 @dataclass(frozen=True)
 class RequiredIntegerPayloadValueCodec(NonNegativeIntegerPayloadValueCodec[int]):
-    """Require a present non-negative integer payload value."""
     def value_when_missing(self, field_name: str) -> int: raise ValueError(f'Expected non-negative integer field {field_name!r}')
 
 @dataclass(frozen=True)
 class ObjectPayloadValueCodec(PayloadValueCodec[Mapping[str, JsonValue]]):
-    """Required JSON-object payload semantics."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> Mapping[str, JsonValue]:
         if not isinstance((value := payload.get(field_name)), Mapping): raise ValueError(f'Expected object field {field_name!r}')
         return value
@@ -295,7 +240,6 @@ class ObjectPayloadValueCodec(PayloadValueCodec[Mapping[str, JsonValue]]):
 
 @dataclass(frozen=True)
 class LineArrayPayloadValueCodec(PayloadValueCodec[tuple[int, ...]]):
-    """A non-empty array of source line numbers, each a positive integer."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[int, ...]:
         if not (lines := tuple((RequiredIntegerPayloadValueCodec().read({field_name: line}, field_name) for line in cast(tuple[JsonValue, ...], payload.get(field_name) or ())))):
             raise ValueError(f'Expected non-empty line array field {field_name!r}')
@@ -304,20 +248,17 @@ class LineArrayPayloadValueCodec(PayloadValueCodec[tuple[int, ...]]):
 
 @dataclass(frozen=True)
 class SourceLinePayloadValueCodec(PayloadValueCodec[SourceLineReference]):
-    """One source file and line, carried as `{"file_path": ..., "line": ...}`."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> SourceLineReference:
         value = ObjectPayloadValueCodec().read(payload, field_name)
         return SourceLineReference(file_path=RequiredStringPayloadValueCodec().read(value, 'file_path'), line=RequiredIntegerPayloadValueCodec().read(value, 'line'))
     def serialize(self, value: object) -> JsonValue:
         if not isinstance(value, SourceLineReference): raise TypeError('source line payload codec requires a SourceLineReference')
         return JsonObject({'file_path': value.file_path, 'line': value.line})
-
 PayloadRecordT = TypeVar('PayloadRecordT', bound=CodemodPayloadRecord)
 PayloadRecordValueCodec = declare_record('PayloadRecordValueCodec', _bases=(SinglePayloadRecordValueCodecABC[PayloadRecordT],), namespace={'read': lambda self, payload, field_name: self.record_type.from_json_value(cast(JsonValue, ObjectPayloadValueCodec().read(payload, field_name)))})
 
 @dataclass(frozen=True)
 class PayloadRecordArrayValueCodec(PayloadValueCodec[tuple[PayloadRecordT, ...]], Generic[PayloadRecordT]):
-    """Optional array whose nominal record type owns each JSON object."""
     record_type: type[PayloadRecordT]
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[PayloadRecordT, ...]:
         if (value := payload.get(field_name)) is None: return ()
@@ -332,37 +273,30 @@ class PayloadRecordArrayValueCodec(PayloadValueCodec[tuple[PayloadRecordT, ...]]
             try: serialized.append(json_report_object(item))
             except (ValueError, TypeError) as exc: raise type(exc)(f'[{index}] {exc}') from exc
         return tuple(serialized)
-
 PayloadFieldDeclaration = declare_record('PayloadFieldDeclaration', [('codec', 'PayloadValueCodec[PayloadValueT]'), ('field_name', 'str | None', None)], _bases=(Generic[PayloadValueT],))
 _PAYLOAD_FIELD_DECLARATION = object()
 
 def codemod_payload_field(codec: PayloadValueCodec[PayloadValueT], *, field_name: str | None=None, default: PayloadValueT | object=MISSING, default_factory: Callable[[], PayloadValueT] | object=MISSING) -> PayloadValueT:
-    """Declare a constructor field and its derived codemod wire projection."""
     return declared_dataclass_field({_PAYLOAD_FIELD_DECLARATION: PayloadFieldDeclaration(codec=codec, field_name=field_name)}, default=default, default_factory=default_factory)
 
 @dataclass(frozen=True)
 class PayloadBinding(Generic[PayloadOwnerT, PayloadValueT]):
-    """Derived JSON-to-constructor binding for one DSL payload field."""
     field_name: str
     constructor_argument_name: str
     codec: PayloadValueCodec[PayloadValueT]
     declares_default: bool = False
     def nested_records(self, owner: PayloadOwnerT) -> tuple[DataclassPayloadProjection, ...]: return self.codec.nested_records(getattr(owner, self.constructor_argument_name))
-    def constructor_kwargs(self, payload: Mapping[str, JsonValue]) -> dict[str, PayloadValueT]:
-        """The field read from the payload; a field the payload omits and the dataclass declares a default for is left to that default."""
-        return {} if self.declares_default and (not any((name in payload for name in self.payload_field_names))) else {self.constructor_argument_name: self.codec.read(payload, self.field_name)}
+    def constructor_kwargs(self, payload: Mapping[str, JsonValue]) -> dict[str, PayloadValueT]: return {} if self.declares_default and (not any((name in payload for name in self.payload_field_names))) else {self.constructor_argument_name: self.codec.read(payload, self.field_name)}
     def payload_items(self, owner: PayloadOwnerT, *, omit_none: bool=False) -> tuple[tuple[str, JsonValue], ...]:
         value = getattr(owner, self.constructor_argument_name)
         try: return self.codec.payload_items(value, self.field_name, omit_none=omit_none)
         except (ValueError, TypeError) as exc:
-            prefix = f'{type(owner).__name__}.{self.field_name}: '
-            if str(exc).startswith(prefix): raise
+            if str(exc).startswith((prefix := f'{type(owner).__name__}.{self.field_name}: ')): raise
             raise type(exc)(f'{prefix}{exc}') from exc
     @property
     def payload_field_names(self) -> tuple[str, ...]: return self.codec.payload_field_names(self.field_name)
 
 def _derive_codec_for_annotation(annotation: object, default: object) -> PayloadValueCodec[object] | None:
-    """Derive the canonical payload codec directly from a dataclass field annotation."""
     origin = get_origin(annotation)
     args = get_args(annotation)
     if origin in (Union, UnionType):
@@ -377,14 +311,12 @@ def _derive_codec_for_annotation(annotation: object, default: object) -> Payload
     return (RequiredStringPayloadValueCodec() if default is MISSING else EmptyDefaultStringPayloadValueCodec() if default == '' else DefaultedStringPayloadValueCodec(default) if isinstance(default, str) else None) if annotation is str else BooleanPayloadValueCodec(declared_default=default if isinstance(default, bool) else False) if annotation is bool else RequiredIntegerPayloadValueCodec() if annotation is int else SourceLinePayloadValueCodec() if annotation is SourceLineReference else (StrEnumPayloadValueCodec(annotation, default) if default is not MISSING and isinstance(default, annotation) else RequiredStrEnumPayloadValueCodec(annotation)) if isinstance(annotation, type) and issubclass(annotation, StrEnum) else PayloadRecordValueCodec(annotation) if isinstance(annotation, type) and issubclass(annotation, CodemodPayloadRecord) else CasePayloadValueCodec(inner_case, default) if origin is type and len(args) == 1 and isinstance((inner_case := args[0]), type) and issubclass(inner_case, Case) and isinstance(default, type) and issubclass(default, Case) else None
 
 class PayloadBindingSet(tuple[PayloadBinding[PayloadOwnerT, PayloadValueT], ...], Generic[PayloadOwnerT, PayloadValueT]):
-    """Validated projection of declaration-owned payload fields."""
     def __new__(cls, bindings: Iterable[PayloadBinding[PayloadOwnerT, PayloadValueT]]=()) -> Self:
         binding_tuple = tuple(bindings)
         cls.require_unique_binding_names(binding_tuple)
         return super().__new__(cls, binding_tuple)
     @classmethod
     def from_dataclass(cls, owner_type: type[PayloadOwnerT]) -> Self:
-        """Derive wire bindings from the owner's declared dataclass fields."""
         resolved_hints: dict[str, object] | None = None
         bindings = []
         for record_field in dataclass_fields(owner_type):
@@ -396,7 +328,6 @@ class PayloadBindingSet(tuple[PayloadBinding[PayloadOwnerT, PayloadValueT], ...]
             bindings.append(PayloadBinding(field_name=declaration.field_name or record_field.name, constructor_argument_name=record_field.name, codec=declaration.codec, declares_default=record_field.default is not MISSING or record_field.default_factory is not MISSING))
         return cls(bindings)
     def require_complete_dataclass_fields(self, owner_type: type[PayloadOwnerT]) -> Self:
-        """Fail when a constructor field has no payload declaration."""
         expected_field_names = frozenset((record_field.name for record_field in dataclass_fields(owner_type)))
         bound_field_names = frozenset((binding.constructor_argument_name for binding in self))
         missing_field_names = tuple(sorted(expected_field_names - bound_field_names))
@@ -410,9 +341,7 @@ class PayloadBindingSet(tuple[PayloadBinding[PayloadOwnerT, PayloadValueT], ...]
     def payload(self, owner: PayloadOwnerT, *, omit_none: bool=False) -> JsonObject: return JsonObject({key: value for binding in self for key, value in binding.payload_items(owner, omit_none=omit_none)})
     def has_field_in(self, payload: Mapping[str, JsonValue]) -> bool: return any((field_name in payload for binding in self for field_name in binding.payload_field_names))
     @property
-    def payload_field_names(self) -> tuple[str, ...]:
-        """Return every wire field projected by the binding set."""
-        return tuple((field_name for binding in self for field_name in binding.payload_field_names))
+    def payload_field_names(self) -> tuple[str, ...]: return tuple((field_name for binding in self for field_name in binding.payload_field_names))
     @staticmethod
     def require_unique_binding_names(bindings: tuple[PayloadBinding[PayloadOwnerT, PayloadValueT], ...]) -> None:
         for name_kind, names in (('payload field', tuple((field_name for binding in bindings for field_name in binding.payload_field_names))), ('constructor argument', tuple((binding.constructor_argument_name for binding in bindings)))):

@@ -1,10 +1,3 @@
-"""Detect inline raw-mapping hand-maps bypassing boundary decoders (PatternId 94).
-
-Catches non-decoder functions that construct a local wire record from raw mapping
-`.get(...)` / `['key']` reads or `_MISSING_KEY` / `_require_mapping_key` sentinels
-solely to unpack its attributes locally, evading Pattern 1 (`raw_shape`) while
-retaining hand-mapped `BOUND-1` / `BOUND-2` / `MEMB-5` boilerplate.
-"""
 from __future__ import annotations
 import ast
 from collections import Counter
@@ -22,9 +15,7 @@ _DECODER_PREFIXES = ('from_wire', 'from_dict', 'from_mapping', 'from_row', 'from
 _SENTINEL_NAMES = frozenset({'_MISSING_KEY', '_require_mapping_key'})
 _MIN_RAW_MAPPING_KEYS = 2
 
-def _callee_class_name(func: ast.expr) -> str:
-    if not (leaf := ExpressionReference.decoded(func).terminal_name): return ''
-    return leaf if (stripped := leaf.lstrip('_')) and stripped[0].isupper() else ''
+def _callee_class_name(func: ast.expr) -> str: return '' if not (leaf := ExpressionReference.decoded(func).terminal_name) else leaf if (stripped := leaf.lstrip('_')) and stripped[0].isupper() else ''
 
 def _is_string_literal(node: ast.AST) -> bool: return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
@@ -91,7 +82,6 @@ def _iter_scoped_functions(stmts: list[ast.stmt], prefix: str) -> Iterator[tuple
             for case in stmt.cases: yield from _iter_scoped_functions(case.body, prefix)
 
 class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    """Per-module collector for inline raw-mapping constructor hand-maps."""
     focused_report_local_only = True
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -112,12 +102,10 @@ class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                     yield cls.site(parsed_module, stmt, f'{fn_symbol}.{var_name}', f'{fn_symbol}:{stmt.lineno}', (callee_name, var_name, str(max_keys), 'missing-key-sentinel'))
                     continue
                 attr_ids = attr_value_ids.get(var_name, set())
-                load_ids = load_ids_map.get(var_name, set())
-                if max_keys >= _MIN_RAW_MAPPING_KEYS and attr_ids and (load_ids <= attr_ids):
+                if max_keys >= _MIN_RAW_MAPPING_KEYS and attr_ids and (load_ids_map.get(var_name, set()) <= attr_ids):
                     yield cls.site(parsed_module, stmt, f'{fn_symbol}.{var_name}', f'{fn_symbol}:{stmt.lineno}', (callee_name, var_name, str(max_keys), 'local-unpack'))
 
 class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
-    """Inline `WireClass(k=d.get('k', ...), ...)` hand-map bypassing a boundary decoder."""
     module_projection_family = InlineWireHandMapSiteFamily
     restated = RestatedFact(fact="The consumer hand-constructs a local wire record from raw mapping `.get(...)`/`['key']` reads (or `_MISSING_KEY`/`_require_mapping_key`) only to unpack its fields immediately, duplicating the record's boundary schema outside its decoder.", owner='The owner is the wire record class itself (`.from_wire(...)` / `.from_mapping(...)` / `FieldCodec.decode(...)`), which should decode once at the ingestion boundary.', factoring='Move raw mapping extraction into a single `@classmethod` decoder (`from_mapping` / `from_wire`) or `FieldCodec.decode` on the record class and call it once at the boundary instead of hand-mapping keys inline.')
     finding_spec = restated.spec(PatternId.INLINE_WIRE_HAND_MAP, 'Inline raw-mapping hand-map bypasses boundary decoder', 'single boundary decoder (`.from_mapping` / `.from_wire` / `FieldCodec.decode`) on the record class', "a non-decoder function constructing a CamelCase record from raw mapping `.get(...)`/`['key']` reads with `_MISSING_KEY`/`_require_mapping_key` or >= 2 keys solely to unpack its attributes locally", (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE), (ObservationTag.BUILDER_CALL, ObservationTag.KEYWORD_MAPPING))

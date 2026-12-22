@@ -16,11 +16,6 @@ from nominal_refactor_advisor.query_records import matches_subtrees, normalize_s
 from nominal_refactor_advisor.query_root import add_option, add_positional, has_root, reject_directory_as_target, resolve
 
 class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
-    """Nominal family of interactive `nra query` subcommands.
-
-    The registry imports every module of the `query_verbs` package on its first read, so a
-    verb's membership never depends on an importer remembering to load its module.
-    """
     __registry__: ClassVar[dict[str, type[QueryVerb]]]
     __registry_config__ = RegistryConfig(registry_dict=LazyDiscoveryDict(), key_attribute='verb_name', skip_if_no_key=True, registry_name='query verb', discovery_package=__package__)
     verb_name: ClassVar[str]
@@ -30,9 +25,7 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
     def suppresses_read_footer(cls, args: argparse.Namespace) -> bool: return False
     fast_absent_precheck: ClassVar[FastAbsentPrecheck | None] = None
     @classmethod
-    def fast_absent_result(cls, root_path: Path, args: argparse.Namespace, *, include_tests: bool) -> tuple[QueryResult, str] | None:
-        """Optionally prove all targets absent from raw sources without compiling modules."""
-        return None if (precheck := cls.fast_absent_precheck) is None else run_fast_absent_precheck(precheck, root_path, cls.target_tokens(args), subtrees=cls.scoped_subtrees(args), include_tests=include_tests)
+    def fast_absent_result(cls, root_path: Path, args: argparse.Namespace, *, include_tests: bool) -> tuple[QueryResult, str] | None: return None if (precheck := cls.fast_absent_precheck) is None else run_fast_absent_precheck(precheck, root_path, cls.target_tokens(args), subtrees=cls.scoped_subtrees(args), include_tests=include_tests)
     @classmethod
     def configure_example_parser(cls, parser: argparse.ArgumentParser) -> None:
         configure(parser)
@@ -46,46 +39,34 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
     @staticmethod
     def add_root_argument(parser: argparse.ArgumentParser) -> None: add_positional(parser)
     @classmethod
-    def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]:
-        """The declarations this query names, for `--with ROOT` sibling-use lookup."""
-        return ()
+    def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]: return ()
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]: return [cls.verb_name, *targets, root]
     @classmethod
     @abstractmethod
-    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]: """The `--in` prefixes this run asked for. `SubtreeScoped` answers for verbs that take `--in`; a verb without it declares why, so no verb is unscoped by omission."""
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]: pass
     @classmethod
-    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult | None:
-        """Override in verbs that consume `--with` sibling indexes directly instead of appending generic sibling uses."""
-        return None
+    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult | None: return None
     @classmethod
-    def enrich_result(cls, index: RepositoryQueryIndex, result: QueryResult, args: argparse.Namespace) -> QueryResult:
-        """Optional post-hook for verbs that attach cross-family overlays to a result."""
-        return result
+    def enrich_result(cls, index: RepositoryQueryIndex, result: QueryResult, args: argparse.Namespace) -> QueryResult: return result
     @classmethod
     @abstractmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult: ...
 
 class SubtreeScoped(QueryVerb):
-    """A verb whose report `--in PREFIX` narrows to repository subtrees: it declares `--in`, says which prefixes a run asked for (so `nra query` can check they name indexed files), and keeps a location by the same prefix rule that check uses."""
     @staticmethod
     def add_scope_argument(parser: argparse.ArgumentParser, help_text: str) -> None: parser.add_argument('--in', dest='in_subtrees', action='append', default=[], metavar='SUBTREE', help=help_text)
     @classmethod
     def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]: return tuple(args.in_subtrees)
     @classmethod
-    def in_scope(cls, args: argparse.Namespace, location: str) -> bool:
-        """Whether `location` (a path, or `path:line`) lies under a prefix this run asked for."""
-        prefixes = normalize_subtree_prefixes(cls.scoped_subtrees(args))
-        return matches_subtrees(location.partition(':')[0], prefixes)
+    def in_scope(cls, args: argparse.Namespace, location: str) -> bool: return matches_subtrees(location.partition(':')[0], normalize_subtree_prefixes(cls.scoped_subtrees(args)))
 
 class UnscopedQueryVerb(QueryVerb):
-    """A verb that takes no `--in`, and says why in `unscoped_because`."""
     unscoped_because: ClassVar[str]
     @classmethod
     def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]: return ()
 
 class SubtreeScopedQueryVerb(SubtreeScoped):
-    """A whole-repository verb whose report `--in PATH` narrows to repository subtrees."""
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         cls.add_root_argument(parser)
@@ -93,12 +74,9 @@ class SubtreeScopedQueryVerb(SubtreeScoped):
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]: return [cls.verb_name, root, *(arg for target in targets for arg in ('--in', target))]
     @classmethod
-    def heading(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> str:
-        scope = f" in {', '.join(args.in_subtrees)}" if args.in_subtrees else ''
-        return f'{cls.verb_name.upper()} {index.root}{scope}'
+    def heading(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> str: return f"""{cls.verb_name.upper()} {index.root}{(f" in {', '.join(args.in_subtrees)}" if args.in_subtrees else '')}"""
 
 class _BatchTargetQueryVerb(SubtreeScoped):
-    """Shared batch-target CLI parsing (`target [target ...] [ROOT]`) for multi-target verbs."""
     target_help: ClassVar[str]
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -106,7 +84,7 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         cls.add_scope_argument(parser, 'Restrict results to relative file/directory prefix (repeatable)')
         cls.configure_verb_arguments(parser)
     @classmethod
-    def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None: """Override in subclasses that accept verb-specific flags."""
+    def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None: pass
     @classmethod
     def _split_targets_and_root(cls, args: argparse.Namespace) -> tuple[tuple[str, ...], Path]:
         raw_targets = tuple((str(item) for item in args.targets))
@@ -139,15 +117,11 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         targets, _root_path = cls._split_targets_and_root(args)
         return cls.enrich_result(index, cls.execute_targets(index, targets, args), args)
     @classmethod
-    def execute_targets(cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace) -> QueryResult:
-        """Each target's own result, batched; a verb reporting its targets together overrides this."""
-        return cls.execute_one(index, targets[0], args) if len(targets) == 1 else QueryResult.from_batch(index.root, targets, [cls.execute_one(index, target, args) for target in targets])
+    def execute_targets(cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace) -> QueryResult: return cls.execute_one(index, targets[0], args) if len(targets) == 1 else QueryResult.from_batch(index.root, targets, [cls.execute_one(index, target, args) for target in targets])
 
 class _FileTargetQueryVerb(_BatchTargetQueryVerb):
-    """A file path is a target of this verb, not an implicit query root."""
     @classmethod
     def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
-        """Accept in-root file targets; reject existing absolute files outside cwd before indexing."""
         implicit_root = resolve(None, None).resolve()
         outside: list[str] = [target for target in targets if (candidate := Path(target)).is_absolute() and candidate.is_file() and ((resolved_target := candidate.resolve()) != implicit_root) and (not resolved_target.is_relative_to(implicit_root))]
         if outside:
@@ -155,12 +129,10 @@ class _FileTargetQueryVerb(_BatchTargetQueryVerb):
             raise ValueError(f'Absolute file target(s) {tuple(outside)!r} are outside the implicit query root {implicit_root}; pass --root {sample} (or --root {Path(sample).parent}) to query them')
 
 class _RootOnlyQueryVerb(QueryVerb):
-    """Shared base for repo-wide verbs that take only a root path and ignore targets."""
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]: return [cls.verb_name, root]
 
 class _OptionalTargetQueryVerb(SubtreeScoped):
-    """Shared base for verbs accepting an optional `target [ROOT]` plus `--root`."""
     @classmethod
     def _split_target_and_root(cls, args: argparse.Namespace) -> tuple[str, Path]:
         raw_target = str(args.target or '').strip()
@@ -175,12 +147,10 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
         if targets: argv.append(targets[0])
         argv.extend(('--root', root))
         return argv
-
 PlanEmittingQueryMixin = declare_member('PlanEmittingQueryMixin', suppresses_read_footer=classmethod(lambda cls, args: bool(args.emit_plan)))
 
 @dataclass(frozen=True, slots=True)
 class IndexRepoMap:
-    """Resolve locations, class FQNs, and git roots across a primary + `--with` merged index."""
     primary_root: Path
     roots: tuple[Path, ...]
     source_by_rel: Mapping[str, Path]
@@ -193,10 +163,7 @@ class IndexRepoMap:
         return cls(primary_root=index.root, roots=roots, source_by_rel=source_by_rel, source_by_class_fqn=source_by_class_fqn)
     @property
     def is_multi_repo(self) -> bool: return len(self.roots) >= 2
-    def source_for_location(self, location: str) -> Path:
-        rel = location.partition(':')[0]
-        if (cached := self.source_by_rel.get(rel)) is not None: return cached
-        return candidate if (candidate := Path(rel)).is_absolute() else (self.primary_root / rel).resolve()
+    def source_for_location(self, location: str) -> Path: return cached if (cached := self.source_by_rel.get((rel := location.partition(':')[0]))) is not None else candidate if (candidate := Path(rel)).is_absolute() else (self.primary_root / rel).resolve()
     def repo_of_source(self, source_path: Path) -> Path: return next((root for root in self.roots if source_path.is_relative_to(root)), self.primary_root)
     def repo_of_location(self, location: str) -> Path: return self.repo_of_source(self.source_for_location(location))
     def repo_of_class(self, class_fqn: str) -> Path | None: return None if (src := self.source_by_class_fqn.get(class_fqn)) is None else self.repo_of_source(src)
@@ -226,6 +193,5 @@ class IndexRepoMap:
             cur = cur.parent
 
 class MergedSiblingsQueryVerbMixin(QueryVerb):
-    """Mixin for query verbs that merge `--with` sibling indexes into the primary index."""
     @classmethod
     def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult | None: return cls.execute(index.merge_with_siblings(siblings), args)

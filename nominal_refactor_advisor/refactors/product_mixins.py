@@ -1,11 +1,3 @@
-"""Atomic orthogonal-mixin factorization for manually enumerated crossing products.
-
-When a class hierarchy restates two or more crossing capability bundles across
-its leaves (single-inheritance ancestry gap `d_down > 0`, Paper 1 Theorem 4.5),
-factoring each orthogonal axis into its own named mixin and composing the
-product via multiple inheritance deletes every restated copy in one proved
-operation with zero outside pairs (Paper 1 Proposition 4.2, Corollary 4.12).
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict
@@ -30,20 +22,9 @@ from nominal_refactor_advisor.refactors.class_overlap import ComposeExistingClas
 def _apply_edits_to_snapshot(snapshot: CodemodSourceSnapshot, edits: tuple[NominalSourceEdit, ...]) -> CodemodSourceSnapshot: return snapshot if not edits else snapshot.with_virtual_sources(snapshot.validate_rewrites(NominalEditBatch(snapshot, edits).planned_rewrites))
 ProductAxisGeometry = declare_record('ProductAxisGeometry', [('anchor', 'SourceRewriteTarget'), ('member_names', 'tuple[str, ...]'), ('composers', 'tuple[SourceRewriteTarget, ...]')], _bases=(CodemodPayloadRecord,), kw_only=True)
 
-@dataclass(frozen=True, kw_only=True)
-class ProductMixinAxisSpec(ProductAxisGeometry):
-    """One orthogonal capability axis factored out of a crossing class product."""
-    mixin_name: str
-    docstring: str
-    home_module: str | None = None
-    def relocation_steps(self, snapshot: CodemodSourceSnapshot, after_create: CodemodSourceSnapshot, mixin_target: SourceRewriteTarget) -> tuple[tuple[RepositorySourceReprovedOperation, ...], SourceRewriteTarget]:
-        """Relocate the newly declared mixin to `home_module` when placed away from the anchor."""
-        if self.home_module is None: return ((), mixin_target)
-        if self.home_module == snapshot.parsed_module_for_source_path(self.anchor.file_path).module_name: return ((), mixin_target)
-        return (((move := relocation_to(after_create, mixin_target, self.home_module, (mixin_target.qualname,))),), SourceRewriteTarget(file_path=move.destination_path, qualname=mixin_target.qualname))
+ProductMixinAxisSpec = declare_record('ProductMixinAxisSpec', [('mixin_name', 'str'), ('docstring', 'str'), ('home_module', 'str | None', None)], _bases=(ProductAxisGeometry,), kw_only=True, namespace={'relocation_steps': lambda self, snapshot, after_create, mixin_target: ((), mixin_target) if self.home_module is None or self.home_module == snapshot.parsed_module_for_source_path(self.anchor.file_path).module_name else (((move := relocation_to(after_create, mixin_target, self.home_module, (mixin_target.qualname,))),), SourceRewriteTarget(file_path=move.destination_path, qualname=mixin_target.qualname))})
 
 def _apply_product_axis_step(snapshot: CodemodSourceSnapshot, axis: ProductMixinAxisSpec, composer_symbols: tuple[str, ...], recipe_id: str) -> CodemodSourceSnapshot:
-    """Declare one orthogonal mixin, optionally relocate it to `home_module`, and compose it."""
     creation = MixinCreation.require_for_composers(snapshot, axis.anchor, axis.member_names, axis.mixin_name, axis.docstring, composer_symbols)
     after_create = _apply_edits_to_snapshot(snapshot, creation.source_edits(creation.documentation.rationale(f"Declare {', '.join(axis.member_names)} once on `{axis.mixin_name}`.")))
     qualname = '.'.join((*creation.anchor.qualname.split('.')[:-1], axis.mixin_name))
@@ -52,7 +33,6 @@ def _apply_product_axis_step(snapshot: CodemodSourceSnapshot, axis: ProductMixin
 
 @dataclass(frozen=True)
 class ProductMixinFactorizationProof:
-    """Verified multi-axis MI product factorization proved on an atomic snapshot chain."""
     axes: tuple[ProductMixinAxisSpec, ...]
     gap: CrossingGapCertificate
     composer_count: int
@@ -72,25 +52,24 @@ class ProductMixinFactorizationProof:
             if not axis.member_names: raise NeedsInput(f'orthogonal axis `{axis.mixin_name}` declares no members', NeededInput.PROOF)
             if len(axis.composers) < 2: raise NeedsInput(f'orthogonal axis `{axis.mixin_name}` requires at least 2 composing classes', NeededInput.PROOF)
             mixin_name, docstring, member_names = (axis.mixin_name, axis.docstring, axis.member_names)
-            if not mixin_name.isidentifier() or keyword_module.iskeyword(mixin_name) or (mixin_name.startswith('__') and mixin_name.endswith('__')):
-                raise NeedsInput(f'`{mixin_name}` is not a valid non-dunder mixin class name', NeededInput.OWNER_PICK)
-            if has_numbered_declaration_suffix(mixin_name): raise NeedsInput(f'mixin name `{mixin_name}` uses a numbered suffix; choose a domain axis name', NeededInput.OWNER_PICK)
+            NeedsInput.fail_if(not mixin_name.isidentifier() or keyword_module.iskeyword(mixin_name) or (mixin_name.startswith('__') and mixin_name.endswith('__')), f'`{mixin_name}` is not a valid non-dunder mixin class name', NeededInput.OWNER_PICK)
+            NeedsInput.fail_if(has_numbered_declaration_suffix(mixin_name), f'mixin name `{mixin_name}` uses a numbered suffix; choose a domain axis name', NeededInput.OWNER_PICK)
             if (concat_name := _concatenated_block_mixin_name(member_names)) is not None and mixin_name == concat_name:
                 raise NeedsInput(f'mixin name `{mixin_name}` concatenates attribute names; name the orthogonal domain capability instead', NeededInput.OWNER_PICK)
             if not (cleaned_doc := docstring.strip()): raise NeedsInput(f'orthogonal mixin `{mixin_name}` needs a one-line domain `docstring`', NeededInput.OWNER_PICK)
-            if _PLACEHOLDER_MIXIN_DOCSTRING_RE.match(cleaned_doc): raise NeedsInput(f'docstring `{cleaned_doc}` for `{mixin_name}` restates field names; state the orthogonal capability it owns', NeededInput.OWNER_PICK)
+            NeedsInput.fail_if(_PLACEHOLDER_MIXIN_DOCSTRING_RE.match(cleaned_doc), f'docstring `{cleaned_doc}` for `{mixin_name}` restates field names; state the orthogonal capability it owns', NeededInput.OWNER_PICK)
             if axis.mixin_name in seen_mixin_names: raise NeedsInput(f'duplicate orthogonal mixin name `{axis.mixin_name}` across axes', NeededInput.OWNER_PICK)
             seen_mixin_names.add(axis.mixin_name)
             if (overlap := (seen_members & frozenset(axis.member_names))):
                 raise NeedsInput(f"orthogonal axes share member(s) {', '.join((f'`{name}`' for name in sorted(overlap)))}; disjoint axis member sets are required for conflict-free MI composition (Paper 1 Theorem 4.17)", NeededInput.PROOF)
             seen_members.update(axis.member_names)
             anchor_symbol = ResolvedClassTarget.from_rewrite_target(snapshot, axis.anchor).required_symbol(snapshot)
-            if (anchor_indexed := index.classes_by_symbol.get(anchor_symbol)) is None: raise NeedsInput(f'anchor `{anchor_symbol}` is not in the scanned class index', NeededInput.PROOF)
+            anchor_indexed = NeedsInput.require_some(index.classes_by_symbol.get(anchor_symbol), f'anchor `{anchor_symbol}` is not in the scanned class index', NeededInput.PROOF)
             composer_symbols: list[str] = []
             composer_modules: list[str] = []
             for composer in axis.composers:
                 symbol = ResolvedClassTarget.from_rewrite_target(snapshot, composer).required_symbol(snapshot)
-                if (indexed := index.classes_by_symbol.get(symbol)) is None: raise NeedsInput(f'composer `{symbol}` is not in the scanned class index', NeededInput.PROOF)
+                indexed = NeedsInput.require_some(index.classes_by_symbol.get(symbol), f'composer `{symbol}` is not in the scanned class index', NeededInput.PROOF)
                 composer_symbols.append(symbol)
                 composer_modules.append(indexed.module_name)
             mixin_name, target_module = (axis.mixin_name, axis.home_module or anchor_indexed.module_name)
@@ -107,50 +86,38 @@ class ProductMixinFactorizationProof:
         for axis in axis_tuple: current = _apply_product_axis_step(current, axis, tuple(sorted(axis_extents[axis.mixin_name])), recipe_id)
         return cls(axes=axis_tuple, gap=gap, composer_count=len(all_composers), final_snapshot=current)
     def rationale(self) -> str:
-        gap_qualifier = 'exact' if self.gap.gap_is_exact else 'at least'
-        axis_summary = '; '.join((f"`{axis.mixin_name}` ({', '.join(axis.member_names)})" for axis in self.axes))
-        return f'Factor {len(self.axes)} orthogonal product mixins ({axis_summary}) across {self.composer_count} classes, removing {self.restated_declarations_deleted} restated declaration(s) and eliminating a single-parent ancestry gap of {gap_qualifier} {self.gap.single_parent_gap} (Paper 1 Proposition 4.2, Theorem 4.5).'
+        return f"""Factor {len(self.axes)} orthogonal product mixins ({'; '.join((f"`{axis.mixin_name}` ({', '.join(axis.member_names)})" for axis in self.axes))}) across {self.composer_count} classes, removing {self.restated_declarations_deleted} restated declaration(s) and eliminating a single-parent ancestry gap of {('exact' if self.gap.gap_is_exact else 'at least')} {self.gap.single_parent_gap} (Paper 1 Proposition 4.2, Theorem 4.5)."""
 
 @dataclass(frozen=True, kw_only=True)
 class FactorProductMixinsOperation(RepositorySourceReprovedOperation):
-    """Factor two or more crossing restated capability axes into orthogonal mixins atomically."""
     axes: tuple[ProductMixinAxisSpec, ...]
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return changed_source_edits(snapshot, (proof := ProductMixinFactorizationProof.proved(snapshot, self.axes)).final_snapshot, self.rationale_text(proof.rationale()))
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         if not self.axes: return ()
         snapshot = context.execution_snapshot()
         first = self.axes[0]
-        composer_symbols = tuple((ResolvedClassTarget.from_rewrite_target(snapshot, composer).required_symbol(snapshot) for composer in first.composers))
-        return (ast_target_authority_claim_from_target(MixinCreation.require_for_composers(snapshot, first.anchor, first.member_names, first.mixin_name, first.docstring, composer_symbols).anchor, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
+        return (ast_target_authority_claim_from_target(MixinCreation.require_for_composers(snapshot, first.anchor, first.member_names, first.mixin_name, first.docstring, tuple((ResolvedClassTarget.from_rewrite_target(snapshot, composer).required_symbol(snapshot) for composer in first.composers))).anchor, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 DiscoveredProductAxis = declare_record('DiscoveredProductAxis', [('composer_symbols', 'tuple[str, ...]'), ('has_method', 'bool'), ('recommended_home_module', 'str | None', None)], _bases=(ProductAxisGeometry,), kw_only=True, namespace={'hint_description': lambda self: f"members={list(self.member_names)} ({len(self.composers)} classes{(f', home_module={self.recommended_home_module!r}' if self.recommended_home_module is not None else '')})"})
 
 @dataclass(frozen=True)
 class ProductFactorizationPlan:
-    """Graph-optimized orthogonal mixin plan for one crossing class family."""
     family_base_symbol: str
     axes: tuple[DiscoveredProductAxis, ...]
     gap: CrossingGapCertificate
     crossing_class_count: int
     restated_declarations_deleted: int
     def with_picks(self, target: SourceRewriteTarget, picks: Mapping[tuple[str, ...], ProductAxisPick]) -> FactorProductMixinsOperation:
-        """Bind explicit `ProductAxisPick` choices keyed by each axis's sorted `member_names`."""
         specs: list[ProductMixinAxisSpec] = []
         for axis in self.axes:
             if (picked := picks.get(axis.member_names)) is None: raise NeedsInput(f"missing explicit `ProductAxisPick` for orthogonal axis ({', '.join(axis.member_names)})", NeededInput.OWNER_PICK)
             specs.append(ProductMixinAxisSpec(anchor=axis.anchor, member_names=axis.member_names, mixin_name=picked.name, docstring=picked.judgement, composers=axis.composers, home_module=picked.home_module or axis.recommended_home_module))
         return FactorProductMixinsOperation(target=target, axes=tuple(specs))
-    def owner_pick_hint(self, owner_name: str | None) -> str:
-        axis_descriptions = '; '.join((axis.hint_description() for axis in self.axes))
-        return f"orthogonal product factorization{(f' for `{owner_name}`' if owner_name else '')} needs explicit domain `product_axes` picks (mixin `name` and one-line `judgement`) for {len(self.axes)} crossing axes: {axis_descriptions}"
+    def owner_pick_hint(self, owner_name: str | None) -> str: return f"orthogonal product factorization{(f' for `{owner_name}`' if owner_name else '')} needs explicit domain `product_axes` picks (mixin `name` and one-line `judgement`) for {len(self.axes)} crossing axes: {'; '.join((axis.hint_description() for axis in self.axes))}"
 
 def _recommended_axis_home(imports: ModuleImportGraph, anchor_module: str, composer_modules: tuple[str, ...]) -> str | None:
-    """Choose a shared lower home when placing the axis beside `anchor_module` blocks."""
-    if not any((imports.reaches(anchor_module, mod) or imports.introduced_external_roots(mod, anchor_module) or imports.introduced_package_edge(mod, anchor_module) is not None for mod in composer_modules if mod != anchor_module)):
-        return None
-    return None if (lower := imports.shared_lower_module(composer_modules)) is None else lower.module
+    return None if not any((imports.reaches(anchor_module, mod) or imports.introduced_external_roots(mod, anchor_module) or imports.introduced_package_edge(mod, anchor_module) is not None for mod in composer_modules if mod != anchor_module)) else None if (lower := imports.shared_lower_module(composer_modules)) is None else lower.module
 
 def plan_from_bundles(snapshot: CodemodSourceSnapshot, family_base_symbol: str, bundles: Sequence[tuple[tuple[str, ...], tuple[str, ...], bool]]) -> ProductFactorizationPlan | None:
-    """Build a `ProductFactorizationPlan` from `(composer_symbols, member_names, has_method)` bundles."""
     index = snapshot.compact_class_index
     imports = snapshot.class_overlap_verdicts.module_imports
     extents = [frozenset(classes) for classes, _members, _has_method in bundles]
@@ -173,8 +140,7 @@ def plan_from_bundles(snapshot: CodemodSourceSnapshot, family_base_symbol: str, 
         if len(indexed_composers) < 2: continue
         indexed_composers.sort(key=lambda item: (item.file_path, item.line, item.symbol))
         anchor_indexed = indexed_composers[0]
-        composer_modules = tuple(dict.fromkeys((item.module_name for item in indexed_composers)))
-        home_module = _recommended_axis_home(imports, anchor_indexed.module_name, composer_modules)
+        home_module = _recommended_axis_home(imports, anchor_indexed.module_name, tuple(dict.fromkeys((item.module_name for item in indexed_composers))))
         axis_key = f'axis_{len(selected_axes)}'
         symbols_tuple = tuple((item.symbol for item in indexed_composers))
         axis_extents[axis_key] = frozenset(symbols_tuple)
@@ -183,21 +149,19 @@ def plan_from_bundles(snapshot: CodemodSourceSnapshot, family_base_symbol: str, 
         restated_deleted += len(clean_members) * (len(symbols_tuple) - 1)
         selected_axes.append(DiscoveredProductAxis(anchor=source_rewrite_target(anchor_indexed), member_names=clean_members, composers=tuple((source_rewrite_target(item) for item in indexed_composers)), composer_symbols=symbols_tuple, has_method=has_method, recommended_home_module=home_module))
     if len(selected_axes) < 2 or (gap := certify_crossing_gap(axis_extents)).crossing_pair_count == 0 or gap.single_parent_gap == 0: return None
-    crossing_class_count = sum((1 for count in membership_counts.values() if count >= 2))
-    return ProductFactorizationPlan(family_base_symbol=family_base_symbol, axes=tuple(selected_axes), gap=gap, crossing_class_count=crossing_class_count, restated_declarations_deleted=restated_deleted)
+    return ProductFactorizationPlan(family_base_symbol=family_base_symbol, axes=tuple(selected_axes), gap=gap, crossing_class_count=sum((1 for count in membership_counts.values() if count >= 2)), restated_declarations_deleted=restated_deleted)
 
 def discover_product_mixin_axes(snapshot: CodemodSourceSnapshot, family_base_symbol: str) -> ProductFactorizationPlan | None:
-    """Discover crossing orthogonal capability axes inside `family_base_symbol`'s descendants."""
     if len((descendants := (index := snapshot.compact_class_index).descendant_symbols(family_base_symbol))) < 3: return None
     decl_to_classes: dict[tuple[str, str], set[str]] = defaultdict(set)
     decl_is_method: dict[tuple[str, str], bool] = {}
     for sym in descendants:
-        if (indexed := index.classes_by_symbol.get(sym)) is None: continue
-        for decl in indexed.body_declarations:
-            if decl.name.startswith('__'): continue
-            key = (decl.name, decl.digest)
-            decl_to_classes[key].add(sym)
-            decl_is_method[key] = decl.kind is ClassBodyDeclarationKind.METHOD
+        if (indexed := index.classes_by_symbol.get(sym)) is not None:
+            for decl in indexed.body_declarations:
+                if decl.name.startswith('__'): continue
+                key = (decl.name, decl.digest)
+                decl_to_classes[key].add(sym)
+                decl_is_method[key] = decl.kind is ClassBodyDeclarationKind.METHOD
     extent_members: dict[frozenset[str], list[tuple[str, bool]]] = defaultdict(list)
     for key, classes in decl_to_classes.items():
         if len(classes) >= 2: extent_members[frozenset(classes)].append((key[0], decl_is_method[key]))

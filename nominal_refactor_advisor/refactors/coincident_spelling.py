@@ -1,13 +1,3 @@
-"""Realign declared-name comparisons onto the family that owns the compared value (BOUND-8).
-
-A consumer that compares one value with ``A.declared_name`` and ``C.declared_name``,
-where ``A`` and ``C`` belong to families that share no abstract ancestor, names at
-least one class only because its spelling coincides with the value's. When exactly
-one of those families has a member for every spelling compared, that family owns
-the value: each comparison is retargeted to the owning family's member that
-declares the same spelling. The spelling text is unchanged, so behaviour is too.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -29,7 +19,6 @@ SpelledComparison = declare_record('SpelledComparison', [('consumer', 'str'), ('
 
 @dataclass(frozen=True)
 class ModuleSpellings:
-    """Every declared-name comparison in one module, resolved by the resolver the type-test detectors use, so the detector and the fold agree on what each names."""
     parsed: ParsedModule
     @cached_property
     def resolver(self) -> TypeArgumentResolver: return TypeArgumentResolver(self.parsed)
@@ -38,13 +27,11 @@ class ModuleSpellings:
     def _comparisons(self) -> Iterator[SpelledComparison]:
         index = self.parsed.syntax_index
         for node_index, node in index.indexed_nodes_of_type(ast.Attribute):
-            if node.attr != DECLARED_NAME or not self.compared((ancestors := index.ancestor_nodes(node_index))) or (names := self.resolver.qualified_names(node.value, self.resolver.scope_at(ancestors))) is None or (len(names) != 1):
-                continue
-            yield SpelledComparison(index.lexical_symbol(node_index), node.value, names[0])
+            if not (node.attr != DECLARED_NAME or not self.compared((ancestors := index.ancestor_nodes(node_index))) or (names := self.resolver.qualified_names(node.value, self.resolver.scope_at(ancestors))) is None or (len(names) != 1)):
+                yield SpelledComparison(index.lexical_symbol(node_index), node.value, names[0])
     def in_consumer(self, consumer: str) -> tuple[SpelledComparison, ...]: return tuple((comparison for comparison in self.comparisons if comparison.consumer == consumer))
     @staticmethod
     def compared(ancestors: tuple[ast.AST, ...]) -> bool:
-        """Whether the read is a side of a comparison, or an element of a tuple that is."""
         match (ancestors[-1:], ancestors[-2:-1]):
             case [[ast.Compare()], _]: return True
             case [[ast.Tuple()], [ast.Compare()]]: return True
@@ -52,26 +39,22 @@ class ModuleSpellings:
 
 @dataclass(frozen=True)
 class SpellingOwner:
-    """A family that may own a compared value, and its members by the spelling each declares."""
     snapshot: CodemodSourceSnapshot
     family_symbol: str
     @cached_property
     def members(self) -> frozenset[str]: return frozenset((self.family_symbol, *self.snapshot.compact_class_index.descendant_symbols(self.family_symbol)))
     @cached_property
     def by_spelling(self) -> Mapping[str, str]:
-        """Each spelling exactly one member declares, and that member."""
         owners: dict[str, list[str]] = {}
         for symbol in sorted(self.members):
             if (spelling := declared_spelling(self.snapshot, symbol)) is not None: owners.setdefault(spelling, []).append(symbol)
         return {spelling: symbols[0] for spelling, symbols in owners.items() if len(symbols) == 1}
     def owner_of(self, symbol: str) -> str:
-        """The member spelled as `symbol` is."""
-        if (spelling := declared_spelling(self.snapshot, symbol)) is None: raise NeedsInput(f'`{symbol}` declares no literal `{DECLARED_NAME}`; its spelling is not proved', NeededInput.PROOF)
-        if (owner := self.by_spelling.get(spelling)) is None: raise NeedsInput(f'`{self.family_symbol}` has no single member spelled {spelling!r} for `{symbol}`', NeededInput.SOURCE_CHANGE)
+        spelling = NeedsInput.require_some(declared_spelling(self.snapshot, symbol), f'`{symbol}` declares no literal `{DECLARED_NAME}`; its spelling is not proved', NeededInput.PROOF)
+        owner = NeedsInput.require_some(self.by_spelling.get(spelling), f'`{self.family_symbol}` has no single member spelled {spelling!r} for `{symbol}`', NeededInput.SOURCE_CHANGE)
         return owner
 
 def declared_spelling(snapshot: CodemodSourceSnapshot, symbol: str) -> str | None:
-    """The literal a class header passes as its declared name, or None."""
     if (indexed := snapshot.compact_class_index.classes_by_symbol.get(symbol)) is None: return None
     for keyword in ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node.keywords:
         match keyword:
@@ -82,17 +65,6 @@ def class_target(snapshot: CodemodSourceSnapshot, symbol: str) -> SourceRewriteT
 
 @dataclass(frozen=True, kw_only=True)
 class RealignCoincidentSpellingOperation(RepositorySourceReprovedOperation):
-    """Retarget one module's declared-name comparisons of `coincident` classes onto `family`.
-
-    The target is the module. Every ``C.declared_name`` compared in it, for each
-    `coincident` class ``C``, is replaced by the member of `family` whose header
-    declares the same literal spelling. Proof: both headers pass the same string
-    constant, so every comparison sees the same text. Each consumer that compares
-    ``C`` must also compare a member of `family`; a consumer that compares ``C``
-    only among its own family keeps meaning ``C`` and refuses the fold. The owning
-    member is imported from its own module, and ``C``'s import is dropped once
-    nothing else in the module reads it.
-    """
     operation_key_value: ClassVar[str] = 'realign_coincident_spelling'
     target: SourceRewriteTarget
     family: SourceRewriteTarget
@@ -115,17 +87,14 @@ class RealignCoincidentSpellingOperation(RepositorySourceReprovedOperation):
         edits.extend(self.imports(snapshot, spellings, source_path, realigned, rationale))
         return tuple(edits)
     def imports(self, snapshot: CodemodSourceSnapshot, spellings: ModuleSpellings, source_path: str, realigned: tuple[tuple[SpelledComparison, str], ...], rationale: str) -> Iterator[ModuleImportMutation]:
-        """Import each owning member the module does not bind; drop each replaced class whose name nothing else in the module reads."""
         classes = snapshot.compact_class_index.classes_by_symbol
         module_scope = spellings.resolver.scope_at(())
         for member in dict.fromkeys((member for _comparison, member in realigned)):
-            name = classes[member].simple_name
-            if (bound := spellings.resolver.qualified_name(ast.Name(id=name, ctx=ast.Load()), module_scope)) == member: continue
-            if bound is not None: raise NeedsInput(f'`{name}` is already bound in `{source_path}` to `{bound}`', NeededInput.SOURCE_CHANGE)
+            if (bound := spellings.resolver.qualified_name(ast.Name(id=(name := classes[member].simple_name), ctx=ast.Load()), module_scope)) == member: continue
+            NeedsInput.fail_if(bound is not None, f'`{name}` is already bound in `{source_path}` to `{bound}`', NeededInput.SOURCE_CHANGE)
             yield from self.required_import_mutations(source_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=source_path, imported_file_path=classes[member].file_path, imported_name=name), default_rationale=rationale)
         replaced = {id(comparison.expression) for comparison, _member in realigned}
         read_names = {node.id for node in ast.walk(spellings.parsed.module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (id(node) not in replaced)}
         if (orphaned := tuple(dict.fromkeys((comparison.expression.id for comparison, _member in realigned if isinstance(comparison.expression, ast.Name) and comparison.expression.id not in read_names)))):
             yield ModuleImportMutation.remove_bound_names(file_path=source_path, names=orphaned, rationale=rationale)
-
 __all__ = ('CoincidentSpellingFindingRecipeSynthesizer', 'ModuleSpellings', 'RealignCoincidentSpellingOperation', 'SpelledComparison', 'SpellingOwner', 'class_target', 'declared_spelling')

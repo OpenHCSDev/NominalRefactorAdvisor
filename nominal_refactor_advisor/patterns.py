@@ -1,14 +1,10 @@
-"""Canonical declaration-owned structural pattern semantics."""
 from __future__ import annotations
 from enum import IntEnum
 from nominal_refactor_advisor.taxonomy import CapabilityTag
 
-def _pattern(stable_id: int, *, display_name: str, required_relation: str, witness_capabilities: tuple[CapabilityTag, ...], is_micro_split: bool=False) -> tuple[object, ...]:
-    """Package one enum member declaration without creating another authority."""
-    return (stable_id, display_name, required_relation, witness_capabilities, is_micro_split)
+def _pattern(stable_id: int, *, display_name: str, required_relation: str, witness_capabilities: tuple[CapabilityTag, ...], is_micro_split: bool=False) -> tuple[object, ...]: return (stable_id, display_name, required_relation, witness_capabilities, is_micro_split)
 
 class PatternId(IntEnum):
-    """Stable pattern identity and the relation its evidence must establish."""
     NOMINAL_BOUNDARY = _pattern(stable_id=1, display_name='Nominal Boundary Over Sentinel Simulation', required_relation='Role identity is owned by an explicit nominal declaration rather than a sentinel or naming convention.', witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION, CapabilityTag.PROVENANCE))
     DISCRIMINATED_UNION = _pattern(stable_id=2, display_name='Discriminated Union Enumeration', required_relation='An exhaustive variant set has one closed nominal owner from which enumeration and discrimination are derived.', witness_capabilities=(CapabilityTag.ENUMERATION, CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY))
     CLOSED_FAMILY_DISPATCH = _pattern(stable_id=3, display_name='Closed-Family O(1) Dispatch', required_relation='A closed dispatch axis and its behaviour are owned by declarations with injective nominal keys.', witness_capabilities=(CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.AUTHORITATIVE_DISPATCH))

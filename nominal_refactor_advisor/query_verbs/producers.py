@@ -1,4 +1,3 @@
-"""Owned factory and external producer lookup verb (`nra query producers`)."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -13,9 +12,7 @@ ProducerReportRow = declare_record('ProducerReportRow', [('name', 'str')], _base
 OwnedFactoryRow = declare_record('OwnedFactoryRow', [('kind', 'str'), ('owner', 'str'), ('signature', 'str'), ('caller_count', 'int'), ('consumer_modules', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
 ExternalProducerRow = declare_record('ExternalProducerRow', [('signature', 'str'), ('called_factories', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
 
-def _return_annotation_names_type(signature: str, type_short_name: str) -> bool:
-    if '->' not in signature: return False
-    return False if not (ret_part := signature.rsplit('->', 1)[-1].strip()) else type_short_name in re.findall('[A-Za-z_][A-Za-z0-9_]*', ret_part)
+def _return_annotation_names_type(signature: str, type_short_name: str) -> bool: return False if '->' not in signature else False if not (ret_part := signature.rsplit('->', 1)[-1].strip()) else type_short_name in re.findall('[A-Za-z_][A-Za-z0-9_]*', ret_part)
 
 class ProducersQueryVerb(SubtreeScoped):
     verb_name = 'producers'
@@ -77,19 +74,17 @@ class ProducersQueryVerb(SubtreeScoped):
             rel_path = index.relpath(mod.source_path)
             if subtrees and (not matches_subtrees(rel_path, subtrees)): continue
             for sym in mod.symbols:
-                if not sym.declares(CallableDecl): continue
-                if _return_annotation_names_type(sym.call_sig, target.short_name):
+                if sym.declares(CallableDecl) and _return_annotation_names_type(sym.call_sig, target.short_name):
                     scope_key = (mod.source_path, f'{mod.import_name}.{sym.local_qualname}')
                     called = tuple(sorted(scope_called_factories.get(scope_key, ())))
                     external_producers.append(ExternalProducerRow(name=sym.fqn, location=f'{rel_path}:{sym.start_line}', signature=sym.call_sig, called_factories=called))
             for cls_rec in mod.classes:
-                if cls_rec.fqn in family_fqns: continue
-                for m_name, _kind, lineno, sig, is_abs, is_callable in cls_rec.members:
-                    if not is_callable or is_abs: continue
-                    if _return_annotation_names_type(sig, target.short_name):
-                        scope_key = (mod.source_path, f'{mod.import_name}.{cls_rec.local_qualname}.{m_name}')
-                        called = tuple(sorted(scope_called_factories.get(scope_key, ())))
-                        external_producers.append(ExternalProducerRow(name=f'{cls_rec.short_name}.{m_name}', location=f'{rel_path}:{lineno}', signature=sig, called_factories=called))
+                if cls_rec.fqn not in family_fqns:
+                    for m_name, _kind, lineno, sig, is_abs, is_callable in cls_rec.members:
+                        if not (not is_callable or is_abs) and _return_annotation_names_type(sig, target.short_name):
+                            scope_key = (mod.source_path, f'{mod.import_name}.{cls_rec.local_qualname}.{m_name}')
+                            called = tuple(sorted(scope_called_factories.get(scope_key, ())))
+                            external_producers.append(ExternalProducerRow(name=f'{cls_rec.short_name}.{m_name}', location=f'{rel_path}:{lineno}', signature=sig, called_factories=called))
         external_producers.sort(key=lambda r: (r.location, r.name))
         limit = args.limit
         lines = [f'PRODUCERS {target.fqn}  ({target_rel}:{target.start_line})', f'  owned_factories={len(owned_rows)} | external_producers={len(external_producers)} | consumer_modules={len(consumer_module_factories)}', '', f'OWNED FACTORIES ({len(owned_rows)}):']
@@ -99,15 +94,11 @@ class ProducersQueryVerb(SubtreeScoped):
             lines.append(f"  [{row.kind}] {row.owner}.{row.name}  ({row.location})  calls={row.caller_count}{(f'  callers=[{mods_preview}{extra}]' if row.consumer_modules else '')}")
         lines.append('')
         lines.append(f'EXTERNAL PRODUCERS (-> {target.short_name}) ({len(external_producers)}):')
-        for ext_row in limit.take(external_producers):
-            via = f"  via=[{', '.join(ext_row.called_factories)}]" if ext_row.called_factories else ''
-            lines.append(f'  {ext_row.name}  ({ext_row.location}){via}')
+        lines.extend((f"""  {ext_row.name}  ({ext_row.location}){(f"  via=[{', '.join(ext_row.called_factories)}]" if ext_row.called_factories else '')}""" for ext_row in limit.take(external_producers)))
         lines.extend(limit.more(len(external_producers), '  '))
         lines.append('')
         lines.append(f'CONSUMER MODULES ({len(consumer_module_factories)}):')
         consumer_items = sorted(consumer_module_factories.items(), key=lambda item: (-sum(item[1].values()), item[0]))
-        for mod_rel, counter in limit.take(consumer_items):
-            summary = ', '.join((f'{fname} x{cnt}' for fname, cnt in sorted(counter.items(), key=lambda x: (-x[1], x[0]))))
-            lines.append(f'  {mod_rel} -> {summary}')
+        lines.extend((f"  {mod_rel} -> {', '.join((f'{fname} x{cnt}' for fname, cnt in sorted(counter.items(), key=lambda x: (-x[1], x[0]))))}" for mod_rel, counter in limit.take(consumer_items)))
         lines.extend(limit.more(len(consumer_items), '  '))
         return QueryResult.from_lines(lines, {'target': target.fqn, 'location': f'{target_rel}:{target.start_line}', 'owned_factories': [r.to_payload() for r in owned_rows], 'external_producers': [r.to_payload() for r in external_producers], 'consumer_modules': {mod_rel: dict(counter) for mod_rel, counter in consumer_items}})

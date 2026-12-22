@@ -1,4 +1,3 @@
-"""Sibling data-file carry analysis for module moves."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -18,24 +17,12 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 
 @dataclass(frozen=True)
 class _ModuleSiblingData(ABC):
-    """What a module reads about where it sits: files beside it through `__file__`, its
-    top package's directory, and `__package__` as a value. A move that takes the whole
-    module keeps a name following the code only while every read of it keeps its value
-    there: a file beside the module is carried along, the top package's directory is
-    the same from any module inside it, and `__package__` is unchanged when the resolved
-    package bindings agree. Package-value preservation also applies to partial moves;
-    carrying files still requires a whole-module move. Other names retain their reason
-    for needing input."""
     _LOCATION_NAMES: ClassVar[tuple[str, ...]] = ('__file__', '__package__')
     stays: Mapping[str, str]
-    'Each location name whose reads change at the destination, with why.'
     @property
-    def following(self) -> frozenset[str]:
-        """The module-context names whose meaning this data lets follow the code."""
-        return frozenset((name for name in self._LOCATION_NAMES if name not in self.stays))
+    def following(self) -> frozenset[str]: return frozenset((name for name in self._LOCATION_NAMES if name not in self.stays))
     @staticmethod
     def package_keeps_value(import_graph: SourceModuleImportGraph, source_path: str, destination_path: str) -> bool:
-        """Compare Python's package binding under the supplied module identities."""
         if (source_file := import_graph.source_file_for_path(source_path)) is None: raise ValueError(f'Source module identity is unavailable for {source_path!r}')
         source_identity = source_file.module_path_identity
         if (destination_file := import_graph.source_file_for_path(destination_path)) is not None: destination_identity = destination_file.module_path_identity
@@ -45,17 +32,9 @@ class _ModuleSiblingData(ABC):
         return source_identity.package_name == destination_identity.package_name
     @abstractmethod
     def carry(self, context: CodemodSelectorContext, operation: RefactorRecipeOperation) -> tuple[TextFileChange, ...]: ...
-    def detail(self, name: str) -> str:
-        """How a module-context name that stays behind reads in the refusal."""
-        return f'{name} ({self.stays[name]})' if name in self.stays else name
+    def detail(self, name: str) -> str: return f'{name} ({self.stays[name]})' if name in self.stays else name
     @classmethod
     def of(cls, context: CodemodSelectorContext, source_path: str, destination_path: str) -> _ModuleSiblingData:
-        """Files are carried only when every `__file__` read is `Path(__file__).with_name(NAME)`,
-                `Path(__file__).parent / NAME` for a literal NAME, or the top package's directory
-                `Path(__file__).resolve().parents[(__package__ or "").count(".")]`; each NAME exists
-                beside the source, no other indexed module beside it spells that NAME, none of the
-                files under it is a Python source the scan indexes, and nothing of that name stands
-                beside the destination yet."""
         source_dir = Path(source_path).parent
         destination_dir = Path(destination_path).parent
         parsed = context.parsed_module_for_source_path(source_path)
@@ -93,24 +72,20 @@ _SiblingRead = declare_record('_SiblingRead', [('name', 'str')], _bases=(_Locati
 
 @dataclass(frozen=True)
 class _TopPackageRead(_LocationRead):
-    """`Path(__file__).resolve().parents[(__package__ or "").count(".")]`: the directory of the module's top package, the same from every module inside it."""
     package: ast.Name
     @property
     def package_reads(self) -> frozenset[ast.Name]: return frozenset((self.package,))
     @staticmethod
     def keeps_value(import_graph: SourceModuleImportGraph, source_path: str, destination_path: str) -> bool:
-        """Whether the read names the same directory from the destination, whose package is where it sits under the import root the source sits under."""
         if (name := import_graph.module_name_for_file_path(source_path)) is None: raise ValueError(f'Source module identity is unavailable for {source_path!r}')
         source = Path(source_path)
-        root = source.parents[name.count('.') + (source.name == '__init__.py')]
-        if not (destination := Path(destination_path)).is_relative_to(root): return False
+        if not (destination := Path(destination_path)).is_relative_to((root := source.parents[name.count('.') + (source.name == '__init__.py')])): return False
         def directory(path: Path) -> Path: return path.parents[max(len(path.relative_to(root).parent.parts) - 1, 0)]
         return directory(source) == directory(destination)
 
-class _UnrecognizedFileRead(ValueError): """A read of `__file__` other than naming a file beside the module."""
+class _UnrecognizedFileRead(ValueError): pass
 
 class _PathFileReadStep(Family, ABC, root=True, affix='ReadStep'):
-    """One recognized `Path(__file__).<attr>` access pattern."""
     @classmethod
     @abstractmethod
     def decode_parent_chain(cls, step: ast.Attribute, parents: Mapping[ast.AST, ast.AST]) -> _LocationRead | None: raise NotImplementedError
@@ -147,9 +122,7 @@ def sibling_file_reads_reads(parsed: ParsedModule) -> tuple[_LocationRead, ...]:
     parents = parsed.syntax_index.parent_by_node
     return tuple((_read(node, parents) for node in ast.walk(parsed.module) if isinstance(node, ast.Name) and node.id == '__file__'))
 
-def spelled(module: ast.Module) -> frozenset[str]:
-    """Every string constant the module spells, any one of which may name a file."""
-    return frozenset((node.value for node in ast.walk(module) if isinstance(node, ast.Constant) and isinstance(node.value, str)))
+def spelled(module: ast.Module) -> frozenset[str]: return frozenset((node.value for node in ast.walk(module) if isinstance(node, ast.Constant) and isinstance(node.value, str)))
 
 def _read(node: ast.Name, parents: Mapping[ast.AST, ast.AST]) -> _LocationRead:
     if not (isinstance((call := parents.get(node)), ast.Call) and isinstance(call.func, ast.Name) and (call.func.id == 'Path') and (call.args == [node]) and (not call.keywords)):
@@ -176,7 +149,5 @@ def path_edits(context: CodemodSelectorContext, operation: RefactorRecipeOperati
         root = manifest.parent
         renames = tuple(((Path(source).relative_to(root).as_posix(), Path(destination).relative_to(root).as_posix()) for source, destination in moves if Path(source).is_relative_to(root) and Path(destination).is_relative_to(root)))
         for data in sorted({root / literal for literal in literals}):
-            for file_path, text in snapshot.text_file(data).sources(data.as_posix()).items():
-                if (replacements := tuple((SourceTextSpanReplacement.from_offsets(start_offset=match.start(), end_offset=match.end(), replacement_source=new) for old, new in renames for match in re.finditer(f'(?<![\\w./-]){re.escape(old)}(?![\\w./-])', text)))):
-                    edits.append(TextFileEdit(operation_type=type(operation), file_path=file_path, source=text, replacements=replacements, rationale=operation.rationale_text(f'{file_path!r} names a carried file by its project path.')))
+            edits.extend((TextFileEdit(operation_type=type(operation), file_path=file_path, source=text, replacements=replacements, rationale=operation.rationale_text(f'{file_path!r} names a carried file by its project path.')) for file_path, text in snapshot.text_file(data).sources(data.as_posix()).items() if (replacements := tuple((SourceTextSpanReplacement.from_offsets(start_offset=match.start(), end_offset=match.end(), replacement_source=new) for old, new in renames for match in re.finditer(f'(?<![\\w./-]){re.escape(old)}(?![\\w./-])', text))))))
     return tuple(edits)

@@ -1,13 +1,3 @@
-"""Detect and extract repeated chained 2-statement computation blocks across sibling method overrides.
-
-When two or more independent subclasses override the same inherited method and repeat an
-identical contiguous 2-statement computation (`v1 = expr1; v2 = expr2`) where `v1` is a
-pure intermediate read only in `expr2`, `v2` is the sole live output, `expr2` performs
-non-trivial computation, and all inputs come from method parameters and module globals,
-extracting that block into one shared helper method on the declaring ancestor (or a new
-capability mixin when only a strict subset of siblings share it) eliminates the copied
-procedure (IMPL-12, Paper1 Theorem 4.6).
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -67,7 +57,6 @@ def _rhs_expr(stmt: ast.stmt) -> ast.expr | None:
     return None
 
 def _expr_has_nontrivial_computation(expr: ast.expr) -> bool:
-    """Require real computation (Call/IfExp/BoolOp/BinOp) rather than a 1-hop attribute lookup."""
     for sub in ast.walk(expr):
         match sub:
             case ast.Call() | ast.IfExp() | ast.BoolOp() | ast.BinOp(): return True
@@ -88,16 +77,14 @@ def _module_global_names(module_node: ast.Module) -> frozenset[str]:
             case ast.Assign(targets=targets):
                 for target in targets: names.update(_store_names(target))
             case ast.AnnAssign(target=target): names.update(_store_names(target))
-            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
-                for alias in aliases: names.add(alias.asname or alias.name.split('.', 1)[0])
+            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases): names.update((alias.asname or alias.name.split('.', 1)[0] for alias in aliases))
     return frozenset(names)
 
 def _ordered_method_params(func: FunctionNode) -> tuple[str, ...]: return tuple((a.arg for a in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs, *variadic_parameters(func.args))))
 _ExtractedBlockCandidate = declare_record('_ExtractedBlockCandidate', [('s1', 'ast.stmt'), ('s2', 'ast.stmt'), ('output_var', 'str'), ('input_params', 'tuple[str, ...]'), ('key_dump', 'tuple[str, str]')])
 
 def _chained_blocks_in_method(func: FunctionNode, mod_globals: frozenset[str]) -> tuple[_ExtractedBlockCandidate, ...]:
-    if isinstance(func, ast.AsyncFunctionDef): return ()
-    if (body_len := len((body := _strip_docstring(func.body)))) < 3: return ()
+    if isinstance(func, ast.AsyncFunctionDef) or (body_len := len((body := _strip_docstring(func.body)))) < 3: return ()
     candidates: list[tuple[int, str, str, ast.stmt, ast.stmt, ast.expr, ast.expr]] = []
     for idx in range(body_len - 2):
         s1, s2 = (body[idx], body[idx + 1])
@@ -136,7 +123,6 @@ def _collect_classes_and_methods(modules: Sequence[ParsedModule], class_index: C
     return (methods_by_symbol, globals_by_file)
 
 def find_sibling_override_blocks(modules: Sequence[ParsedModule]) -> tuple[SiblingOverrideBlockSite, ...]:
-    """Find repeated chained 2-statement blocks across >=2 independent sibling overrides."""
     class_index = CompactClassFamilyIndex.from_modules(modules)
     methods_by_symbol, globals_by_file = _collect_classes_and_methods(modules, class_index)
     groups: dict[tuple[str, str], list[tuple[CompactIndexedClass, FunctionNode]]] = defaultdict(list)
@@ -144,11 +130,11 @@ def find_sibling_override_blocks(modules: Sequence[ParsedModule]) -> tuple[Sibli
         if (indexed := class_index.class_for(sym)) is None: continue
         ancestors = class_index.ancestor_symbols(sym)
         for method_name, func in sorted(methods.items()):
-            if method_name.startswith('__'): continue
-            for anc_sym in ancestors:
-                if method_name in methods_by_symbol.get(anc_sym, {}):
-                    groups[anc_sym, method_name].append((indexed, func))
-                    break
+            if not method_name.startswith('__'):
+                for anc_sym in ancestors:
+                    if method_name in methods_by_symbol.get(anc_sym, {}):
+                        groups[anc_sym, method_name].append((indexed, func))
+                        break
     sites: list[SiblingOverrideBlockSite] = []
     for (anc_sym, method_name), members in sorted(groups.items()):
         if len(members) < 2 or (anc_class := class_index.class_for(anc_sym)) is None: continue
@@ -192,13 +178,11 @@ def _camel_case(snake: str) -> str:
     return ''.join((p[:1].upper() + p[1:] for p in parts)) or 'SharedBlock'
 
 def _prepend_base_edit(geometry: SourceTextGeometry, class_node: ast.ClassDef, mixin_name: str) -> SourceTextSpanReplacement:
-    """Prepend `mixin_name` to `class_node`'s base list cleanly (C3-safe for a zero-base mixin)."""
     if class_node.bases:
         first_base_start, _ = geometry.required_node_offsets(class_node.bases[0])
         return SourceTextSpanReplacement.from_offsets(start_offset=first_base_start, end_offset=first_base_start, replacement_source=f'{mixin_name}, ')
     header_start = geometry.line_anchor_offset(class_node.lineno)
-    body_start = geometry.line_anchor_offset(class_node.body[0].lineno)
-    if (colon_idx := geometry.source[header_start:body_start].rfind(':')) < 0: raise NeedsInput(f'cannot locate class header colon for `{class_node.name}`', NeededInput.PROOF)
+    if (colon_idx := geometry.source[header_start:geometry.line_anchor_offset(class_node.body[0].lineno)].rfind(':')) < 0: raise NeedsInput(f'cannot locate class header colon for `{class_node.name}`', NeededInput.PROOF)
     return SourceTextSpanReplacement.from_offsets(start_offset=(insert_at := (header_start + colon_idx)), end_offset=insert_at, replacement_source=f'({mixin_name})')
 
 def _render_helper_method_lines(*, binding: MethodBindingKind, helper_name: str, receiver_name: str, non_receiver_params: tuple[str, ...], s1_source: str, s2_source: str, output_var: str, indent: str) -> str:
@@ -206,26 +190,23 @@ def _render_helper_method_lines(*, binding: MethodBindingKind, helper_name: str,
     lines: list[str] = [f'{indent}{dec}' for dec in binding.decorator_lines()]
     lines.append(f"{indent}def {helper_name}({', '.join(sig_params)}):")
     body_indent = f'{indent}    '
-    for stmt_src in (s1_source, s2_source):
-        for raw_line in textwrap.dedent(stmt_src).strip('\n').splitlines(): lines.append(f'{body_indent}{raw_line}' if raw_line else '')
+    for stmt_src in (s1_source, s2_source): lines.extend((f'{body_indent}{raw_line}' if raw_line else '' for raw_line in textwrap.dedent(stmt_src).strip('\n').splitlines()))
     lines.append(f'{body_indent}return {output_var}')
     return '\n'.join(lines) + '\n'
 
 @dataclass(frozen=True, kw_only=True)
 class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
-    """Extract a repeated 2-statement chained block across sibling overrides into one shared helper."""
     operation_key_value: ClassVar[str] = 'extract_sibling_override_block'
     target: SourceRewriteTarget
     occurrences: tuple[SiblingBlockOccurrenceSpec, ...]
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if len(self.occurrences) < 2: raise NeedsInput('extract_sibling_override_block requires at least 2 sibling occurrences', NeededInput.PROOF)
+        NeedsInput.fail_if(len(self.occurrences) < 2, 'extract_sibling_override_block requires at least 2 sibling occurrences', NeededInput.PROOF)
         ancestor = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         if len((file_paths := {occ.file_path for occ in self.occurrences})) != 1:
             raise NeedsInput(f'sibling overrides of `{ancestor.qualname}.{self.occurrences[0].method_name}` span multiple files; extract a shared capability mixin in source', NeededInput.SOURCE_CHANGE)
         file_path = next(iter(file_paths))
-        module_node = snapshot.module_nodes_by_file_path.get(file_path)
-        source_text = snapshot.sources_by_file_path.get(file_path)
-        if module_node is None or source_text is None: raise NeedsInput(f'source `{file_path}` is unavailable', NeededInput.PROOF)
+        if (module_node := snapshot.module_nodes_by_file_path.get(file_path)) is None or (source_text := snapshot.sources_by_file_path.get(file_path)) is None:
+            raise NeedsInput(f'source `{file_path}` is unavailable', NeededInput.PROOF)
         mod_globals = _module_global_names(module_node)
         geometry = SourceTextGeometry(source_text)
         resolved_siblings: list[tuple[ResolvedClassTarget, FunctionNode, _ExtractedBlockCandidate]] = []
@@ -271,7 +252,7 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
             owner_name = mixin_name
             method_src = _render_helper_method_lines(binding=binding, helper_name=helper_name, receiver_name=receiver_name or 'self', non_receiver_params=non_receiver_params, s1_source=s1_source, s2_source=s2_source, output_var=first_blk.output_var, indent='    ')
             insertions.append(SourceInsertion(file_path=file_path, insertion_line=min((statement_start_line(sib.node) for sib, _, _ in resolved_siblings)), inserted_lines=SourceTargetEditor.source_lines(f'class {mixin_name}:\n{method_src}\n\n'), declared_member_names=(mixin_name,), rationale=rationale))
-            for sib, _, _ in resolved_siblings: replacements.append(_prepend_base_edit(geometry, sib.node, mixin_name))
+            replacements.extend((_prepend_base_edit(geometry, sib.node, mixin_name) for sib, _, _ in resolved_siblings))
         call_args = ', '.join(non_receiver_params)
         for sib, func, blk in resolved_siblings:
             prefix = binding.call_prefix(binding.receiver_from_params(_ordered_method_params(func)), owner_name)

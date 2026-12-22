@@ -1,9 +1,3 @@
-"""Detector for a family member's value coerced to a builtin that merges distinct members.
-
-`CheckpointingMode` members declare `value: ClassVar[str | bool]`: `UnslothCheckpointing` is
-`"unsloth"`, `TorchCheckpointing` is `True`. A consumer that applies `bool(mode.value)`
-gets `True` for both, so it installs plain GPU checkpointing for the member whose contract
-says CPU offload. The family declares two members; the consumer sees one."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -22,7 +16,6 @@ Literal = bool | int | float | str | None
 _COERCIONS: dict[str, type] = {'bool': bool, 'int': int, 'float': float, 'str': str}
 
 def _class_leaf(annotation: ast.expr | None) -> str:
-    """The class an annotation names: `type[X]`, `X`, `X | None` and `"X"` all name X."""
     match annotation:
         case ast.Subscript(value=ast.Name(id='type') | ast.Attribute(attr='type'), slice=inner): return _class_leaf(inner)
         case ast.BinOp(op=ast.BitOr(), left=left, right=right): return _class_leaf(left) or _class_leaf(right)
@@ -41,7 +34,6 @@ def _scalar(node: ast.expr | None) -> Scalar | None:
     return None
 
 def _classvar_kinds(annotation: ast.expr) -> tuple[str, ...]:
-    """The builtin kinds a `ClassVar[A | B]` annotation admits, or none for any other annotation."""
     match annotation:
         case ast.Subscript(value=ast.Name(id='ClassVar') | ast.Attribute(attr='ClassVar'), slice=inner): return tuple(sorted({kind for kind in _union_names(inner) if kind in _COERCIONS}))
     return ()
@@ -60,7 +52,6 @@ CoercionSite = declare_record('CoercionSite', [('builtin', 'str'), ('attr', 'str
 FlatteningModule = declare_record('FlatteningModule', [('sites', 'tuple[FamilyLiteralSite, ...]'), ('kinds', 'tuple[FamilyKindsSite, ...]'), ('fields', 'tuple[TypedFieldSite, ...]'), ('coercions', 'tuple[CoercionSite, ...]')], _bases=(RestatingSiteModule,))
 
 class _FunctionScope:
-    """What a function body knows about its names: parameter classes and attribute reads."""
     def __init__(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         arguments = function.args
         self.parameters = {argument.arg: leaf for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs) if (leaf := _class_leaf(argument.annotation))}
@@ -77,7 +68,6 @@ class _FunctionScope:
         return None
 
 class _ModuleProjection:
-    """One module's walk, accumulating its family attributes, typed fields and coercions."""
     def __init__(self, parsed_module: ParsedModule, *, collect_coercions: bool=True) -> None:
         self.parsed_module = parsed_module
         self.collect_coercions = collect_coercions
@@ -129,7 +119,6 @@ FlatteningProjectionFamily = declare_member('FlatteningProjectionFamily', (Modul
 CollapsedMembers = declare_record('CollapsedMembers', [('site', 'CoercionSite'), ('root', 'str'), ('result', 'Literal'), ('members', 'tuple[FamilyLiteralSite, ...]')])
 
 def _has_coercion_collision(sites: Sequence[FamilyLiteralSite]) -> bool:
-    """Whether any builtin coercion maps two distinct literal types in `sites` to the same value."""
     if len({type(site.value) for site in sites}) <= 1: return False
     for coercion_fn in _COERCIONS.values():
         buckets: dict[tuple[type, Literal], set[type]] = defaultdict(set)
@@ -141,12 +130,6 @@ def _has_coercion_collision(sites: Sequence[FamilyLiteralSite]) -> bool:
     return False
 
 def _mro_owned_sites(class_index: CompactClassFamilyIndex, literals: dict[tuple[str, str], FamilyLiteralSite], candidates: Sequence[FamilyLiteralSite], attr: str) -> Iterator[FamilyLiteralSite]:
-    """Filter candidate sites to those whose MRO lookup binds the member itself.
-
-    Every caller tests for >= 2 distinct scalar value types across members;
-    a subset of a single-type candidate set cannot have >= 2 types, so skip
-    MRO construction completely when all candidates share one scalar type.
-    """
     if not _has_coercion_collision(candidates): return
     authority = class_index.declared_mro_authority
     for site in candidates:
@@ -157,7 +140,6 @@ def _mro_owned_sites(class_index: CompactClassFamilyIndex, literals: dict[tuple[
                 break
 
 def _member_values(class_index: CompactClassFamilyIndex, literals: dict[tuple[str, str], FamilyLiteralSite], root: str, attr: str) -> Iterator[FamilyLiteralSite]:
-    """Each concrete member's literal for `attr`, the nearest one its MRO binds."""
     candidates = [site for member in (root, *class_index.descendant_symbols(root)) if (site := literals.get((member, attr))) is not None]
     yield from _mro_owned_sites(class_index, literals, candidates, attr)
 
@@ -180,8 +162,7 @@ def _collapses(class_index: CompactClassFamilyIndex, modules: Sequence[Flattenin
     for attr in sorted(colliding_active_attrs):
         attr_symbols = declared_by_attr[attr]
         for class_symbol in sorted(attr_symbols):
-            if class_symbol not in class_index.classes_by_symbol: continue
-            if not (any((ancestor.symbol in attr_symbols for ancestor in authority.lookup_prefix(class_symbol)[1:])) if (ancestors := class_index.ancestor_symbols(class_symbol)) and any((anc in attr_symbols for anc in ancestors)) else False):
+            if class_symbol in class_index.classes_by_symbol and (not (any((ancestor.symbol in attr_symbols for ancestor in authority.lookup_prefix(class_symbol)[1:])) if (ancestors := class_index.ancestor_symbols(class_symbol)) and any((anc in attr_symbols for anc in ancestors)) else False)):
                 roots[attr].append(class_symbol)
     symbols_by_leaf: dict[str, set[str]] = defaultdict(set)
     for symbol in class_index.classes_by_symbol: symbols_by_leaf[symbol.rpartition('.')[2]].add(symbol)
@@ -215,7 +196,6 @@ def _collapses(class_index: CompactClassFamilyIndex, modules: Sequence[Flattenin
                     if len({type(member.value) for member in members}) > 1: yield CollapsedMembers(coercion, root, result, tuple(members))
 
 class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDetector):
-    """Detect a builtin coercion of a family attribute that merges members of different kinds."""
     detector_id = 'family_member_flattened_to_builtin'
     supports_focused_report_scope = True
     @classmethod
@@ -271,13 +251,11 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
             attr_pattern = re.compile('(?:(?<=[ \\t])|class\\b[^\\n]*:\\s*)(?:' + '|'.join((re.escape(tok) for tok in sorted(needed_class_tokens))) + ')\\s*[:=]')
             ident_needed = [tok for tok in needed_class_tokens if tok.isidentifier()]
             for mod_name in scope_context.modules_mentioning_identifiers(ident_needed) if len(ident_needed) == len(needed_class_tokens) else sources_by_mod.keys():
-                if mod_name in req_mods: continue
-                if 'class ' in (source := sources_by_mod[mod_name]) and attr_pattern.search(source) is not None: req_mods.add(mod_name)
+                if mod_name not in req_mods and 'class ' in (source := sources_by_mod[mod_name]) and (attr_pattern.search(source) is not None): req_mods.add(mod_name)
         if field_leaf_tokens:
             if len((ident_leaves := [tok for tok in field_leaf_tokens if tok.isidentifier()])) == len(field_leaf_tokens):
                 for mod_name in scope_context.modules_mentioning_identifiers(ident_leaves):
-                    if mod_name in req_mods: continue
-                    if 'class ' in (source := sources_by_mod[mod_name]) and ':' in source: req_mods.add(mod_name)
+                    if mod_name not in req_mods and 'class ' in (source := sources_by_mod[mod_name]) and (':' in source): req_mods.add(mod_name)
             else:
                 leaf_pattern = re.compile('\\b(?:' + '|'.join((re.escape(tok) for tok in sorted(field_leaf_tokens))) + ')\\b')
                 for mod_name, source in sources_by_mod.items():

@@ -1,4 +1,3 @@
-"""Source-owned module bindings required when a declaration changes environment."""
 from __future__ import annotations
 import ast
 from dataclasses import dataclass
@@ -11,7 +10,6 @@ from nominal_refactor_advisor.declaration_dependencies import ModuleBindingResol
 
 @dataclass(frozen=True)
 class DeclarationModuleBindingEnvironment:
-    """A module and the declaration scope where an incoming member is evaluated."""
     module: ParsedModule
     scope: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
     @cached_property
@@ -32,7 +30,6 @@ class DeclarationModuleBindingEnvironment:
 
 @dataclass(frozen=True)
 class DeclarationModuleBindingTransfer:
-    """Compare reference authorities in the original and destination environments."""
     source: DeclarationModuleBindingEnvironment
     destination: DeclarationModuleBindingEnvironment
     def require_preserved(self, declaration: MovableDeclaration) -> None:
@@ -41,6 +38,5 @@ class DeclarationModuleBindingTransfer:
             raise ValueError(annotation_obstacle.message)
         for surface in references.name_surfaces: self.require_reference_preserved(surface, surface)
     def require_reference_preserved(self, source_surface: ModuleNameReferenceSurface, destination_surface: ModuleNameReferenceSurface) -> None:
-        """Prove a reference across environments, including a change of phase."""
         if not self.source.reference_for(source_surface).shares_binding_with(self.destination.reference_for(destination_surface)):
             raise ValueError(f'module dependency {source_surface.reference.id!r} has no shared binding authority at the source and destination')

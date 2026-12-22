@@ -1,4 +1,3 @@
-"""`nra query ghost-paths`: cross-check static entry points, subcommands, and instrumented fallback hooks against local hit telemetry to list paths unused for at least `--unused-days N` days (or never hit)."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -19,7 +18,6 @@ _SECONDS_PER_DAY = 86400.0
 _DEFAULT_UNUSED_DAYS = 14.0
 
 def _default_repo_name(root: Path) -> str:
-    """Resolve the canonical repository directory name for `root`, handling worktrees."""
     resolved = root.resolve()
     for candidate in (resolved, *resolved.parents):
         if (git_entry := (candidate / '.git')).is_dir(): return candidate.name
@@ -35,7 +33,6 @@ def _format_utc(ts: float) -> str: return 'never' if ts <= 0.0 else datetime.fro
 
 @dataclass(frozen=True, slots=True)
 class _GhostPathRow(ABC):
-    """One audited entry point or fallback path; its subclass IS its telemetry status."""
     path_id: str
     kind: str
     location: str
@@ -53,7 +50,6 @@ class _GhostPathRow(ABC):
     def age_text(self) -> str: ...
     @abstractmethod
     def _telemetry_json(self) -> dict[str, object]: ...
-
 _NeverHitGhostRow = declare_record('_NeverHitGhostRow', [('status_label', 'ClassVar[str]', 'NEVER_HIT'), ('sort_rank', 'ClassVar[int]', 1)], _bases=(_GhostPathRow,), slots=True, namespace={'age_text': lambda self: '0 hits', '_telemetry_json': lambda self: {'hit_count': 0, 'last_hit_ts': 0.0, 'days_since_hit': None}})
 _ObservedGhostRow = declare_record('_ObservedGhostRow', [('hit', 'GhostHitRecord'), ('days_since_hit', 'float')], _bases=(_GhostPathRow,), slots=True, namespace={'sort_key': lambda self: (self.sort_rank, -self.days_since_hit, self.path_id), 'age_text': lambda self: f'{self.days_since_hit:.1f}d ago ({_format_utc(self.hit.last_hit_ts)}, hits={self.hit.hit_count})', '_telemetry_json': lambda self: {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}})
 _StaleGhostRow = declare_record('_StaleGhostRow', [('status_label', 'ClassVar[str]', 'STALE'), ('sort_rank', 'ClassVar[int]', 0)], _bases=(_ObservedGhostRow,), slots=True)
@@ -100,9 +96,7 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
                 rows.append(_observed_row(path_id=cand.entry_id, kind=cand.kind, location=cand.location, hit=hit, now=now, unused_days=unused_days))
             else: rows.append(_NeverHitGhostRow(path_id=cand.entry_id, kind=cand.kind, location=cand.location))
         if not subtrees:
-            for path_id, rec in sorted(hits_by_id.items()):
-                if path_id in seen_ids or rec.hit_count <= 0: continue
-                rows.append(_observed_row(path_id=path_id, kind='telemetry-only', location=rec.repo or '<telemetry>', hit=rec, now=now, unused_days=unused_days))
+            rows.extend((_observed_row(path_id=path_id, kind='telemetry-only', location=rec.repo or '<telemetry>', hit=rec, now=now, unused_days=unused_days) for path_id, rec in sorted(hits_by_id.items()) if not (path_id in seen_ids or rec.hit_count <= 0)))
         counts = Counter((type(row) for row in rows))
         stale_count = counts[_StaleGhostRow]
         never_count = counts[_NeverHitGhostRow]
@@ -113,5 +107,5 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
         lines = [cls.heading(index, args), f'  telemetry db: {store.db_path} | repo: {repo_label} | recorded ids: {len(hits_by_id)} | observation window: {window_days:.1f}d | threshold: >= {unused_days:g}d', f'  summary: stale={stale_count}, never_hit={never_count}, active={active_count} (showing {len(shown)}/{len(visible)})']
         if window_days < unused_days and never_count > 0:
             lines.append(f'  note: telemetry window ({window_days:.1f}d) is shorter than --unused-days ({unused_days:g}d); NEVER_HIT rows need {unused_days - window_days:.1f}d more observation.')
-        for row in shown: lines.append(row.render_line())
+        lines.extend((row.render_line() for row in shown))
         return QueryResult.from_lines(lines, {'root': str(index.root), 'repo': repo_label, 'db_path': str(store.db_path), 'unused_days': unused_days, 'observation_window_days': round(window_days, 3), 'recorded_id_count': len(hits_by_id), 'stale_count': stale_count, 'never_hit_count': never_count, 'active_count': active_count, 'rows': [row.to_json() for row in shown]})

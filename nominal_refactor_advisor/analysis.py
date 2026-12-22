@@ -1,6 +1,5 @@
-"""Programmatic analysis entrypoints shared by CLI and proof tooling."""
 from __future__ import annotations
-from nominal_refactor_advisor.analysis_cache import SourceFileSignatureCache
+from nominal_refactor_advisor.analysis_cache import SourceFileSignatureCache, CachedSourceFileSignature, AnalysisCacheFamilyIdentity, AnalysisCacheIdentity, AnalysisCacheResolutionABC, AnalysisCacheStatus, Disabled, Hit, Miss, Partial, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, AnalysisLatestPointerPolicy, ContextualModuleAnalysisCacheIdentity, DetectorRegistrySignature, GlobalDetectorAnalysisCacheIdentity, GlobalModuleContextSignature, PerModuleAnalysisCacheFamilyIdentity, PerModuleDetectorBundleLookup, PerModuleDetectorFindingBundle
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
@@ -19,7 +18,6 @@ import sys
 from time import perf_counter
 from abc import ABC, abstractmethod
 from typing import ClassVar, Generic, TypeVar, cast
-from nominal_refactor_advisor.analysis_cache import CachedSourceFileSignature, AnalysisCacheFamilyIdentity, AnalysisCacheIdentity, AnalysisCacheResolutionABC, AnalysisCacheStatus, Disabled, Hit, Miss, Partial, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, AnalysisLatestPointerPolicy, ContextualModuleAnalysisCacheIdentity, DetectorRegistrySignature, GlobalDetectorAnalysisCacheIdentity, GlobalModuleContextSignature, PerModuleAnalysisCacheFamilyIdentity, PerModuleDetectorBundleLookup, PerModuleDetectorFindingBundle
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
@@ -28,10 +26,9 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTiming, TypeCheckerTimingLedger
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan, _analysis_process_pool_mp_context, _fork_map_batches, fork_run_tasks
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, EncodedFamilyBatchEntry, CollectedFamilyDemand, CollectedFamilyModuleSubsetDemand, CollectedFamilyPresenceDemand, CollectedFamilySchemaIdentity, ParsedModule, PythonModuleRootParser, PythonModuleInputs, PythonSourceSemanticHash, PythonSourcePathPolicy, SourceModule, collected_family_demand_cache_signature, collected_family_items_content_signature, collect_family_items, flush_family_sqlite_stores, parse_python_module_roots, parse_python_modules, frozen_gc_scope, release_process_heap_pages, retains_python_ast, semantic_python_source_hash, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, EncodedFamilyBatchEntry, CollectedFamilyDemand, CollectedFamilyModuleSubsetDemand, CollectedFamilyPresenceDemand, CollectedFamilySchemaIdentity, ParsedModule, PythonModuleRootParser, PythonModuleInputs, PythonSourceSemanticHash, PythonSourcePathPolicy, SourceModule, collected_family_demand_cache_signature, collected_family_items_content_signature, collect_family_items, flush_family_sqlite_stores, parse_python_module_roots, parse_python_modules, frozen_gc_scope, release_process_heap_pages, retains_python_ast, semantic_python_source_hash, suspend_cyclic_gc, ParsedModuleSet
 from nominal_refactor_advisor.cache_checkout import absolute_checkout_path, checkout_relative_path, lexical_absolute_path
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, build_compact_class_family_index, repository_settled_projections, CompactModuleClassProjection, CompactModuleClassProjectionFamily
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, flush_family_sqlite_stores
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.detectors._base import CompactClassRepositoryContext, CompactFindingStream, CompactModuleProjectionDetectorMixin, CompactMultiModuleProjectionDetectorMixin, CompactProjectionContextBuilder, CompactProjectionContextCacheKey, CompactProjectionGroupContextCacheKey, CompactProjectionGroups, ContextualGlobalCacheContract, ContextualModuleIssueDetector, DetectorCacheGranularity, DetectorConfig, FocusedCompactScopeContext, IssueDetector, SemanticDescentGraphIssueDetector, SourceLocalIssueDetectorMixin
 from nominal_refactor_advisor.detectors._surface import default_detectors
@@ -45,11 +42,10 @@ from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.planner import build_refactor_plans
 from nominal_refactor_advisor.semantic_descent import CompactSemanticModuleProjection, CompactSemanticModuleProjectionFamily, SemanticDescentGraph, SemanticDescentGraphCache, SemanticDescentGraphCacheIdentity, build_compact_semantic_descent_graph, build_semantic_descent_graph
 from nominal_refactor_advisor.source_identity import python_source_cache_signature, resolved_source_path_text, source_path_text
-from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection, ConstantProperty
 DetectorWorkerContext = declare_record('DetectorWorkerContext', [('modules', 'ParsedModuleSet'), ('config', 'DetectorConfig')])
 
 class _PreparedProjectionSequence(DeferredBatchSequence[object]):
-    """In-memory compact projection sequence retaining derived SequenceViews."""
     def __init__(self, items: tuple[object, ...]) -> None:
         super().__init__()
         self._items = items
@@ -104,7 +100,6 @@ def _slot_setters_for_dataclass(
     return tuple(setters)
 
 def _make_fast_slotted_setstate(owner: type[object], setters: tuple[Callable[[object, object], None], ...], fallback: Callable[[object, object], None]) -> Callable[[object, Sequence[object]], None]:
-    """Build a bound slot-setter ``__setstate__`` for one exact slotted dataclass."""
     if (count := len(setters)) == 1:
         s0, = setters
         def _set1(self: object, state: Sequence[object]) -> None:
@@ -176,7 +171,6 @@ def _make_fast_slotted_setstate(owner: type[object], setters: tuple[Callable[[ob
     return _set_many
 
 def _ensure_fast_slotted_dataclass_setstates() -> None:
-    """Replace stdlib _dataclass_setstate on slotted NRA dataclasses with bound slot setters."""
     global _LAST_OPTIMIZED_SYS_MODULES_COUNT
     if (fallback := _STDLIB_DATACLASS_SETSTATE) is None or (current_count := len(sys.modules)) == _LAST_OPTIMIZED_SYS_MODULES_COUNT: return
     _LAST_OPTIMIZED_SYS_MODULES_COUNT = current_count
@@ -185,12 +179,10 @@ def _ensure_fast_slotted_dataclass_setstates() -> None:
         _OPTIMIZED_SETSTATE_MODULES.add(mod_name)
         if module is None: continue
         for value in tuple(module.__dict__.values()):
-            if not inspect.isclass(value) or value.__dict__.get('__setstate__') is not _STDLIB_DATACLASS_SETSTATE or (not dataclasses.is_dataclass(value)) or (not (slot_setters := _slot_setters_for_dataclass(value))):
-                continue
-            setattr(value, '__setstate__', _make_fast_slotted_setstate(value, slot_setters, fallback))
+            if not (not inspect.isclass(value) or value.__dict__.get('__setstate__') is not _STDLIB_DATACLASS_SETSTATE or (not dataclasses.is_dataclass(value)) or (not (slot_setters := _slot_setters_for_dataclass(value)))):
+                setattr(value, '__setstate__', _make_fast_slotted_setstate(value, slot_setters, fallback))
 
 class _MidJobGcBudget:
-    """Throttle mid-loop GC inside detector loops while preserving peak-RSS bounds."""
     def __init__(self) -> None:
         initial_rss = _current_process_rss_bytes()
         self._last_reclaim_rss = initial_rss
@@ -222,22 +214,11 @@ class _MidJobGcBudget:
         self.reclaim()
 
 def _trim_worker_transient_ast_caches(modules: Sequence[ParsedModule], *, min_parsed_modules: int=_WORKER_TRANSIENT_AST_MODULE_LIMIT) -> bool:
-    """Release materialized AST caches once a worker exceeds its bounded parsed-module budget.
-
-    Avoids both unbounded worker RSS growth and per-detector AST thrashing when consecutive
-    detectors in one batch inspect overlapping modules.
-    """
     if len((parsed_modules := [module for module in modules if 'module' in module.__dict__ or 'syntax_index' in module.__dict__])) < min_parsed_modules: return False
     for module in parsed_modules: module.release_transient_ast_caches()
     return True
 
 def _order_detectors_by_family_locality[DetectorItemT](items: Sequence[DetectorItemT], detector_type_of: Callable[[DetectorItemT], type[IssueDetector]]) -> list[DetectorItemT]:
-    """Order detectors so shared non-universal compact projection families run contiguously.
-
-    Grouping detectors by shared family working sets lets serial runs retire single-detector
-    and small-cluster families immediately after their wave, and keeps fork worker batches
-    aligned on overlapping family/AST working sets.
-    """
     indexed = list(enumerate(items))
     family_user_counts: Counter[type[CollectedFamily]] = Counter()
     non_universal_by_idx: dict[int, tuple[type[CollectedFamily], ...]] = {}
@@ -254,7 +235,6 @@ def _order_detectors_by_family_locality[DetectorItemT](items: Sequence[DetectorI
     return [item for _, item in sorted(indexed, key=_locality_key)]
 
 def _family_retirement_schedule[DetectorItemT](items: Sequence[DetectorItemT], detector_type_of: Callable[[DetectorItemT], type[IssueDetector]], pinned_families: frozenset[type[CollectedFamily]]) -> tuple[list[DetectorItemT], dict[int, list[type[CollectedFamily]]]]:
-    """Order `items` by family locality and map each index to families retired after it."""
     ordered = _order_detectors_by_family_locality(items, detector_type_of)
     last_use_by_family: dict[type[CollectedFamily], int] = {family: idx for idx, item in enumerate(ordered) for family in detector_type_of(item).compact_projection_families() if family not in pinned_families}
     retire_by_index: dict[int, list[type[CollectedFamily]]] = defaultdict(list)
@@ -262,7 +242,6 @@ def _family_retirement_schedule[DetectorItemT](items: Sequence[DetectorItemT], d
     return (ordered, retire_by_index)
 
 def _missing_disk_family_tasks(modules: Sequence[ParsedModule], families_by_module_index: Sequence[tuple[int, Sequence[type[CollectedFamily]]]]) -> tuple[list[tuple[int, tuple[type[CollectedFamily], ...]]], set[type[CollectedFamily]]]:
-    """Identify `(module_index, missing_families)` absent from both RAM and disk cache using key-only SQLite existence checks so warm serial runs avoid RAM preloading."""
     probe_entries: list[tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]] = []
     probe_meta: list[tuple[int, type[CollectedFamily]]] = []
     uncached_by_index: dict[int, list[type[CollectedFamily]]] = {}
@@ -286,7 +265,6 @@ def _missing_disk_family_tasks(modules: Sequence[ParsedModule], families_by_modu
     return (tasks, distinct_missing)
 
 def _prewarm_compact_families(modules: Sequence[ParsedModule], families: tuple[type[CollectedFamily], ...], analysis_workers: int) -> None:
-    """Collect missing default compact family batches once across `modules`."""
     if not families or not modules or (len(families) > 1 and (analysis_workers <= 1 and len(modules) >= 128)): return
     CollectedFamilyCacheContext.preload_families_batches(modules, families)
     tasks = [(index, missing) for index, module in enumerate(modules) if (missing := tuple((family for family in families if not module.has_family_batch(family))))]
@@ -294,12 +272,9 @@ def _prewarm_compact_families(modules: Sequence[ParsedModule], families: tuple[t
     _prewarm_module_family_tasks(modules, tasks, '1 family' if len(families) == 1 else f'{len(families)} families', analysis_workers)
 
 def _small_batch_fork_shard_plan(*, requested_worker_count: int, module_count: int, total_pairs: int, total_source_bytes: int, min_pairs: int) -> DetectorAnalysisWorkerPlan | None:
-    """Return a fork-sharded worker plan for 1–5 large edited modules, or None."""
-    if requested_worker_count == 1 or not 1 <= module_count < 6 or total_pairs < min_pairs or (total_source_bytes < 32768) or (_analysis_process_pool_mp_context() is None): return None
-    return shard_plan if (shard_plan := DetectorAnalysisWorkerPlan(requested_worker_count=requested_worker_count, work_item_count=total_pairs, minimum_auto_work_items=8)).uses_process_pool else None
+    return None if requested_worker_count == 1 or not 1 <= module_count < 6 or total_pairs < min_pairs or (total_source_bytes < 32768) or (_analysis_process_pool_mp_context() is None) else shard_plan if (shard_plan := DetectorAnalysisWorkerPlan(requested_worker_count=requested_worker_count, work_item_count=total_pairs, minimum_auto_work_items=8)).uses_process_pool else None
 
 def _prewarm_module_family_tasks(modules: Sequence[ParsedModule], tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]], family_count_label: str, analysis_workers: int, *, release_batches_after_collect: bool=False) -> None:
-    """Collect per-module missing family batches in one pass so each module parses at most once."""
     if not tasks or not modules: return
     use_fork_pool = _analysis_process_pool_mp_context() is not None
     sharded_by_family = False
@@ -311,7 +286,7 @@ def _prewarm_module_family_tasks(modules: Sequence[ParsedModule], tasks: list[tu
         sharded_tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
         for module_index, missing in sorted(tasks, key=lambda item: -len(modules[item[0]].source)):
             chunk_size = max(1, (len(missing) + chunks_per_mod - 1) // chunks_per_mod)
-            for start in range(0, len(missing), chunk_size): sharded_tasks.append((module_index, missing[start:start + chunk_size]))
+            sharded_tasks.extend(((module_index, missing[start:start + chunk_size]) for start in range(0, len(missing), chunk_size)))
         tasks = sharded_tasks
     if worker_plan.uses_process_pool and len(tasks) >= 6 or sharded_by_family:
         with suspend_cyclic_gc():
@@ -377,7 +352,6 @@ def _prewarm_module_family_tasks(modules: Sequence[ParsedModule], tasks: list[tu
                 release_process_heap_pages()
 
 def prewarm_compact_families_and_analyze_per_module(modules: ParsedModuleSet, config: DetectorConfig, *, per_module_types: tuple[type[IssueDetector], ...], families: tuple[type[CollectedFamily], ...], analysis_workers: int) -> list[RefactorFinding]:
-    """Collect missing compact families and run per-module detectors over ``modules`` in a single fork fan-out when multiple workers are available."""
     if not modules: return []
     module_tuple = tuple(modules)
     total_bytes = sum((len(module.source) for module in module_tuple))
@@ -420,7 +394,6 @@ def prewarm_compact_families_and_analyze_per_module(modules: ParsedModuleSet, co
 
 @dataclass(frozen=True)
 class DetectorAnalysisWorkerState(DetectorWorkerContext):
-    """Process-local parsed source and config for detector worker tasks."""
     projections_by_family: Mapping[type[CollectedFamily], Sequence[object]] = field(default_factory=dict)
     shared_contexts: Mapping[Hashable, object] = field(default_factory=dict)
     skipped_detectors: frozenset[type[IssueDetector]] = frozenset()
@@ -434,7 +407,6 @@ class DetectorAnalysisWorkerState(DetectorWorkerContext):
         analysis_workers: int,
         report_scope: AnalysisPathScope | None = None,
     ) -> DetectorAnalysisWorkerState:
-        """Pre-collect shared compact families and contexts once before detection."""
         compact_detectors = tuple(
             detector_type
             for detector_type in detector_types
@@ -609,24 +581,20 @@ class DetectorAnalysisWorkerState(DetectorWorkerContext):
 detector_analysis_worker_state: DetectorAnalysisWorkerState | None = None
 
 def initialize_detector_analysis_worker(state: DetectorAnalysisWorkerState) -> None:
-    """Install parsed source once per process-pool worker."""
     ScanCache.initialize_worker()
     global detector_analysis_worker_state
     detector_analysis_worker_state = state
 
 def detect_with_active_worker_state(detector_type: type[IssueDetector]) -> list[RefactorFinding]:
-    """Run one detector inside a process-pool worker."""
     if (state := detector_analysis_worker_state) is None: raise RuntimeError('detector analysis worker state has not been initialized')
     return state.detect_with(detector_type)
 
 def detect_batch_with_active_worker_state(detector_types: tuple[type[IssueDetector], ...]) -> list[list[RefactorFinding]]:
-    """Run one worker's slice of detectors in a single IPC round-trip."""
     if (state := detector_analysis_worker_state) is None: raise RuntimeError('detector analysis worker state has not been initialized')
     return [state.detect_with(detector_type) for detector_type in detector_types]
 
 @dataclass(frozen=True)
 class PerModuleDetectorShardWorkerState(DetectorWorkerContext):
-    """Process-local parsed source for per-module detector shard tasks."""
     def detect_task(self, task: tuple[int, tuple[type[IssueDetector], ...]]) -> list[RefactorFinding]:
         module_index, detector_types = task
         return analyze_detector_types(ParsedModuleSet((self.modules[module_index],)), self.config, detector_types=detector_types, analysis_workers=1)
@@ -634,19 +602,16 @@ class PerModuleDetectorShardWorkerState(DetectorWorkerContext):
 per_module_detector_shard_worker_state: PerModuleDetectorShardWorkerState | None = None
 
 def initialize_per_module_detector_shard_worker(state: PerModuleDetectorShardWorkerState) -> None:
-    """Install parsed source once per per-module shard worker."""
     ScanCache.initialize_worker()
     global per_module_detector_shard_worker_state
     per_module_detector_shard_worker_state = state
 
 def detect_per_module_shard_with_active_state(task: tuple[int, tuple[type[IssueDetector], ...]]) -> list[RefactorFinding]:
-    """Run per-module detector classes for one parsed module in a worker."""
     if (state := per_module_detector_shard_worker_state) is None: raise RuntimeError('per-module shard worker state has not been initialized')
     return state.detect_task(task)
 
 @dataclass(frozen=True)
 class DetectorTypeShardRunner:
-    """Run detector-type shards through one process-pool authority."""
     worker_state: DetectorAnalysisWorkerState
     detector_types: tuple[type[IssueDetector], ...]
     worker_plan: DetectorAnalysisWorkerPlan
@@ -674,12 +639,10 @@ class DetectorTypeShardRunner:
     def _pooled_findings(self, detector_types: tuple[type[IssueDetector], ...], worker_plan: DetectorAnalysisWorkerPlan) -> list[list[RefactorFinding]]:
         if _analysis_process_pool_mp_context() is not None:
             worker_state = self.worker_state
-            effective_workers = worker_plan.effective_worker_count
-            return [worker_state.detect_with(detector_type) for detector_type in detector_types] if ScanCache.active() is not None and len(detector_types) <= 80 else _fork_map_batches(detector_types, effective_workers, lambda batch: [worker_state.detect_with(detector_type) for detector_type in batch])
+            return [worker_state.detect_with(detector_type) for detector_type in detector_types] if ScanCache.active() is not None and len(detector_types) <= 80 else _fork_map_batches(detector_types, worker_plan.effective_worker_count, lambda batch: [worker_state.detect_with(detector_type) for detector_type in batch])
         with worker_plan.pool(initialize_detector_analysis_worker, (self.worker_state,)) as executor:
             return list(executor.map(detect_with_active_worker_state, detector_types, chunksize=worker_plan.process_map_chunksize))
     def _concurrent_findings(self, pooled_types: tuple[type[IssueDetector], ...], in_process_types: tuple[type[IssueDetector], ...], worker_plan: DetectorAnalysisWorkerPlan) -> tuple[list[list[RefactorFinding]], list[list[RefactorFinding]]]:
-        """Run pooled detectors across worker processes while stateful incremental detectors run in the parent process, keeping parent caches warm."""
         worker_count = worker_plan.effective_worker_count
         batches = tuple((pooled_types[offset::worker_count] for offset in range(worker_count)))
         def run_with(executor: ProcessPoolExecutor) -> tuple[list[list[RefactorFinding]], list[list[RefactorFinding]]]:
@@ -692,7 +655,6 @@ class DetectorTypeShardRunner:
         if _analysis_process_pool_mp_context() is not None: return self._fork_concurrent_findings(pooled_types, in_process_types, worker_count)
         with worker_plan.pool(initialize_detector_analysis_worker, (self.worker_state,)) as executor: return run_with(executor)
     def _fork_concurrent_findings(self, pooled_types: tuple[type[IssueDetector], ...], in_process_types: tuple[type[IssueDetector], ...], worker_count: int) -> tuple[list[list[RefactorFinding]], list[list[RefactorFinding]]]:
-        """Run pooled detectors across zero-copy forked children while stateful in-process detectors run concurrently in the parent."""
         w = min(max(1, worker_count), len(pooled_types))
         batches = tuple((pooled_types[offset::w] for offset in range(w)))
         worker_state = self.worker_state
@@ -705,13 +667,10 @@ class DetectorTypeShardRunner:
         return (pooled_results, in_process_results)
     def sorted_findings(self) -> list[RefactorFinding]: return sort((finding for detector_findings in self.findings_by_detector() for finding in detector_findings))
 
-def default_detector_types_for_analysis() -> tuple[type[IssueDetector], ...]:
-    """Return registered detector classes in the default analysis order."""
-    return tuple((type(detector) for detector in default_detectors()))
+def default_detector_types_for_analysis() -> tuple[type[IssueDetector], ...]: return tuple((type(detector) for detector in default_detectors()))
 
 @dataclass(frozen=True)
 class DetectorTypePartition:
-    """Declaration tuple with cache-granularity projections owned by the enum."""
     detector_types: tuple[type[IssueDetector], ...]
     def detector_types_for(self, granularity: DetectorCacheGranularity) -> tuple[type[IssueDetector], ...]: return granularity.select_detector_types(self.detector_types)
     @property
@@ -719,9 +678,7 @@ class DetectorTypePartition:
     @property
     def compact_global_detector_types(self) -> tuple[type[IssueDetector], ...]: return tuple((detector_type for detector_type in self.context_dependent_detector_types if issubclass(detector_type, CompactModuleProjectionDetectorMixin)))
     @property
-    def compact_global_complete(self) -> bool:
-        """Whether compact projections serve every context-dependent detector."""
-        return not self.ast_retaining_context_detector_types
+    def compact_global_complete(self) -> bool: return not self.ast_retaining_context_detector_types
     @property
     def ast_retaining_context_detector_types(self) -> tuple[type[IssueDetector], ...]:
         compact_detector_types = frozenset(self.compact_global_detector_types)
@@ -731,15 +688,13 @@ PerModuleDetectorBundle = declare_record('PerModuleDetectorBundle', [('detector_
 
 @dataclass(frozen=True)
 class PerModuleDetectorBundlePlan:
-    """Derive local cache lookups, reruns, and merged storage from one roster."""
     bundles: tuple[PerModuleDetectorBundle, ...]
     @classmethod
     def from_detector_types(cls, detector_types: tuple[type[IssueDetector], ...]) -> PerModuleDetectorBundlePlan:
         grouped: dict[str, list[type[IssueDetector]]] = {}
         for detector_type in detector_types: grouped.setdefault(detector_type.__module__, []).append(detector_type)
         return cls(tuple((PerModuleDetectorBundle(detector_types=tuple(group), detector_registry=DetectorRegistrySignature.from_detector_types(tuple(group)), detector_ids=frozenset((detector_id for detector_type in group for detector_id in (detector_type.effective_detector_id(),) if detector_id is not None))) for group in grouped.values())))
-    @property
-    def detector_registries(self) -> tuple[DetectorRegistrySignature, ...]: return tuple((bundle.detector_registry for bundle in self.bundles))
+    detector_registries = CollectionAttributeProjection('bundles', 'detector_registry')
     def missing_detector_types(self, cached_findings_by_bundle: tuple[tuple[RefactorFinding, ...] | None, ...]) -> tuple[type[IssueDetector], ...]: return tuple((detector_type for bundle, cached_findings in zip(self.bundles, cached_findings_by_bundle, strict=True) if cached_findings is None for detector_type in bundle.detector_types))
     def merged_finding_bundles(self, cached_findings_by_bundle: tuple[tuple[RefactorFinding, ...] | None, ...], new_findings: Iterable[RefactorFinding]) -> tuple[PerModuleDetectorFindingBundle, ...]:
         materialized_new_findings = tuple(new_findings)
@@ -749,13 +704,11 @@ class PerModuleDetectorBundlePlan:
 
 @dataclass
 class CompactGlobalProjectionAccumulator:
-    """Collect persisted module facts without retaining their repository ASTs."""
     detector_types: tuple[type[IssueDetector], ...]
     _projections_by_family: dict[type[CollectedFamily], list[object]] = field(default_factory=dict, init=False, repr=False)
     @classmethod
     def from_detector_types(cls, detector_types: tuple[type[IssueDetector], ...]) -> CompactGlobalProjectionAccumulator: return cls(tuple((detector_type for detector_type in detector_types if issubclass(detector_type, CompactModuleProjectionDetectorMixin))))
     def add_module(self, module: ParsedModule) -> None:
-        """Project one module, after which its AST may be safely released."""
         for family in self.projection_families: self.add_family_projections(family, tuple(collect_family_items(module, family)))
     @property
     def detector_types_by_family(self) -> dict[type[CollectedFamily], tuple[type[IssueDetector], ...]]:
@@ -766,22 +719,16 @@ class CompactGlobalProjectionAccumulator:
     @property
     def projection_families(self) -> tuple[type[CollectedFamily], ...]: return tuple(self.detector_types_by_family)
     def add_family_projections(self, family: type[CollectedFamily], projections: Sequence[object]) -> None:
-        """Retain validated facts loaded either from source or persistent cache."""
         for projection in projections:
-            if self._retains_ast(projection):
-                detector_names = ', '.join((detector_type.__name__ for detector_type in self.detector_types_by_family[family]))
-                raise TypeError(f'{family.__name__} compact projection for {detector_names} retains an AST')
+            if self._retains_ast(projection): raise TypeError(f"{family.__name__} compact projection for {', '.join((detector_type.__name__ for detector_type in self.detector_types_by_family[family]))} retains an AST")
         self._projections_by_family.setdefault(family, []).extend(projections)
     def findings_by_detector(self, config: DetectorConfig) -> dict[type[IssueDetector], list[RefactorFinding]]: return _compact_findings_by_detector(self.detector_types, {family: tuple(self._projections_by_family.get(family, ())) for family in self.projection_families}, config)
     @property
-    def projection_count(self) -> int:
-        """Return unique retained facts across shared projection families."""
-        return sum((len(projections) for projections in self._projections_by_family.values()))
+    def projection_count(self) -> int: return sum((len(projections) for projections in self._projections_by_family.values()))
     @classmethod
     def _retains_ast(cls, value: object, seen_ids: set[int] | None=None) -> bool: return retains_python_ast(value, seen_ids)
 
 def _compact_findings_by_detector(detector_types: tuple[type[IssueDetector], ...], projections_by_family: CompactProjectionGroups, config: DetectorConfig, *, shared_contexts: dict[Hashable, object] | None=None, finding_consumer: Callable[[type[IssueDetector], Iterable[RefactorFinding]], None] | None=None, stream_consumer: Callable[[type[IssueDetector], CompactFindingStream], None] | None=None, retain_findings: bool=True) -> dict[type[IssueDetector], list[RefactorFinding]]:
-    """Join one live compact-family group with shared-context reuse."""
     findings: dict[type[IssueDetector], list[RefactorFinding]] = {}
     def accept_findings(detector_type: type[IssueDetector], detector_findings: Iterable[RefactorFinding]) -> None:
         if finding_consumer is not None: finding_consumer(detector_type, detector_findings)
@@ -825,7 +772,6 @@ def _compact_findings_by_detector(detector_types: tuple[type[IssueDetector], ...
     return findings
 
 def accumulate_compact_global_projections_for_roots(roots: tuple[Path, ...], detector_types: tuple[type[IssueDetector], ...], *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> CompactGlobalProjectionAccumulator:
-    """Stream repository modules into compact facts with bounded AST retention."""
     active_source_policy = source_policy or PythonSourcePathPolicy()
     accumulator = CompactGlobalProjectionAccumulator.from_detector_types(detector_types)
     seen_paths: set[Path] = set()
@@ -852,14 +798,12 @@ def accumulate_compact_global_projections_for_roots(roots: tuple[Path, ...], det
 
 @dataclass(frozen=True)
 class CompactProjectionCacheSource(CollectedFamilyCacheContext):
-    """One source identity from which a compact family can be loaded or repaired."""
     source: str
     module_identity: PythonModulePathIdentity
     cache_dir: Path | None
     use_parse_cache: bool
     source_semantic_hash: PythonSourceSemanticHash | None = None
     def parsed_module(self) -> ParsedModule:
-        """Parse this exact source while preserving its derived hash authority."""
         if python_source_cache_signature((module := SourceModule.from_path_identity(self.module_identity, self.source, family_cache_dir=self.family_cache_dir).parse_in(ParseCacheDirectory(parse_cache_dir=self.cache_dir, use_parse_cache=self.use_parse_cache), source_semantic_hash=self.source_semantic_hash)).source) != self.source_signature:
             raise ValueError('Source changed after its projection identity was selected')
         return module
@@ -868,7 +812,6 @@ CompactProjectionBuildRequest = declare_record('CompactProjectionBuildRequest', 
 
 @dataclass(frozen=True, kw_only=True)
 class CompactFamilyProjectionReceipt:
-    """Publication identity sufficient to consume a persisted family batch."""
     family: type[CollectedFamily]
     content_signature: str | None = None
     def add_to(self, manifest: BoundedCompactProjectionManifest, source: CompactProjectionCacheSource) -> None:
@@ -876,7 +819,6 @@ class CompactFamilyProjectionReceipt:
 
 @dataclass(frozen=True)
 class CompactFamilyProjectionBatch(CompactFamilyProjectionReceipt):
-    """A publication receipt enriched with AST-free facts retained in memory."""
     items: tuple[object, ...]
     @property
     def receipt(self) -> CompactFamilyProjectionReceipt: return CompactFamilyProjectionReceipt(family=self.family, content_signature=self.content_signature)
@@ -888,14 +830,12 @@ class CompactFamilyProjectionBatch(CompactFamilyProjectionReceipt):
 
 @dataclass(frozen=True)
 class VerifiedAstFreeProjectionBatch(CompactFamilyProjectionBatch):
-    """A projection batch whose items were already proved AST-free by the cache authority (`StableCacheDigest.retains_syntax is False` or loaded from an `ast_free=True` cache entry), avoiding a duplicate full-tree AST walk."""
     def __post_init__(self) -> None: return None
 
 CompactProjectionBuildResult = declare_record('CompactProjectionBuildResult', [('path', 'Path'), ('projection_batches', 'tuple[CompactFamilyProjectionReceipt, ...]'), ('cache_bundle_complete', 'bool'), ('local_findings', 'tuple[RefactorFinding, ...]'), ('local_analysis_seconds', 'float'), ('total_seconds', 'float')])
 
 @ScanCache.scope()
 def build_compact_projection_shard(request: CompactProjectionBuildRequest) -> CompactProjectionBuildResult:
-    """Parse and project one source path without retaining its AST in the parent."""
     started = perf_counter()
     source = request.source
     projection_batches: list[CompactFamilyProjectionBatch] = []
@@ -951,7 +891,6 @@ def build_compact_projection_shard(request: CompactProjectionBuildRequest) -> Co
 
 @dataclass(frozen=True)
 class CompactGroupWorkerState:
-    """What a forked group worker inherits: the manifest that loads each family from the cache, the config, the family groups to join, and any multi-group families/contexts preloaded once in the parent for COW sharing across forks."""
     manifest: BoundedCompactProjectionManifest
     config: DetectorConfig
     groups: tuple[tuple[tuple[type[CollectedFamily], ...], tuple[type[IssueDetector], ...]], ...]
@@ -962,7 +901,6 @@ class CompactGroupWorkerState:
     def install(cls, state: CompactGroupWorkerState | None) -> None: cls.active = state
     @staticmethod
     def analyze_group(index: int) -> tuple[tuple[tuple[type[IssueDetector], list[RefactorFinding]], ...], dict[tuple[type[CollectedFamily], str], int], TypeCheckerTiming]:
-        """One group's findings, materialized to cross the process boundary, the projection counts its families loaded, and its type-checker time: the worker's ledger is its own, so the parent records what it spent."""
         if (state := CompactGroupWorkerState.active) is None: raise RuntimeError('compact group worker started without its state')
         families, detector_types = state.groups[index]
         manifest = state.manifest
@@ -974,7 +912,6 @@ class CompactGroupWorkerState:
 
 @dataclass
 class BoundedCompactProjectionManifest:
-    """Load compact families only for the repository join currently running."""
     detector_types: tuple[type[IssueDetector], ...]
     required_families: tuple[type[CollectedFamily], ...] = ()
     sources: list[CompactProjectionCacheSource] = field(default_factory=list)
@@ -1036,7 +973,14 @@ class BoundedCompactProjectionManifest:
             source_projections = source.load_items(family, self._demand_signature(family))
             demanded_cache_hit = source_projections is not None
         if source_projections is None: source_projections = source.load_items(family)
-        if source_projections is None: source_projections = self._repair_source_family(source, family)
+        if source_projections is None:
+            repaired: tuple[object, ...] = ()
+            module = source.parsed_module()
+            repaired = tuple(collect_family_items(module, family))
+            for projection in repaired:
+                if CompactGlobalProjectionAccumulator._retains_ast(projection): raise TypeError(f'{family.__name__} repaired projection retains an AST')
+            del module
+            source_projections = repaired
         if is_context_demand and (not demanded_cache_hit) and (not uses_base_entries): source_projections = family.project_cached_demand(tuple(source_projections), demand)
         if derive_content_identity:
             if (source_signature := self._source_projection_signatures.get(source_key)) is None: source_signature = self._indexed_content_signature(source, family)
@@ -1089,14 +1033,11 @@ class BoundedCompactProjectionManifest:
     def cache_bundle_is_complete(self, source: CompactProjectionCacheSource) -> bool: return source.bundle_is_complete(self.projection_families, tuple(((family, demand_signature) for family in self.projection_families if (demand_signature := self._content_signature_demand(source, family)) is not None)))
     @suspend_cyclic_gc()
     def _projections_for_family(self, family: type[CollectedFamily], *, derive_content_identity: bool) -> tuple[object, ...]: return tuple(self.deferred_projections_for_family(family, derive_content_identity=derive_content_identity))
-    def projections_for_family(self, family: type[CollectedFamily]) -> tuple[object, ...]:
-        """Materialize one family without deriving an unconsumed cache identity."""
-        return self._projections_for_family(family, derive_content_identity=False)
+    def projections_for_family(self, family: type[CollectedFamily]) -> tuple[object, ...]: return self._projections_for_family(family, derive_content_identity=False)
     def projection_signature(self, family: type[CollectedFamily]) -> str: return self._projection_signatures_by_family[family]
     @staticmethod
     def _combined_projection_signature(family: type[CollectedFamily], source_signatures: tuple[str, ...]) -> str: return hashlib.blake2s(repr((family.__module__, family.__qualname__, source_signatures)).encode('utf-8'), digest_size=16).hexdigest()
     def preload_fast_projection_signatures(self, families: Sequence[type[CollectedFamily]]) -> None:
-        """Batch-resolve pending per-source content signatures across all families in one SQLite pass."""
         empty_signature = collected_family_items_content_signature(())
         query_entries: list[tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]] = []
         query_meta: list[tuple[type[CollectedFamily], CompactProjectionCacheSource, bool]] = []
@@ -1170,25 +1111,8 @@ class BoundedCompactProjectionManifest:
         combined = self._combined_projection_signature(family, cast(tuple[str, ...], tuple(resolved_signatures)))
         self._projection_signatures_by_family[family] = combined
         return combined
-    def _repair_source_family(self, source: CompactProjectionCacheSource, family: type[CollectedFamily]) -> tuple[object, ...]:
-        repaired: tuple[object, ...] = ()
-        module = source.parsed_module()
-        repaired = tuple(collect_family_items(module, family))
-        for projection in repaired:
-            if CompactGlobalProjectionAccumulator._retains_ast(projection): raise TypeError(f'{family.__name__} repaired projection retains an AST')
-        del module
-        return repaired
     @suspend_cyclic_gc()
     def findings_by_detector(self, config: DetectorConfig, *, finding_consumer: Callable[[type[IssueDetector], Iterable[RefactorFinding]], None] | None=None, stream_consumer: Callable[[type[IssueDetector], CompactFindingStream], None] | None=None, detector_type_filter: Callable[[tuple[type[IssueDetector], ...], CompactProjectionGroups], tuple[type[IssueDetector], ...]] | None=None, retain_findings: bool=True, worker_count: int=1) -> dict[type[IssueDetector], list[RefactorFinding]]:
-        """Join bounded families, optionally consuming detector shards eagerly.
-
-                        With a worker budget, each family group's join runs in a forked
-                        worker: the groups are independent, and run one after another they
-                        were a cold scan's whole analysis phase (42.9 s on agent-comms, the
-                        longest group 17.9 s). The cache filter runs here in the parent, where
-                        the identities it records are read, and only the detectors it leaves
-                        are sent to a worker.
-                        """
         detector_types_by_families: dict[tuple[type[CollectedFamily], ...], list[type[IssueDetector]]] = {}
         for detector_type in self.detector_types:
             families = cast(type[CompactModuleProjectionDetectorMixin], detector_type).compact_projection_families()
@@ -1246,7 +1170,7 @@ class BoundedCompactProjectionManifest:
                     for fact, bucket in by_fact.items():
                         if fact is not None and 2 <= len(bucket) <= chunk_size: split_groups.append((families, tuple(bucket)))
                         else: grouped_order.extend(bucket)
-                    for offset in range(0, len(grouped_order), chunk_size): split_groups.append((families, tuple(grouped_order[offset:offset + chunk_size])))
+                    split_groups.extend(((families, tuple(grouped_order[offset:offset + chunk_size])) for offset in range(0, len(grouped_order), chunk_size)))
                 else: split_groups.append((families, selected))
             groups = tuple(split_groups)
             preloaded_contexts: dict[Hashable, object] = {}
@@ -1308,7 +1232,6 @@ class BoundedCompactProjectionManifest:
     def projection_count(self) -> int: return sum(self._materialized_source_counts.values())
 
 def _split_target_build_requests(source: CompactProjectionCacheSource, missing_families: list[type[CollectedFamily]], config: DetectorConfig, local_detector_types: tuple[type[IssueDetector], ...], file_size: int) -> list[CompactProjectionBuildRequest]:
-    """Shard a large edited target module across parallel workers by family chunk."""
     if file_size < 64000 or len(missing_families) < 16:
         return [CompactProjectionBuildRequest(source=source, missing_families=tuple(missing_families), config=config, local_detector_types=local_detector_types, return_items=True)]
     shards: list[CompactProjectionBuildRequest] = []
@@ -1320,12 +1243,10 @@ def _split_target_build_requests(source: CompactProjectionCacheSource, missing_f
     if remaining:
         chunk_count = min(4, max(2, file_size // 80000 + 1))
         chunk_size = (len(remaining) + chunk_count - 1) // chunk_count
-        for start in range(0, len(remaining), chunk_size):
-            shards.append(CompactProjectionBuildRequest(source=source, missing_families=tuple(remaining[start:start + chunk_size]), config=config, local_detector_types=(), return_items=True))
+        shards.extend((CompactProjectionBuildRequest(source=source, missing_families=tuple(remaining[start:start + chunk_size]), config=config, local_detector_types=(), return_items=True) for start in range(0, len(remaining), chunk_size)))
     return shards
 
 class _DeferredTargetFamilyMap(Mapping[type[CollectedFamily], tuple[object, ...]]):
-    """Lazily decode cached target-scope family batches only when accessed in prep."""
     def __init__(self, manifest: BoundedCompactProjectionManifest, slots_by_family: dict[type[CollectedFamily], list[tuple[CompactProjectionCacheSource, EncodedFamilyBatchEntry | tuple[object, ...]]]]) -> None:
         self._manifest = manifest
         self._slots_by_family = slots_by_family
@@ -1350,7 +1271,6 @@ class _DeferredTargetFamilyMap(Mapping[type[CollectedFamily], tuple[object, ...]
     def __len__(self) -> int: return len(self._slots_by_family)
 
 class DeferredCompactProjectionFamily(DeferredBatchSequence[object]):
-    """One stable source inventory with validated family batches loaded on demand."""
     def __init__(self, manifest: BoundedCompactProjectionManifest, family: type[CollectedFamily], derive_content_identity: bool) -> None:
         super().__init__()
         self.manifest = manifest
@@ -1414,37 +1334,26 @@ class DeferredCompactProjectionFamily(DeferredBatchSequence[object]):
 GraphAnswerT = TypeVar('GraphAnswerT')
 
 class SemanticDescentGraphQuestion(ABC, Generic[GraphAnswerT]):
-    """A consumer's work on a graph holding, one arm per holding."""
     @abstractmethod
     def held(self, graph: SemanticDescentGraph) -> GraphAnswerT: raise NotImplementedError
     @abstractmethod
     def absent(self) -> GraphAnswerT: raise NotImplementedError
 
 class SemanticDescentGraphDemand(ABC):
-    """Whether serving a reused result first needs the repository graph."""
     @abstractmethod
     def serve(self, result: ReusedCacheResult) -> FastCacheAnswer: raise NotImplementedError
 
 class SemanticDescentGraphHolding(SemanticDescentGraphDemand):
-    """Whether a scan already holds its repository semantic-descent graph."""
     @staticmethod
-    def of(graph: SemanticDescentGraph | None) -> SemanticDescentGraphHolding:
-        """The holding for a graph the cache store may not have had."""
-        return NO_HELD_GRAPH if graph is None else HeldSemanticDescentGraph(graph)
+    def of(graph: SemanticDescentGraph | None) -> SemanticDescentGraphHolding: return NO_HELD_GRAPH if graph is None else HeldSemanticDescentGraph(graph)
     @abstractmethod
     def answer(self, question: SemanticDescentGraphQuestion[GraphAnswerT]) -> GraphAnswerT: raise NotImplementedError
     @abstractmethod
-    def or_else(self, alternative: SemanticDescentGraphHolding) -> SemanticDescentGraphHolding:
-        """This holding when it holds a graph, else the alternative."""
-        raise NotImplementedError
+    def or_else(self, alternative: SemanticDescentGraphHolding) -> SemanticDescentGraphHolding: raise NotImplementedError
     @abstractmethod
-    def store_into(self, context: SemanticDescentGraphCacheContext) -> None:
-        """Publish a held graph as the context's exact graph."""
-        raise NotImplementedError
+    def store_into(self, context: SemanticDescentGraphCacheContext) -> None: raise NotImplementedError
     @abstractmethod
-    def analysis_source(self, base: SemanticDescentGraphAnalysisSource, context: SemanticDescentGraphCacheContext) -> SemanticDescentGraphAnalysisSource:
-        """The detector graph source: overlaying a held graph, else `base`."""
-        raise NotImplementedError
+    def analysis_source(self, base: SemanticDescentGraphAnalysisSource, context: SemanticDescentGraphCacheContext) -> SemanticDescentGraphAnalysisSource: raise NotImplementedError
 
 HeldSemanticDescentGraph = declare_record('HeldSemanticDescentGraph', [('graph', 'SemanticDescentGraph')], _bases=(SemanticDescentGraphHolding,), namespace={'answer': lambda self, question: question.held(self.graph), 'or_else': lambda self, alternative: self, 'serve': lambda self, result: replace(result, semantic_descent_graph=self), 'store_into': lambda self, context: (context.store_exact_graph(self.graph), None)[1], 'analysis_source': lambda self, base, context: SemanticDescentGraphAnalysisSource(cached_graph=self.graph, cache_context=context)})
 NoHeldSemanticDescentGraph = declare_member('NoHeldSemanticDescentGraph', (SemanticDescentGraphHolding,), answer=lambda self, question: question.absent(), or_else=lambda self, alternative: alternative, serve=lambda self, result: FAST_CACHE_MISS, store_into=lambda self, context: None, analysis_source=lambda self, base, context: base)
@@ -1452,7 +1361,6 @@ NO_HELD_GRAPH = NoHeldSemanticDescentGraph()
 AnalysisResultAnswerT = TypeVar('AnalysisResultAnswerT')
 
 class AnalysisResultQuestion(ABC, Generic[AnalysisResultAnswerT]):
-    """A consumer's work on an analysis result, one arm per persistence."""
     @abstractmethod
     def persisted(self, result: PersistedAnalysisResult) -> AnalysisResultAnswerT: raise NotImplementedError
     @abstractmethod
@@ -1460,7 +1368,6 @@ class AnalysisResultQuestion(ABC, Generic[AnalysisResultAnswerT]):
 
 @dataclass(frozen=True)
 class CachedAnalysisResult(ABC):
-    """Detector findings plus the persistent cache status used to produce them."""
     findings: list[RefactorFinding]
     cache_status: type[AnalysisCacheStatus]
     @abstractmethod
@@ -1472,7 +1379,6 @@ CompactPathAnalysisResult = declare_record('CompactPathAnalysisResult', [('prepa
 
 @ScanCache.scope()
 def analyze_compact_roots_with_cache(roots: tuple[Path, ...], config: DetectorConfig | None=None, *, cache_dir: Path | None=None, analysis_cache_dir: Path | None=None, use_parse_cache: bool=True, parse_workers: int=1, source_policy: PythonSourcePathPolicy | None=None, report_scope: AnalysisPathScope | None=None, detector_types: tuple[type[IssueDetector], ...] | None=None, include_semantic_descent_graph: bool=False) -> CompactPathAnalysisResult:
-    """Run the complete detector set while retaining only compact global facts."""
     normalized_roots = tuple((lexical_absolute_path(root) for root in roots))
     with suspend_cyclic_gc(), InstalledModule.cached_for_parse_cache(parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache, scanned=normalized_roots[0] if normalized_roots else None):
         return _analyze_compact_roots_with_cache_body(normalized_roots, config=config, cache_dir=cache_dir, analysis_cache_dir=analysis_cache_dir, use_parse_cache=use_parse_cache, parse_workers=parse_workers, source_policy=source_policy, report_scope=report_scope, detector_types=detector_types, include_semantic_descent_graph=include_semantic_descent_graph)
@@ -1650,7 +1556,6 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
     projection_manifest.report_scope = report_scope
     context_excluded_families = frozenset((family for family, demand in report_family_demands.items() if not family.report_demand_includes_context(demand)))
     active_context_families = tuple((family for family in projection_manifest.projection_families if family not in context_excluded_families))
-    use_two_phase_focused_scope = bool(report_scope is not None and report_scope.has_report_filter and (CompactModuleClassProjectionFamily in active_context_families) and missing_global_detector_types)
     build_requests: list[CompactProjectionBuildRequest] = []
     pending_sources_raw: list[tuple[CompactProjectionCacheSource, tuple[type[IssueDetector], ...], bool]] = []
     streamed_paths: set[Path] = set()
@@ -1673,7 +1578,7 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
                 local_cached_findings_by_path[normalized_path] = local_cache_lookup.findings_by_bundle
             pending_sources_raw.append((projection_source, local_detector_types, include_local_findings))
     already_built_context_families: set[type[CollectedFamily]] = set()
-    if use_two_phase_focused_scope and projection_manifest.sources:
+    if bool(report_scope is not None and report_scope.has_report_filter and (CompactModuleClassProjectionFamily in active_context_families) and missing_global_detector_types) and projection_manifest.sources:
         required_family_set = frozenset(projection_manifest.required_families)
         consumers_by_family: dict[type[CollectedFamily], list[type[IssueDetector]]] = {}
         for detector_type in missing_global_detector_types:
@@ -1728,9 +1633,9 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
             if (narrowing := detector_type.focused_context_modules_by_family(scope_context)) is not None and len(narrowing) == 0: continue
             surviving_detectors.append(detector_type)
             for family in cast(type[CompactModuleProjectionDetectorMixin], detector_type).compact_projection_families():
-                if family is CompactModuleClassProjectionFamily: continue
-                if (req_mods := (None if narrowing is None else narrowing.get(family, None))) is None: full_context_families.add(family)
-                else: subset_modules_by_family.setdefault(family, set()).update(req_mods)
+                if family is not CompactModuleClassProjectionFamily:
+                    if (req_mods := (None if narrowing is None else narrowing.get(family, None))) is None: full_context_families.add(family)
+                    else: subset_modules_by_family.setdefault(family, set()).update(req_mods)
         missing_global_detector_types = surviving_detectors
         projection_manifest.detector_types = tuple(missing_global_detector_types)
         active_context_families = tuple((family for family in projection_manifest.projection_families if family not in context_excluded_families))
@@ -1763,10 +1668,7 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
                 family_indices.append((primary_idx, base_idx))
             source_family_entry_indices.append(family_indices)
         existing_indices = CollectedFamilyCacheContext.existing_entries_for_contexts(existence_entries) if existence_entries else set()
-        for (projection_source, candidate_families, local_detector_types, include_local_findings), family_indices in zip(pending_existence_sources, source_family_entry_indices, strict=True):
-            if not (missing_families := tuple((family for family, (primary_idx, base_idx) in zip(candidate_families, family_indices, strict=True) if primary_idx not in existing_indices and (base_idx is None or base_idx not in existing_indices)))) and (not local_detector_types):
-                continue
-            build_requests.append(CompactProjectionBuildRequest(source=projection_source, missing_families=missing_families, config=config, local_detector_types=local_detector_types, family_demands=() if include_local_findings else tuple(((family, report_family_demands[family]) for family in missing_families if family in report_family_demands and (not report_family_demands[family].uses_base_cache_entries))), family_demand_signatures=() if include_local_findings else tuple(((family, projection_manifest._demand_signature(family)) for family in missing_families if family in report_family_demands and (not report_family_demands[family].uses_base_cache_entries))), bundle_families=candidate_families))
+        build_requests.extend((CompactProjectionBuildRequest(source=projection_source, missing_families=missing_families, config=config, local_detector_types=local_detector_types, family_demands=() if include_local_findings else tuple(((family, report_family_demands[family]) for family in missing_families if family in report_family_demands and (not report_family_demands[family].uses_base_cache_entries))), family_demand_signatures=() if include_local_findings else tuple(((family, projection_manifest._demand_signature(family)) for family in missing_families if family in report_family_demands and (not report_family_demands[family].uses_base_cache_entries))), bundle_families=candidate_families) for (projection_source, candidate_families, local_detector_types, include_local_findings), family_indices in zip(pending_existence_sources, source_family_entry_indices, strict=True) if not (not (missing_families := tuple((family for family, (primary_idx, base_idx) in zip(candidate_families, family_indices, strict=True) if primary_idx not in existing_indices and (base_idx is None or base_idx not in existing_indices)))) and (not local_detector_types))))
     if source_signature_cache is not None: source_signature_cache.store_if_dirty()
     build_results: list[CompactProjectionBuildResult] = []
     if build_requests:
@@ -1858,7 +1760,6 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
 
 @dataclass(frozen=True)
 class EvidenceLocalPartialDetectorSelection:
-    """Detector families valid for changed-module reruns in partial cache mode."""
     rerun_detector_family: tuple[type[IssueDetector], ...]
     @classmethod
     def from_detector_types(cls, detector_types: tuple[type[IssueDetector], ...]) -> EvidenceLocalPartialDetectorSelection:
@@ -1869,11 +1770,6 @@ class EvidenceLocalPartialDetectorSelection:
 def sort(findings: Iterable[RefactorFinding]) -> list[RefactorFinding]: return list(numbered(sorted(findings, key=sort_key)))
 
 def numbered(ordered: Iterable[RefactorFinding]) -> Iterator[RefactorFinding]:
-    """Give distinct findings that share one identity their source-order occurrence.
-
-    Twins share a detector, summary and evidence symbols, so they always sort
-    into the same list; renumbering a numbered list gives the same numbers.
-    """
     twins: defaultdict[str, list[RefactorFinding]] = defaultdict(list)
     for finding in ordered:
         if (unnumbered := (finding if not finding.occurrence else replace(finding, occurrence=0))) not in (siblings := twins[unnumbered.stable_id]): siblings.append(unnumbered)
@@ -1885,18 +1781,15 @@ def sort_key(finding: RefactorFinding) -> tuple[tuple[tuple[str, int, str], ...]
 def changed_source_path_authority_paths(current_identity: AnalysisCacheIdentity, previous_identity: AnalysisCacheIdentity) -> frozenset[str]:
     previous_hashes = {source_file.path: source_file.source_hash for source_file in previous_identity.source_files}
     current_hashes = {source_file.path: source_file.source_hash for source_file in current_identity.source_files}
-    all_paths = previous_hashes.keys() | current_hashes.keys()
-    return frozenset((resolved_source_path_text(absolute_checkout_path(path, current_identity.presentation_roots)) for path in all_paths if previous_hashes.get(path) != current_hashes.get(path)))
+    return frozenset((resolved_source_path_text(absolute_checkout_path(path, current_identity.presentation_roots)) for path in previous_hashes.keys() | current_hashes.keys() if previous_hashes.get(path) != current_hashes.get(path)))
 
 EvidenceLocalFindingReuseAuthority = declare_record('EvidenceLocalFindingReuseAuthority', [('rerun_detector_types', 'tuple[type[IssueDetector], ...]', ())], namespace={'rerun_detector_ids': property(lambda self: frozenset((detector_id for detector_type in self.rerun_detector_types for detector_id in (detector_type.effective_detector_id(),) if detector_id is not None))), 'finding_touches_any_path': staticmethod(lambda finding, paths: any((resolved_source_path_text(evidence.file_path) in paths for evidence in finding.evidence))), 'unchanged_findings': classmethod(lambda cls, findings, changed_paths: [finding for finding in findings if not cls.finding_touches_any_path(finding, changed_paths)]), 'retained_changed_findings': lambda self, findings, changed_paths: [], 'changed_findings': staticmethod(lambda findings, changed_paths: [finding for finding in findings if EvidenceLocalFindingReuseAuthority.finding_touches_any_path(finding, changed_paths)])})
 
 def analyze_modules(modules: ParsedModuleSet, config: DetectorConfig | None=None, *, analysis_workers: int=1, semantic_descent_source: SemanticDescentGraphAnalysisSource | None=None) -> list[RefactorFinding]:
-    """Run all registered detectors against parsed modules."""
     return analyze_detector_types(modules, config or DetectorConfig(), detector_types=default_detector_types_for_analysis(), analysis_workers=analysis_workers, semantic_descent_source=semantic_descent_source)
 
 @ScanCache.scope()
 def analyze_detector_types(modules: ParsedModuleSet, config: DetectorConfig, *, detector_types: tuple[type[IssueDetector], ...], analysis_workers: int=1, semantic_descent_source: SemanticDescentGraphAnalysisSource | None=None, detector_type_minimum_auto_work_items: int=64) -> list[RefactorFinding]:
-    """Run selected detector classes against parsed modules."""
     detector_types = config.selected_detector_types(detector_types)
     graph_detector_types = tuple((detector_type for detector_type in detector_types if issubclass(detector_type, SemanticDescentGraphIssueDetector)))
     non_graph_detector_types = tuple((detector_type for detector_type in detector_types if not issubclass(detector_type, SemanticDescentGraphIssueDetector)))
@@ -1911,7 +1804,6 @@ def analyze_detector_types(modules: ParsedModuleSet, config: DetectorConfig, *, 
 
 @dataclass(frozen=True)
 class SemanticDescentGraphCacheContext:
-    """Nominal cache context for repository semantic-descent graphs."""
     storage_root: Path | None = None
     analysis_cache_dir: Path | None = None
     roots: tuple[Path, ...] = ()
@@ -1929,17 +1821,10 @@ class SemanticDescentGraphCacheContext:
             self._loaded_graphs_by_token[identity.cache_token] = cached_graph
             return cached_graph
         return None
-    def latest_graph(self) -> SemanticDescentGraph | None:
-        if (cache := self.graph_cache()) is None or not self.roots: return None
-        return cache.load_incremental_predecessor((current_identity := self.root_identity())).predecessor_graph(current_identity, self._loaded_graphs_by_token)
-    def held_graph(self) -> SemanticDescentGraphHolding:
-        """The exact graph this context's cache holds for its roots."""
-        return SemanticDescentGraphHolding.of(self.cached_graph())
-    def latest_held_graph(self) -> SemanticDescentGraphHolding:
-        """The latest overlay-capable predecessor graph the cache holds."""
-        return SemanticDescentGraphHolding.of(self.latest_graph())
+    def latest_graph(self) -> SemanticDescentGraph | None: return None if (cache := self.graph_cache()) is None or not self.roots else cache.load_incremental_predecessor((current_identity := self.root_identity())).predecessor_graph(current_identity, self._loaded_graphs_by_token)
+    def held_graph(self) -> SemanticDescentGraphHolding: return SemanticDescentGraphHolding.of(self.cached_graph())
+    def latest_held_graph(self) -> SemanticDescentGraphHolding: return SemanticDescentGraphHolding.of(self.latest_graph())
     def store_exact_graph(self, graph: SemanticDescentGraph) -> None:
-        """Publish one exact graph without claiming incremental overlay support."""
         if (cache := self.graph_cache()) is None or not self.roots: return
         identity = self.root_identity()
         cache.store(identity, graph)
@@ -1960,20 +1845,11 @@ class SemanticDescentGraphCacheContext:
         try: return SemanticDescentGraphCacheIdentity.from_roots(self.roots, source_policy=self.source_policy, source_hash_for_path=lambda path: source_signature_cache.source_file_signature(path).source_hash)
         finally: source_signature_cache.store_if_dirty()
 
-@dataclass(frozen=True)
-class SemanticDescentGraphAnalysisSource:
-    """Authority for semantic-descent graph context during detector execution."""
-    cached_graph: SemanticDescentGraph | None = None
-    cache_context: SemanticDescentGraphCacheContext = field(default_factory=SemanticDescentGraphCacheContext)
-    def graph_for_modules(self, modules: ParsedModuleSet) -> SemanticDescentGraph: return self.cached_graph.overlay_modules(tuple(modules), tuple(modules)) if self.cached_graph is not None else self.cache_context.graph_for_modules(modules)
-    def with_latest_cached_graph(self) -> SemanticDescentGraphAnalysisSource:
-        if self.cached_graph is not None: return self
-        return self if (cached_graph := self.cache_context.latest_graph()) is None else type(self)(cached_graph=cached_graph, cache_context=self.cache_context)
+SemanticDescentGraphAnalysisSource = declare_record('SemanticDescentGraphAnalysisSource', [('cached_graph', 'SemanticDescentGraph | None', None), ('cache_context', 'SemanticDescentGraphCacheContext', field(default_factory=SemanticDescentGraphCacheContext))], namespace={'graph_for_modules': lambda self, modules: self.cached_graph.overlay_modules(tuple(modules), tuple(modules)) if self.cached_graph is not None else self.cache_context.graph_for_modules(modules), 'with_latest_cached_graph': lambda self: self if self.cached_graph is not None else self if (cached_graph := self.cache_context.latest_graph()) is None else type(self)(cached_graph=cached_graph, cache_context=self.cache_context)})
 
 FastCacheAnswerT = TypeVar('FastCacheAnswerT')
 
 class FastCacheQuestion(ABC, Generic[FastCacheAnswerT]):
-    """A consumer's work on what the fast cache path served, one arm per answer."""
     @abstractmethod
     def exact(self, result: ExactCacheHit) -> FastCacheAnswerT: raise NotImplementedError
     @abstractmethod
@@ -1982,13 +1858,11 @@ class FastCacheQuestion(ABC, Generic[FastCacheAnswerT]):
     def miss(self) -> FastCacheAnswerT: raise NotImplementedError
 
 class FastCacheAnswer(ABC):
-    """What the persistent cache serves for a path request before any parsing."""
     @abstractmethod
     def answer(self, question: FastCacheQuestion[FastCacheAnswerT]) -> FastCacheAnswerT: raise NotImplementedError
 
 @dataclass(frozen=True)
 class ReusedCacheResult(FastCacheAnswer):
-    """Findings the cache serves for the request whose identity it validated."""
     cache_status: ClassVar[type[AnalysisCacheStatus]]
     findings: list[RefactorFinding]
     cache_identity: AnalysisCacheIdentity
@@ -2003,15 +1877,10 @@ NO_GRAPH_DEMAND = NoGraphDemand()
 CachedGraphDemand = declare_record('CachedGraphDemand', [('cache_context', 'SemanticDescentGraphCacheContext'), ('fallback', 'SemanticDescentGraphHolding')], _bases=(SemanticDescentGraphDemand,), namespace={'serve': lambda self, result: self.cache_context.held_graph().or_else(self.fallback).serve(result)})
 
 class LoadedAnalysisCache(ABC):
-    """What the persistent cache holds for a request, before any reuse policy."""
     @property
     @abstractmethod
-    def cached_result(self) -> CachedAnalysisResult:
-        """The holding as the cache-resolution authority consumes it."""
-        raise NotImplementedError
-    def fast_answer(self, authority: FastCachedPathAnalysisAuthority) -> FastCacheAnswer:
-        """What the fast path serves from this holding under `authority`'s policy."""
-        return FAST_CACHE_MISS
+    def cached_result(self) -> CachedAnalysisResult: raise NotImplementedError
+    def fast_answer(self, authority: FastCachedPathAnalysisAuthority) -> FastCacheAnswer: return FAST_CACHE_MISS
 
 DisabledAnalysisCache = declare_member('DisabledAnalysisCache', (LoadedAnalysisCache,), cached_result=property(lambda self: UnpersistedAnalysisResult([])))
 DISABLED_ANALYSIS_CACHE = DisabledAnalysisCache()
@@ -2021,7 +1890,6 @@ HeldPreviousFindings = declare_record('HeldPreviousFindings', [('previous_cache_
 AnalysisCacheIdentityAuthority = declare_record('AnalysisCacheIdentityAuthority', [('roots', 'tuple[Path, ...]'), ('config', 'DetectorConfig'), ('source_policy', 'PythonSourcePathPolicy | None', None), ('source_signature_cache', 'SourceFileSignatureCache | None', None), ('source_paths', 'tuple[Path, ...] | None', None), ('report_roots', 'tuple[Path, ...]', ()), ('detector_types', 'tuple[type[IssueDetector], ...] | None', None)], namespace={'cache_identity': lambda self: AnalysisCacheIdentity.from_source_paths(self.roots, self.source_paths, self.config, source_signature_cache=self.source_signature_cache, report_roots=self.report_roots, detector_types=self.detector_types) if self.source_paths is not None else AnalysisCacheIdentity.from_roots(self.roots, self.config, source_policy=self.source_policy, source_signature_cache=self.source_signature_cache, report_roots=self.report_roots, detector_types=self.detector_types), 'family_identity': lambda self, cache_identity: AnalysisCacheFamilyIdentity.from_analysis_identity(cache_identity)})
 
 class AnalysisModuleCacheIdentityPolicy(ABC):
-    """How `analyze_modules_with_cache` derives and stores aggregate cache keys."""
     @classmethod
     @abstractmethod
     def load_unfocused_cache(cls, *, roots: tuple[Path, ...], modules: ParsedModuleSet, config: DetectorConfig, analysis_cache_dir: Path | None, source_policy: PythonSourcePathPolicy | None, source_paths: tuple[Path, ...]) -> CachedAnalysisResult: raise NotImplementedError
@@ -2033,7 +1901,6 @@ class AnalysisModuleCacheIdentityPolicy(ABC):
     def store_aggregate_findings(cls, analysis_cache: AnalysisFindingCache, cache_identity: AnalysisCacheIdentity, semantic_cache_identity: AnalysisCacheIdentity, findings: list[RefactorFinding]) -> None: raise NotImplementedError
 
 class DiskBackedAnalysisCacheIdentity(AnalysisModuleCacheIdentityPolicy):
-    """Working-tree modules backed by files currently on disk at `module.path`."""
     @classmethod
     def load_unfocused_cache(cls, *, roots: tuple[Path, ...], modules: ParsedModuleSet, config: DetectorConfig, analysis_cache_dir: Path | None, source_policy: PythonSourcePathPolicy | None, source_paths: tuple[Path, ...]) -> CachedAnalysisResult:
         return load_analysis_cache_for_roots(roots, config, analysis_cache_dir=analysis_cache_dir, source_policy=source_policy, source_paths=source_paths).cached_result
@@ -2046,7 +1913,6 @@ class DiskBackedAnalysisCacheIdentity(AnalysisModuleCacheIdentityPolicy):
         if semantic_cache_identity != cache_identity: analysis_cache.store(semantic_cache_identity, findings, latest_pointer_policy=AnalysisLatestPointerPolicy.PRESERVE)
 
 class ModuleSnapshotAnalysisCacheIdentity(AnalysisModuleCacheIdentityPolicy):
-    """In-memory / git-projected modules whose sources need not exist on disk."""
     @classmethod
     def load_unfocused_cache(cls, *, roots: tuple[Path, ...], modules: ParsedModuleSet, config: DetectorConfig, analysis_cache_dir: Path | None, source_policy: PythonSourcePathPolicy | None, source_paths: tuple[Path, ...]) -> CachedAnalysisResult:
         analysis_cache = AnalysisFindingCache(analysis_cache_dir)
@@ -2059,7 +1925,6 @@ class ModuleSnapshotAnalysisCacheIdentity(AnalysisModuleCacheIdentityPolicy):
     def store_aggregate_findings(cls, analysis_cache: AnalysisFindingCache, cache_identity: AnalysisCacheIdentity, semantic_cache_identity: AnalysisCacheIdentity, findings: list[RefactorFinding]) -> None: analysis_cache.store(semantic_cache_identity, findings, latest_pointer_policy=AnalysisLatestPointerPolicy.PRESERVE)
 
 class AnalysisCacheResolutionAuthority(AnalysisCacheResolutionABC[CachedAnalysisResult]):
-    """Own cache-status resolution without exposing raw scan state."""
     def __init__(self, *, roots: tuple[Path, ...], modules: ParsedModuleSet, config: DetectorConfig, cache_result: CachedAnalysisResult, analysis_cache_dir: Path | None, analysis_workers: int, source_policy: PythonSourcePathPolicy | None, source_paths: tuple[Path, ...] | None, semantic_descent_source: SemanticDescentGraphAnalysisSource, report_scope: AnalysisPathScope | None, cache_identity_policy: type[AnalysisModuleCacheIdentityPolicy]=DiskBackedAnalysisCacheIdentity, carry_forward_findings: Callable[[], Mapping[str, tuple[RefactorFinding, ...]]] | None=None, prefetched_identity: AnalysisCacheIdentity | None=None) -> None:
         self._roots = roots
         self._modules = modules
@@ -2112,13 +1977,9 @@ IncrementalAnalysisResult = declare_record('IncrementalAnalysisResult', [('findi
 
 @ScanCache.scope()
 def analyze_module_detector_types_with_cache(module: ParsedModule, config: DetectorConfig, *, detector_types: tuple[type[IssueDetector], ...], presentation_roots: tuple[Path, ...], analysis_cache_dir: Path | None) -> IncrementalAnalysisResult:
-    """Analyze one per-module shard through its exact persistent identity."""
-    analysis_cache = AnalysisFindingCache(analysis_cache_dir)
-    identity = PerModuleAnalysisCacheFamilyIdentity.from_module(module, config, presentation_roots)
-    if (cache_lookup := analysis_cache.load_per_module_detector_bundles(identity, (detector_bundle_plan := PerModuleDetectorBundlePlan.from_detector_types(detector_types)).detector_registries)).status.is_hit:
+    if (cache_lookup := (analysis_cache := AnalysisFindingCache(analysis_cache_dir)).load_per_module_detector_bundles((identity := PerModuleAnalysisCacheFamilyIdentity.from_module(module, config, presentation_roots)), (detector_bundle_plan := PerModuleDetectorBundlePlan.from_detector_types(detector_types)).detector_registries)).status.is_hit:
         return IncrementalAnalysisResult([finding for bundle_findings in cache_lookup.findings_by_bundle if bundle_findings is not None for finding in bundle_findings], Hit)
-    new_findings = analyze_detector_types(ParsedModuleSet((module,)), config, detector_types=detector_bundle_plan.missing_detector_types(cache_lookup.findings_by_bundle), analysis_workers=1)
-    finding_bundles = detector_bundle_plan.merged_finding_bundles(cache_lookup.findings_by_bundle, new_findings)
+    finding_bundles = detector_bundle_plan.merged_finding_bundles(cache_lookup.findings_by_bundle, analyze_detector_types(ParsedModuleSet((module,)), config, detector_types=detector_bundle_plan.missing_detector_types(cache_lookup.findings_by_bundle), analysis_workers=1))
     analysis_cache.store_per_module_detector_bundles(identity, finding_bundles)
     return IncrementalAnalysisResult(sort(detector_bundle_plan.findings(finding_bundles)), cache_lookup.status)
 
@@ -2126,11 +1987,9 @@ def _include_all_report_paths(_path: Path) -> bool: return True
 _MissingContextualGlobalDetector = declare_record('_MissingContextualGlobalDetector', [('detector_type', 'type[IssueDetector]'), ('identity', 'GlobalDetectorAnalysisCacheIdentity'), ('semantic_detector', 'bool'), ('focused_semantic_detector', 'bool'), ('focused_scope_detector', 'bool'), ('includes_report_path', 'Callable[[Path], bool]', _include_all_report_paths)], namespace={'prefers_serial_execution': property(lambda self: self.semantic_detector or self.detector_type.prefers_in_process_execution())})
 
 def _cached_detector_identity_findings(analysis_cache: AnalysisFindingCache, identity: GlobalDetectorAnalysisCacheIdentity, detector_identity: GlobalDetectorAnalysisCacheIdentity) -> list[RefactorFinding] | None:
-    if detector_identity == identity: return None
-    return (detector_cache_lookup := analysis_cache.load(detector_identity)).status.cached_findings(detector_cache_lookup.findings)
+    return None if detector_identity == identity else (detector_cache_lookup := analysis_cache.load(detector_identity)).status.cached_findings(detector_cache_lookup.findings)
 
 def _group_contextual_entries_by_shared_families(entries: Sequence[_MissingContextualGlobalDetector]) -> list[tuple[_MissingContextualGlobalDetector, ...]]:
-    """Co-locate sibling contextual detectors that share heavy projection families."""
     ordered = sorted(entries, key=lambda item: (not item.focused_scope_detector,))
     groups_by_key: dict[tuple[type[CollectedFamily], ...], list[_MissingContextualGlobalDetector]] = {}
     groups: list[list[_MissingContextualGlobalDetector]] = []
@@ -2146,21 +2005,18 @@ def _group_contextual_entries_by_shared_families(entries: Sequence[_MissingConte
     return [tuple(group) for group in groups]
 
 def _evaluate_contextual_global_entry_readonly(entry: _MissingContextualGlobalDetector, modules: ParsedModuleSet, config: DetectorConfig, analysis_cache: AnalysisFindingCache, presentation_roots: tuple[str, ...]) -> tuple[GlobalDetectorAnalysisCacheIdentity, GlobalDetectorAnalysisCacheIdentity, list[RefactorFinding], bool]:
-    """Compute one non-semantic contextual-global detector without writing to disk."""
     detector_type = entry.detector_type
     detector = detector_type()
     if entry.focused_scope_detector:
         scan_deadline_checkpoint(detector_type.scan_stage('contextual_global_detection'))
         return (entry.identity, entry.identity, detector.detect_focused_report_scope(modules, config, entry.includes_report_path), False)
     scan_deadline_checkpoint(detector_type.scan_stage('contextual_global_prepare'))
-    prepared_analysis = cast(ContextualGlobalCacheContract, detector).prepare_analysis(modules, config)
-    detector_identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(config, detector_type, prepared_analysis.context_signature, presentation_roots)
-    if (cached_findings := _cached_detector_identity_findings(analysis_cache, entry.identity, detector_identity)) is not None: return (entry.identity, detector_identity, cached_findings, True)
+    if (cached_findings := _cached_detector_identity_findings(analysis_cache, entry.identity, (detector_identity := GlobalDetectorAnalysisCacheIdentity.from_global_context(config, detector_type, (prepared_analysis := cast(ContextualGlobalCacheContract, detector).prepare_analysis(modules, config)).context_signature, presentation_roots)))) is not None:
+        return (entry.identity, detector_identity, cached_findings, True)
     scan_deadline_checkpoint(detector_type.scan_stage('contextual_global_detection'))
     return (entry.identity, detector_identity, prepared_analysis.findings(), False)
 
 class IncrementalAnalysisCacheResolver:
-    """Reuse per-module detector shards while rerunning global detectors exactly."""
     def __init__(self, *, cache_identity: AnalysisCacheIdentity, modules: ParsedModuleSet, config: DetectorConfig, analysis_cache: AnalysisFindingCache, analysis_workers: int, semantic_descent_source: SemanticDescentGraphAnalysisSource, report_scope: AnalysisPathScope | None=None, carried_detector_findings: Mapping[str, tuple[RefactorFinding, ...]] | None=None) -> None:
         self._cache_identity = cache_identity
         self._modules = modules
@@ -2182,7 +2038,6 @@ class IncrementalAnalysisCacheResolver:
         # heap returns to the collector when the owning freeze scope exits.
         with frozen_gc_scope(), suspend_cyclic_gc(): return self._result_without_cyclic_gc()
     def _release_phase_caches(self, *, keep_families: frozenset[type[CollectedFamily]] | None=None) -> None:
-        """Drop transient ASTs (and optional non-reused family batches) between phases."""
         released_count = 0
         for module in self._modules.modules:
             module_released = 'module' in module.__dict__ or 'syntax_index' in module.__dict__
@@ -2191,8 +2046,7 @@ class IncrementalAnalysisCacheResolver:
             if module_released: released_count += 1
         if len(self._modules.modules) >= 64:
             flush_family_sqlite_stores()
-            evicted = ResidentRepoStore.trim_post_job(run_gc=False)
-            if (released_count >= 16 or evicted > 0) and ((current_rss := _current_process_rss_bytes()) is None or current_rss >= _MID_JOB_GC_RSS_FLOOR_BYTES):
+            if (released_count >= 16 or ResidentRepoStore.trim_post_job(run_gc=False) > 0) and ((current_rss := _current_process_rss_bytes()) is None or current_rss >= _MID_JOB_GC_RSS_FLOOR_BYTES):
                 gc.collect()
                 release_process_heap_pages()
     def _result_without_cyclic_gc(self) -> IncrementalAnalysisResult:
@@ -2202,8 +2056,7 @@ class IncrementalAnalysisCacheResolver:
             contextual_module_findings = self._contextual_module_findings()
         self._release_phase_caches()
         with ScanCache.isolated_scope(): contextual_global_findings = self._contextual_global_findings()
-        global_detector_types = self._detector_partition.detector_types_for(DetectorCacheGranularity.GLOBAL)
-        self._release_phase_caches(keep_families=frozenset((CompactModuleClassProjectionFamily, ModuleReceiverTypingSummaryFamily, *(family for detector_type in global_detector_types for family in detector_type.compact_projection_families()))))
+        self._release_phase_caches(keep_families=frozenset((CompactModuleClassProjectionFamily, ModuleReceiverTypingSummaryFamily, *(family for detector_type in self._detector_partition.detector_types_for(DetectorCacheGranularity.GLOBAL) for family in detector_type.compact_projection_families()))))
         with ScanCache.isolated_scope():
             if self._shared_class_index is not None: CompactClassFamilyIndex.remember_for_modules(self._modules.modules, self._shared_class_index)
             global_findings = self._global_findings()
@@ -2250,7 +2103,7 @@ class IncrementalAnalysisCacheResolver:
                 sharded_tasks: list[tuple[int, tuple[type[IssueDetector], ...]]] = []
                 for module_index, detector_types in enumerate(detector_types_by_module):
                     chunk_size = max(4, (len(detector_types) + chunks_per_mod - 1) // chunks_per_mod)
-                    for start in range(0, len(detector_types), chunk_size): sharded_tasks.append((module_index, detector_types[start:start + chunk_size]))
+                    sharded_tasks.extend(((module_index, detector_types[start:start + chunk_size]) for start in range(0, len(detector_types), chunk_size)))
                 sharded_results = _fork_map_batches(sharded_tasks, min(shard_plan.effective_worker_count, len(sharded_tasks)), lambda batch: [(mi, state.detect_task((mi, dts))) for mi, dts in batch])
                 sharded_findings: list[list[RefactorFinding]] = [[] for _ in missing_modules]
                 for module_index, chunk_findings in sharded_results: sharded_findings[module_index].extend(chunk_findings)
@@ -2604,8 +2457,8 @@ class IncrementalAnalysisCacheResolver:
         if entry.focused_semantic_detector:
             assert self._report_scope is not None
             detector_context_signature = self._report_scope.focused_context_signature(detector_context_signature)
-        detector_identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(self._config, detector_type, detector_context_signature, self._cache_identity.presentation_roots)
-        if (cached_findings := _cached_detector_identity_findings(self._analysis_cache, entry.identity, detector_identity)) is not None: return (entry.identity, detector_identity, cached_findings, True)
+        if (cached_findings := _cached_detector_identity_findings(self._analysis_cache, entry.identity, (detector_identity := GlobalDetectorAnalysisCacheIdentity.from_global_context(self._config, detector_type, detector_context_signature, self._cache_identity.presentation_roots)))) is not None:
+            return (entry.identity, detector_identity, cached_findings, True)
         scan_deadline_checkpoint(detector_type.scan_stage('contextual_global_detection'))
         return (entry.identity, detector_identity, detector._collect_focused_findings_from_graph(self.semantic_descent_context_graph, self._modules, self._config, includes_path=entry.includes_report_path) if entry.focused_semantic_detector else detector._collect_findings_from_graph(self.semantic_descent_context_graph, self._modules, self._config), False)
     def _contextual_global_findings(self) -> IncrementalAnalysisResult:
@@ -2630,8 +2483,7 @@ class IncrementalAnalysisCacheResolver:
             focused_scope_detector = has_report_filter and detector_type.supports_focused_report_scope and (not semantic_detector)
             if focused_semantic_detector or focused_scope_detector:
                 assert self._report_scope is not None
-                unfocused_identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(self._config, detector_type, context_signature, self._cache_identity.presentation_roots)
-                if (unfocused_findings := (unfocused_lookup := self._analysis_cache.load(unfocused_identity)).status.cached_findings(unfocused_lookup.findings)) is not None:
+                if (unfocused_findings := (unfocused_lookup := self._analysis_cache.load(GlobalDetectorAnalysisCacheIdentity.from_global_context(self._config, detector_type, context_signature, self._cache_identity.presentation_roots))).status.cached_findings(unfocused_lookup.findings)) is not None:
                     hit_count += 1
                     findings.extend((finding for finding in unfocused_findings if any((self._report_scope.includes_report_file_path(item.file_path) for item in finding.evidence))))
                     continue
@@ -2646,11 +2498,10 @@ class IncrementalAnalysisCacheResolver:
         for detector_type, identity, semantic_detector, focused_semantic_detector, focused_scope_detector in exact_misses:
             if focused_semantic_detector or focused_scope_detector:
                 assert self._report_scope is not None
-                if (unfocused_projection_identity := self._projection_cache_identity(detector_type, has_report_filter=False)) is not None:
-                    if (unfocused_projection_findings := (unfocused_projection_lookup := self._analysis_cache.load(unfocused_projection_identity)).status.cached_findings(unfocused_projection_lookup.findings)) is not None:
-                        hit_count += 1
-                        findings.extend((finding for finding in unfocused_projection_findings if any((self._report_scope.includes_report_file_path(item.file_path) for item in finding.evidence))))
-                        continue
+                if (unfocused_projection_identity := self._projection_cache_identity(detector_type, has_report_filter=False)) is not None and (unfocused_projection_findings := (unfocused_projection_lookup := self._analysis_cache.load(unfocused_projection_identity)).status.cached_findings(unfocused_projection_lookup.findings)) is not None:
+                    hit_count += 1
+                    findings.extend((finding for finding in unfocused_projection_findings if any((self._report_scope.includes_report_file_path(item.file_path) for item in finding.evidence))))
+                    continue
             if focused_scope_detector:
                 if (focused_projection_identity := self._focused_projection_cache_identity(detector_type)) is not None and (focused_projection_lookup := self._analysis_cache.load(focused_projection_identity)).status.is_hit:
                     hit_count += 1
@@ -2733,35 +2584,28 @@ class IncrementalAnalysisCacheResolver:
         return IncrementalAnalysisResult(findings, AnalysisCacheStatus.from_reused_item_count(hit_count))
     @cached_property
     def semantic_descent_context_graph(self) -> SemanticDescentGraph:
-        """Materialize the shared repository graph at most once per resolution."""
         scan_deadline_checkpoint('semantic_descent_context_graph')
         return self._semantic_descent_source.graph_for_modules(self._modules)
     @cached_property
     def _family_projection_signatures(self) -> FamilyProjectionSignatureCache:
-        """Per-resolver memo of CollectedFamily projection digests across modules."""
         return FamilyProjectionSignatureCache(self._modules, self._cache_identity.presentation_roots, report_modules=ParsedModuleSet(tuple((module for module in self._modules if self._report_scope.includes_report_file_path(module.resolved_file_path)))) if self._report_scope is not None else None, is_report_local_family=self._is_focused_report_local_family)
     def _projection_cache_signature(self, detector_type: type[IssueDetector], *, focused: bool=False) -> str | None:
         return None if not (families := detector_type.carry_forward_projection_families(same_report_roots=True)) else self._family_projection_signatures.focused_context_signature(families) if focused else self._family_projection_signatures.context_signature(families)
     def _focused_projection_cache_identity(self, detector_type: type[IssueDetector]) -> GlobalDetectorAnalysisCacheIdentity | None:
-        """Focused projection cache identity that never collides with unfocused shards."""
         if (signature := self._projection_cache_signature(detector_type, focused=True)) is None: return None
         assert self._report_scope is not None
         return GlobalDetectorAnalysisCacheIdentity.from_global_context(self._config, detector_type, self._report_scope.focused_context_signature(signature), self._cache_identity.presentation_roots)
     def _projection_cache_identity(self, detector_type: type[IssueDetector], *, has_report_filter: bool) -> GlobalDetectorAnalysisCacheIdentity | None:
-        """Exact cache identity keyed strictly on `detector_type`'s CollectedFamily inputs."""
         if (signature := self._projection_cache_signature(detector_type, focused=(use_focused := (has_report_filter and (not detector_type.allows_unfocused_global_shard()))))) is None: return None
         if use_focused:
             assert self._report_scope is not None
             signature = self._report_scope.focused_context_signature(signature)
         return GlobalDetectorAnalysisCacheIdentity.from_global_context(self._config, detector_type, signature, self._cache_identity.presentation_roots)
     @cached_property
-    def global_detector_context_signature(self) -> str:
-        """Derive the shared global detector cache signature once."""
-        return GlobalModuleContextSignature.from_modules(tuple(self._modules), self._cache_identity.presentation_roots).cache_token
+    def global_detector_context_signature(self) -> str: return GlobalModuleContextSignature.from_modules(tuple(self._modules), self._cache_identity.presentation_roots).cache_token
 
 @ScanCache.scope()
 def analyze_modules_with_cache(roots: tuple[Path, ...], modules: ParsedModuleSet, config: DetectorConfig | None=None, *, analysis_cache_dir: Path | None=None, analysis_workers: int=1, source_policy: PythonSourcePathPolicy | None=None, semantic_descent_source: SemanticDescentGraphAnalysisSource | None=None, report_scope: AnalysisPathScope | None=None, cache_identity_policy: type[AnalysisModuleCacheIdentityPolicy]=DiskBackedAnalysisCacheIdentity, carry_forward_findings: Callable[[], Mapping[str, tuple[RefactorFinding, ...]]] | None=None) -> CachedAnalysisResult:
-    """Run detector analysis with a persistent finding cache when configured."""
     config = config or DetectorConfig()
     source_paths = tuple((module.path for module in modules))
     prefetched_identity: AnalysisCacheIdentity | None = None
@@ -2775,7 +2619,6 @@ def analyze_modules_with_cache(roots: tuple[Path, ...], modules: ParsedModuleSet
 
 @ScanCache.scope()
 def load_analysis_cache_for_roots(roots: tuple[Path, ...], config: DetectorConfig | None=None, *, analysis_cache_dir: Path | None=None, source_policy: PythonSourcePathPolicy | None=None, source_paths: tuple[Path, ...] | None=None, report_roots: tuple[Path, ...]=()) -> LoadedAnalysisCache:
-    """Load detector findings from persistent cache without parsed modules."""
     config = config or DetectorConfig()
     if analysis_cache_dir is None: return DISABLED_ANALYSIS_CACHE
     identity_authority = AnalysisCacheIdentityAuthority(roots, config, source_policy, AnalysisFindingCache(analysis_cache_dir).source_signature_cache(), source_paths, report_roots)
@@ -2787,18 +2630,15 @@ def load_analysis_cache_for_roots(roots: tuple[Path, ...], config: DetectorConfi
 
 @ScanCache.scope()
 def load_analysis_summary_for_roots(roots: tuple[Path, ...], config: DetectorConfig | None=None, *, analysis_cache_dir: Path | None=None, source_policy: PythonSourcePathPolicy | None=None, report_roots: tuple[Path, ...]=()) -> AnalysisFindingSummaryCachePayload | None:
-    """Load count-only findings with their validated request identity."""
     config = config or DetectorConfig()
     if analysis_cache_dir is None: return None
     cache_identity = AnalysisCacheIdentityAuthority(roots, config, source_policy, AnalysisFindingCache(analysis_cache_dir).source_signature_cache(), report_roots=report_roots).cache_identity()
     return AnalysisFindingCache(analysis_cache_dir).load_summary(cache_identity).payload
 
 def semantic_descent_source_for_parse_cache(roots: tuple[Path, ...], parse_cache_dir: Path | None, use_cache: bool, source_policy: PythonSourcePathPolicy | None) -> SemanticDescentGraphAnalysisSource:
-    """Build the default graph source aligned with the parse-cache authority."""
     return SemanticDescentGraphAnalysisSource(cache_context=SemanticDescentGraphCacheContext.from_parse_cache(roots, ParseCacheDirectory(parse_cache_dir=parse_cache_dir, use_parse_cache=use_cache), source_policy))
 
 class FastCacheReusePolicy(StrEnum):
-    """Correctness contract for fast cache reuse before full parsing."""
     EXACT_ONLY = 'exact_only'
     EVIDENCE_LOCAL_PARTIAL = 'evidence_local_partial'
     def previous_answer(self, owner, held: HeldPreviousFindings): return FAST_CACHE_MISS if self is not FastCacheReusePolicy.EVIDENCE_LOCAL_PARTIAL else owner.serve(owner._partial_result(held))
@@ -2806,15 +2646,10 @@ class FastCacheReusePolicy(StrEnum):
 CachedPathAnalysisRequest = declare_record('CachedPathAnalysisRequest', [('roots', 'tuple[Path, ...]'), ('config', 'DetectorConfig'), ('analysis_workers', 'int'), ('source_policy', 'PythonSourcePathPolicy | None'), ('report_roots', 'tuple[Path, ...]', ()), ('reuse_policy', 'FastCacheReusePolicy', FastCacheReusePolicy.EXACT_ONLY), ('semantic_descent_source', 'SemanticDescentGraphAnalysisSource', field(default_factory=SemanticDescentGraphAnalysisSource)), ('graph_demand', 'SemanticDescentGraphDemand', NO_GRAPH_DEMAND)], _bases=(ParseCacheDirectory,), kw_only=True)
 
 class FastCachedPathAnalysisAuthority:
-    """Serve exact hits and evidence-local partial hits before full parsing."""
     def __init__(self, request: CachedPathAnalysisRequest) -> None: self._request = request
     def result(self) -> FastCacheAnswer: return FAST_CACHE_MISS if not self._request.use_parse_cache else load_analysis_cache_for_roots(self._request.roots, self._request.config, analysis_cache_dir=self._request.analysis_cache_dir, source_policy=self._request.source_policy, report_roots=self._request.report_roots).fast_answer(self)
-    def previous_answer(self, held: HeldPreviousFindings) -> FastCacheAnswer:
-        """Reuse the family's latest findings only when the request's policy allows it."""
-        return self._request.reuse_policy.previous_answer(self, held)
-    def serve(self, result: ReusedCacheResult) -> FastCacheAnswer:
-        """Serve a reused result once the request's graph demand is met."""
-        return self._request.graph_demand.serve(result)
+    def previous_answer(self, held: HeldPreviousFindings) -> FastCacheAnswer: return self._request.reuse_policy.previous_answer(self, held)
+    def serve(self, result: ReusedCacheResult) -> FastCacheAnswer: return self._request.graph_demand.serve(result)
     def summary_result(self) -> AnalysisFindingSummaryCachePayload | None: return None if not self._request.use_parse_cache else load_analysis_summary_for_roots(self._request.roots, self._request.config, analysis_cache_dir=self._request.analysis_cache_dir, source_policy=self._request.source_policy, report_roots=self._request.report_roots)
     def _partial_result(self, cache_result: HeldPreviousFindings) -> PartialCacheReuse:
         if (partial_cache_lookup := (analysis_cache := AnalysisFindingCache(self._request.analysis_cache_dir)).load_partial(cache_result.cache_identity, cache_result.previous_cache_identity)).status.is_partial:
@@ -2857,7 +2692,6 @@ def _changed_path_root_assignment_owning_root(roots: tuple[Path, ...], path: Pat
 
 @dataclass(frozen=True)
 class PathRequestFindings(FastCacheQuestion[list[RefactorFinding]]):
-    """A path request's findings: the cache's when it serves them, else analysed."""
     request: CachedPathAnalysisRequest
     def exact(self, result: ExactCacheHit) -> list[RefactorFinding]: return result.findings
     def partial(self, result: PartialCacheReuse) -> list[RefactorFinding]: return result.findings
@@ -2865,36 +2699,26 @@ class PathRequestFindings(FastCacheQuestion[list[RefactorFinding]]):
         request = self.request
         return analyze_modules_with_cache(request.roots, self.modules(), request.config, analysis_cache_dir=request.analysis_cache_dir, analysis_workers=request.analysis_workers, source_policy=request.source_policy, semantic_descent_source=request.semantic_descent_source).findings
     @abstractmethod
-    def modules(self) -> ParsedModuleSet:
-        """The request's parsed modules, parsed when the cache serves nothing."""
-        raise NotImplementedError
+    def modules(self) -> ParsedModuleSet: raise NotImplementedError
 
 SingleRootFindings = declare_member('SingleRootFindings', (PathRequestFindings,), modules=lambda self: parse_python_modules((request := self.request).roots[0], cache_dir=request.parse_cache_dir, use_parse_cache=request.use_parse_cache, source_policy=request.source_policy))
 MultiRootFindings = declare_member('MultiRootFindings', (PathRequestFindings,), modules=lambda self: parse_python_module_roots((request := self.request).roots, cache_dir=request.parse_cache_dir, use_parse_cache=request.use_parse_cache, source_policy=request.source_policy))
 
 @ScanCache.scope()
 def analyze_path(root: Path, config: DetectorConfig | None=None, *, cache_dir: Path | None=None, use_parse_cache: bool=True, analysis_workers: int=1, source_policy: PythonSourcePathPolicy | None=None) -> list[RefactorFinding]:
-    """Parse a filesystem root and return sorted refactor findings."""
     config = config or DetectorConfig()
     request = CachedPathAnalysisRequest(roots=(root,), config=config, parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache, analysis_workers=analysis_workers, source_policy=source_policy, semantic_descent_source=semantic_descent_source_for_parse_cache((root,), cache_dir, use_parse_cache, source_policy))
     with InstalledModule.cached_for_parse_cache(parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache, scanned=root): return FastCachedPathAnalysisAuthority(request).result().answer(SingleRootFindings(request))
 
 @ScanCache.scope()
 def analyze_paths(roots: tuple[Path, ...], config: DetectorConfig | None=None, *, cache_dir: Path | None=None, use_parse_cache: bool=True, analysis_workers: int=1, source_policy: PythonSourcePathPolicy | None=None) -> list[RefactorFinding]:
-    """Parse multiple filesystem roots and return sorted refactor findings."""
     config = config or DetectorConfig()
     request = CachedPathAnalysisRequest(roots=roots, config=config, parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache, analysis_workers=analysis_workers, source_policy=source_policy, semantic_descent_source=semantic_descent_source_for_parse_cache(roots, cache_dir, use_parse_cache, source_policy))
     with InstalledModule.cached_for_parse_cache(parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache, scanned=roots[0] if roots else None):
         return FastCachedPathAnalysisAuthority(request).result().answer(MultiRootFindings(request))
 
-def analyze_lean_export(path: Path) -> list[RefactorFinding]:
-    """Load a Lean advisor export and return sorted refactor findings."""
-    return findings_from_lean_export_path(path)
+def analyze_lean_export(path: Path) -> list[RefactorFinding]: return findings_from_lean_export_path(path)
 
-def plan_path(root: Path, config: DetectorConfig | None=None, *, cache_dir: Path | None=None, use_parse_cache: bool=True) -> list[RefactorPlan]:
-    """Analyze a path and synthesize subsystem-level refactor plans."""
-    return build_refactor_plans(analyze_path(root, config, cache_dir=cache_dir, use_parse_cache=use_parse_cache), root)
+def plan_path(root: Path, config: DetectorConfig | None=None, *, cache_dir: Path | None=None, use_parse_cache: bool=True) -> list[RefactorPlan]: return build_refactor_plans(analyze_path(root, config, cache_dir=cache_dir, use_parse_cache=use_parse_cache), root)
 
-def plan_paths(roots: tuple[Path, ...], config: DetectorConfig | None=None, *, cache_dir: Path | None=None, use_parse_cache: bool=True) -> list[RefactorPlan]:
-    """Analyze multiple paths and synthesize subsystem-level refactor plans."""
-    return build_refactor_plans(analyze_paths(roots, config, cache_dir=cache_dir, use_parse_cache=use_parse_cache), roots[0])
+def plan_paths(roots: tuple[Path, ...], config: DetectorConfig | None=None, *, cache_dir: Path | None=None, use_parse_cache: bool=True) -> list[RefactorPlan]: return build_refactor_plans(analyze_paths(roots, config, cache_dir=cache_dir, use_parse_cache=use_parse_cache), roots[0])

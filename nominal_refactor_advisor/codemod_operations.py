@@ -1,4 +1,3 @@
-"""Core declarations for composable codemod operations."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import abstractmethod
@@ -22,11 +21,6 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, kw_only=True)
 class RefactorRecipeOperation(SourceRewritePlanItem, DiscriminatedPayloadRecord, metaclass=AutoRegisterMeta):
-    """Agent-authored codemod operation compiled through source-index geometry.
-
-    The registry imports every module of the refactors package on its first read,
-    so an operation's membership never depends on an importer loading its module.
-    """
     __registry_config__ = RegistryConfig(registry_dict=LazyDiscoveryDict(), key_attribute='operation_key_value', key_extractor=suffix_trimmed_class_name_registry_key, skip_if_no_key=True, registry_name='codemod operation', discovery_package=f'{__package__}.refactors')
     registry_key_suffix: ClassVar[str] = 'Operation'
     operation_key_value: ClassVar[str]
@@ -34,12 +28,8 @@ class RefactorRecipeOperation(SourceRewritePlanItem, DiscriminatedPayloadRecord,
     discriminator_label: ClassVar[str] = 'recipe operation'
     omit_none_payload_values: ClassVar[bool] = True
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.EXPLICIT_TARGETS
-    def resolve_for_context(self, context: CodemodSelectorContext) -> RefactorRecipeOperation:
-        """Bind automatic choices to this stage's source state before planning edits."""
-        return self
-    def simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
-        """Inspect declared relations against the complete rendered document."""
-        return ()
+    def resolve_for_context(self, context: CodemodSelectorContext) -> RefactorRecipeOperation: return self
+    def simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]: return ()
     @classmethod
     def operation_key(cls) -> str: return cls.operation_key_value
     @classmethod
@@ -54,16 +44,10 @@ class RefactorRecipeOperation(SourceRewritePlanItem, DiscriminatedPayloadRecord,
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]: return ()
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]: return ()
     def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]: return ()
-    def text_file_changes(self, context: CodemodSelectorContext) -> tuple[TextFileChange, ...]:
-        """Edits of files outside the Python source index this operation keeps true."""
-        return ()
+    def text_file_changes(self, context: CodemodSelectorContext) -> tuple[TextFileChange, ...]: return ()
     def created_source_paths(self, context: CodemodSelectorContext) -> tuple[str, ...]: return tuple((creation.file_path for creation in self.source_file_creations(context)))
-    def declared_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
-        """Derive authority claims established by this operation."""
-        return ()
-    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
-        """Derive post-refactor invariants established by this operation."""
-        return ()
+    def declared_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]: return ()
+    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return ()
     def required_source_path(self, context: CodemodSelectorContext, operation_name: str) -> str:
         if self.target.file_path is None: raise ValueError(f'{operation_name} requires file_path')
         return self.target.required_file_path(context.source_index)
@@ -71,7 +55,6 @@ class RefactorRecipeOperation(SourceRewritePlanItem, DiscriminatedPayloadRecord,
     def target_digest(self, context: CodemodSelectorContext) -> tuple[str, AstTargetDigest]: return ((target_identifier := self.target.required_target_id(context.source_index)), context.source_index.target_by_id[target_identifier])
     def target_node_from_context(self, context: CodemodSelectorContext) -> tuple[str, AstTargetDigest, AstTargetNode]: return context.target_node_for_rewrite_target(self.target)
     def factoring_follow_ups(self, *, net_loc_delta: int, classes_delta: int) -> tuple[str, ...]:
-        """Next-step factoring guidance when an operation prepares structure rather than deleting LOC."""
         _ = (net_loc_delta, classes_delta)
         return ()
 

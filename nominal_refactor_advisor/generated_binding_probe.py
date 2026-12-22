@@ -24,13 +24,11 @@ from types import CodeType, FrameType, FunctionType, ModuleType
 from typing import cast
 
 def require_source(module: ModuleType, source: str, sha256: str) -> None:
-    """Check an actual imported module against the supplied immutable source."""
     if (path := Path(inspect.getfile(module)).resolve()) != Path(source).resolve(): raise ValueError(f'Module imported from a different source: {path}')
     if hashlib.sha256(path.read_bytes()).hexdigest() != sha256: raise ValueError('Imported module differs from its immutable Git source')
 
 @dataclass(frozen=True)
 class ImportedModuleSource:
-    """An immutable dependency and explicitly selected zero-argument startup calls."""
     module_name: str
     source: str
     sha256: str
@@ -52,7 +50,6 @@ BindingProbeInputs = declare_record('BindingProbeInputs', [('module_source', 'st
 
 @dataclass(frozen=True, kw_only=True)
 class BindingProbeRequest(BindingProbeInputs, ABC):
-    """A worker protocol member owning its observer and argument schema."""
     def arguments(self) -> tuple[str, ...]:
         arguments: list[str] = [type(self).__name__]
         for declaration in fields(self):
@@ -81,7 +78,6 @@ LoadedSourceProbeRequest = declare_record('LoadedSourceProbeRequest', [('source_
 
 @dataclass(frozen=True, kw_only=True)
 class GeneratedBindingObservation(GenerationIdentity):
-    """A final namespace binding connected to its observed source producer."""
     name: str
     producer_name: str
     @classmethod
@@ -143,14 +139,7 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
         if not (observations := self.observations(module)): raise ValueError('No final namespace exports have the recorded generation witness')
         return observations
 
-@dataclass(frozen=True)
-class _CapturedClassExport:
-    producer: type
-    exported: type
-    registration: type
-    def belongs_to(self, request: GeneratedBindingProbeRequest) -> bool:
-        origin = vars(sys.modules[request.producer_module])
-        return self.producer.__module__ == request.producer_module and self.registration.__module__ == request.registration_module and (self.registration.__qualname__ == request.registration_name) and (origin.get(self.producer.__name__) is self.producer)
+_CapturedClassExport = declare_record('_CapturedClassExport', [('producer', 'type'), ('exported', 'type'), ('registration', 'type')], namespace={'belongs_to': lambda self, request: self.producer.__module__ == request.producer_module and self.registration.__module__ == request.registration_module and (self.registration.__qualname__ == request.registration_name) and (vars(sys.modules[request.producer_module]).get(self.producer.__name__) is self.producer)})
 
 @dataclass
 class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):
@@ -173,13 +162,11 @@ class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):
     def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
         captures: dict[int, _CapturedClassExport] = {}
         for capture in self.captured:
-            if not capture.belongs_to(self.request): continue
-            if captures.setdefault(id(capture.exported), capture).producer is not capture.producer: raise ValueError('One generated object has ambiguous source producers')
+            if capture.belongs_to(self.request) and captures.setdefault(id(capture.exported), capture).producer is not capture.producer: raise ValueError('One generated object has ambiguous source producers')
         return tuple((GeneratedBindingObservation.from_request(self.request, name, captures[id(value)].producer.__qualname__) for name, value in sorted(vars(module).items()) if id(value) in captures))
 
 @dataclass(kw_only=True)
 class CapturedFunctionProbe[RequestT: BindingProbeRequest](BindingProbe[RequestT]):
-    """Function exports retaining their actual published object identities."""
     captured: dict[int, FunctionType] = field(default_factory=dict)
     def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]: return tuple((GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname) for name, value in sorted(vars(module).items()) if id(value) in self.captured))
 
@@ -194,14 +181,6 @@ class FactoryReturnProbe(CapturedFunctionProbe[FactoryReturnProbeRequest]):
 
 @dataclass(kw_only=True)
 class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
-    """Observe actual source execution and the final published function identity.
-
-    A private standard user-data environment supplies the captured input file.
-    No registration request is replayed and no caller's persisted file is changed.
-    The owned loader must compile its source with inherited future flags and
-    execute it in the projected namespace. Its returned projection identifies
-    the export; the final lazy publication must be that same function object.
-    """
     executions: dict[int, tuple[dict[str, object], FunctionType]] = field(default_factory=dict)
     compiled_sources: dict[str, CodeType] = field(default_factory=dict)
     def _completed(self, code: CodeType, offset: int, value: object) -> None:
@@ -210,7 +189,6 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         self.observe(frame, 'return', value)
     @contextmanager
     def observed(self) -> Iterator[None]:
-        """Observe normal returns, never exception unwinds posing as returns."""
         if (monitoring := sys.monitoring).get_tool((tool := monitoring.PROFILER_ID)) is not None: raise ValueError('Loaded-source observation needs a fresh monitoring tool')
         monitoring.use_tool_id(tool, 'nra-loaded-source')
         try:

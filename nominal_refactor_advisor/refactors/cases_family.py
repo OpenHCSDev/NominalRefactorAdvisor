@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.ast_projection import visit_children, NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue, FunctionDefVisitorMixin, iter_ast_preorder
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, match_patterns, variadic_parameters
-from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import CLASS_METHOD_DECORATOR, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot, PROPERTY_DECORATOR, STATIC_METHOD_DECORATOR
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -29,9 +28,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.semantic_match import as_ast
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
-from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 BOOLEAN_CALLS = frozenset((*BuiltinCallName.type_test_names(), BuiltinCallName.BOOL, BuiltinCallName.CALLABLE, BuiltinCallName.HASATTR))
 CallbackName = declare_member('CallbackName', (Question,), prompt=ConstantProperty[str]('parameter name for the fall-through the family calls back'))
 
@@ -40,26 +37,20 @@ class Unknown: """A value folding cannot decide from one member's literals."""
 UNKNOWN = Unknown()
 
 class Comparison(ABC, metaclass=AutoRegisterMeta):
-    """One Python comparison operator, registered under the ``ast`` node it decodes: its answer for two known operands, and the operator that answers its negation exactly, if one does."""
     __registry__: ClassVar[dict[type[ast.cmpop], type[Comparison]]] = {}
     __registry_key__ = 'node'
     __skip_if_no_key__ = True
     node: ClassVar[type[ast.cmpop]]
     inverse: ClassVar[type[ast.cmpop] | None] = None
     @classmethod
-    def of(cls, op: ast.cmpop) -> type[Comparison]:
-        """The boundary: the member decoding one parsed operator."""
-        return cls.__registry__[type(op)]
+    def of(cls, op: ast.cmpop) -> type[Comparison]: return cls.__registry__[type(op)]
     @staticmethod
     @abstractmethod
     def apply(left: object, right: object) -> object: """The operator applied to two operands."""
     @classmethod
-    def accepts_operands(cls, left: object, right: object) -> bool:
-        """Whether this comparison can decide the given operands."""
-        return True
+    def accepts_operands(cls, left: object, right: object) -> bool: return True
     @classmethod
     def evaluated(cls, left: object, right: object) -> object:
-        """The comparison's value, or UNKNOWN when the operands cannot decide it."""
         if not cls.accepts_operands(left, right): return UNKNOWN
         try: return cls.apply(left, right)
         except TypeError: return UNKNOWN
@@ -81,20 +72,15 @@ ENUM_BODY_STATEMENT_UNMODELED = 'enum body statement is neither member, field, n
 
 @dataclass(frozen=True)
 class EnumBodyAnnotation(StatementValueQuestion[None]):
-    """A bare annotation in an enum body is a field; a valued one is unmodeled."""
     module: ParsedModule
     def supplied(self, value: SuppliedValue) -> None: raise handback(self.module, value.statement, ENUM_BODY_STATEMENT_UNMODELED)
     def bare(self, value: NoStatementValue) -> None: """A bare annotation declares a field the family form keeps."""
 
 def body_without_docstring(statements: list[ast.stmt]) -> list[ast.stmt]: return statements[1:] if statements and isinstance(statements[0], ast.Expr) and isinstance(statements[0].value, ast.Constant) and isinstance(statements[0].value.value, str) else statements
 
-def docstring(statements: list[ast.stmt]) -> ast.Expr | None:
-    if body_without_docstring(statements) is statements: return None
-    return first if isinstance((first := statements[0]), ast.Expr) else None
+def docstring(statements: list[ast.stmt]) -> ast.Expr | None: return None if body_without_docstring(statements) is statements else first if isinstance((first := statements[0]), ast.Expr) else None
 
-def class_bindings(module: ParsedModule, node: ast.ClassDef) -> ModuleNominalBindingSnapshot:
-    """The module bindings a class body's decorators resolve through."""
-    return ModuleNominalBindingAuthority(module).snapshot_before(node.lineno)
+def class_bindings(module: ParsedModule, node: ast.ClassDef) -> ModuleNominalBindingSnapshot: return ModuleNominalBindingAuthority(module).snapshot_before(node.lineno)
 
 ENUM_METHOD_DECORATORS = (PROPERTY_DECORATOR, CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR)
 """The native decorators an enum method may carry onto the family."""
@@ -103,7 +89,6 @@ def loaded_names(nodes: Iterable[ast.AST]) -> frozenset[str]: return frozenset((
 def stored_names(nodes: Iterable[ast.AST]) -> frozenset[str]: return frozenset((node.id for root in nodes for node in ast.walk(root) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del)))
 
 def module_bound_names(module: ast.Module) -> frozenset[str]:
-    """Names one module binds at top level: definitions, imports and assignments."""
     names: set[str] = set()
     for statement in module.body:
         if isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef): names.add(statement.name)
@@ -115,11 +100,9 @@ def module_bound_names(module: ast.Module) -> frozenset[str]:
 def literal_constant(value: object) -> bool: return value is None or isinstance(value, bool | int | float | str)
 
 def negated(node: ast.expr) -> ast.expr:
-    """``not node`` read as a test, with one comparison inverted where exact."""
     return ast.Constant(not node.value) if isinstance(node, ast.Constant) else node.operand if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) else ast.Compare(node.left, [inverse()], list(node.comparators)) if isinstance(node, ast.Compare) and len(node.ops) == 1 and ((inverse := Comparison.of(node.ops[0]).inverse) is not None) else ast.UnaryOp(ast.Not(), node)
 
 def rebuilt(node: ast.AST, renames: dict[int, str]) -> ast.AST:
-    """A copy of ``node`` with each renamed node replaced by the source it becomes."""
     if id(node) in renames: return ast.parse(renames[id(node)], mode='eval').body
     fields: dict[str, object] = {}
     for name, value in ast.iter_fields(node):
@@ -129,11 +112,9 @@ def rebuilt(node: ast.AST, renames: dict[int, str]) -> ast.AST:
     return type(node)(**fields)
 
 def plain_lambda(node: ast.expr) -> bool:
-    """A lambda of positional names whose body binds no name of its own."""
     return isinstance(node, ast.Lambda) and (not node.args.posonlyargs) and (not variadic_parameters(node.args)) and (not node.args.kwonlyargs) and (not node.args.defaults) and (not any((isinstance(part, ast.Lambda | ast.NamedExpr | ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) for part in ast.walk(node.body))))
 
 def applied(function: ast.Lambda, arguments: list[str]) -> str:
-    """``function``'s body with each parameter replaced by its argument's source."""
     bound = {parameter.arg: argument for parameter, argument in zip(function.args.args, arguments)}
     body = rebuilt(function.body, {id(node): bound[node.id] for node in ast.walk(function.body) if isinstance(node, ast.Name) and node.id in bound})
     assert isinstance(body, ast.expr)
@@ -141,11 +122,9 @@ def applied(function: ast.Lambda, arguments: list[str]) -> str:
     return source if isinstance(body, ast.Name | ast.Attribute | ast.Call | ast.Constant | ast.Subscript) else f'({source})'
 
 def is_boolean(node: ast.expr, boolean_names: frozenset[str]) -> bool:
-    """Whether ``node`` evaluates to a ``bool``, read from its syntax alone."""
     return True if isinstance(node, ast.Compare) or (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)) else isinstance(node.value, bool) if isinstance(node, ast.Constant) else all((is_boolean(value, boolean_names) for value in node.values)) if isinstance(node, ast.BoolOp) else node.id in boolean_names if isinstance(node, ast.Name) else isinstance(node, ast.Call) and is_name(node.func, BOOLEAN_CALLS)
 
 def type_positions(annotation: ast.expr) -> Iterator[ast.AST]:
-    """The nodes of ``annotation`` in type position: ``Annotated`` metadata are values."""
     pending: list[ast.AST] = [annotation]
     while pending:
         node = pending.pop()
@@ -155,10 +134,6 @@ def type_positions(annotation: ast.expr) -> Iterator[ast.AST]:
         else: pending.extend(ast.iter_child_nodes(node))
 
 def member_type(root: str, source: str) -> str:
-    """Annotation ``source`` with ``root``, a type of members, read as ``type[root]``.
-
-    String annotations are rewritten inside their quotes.
-    """
     tree = ast.parse(source, mode='eval')
     lines = SourceLines(source)
     parents = AstParentIndex.of(tree).parent_by_node
@@ -173,12 +148,6 @@ def member_type(root: str, source: str) -> str:
 
 @dataclass
 class Folding:
-    """One member's reading of a block: decided tests folded, every read renamed.
-
-    ``literal`` answers a read the member decides; ``renames`` maps a node to the
-    source it becomes. Tests are rebuilt from the AST, every other statement keeps
-    its own source text.
-    """
     module: ParsedModule
     rewrite: Rewrite
     literal: Callable[[ast.AST], object]
@@ -188,7 +157,6 @@ class Folding:
     def decides(self, node: ast.AST) -> bool: return any((self.literal(part) is not UNKNOWN for part in ast.walk(node)))
     def value(self, node: ast.expr) -> ast.expr: return ast.Constant(known) if (known := self.literal(node)) is not UNKNOWN and literal_constant(known) else self.compare(node) if isinstance(node, ast.Compare) else self.expression(node)
     def truth(self, node: ast.expr) -> ast.expr:
-        """``node`` read only for its truth, with every decided part folded."""
         if (known := self.literal(node)) is not UNKNOWN: return ast.Constant(bool(known))
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not): return negated(self.truth(node.operand))
         if isinstance(node, ast.BoolOp):
@@ -218,7 +186,6 @@ class Folding:
             if not result: return False
         return True
     def block(self, statements: list[ast.stmt]) -> tuple[list[str], bool]:
-        """Source lines of ``statements`` and whether every path through them ends."""
         lines: list[str] = []
         for statement in statements:
             emitted, ends = self.statement(statement)
@@ -246,7 +213,6 @@ class Folding:
 def indented(lines: list[str], prefix: str='    ') -> list[str]: return [f'{prefix}{line}' if line else line for line in lines]
 
 def outermost(root: ast.AST, renames: dict[int, str]) -> Iterator[ast.AST]:
-    """The renamed nodes under ``root`` that no other renamed node encloses."""
     pending = [root]
     while pending:
         if id((node := pending.pop())) in renames:
@@ -255,11 +221,6 @@ def outermost(root: ast.AST, renames: dict[int, str]) -> Iterator[ast.AST]:
         pending.extend(ast.iter_child_nodes(node))
 
 def parameter_sources(arguments: ast.arguments, first: str | None, annotation_text: Callable[[ast.expr], str], default_text: Callable[[ast.expr], str]) -> list[str]:
-    """Each parameter as Black renders it, the first renamed to ``first``.
-
-    ``annotation_text`` renders an annotation, ``default_text`` a default value:
-    a default is a value, never a type to rewrite.
-    """
     positional = [*arguments.posonlyargs, *arguments.args]
     defaults: list[ast.expr | None] = [None] * (len(positional) - len(arguments.defaults))
     defaults.extend(arguments.defaults)
@@ -269,7 +230,7 @@ def parameter_sources(arguments: ast.arguments, first: str | None, annotation_te
         if index + 1 == len(arguments.posonlyargs): sources.append('/')
     if arguments.vararg is not None: sources.append('*' + argument_source(arguments.vararg.arg, arguments.vararg.annotation, None, annotation_text, default_text))
     elif arguments.kwonlyargs: sources.append('*')
-    for argument, kw_default in zip(arguments.kwonlyargs, arguments.kw_defaults): sources.append(argument_source(argument.arg, argument.annotation, kw_default, annotation_text, default_text))
+    sources.extend((argument_source(argument.arg, argument.annotation, kw_default, annotation_text, default_text) for argument, kw_default in zip(arguments.kwonlyargs, arguments.kw_defaults)))
     if arguments.kwarg is not None: sources.append('**' + argument_source(arguments.kwarg.arg, arguments.kwarg.annotation, None, annotation_text, default_text))
     return sources
 
@@ -278,18 +239,14 @@ def argument_source(name: str, annotation: ast.expr | None, default: ast.expr | 
     source = f'{name}: {annotation_text(annotation)}'
     return source if default is None else f'{source} = {default_text(default)}'
 
-def segment(module: ParsedModule, node: ast.expr) -> str:
-    """``node``'s own source on one line, else its unparsed form."""
-    return found if (found := ast.get_source_segment(module.source, node)) is not None and '\n' not in found else ast.unparse(node)
+def segment(module: ParsedModule, node: ast.expr) -> str: return found if (found := ast.get_source_segment(module.source, node)) is not None and '\n' not in found else ast.unparse(node)
 
 def signature(name: str, parameters: list[str], returns: str | None, indent: str, line_length: int) -> list[str]:
-    """``def`` header lines, exploded one parameter per line past the line length."""
     suffix = '' if returns is None else f' -> {returns}'
     line = f"def {name}({', '.join(parameters)}){suffix}:"
     return [line] if len(indent) + len(line) <= line_length else [f'def {name}(', *(f'    {parameter},' for parameter in parameters), f'){suffix}:']
 
 def authored_header(module: ParsedModule, function: ast.FunctionDef, first: str | None, annotation_text: Callable[[ast.expr], str]) -> list[str]:
-    """``function``'s own ``def`` header lines, as its author laid them out, with the receiver renamed to ``first`` and each annotation rendered by ``annotation_text``."""
     geometry = SourceTextGeometry(module.source)
     start = geometry.required_node_offsets(function)[0]
     arguments = function.args
@@ -302,32 +259,23 @@ def authored_header(module: ParsedModule, function: ast.FunctionDef, first: str 
     return [head, *(line.removeprefix(indent) for line in rest)]
 
 def header_end(source: str, start: int) -> int:
-    """The offset just past the colon closing the ``def`` header at ``start``."""
     depth = 0
     lines = source[start:].splitlines(keepends=True)
     line_offsets = [0]
     for line in lines: line_offsets.append(line_offsets[-1] + len(line))
     for token in tokenize.generate_tokens(iter(lines).__next__):
-        if token.type != tokenize.OP: continue
-        if token.string in '([{': depth += 1
-        elif token.string in ')]}': depth -= 1
-        elif token.string == ':' and depth == 0:
-            row, column = token.end
-            return start + line_offsets[row - 1] + column
+        if token.type == tokenize.OP:
+            if token.string in '([{': depth += 1
+            elif token.string in ')]}': depth -= 1
+            elif token.string == ':' and depth == 0:
+                row, column = token.end
+                return start + line_offsets[row - 1] + column
     raise ValueError('def header has no closing colon')
 
 Datum = declare_record('Datum', [('name', 'str'), ('annotation', 'str | None'), ('stored', 'str')])
 
 @dataclass
 class MethodBodies:
-    """One family method: its header, each member's folded body and the unfolded one.
-
-    The root takes the body most members share and each other member overrides
-    it, unless two members would carry the same override: that copy restates a
-    sibling, so the root keeps the unfolded body, reading each member's own data,
-    and no member overrides. A method that applies inlined data has no unfolded
-    body: that data no longer exists.
-    """
     name: str
     header: list[str]
     bodies: dict[str, list[str]]
@@ -347,13 +295,7 @@ class MethodBodies:
 CaseModel = declare_record('CaseModel', [('enum', 'EnumDeclaration'), ('declared', 'DeclaredRoot'), ('data', 'list[Datum]'), ('expressions', 'dict[str, dict[str, ast.expr]]'), ('literals', 'dict[str, dict[str, object]]'), ('folded', 'dict[str, str | None]'), ('forwarded', 'dict[str, str]'), ('called', 'frozenset[str]'), ('inlined', 'dict[str, dict[str, ast.Lambda]]', field(default_factory=dict))], frozen=False, namespace={'class_names': cached_property(lambda self: {member.name: member.class_name for member in self.enum.members}), 'decided_names': property(lambda self: frozenset((name for name in (*(datum.name for datum in self.data), *self.folded) if all((name in self.literals[member.name] for member in self.enum.members))))), 'decided_reads': property(lambda self: (decided := self.decided_names) | {stored for stored, name in self.forwarded.items() if name in decided}), 'attribute_name': lambda self, attribute: self.forwarded.get(attribute, attribute)})
 
 class CasesFamily(Cases):
-    """An enum that declares behaviour, read through its members' data and identity.
-
-    The enum's name becomes an abstract root; members become its subclasses.
-    """
-    def admitted(self, enum: EnumDeclaration) -> EnumDeclaration:
-        """Every method has a place: on the root, or split across the members."""
-        return enum
+    def admitted(self, enum: EnumDeclaration) -> EnumDeclaration: return enum
     def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(enum := self.enum(snapshot)).name, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=enum.module.file_path, qualname=enum.name),)
     def prepare_enum_rewrite(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> PreparedEnumRewrite:
         model = self.model(enum, snapshot)
@@ -373,7 +315,6 @@ class CasesFamily(Cases):
         return PreparedEnumRewrite.on_enum(enum, apply)
     @staticmethod
     def imported_root(model: CaseModel) -> str | None:
-        """The local name the enum's module binds the declared root to, if any."""
         if (module := model.enum.module).module_name == (declared := model.declared).module: return declared.name
         for statement in module.module.body:
             if not isinstance(statement, ast.ImportFrom): continue
@@ -382,7 +323,6 @@ class CasesFamily(Cases):
                 if source == declared.module and alias.name == declared.name: return ImportBoundNameProjection(statement).alias_bound_name(alias)
         return None
     def root_base(self, model: CaseModel) -> str:
-        """The declared root as the family's module names it once imported."""
         if (local := self.imported_root(model)) is not None: return local
         if model.declared.name in module_bound_names(model.enum.module.module): raise handback(model.enum.module, model.enum.node, f'{model.declared.name}, the declared family root, is already bound here')
         return model.declared.name
@@ -413,12 +353,6 @@ class CasesFamily(Cases):
         return model
     @staticmethod
     def inlined(model: CaseModel, snapshot: CodemodSourceSnapshot) -> dict[str, dict[str, ast.Lambda]]:
-        """Data every member answers with a lambda, only called by the enum itself.
-
-            Members are classes now, so each call becomes that member's lambda body
-            and the data goes: a stored function beside its one caller restates it.
-            Reads are matched by attribute name.
-            """
         enum_nodes = {id(node) for node in ast.walk(model.enum.node)}
         inlined: dict[str, dict[str, ast.Lambda]] = {}
         for datum in model.data:
@@ -431,7 +365,6 @@ class CasesFamily(Cases):
                 inlined[datum.name] = lambdas
         return inlined
     def data(self, enum: EnumDeclaration, declared: DeclaredRoot) -> tuple[list[Datum], dict[str, dict[str, ast.expr]]]:
-        """``value`` then each field ``__new__`` stores, with every member's expression."""
         module = enum.module
         for member in enum.members:
             if not (member.arguments and isinstance(member.arguments[0], ast.Constant) and isinstance(member.arguments[0].value, str)):
@@ -451,8 +384,7 @@ class CasesFamily(Cases):
                 raise handback(module, statement, '__new__ statement does not store one parameter')
             stores[statement.value.id] = statement.targets[0].attr
         if set(stores) != set(parameters) or '_value_' not in stores.values(): raise handback(module, new, '__new__ does not store every parameter once, value included')
-        value_parameter = next((name for name, attribute in stores.items() if attribute == '_value_'))
-        if parameters[0] != value_parameter: raise handback(module, new, "the member value is not __new__'s first parameter")
+        if parameters[0] != (value_parameter := next((name for name, attribute in stores.items() if attribute == '_value_'))): raise handback(module, new, "the member value is not __new__'s first parameter")
         annotations_by_parameter = {argument.arg: next((ast.unparse(declared_annotation) for declared_annotation in declared_annotations(argument)), None) for argument in new.args.args[1:]}
         data = [Datum('value', annotations_by_parameter[value_parameter], 'value')]
         data.extend((Datum(stores[parameter], annotations.get(stores[parameter], annotations_by_parameter[parameter]), stores[parameter]) for parameter in parameters[1:]))
@@ -467,17 +399,14 @@ class CasesFamily(Cases):
         return (data, expressions)
     @staticmethod
     def forwarded(enum: EnumDeclaration, data: list[Datum]) -> dict[str, str]:
-        """Stored field -> the property that only returns it, which takes its name."""
         stored = {datum.stored for datum in data}
         forwarded: dict[str, str] = {}
         for function in enum.properties:
             body = body_without_docstring(function.body)
-            receiver = function.args.args[0].arg
-            if len(body) == 1 and isinstance(body[0], ast.Return) and isinstance(body[0].value, ast.Attribute) and is_name(body[0].value.value, [receiver]) and (body[0].value.attr in stored) and (body[0].value.attr not in forwarded):
+            if len(body) == 1 and isinstance(body[0], ast.Return) and isinstance(body[0].value, ast.Attribute) and is_name(body[0].value.value, [function.args.args[0].arg]) and (body[0].value.attr in stored) and (body[0].value.attr not in forwarded):
                 forwarded[body[0].value.attr] = function.name
         return forwarded
     def fold_properties(self, model: CaseModel) -> None:
-        """Properties whose one return every member answers with a literal become data."""
         properties = (
             (function, body_without_docstring(function.body))
             for function in model.enum.properties
@@ -510,7 +439,6 @@ class CasesFamily(Cases):
                 del pending[function]
                 progressed = True
     def evaluated(self, model: CaseModel, member: Member, receiver: str, node: ast.expr) -> object:
-        """``node``'s exact value for ``member``, or UNKNOWN."""
         if (known := self.member_literal(model, member, receiver, node)) is not UNKNOWN: return known
         if isinstance(node, ast.Constant): return node.value
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not): return UNKNOWN if (inner := self.evaluated(model, member, receiver, node.operand)) is UNKNOWN else not inner
@@ -525,7 +453,6 @@ class CasesFamily(Cases):
             return UNKNOWN if any((value is UNKNOWN for value in values)) else Folding.evaluated_chain(values, node.ops)
         return UNKNOWN
     def member_literal(self, model: CaseModel, member: Member, receiver: str, node: ast.AST) -> object:
-        """What ``member`` answers for a read of itself through ``receiver``."""
         if isinstance(node, ast.Attribute) and is_name(node.value, [receiver]) and isinstance(node.ctx, ast.Load): return model.literals[member.name].get(model.attribute_name(node.attr), UNKNOWN)
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and is_name(node.left, [receiver]):
             if (members := self.member_refs(model, node.comparators[0], receiver)) is None: return UNKNOWN
@@ -533,13 +460,9 @@ class CasesFamily(Cases):
             if isinstance(operation, ast.IsNot | ast.NotEq | ast.NotIn): return member.name not in members
         return UNKNOWN
     @staticmethod
-    def member_refs(model: CaseModel, node: ast.AST, receiver: str) -> frozenset[str] | None:
-        """Members ``node`` names: ``E.X``, ``cls.X`` or ``self.X``, alone or in a literal."""
-        return CasesFamily.member_refs_with(model, node, (model.enum.name, receiver, 'cls'))
+    def member_refs(model: CaseModel, node: ast.AST, receiver: str) -> frozenset[str] | None: return CasesFamily.member_refs_with(model, node, (model.enum.name, receiver, 'cls'))
     @staticmethod
-    def member_refs_with(model: CaseModel, node: ast.AST, prefixes: Iterable[str]) -> frozenset[str] | None:
-        """Members ``node`` names under any of ``prefixes``, alone or in a literal."""
-        return _member_ref_collector(node, model.class_names, frozenset(prefixes))
+    def member_refs_with(model: CaseModel, node: ast.AST, prefixes: Iterable[str]) -> frozenset[str] | None: return _member_ref_collector(node, model.class_names, frozenset(prefixes))
     @staticmethod
     def require_free_class_names(model: CaseModel) -> None:
         bound = module_bound_names(model.enum.module.module)
@@ -547,7 +470,6 @@ class CasesFamily(Cases):
             if member.class_name in bound: raise handback(model.enum.module, member.node, f"{member.class_name} is already bound in the enum's module")
     # -- the enum's own methods ----------------------------------------------------
     def method(self, model: CaseModel, rewrite: Rewrite, function: ast.FunctionDef | ast.AsyncFunctionDef) -> MethodBodies | None:
-        """One enum method on the family; ``None`` for a property that became data."""
         module = model.enum.module
         if not isinstance(function, ast.FunctionDef): raise handback(module, function, 'async enum method')
         references = class_bindings(module, model.enum.node).decorator_references(function)
@@ -570,7 +492,6 @@ class CasesFamily(Cases):
             bodies[member.name], _ends = Folding(module, rewrite, (lambda node, member=member: self.member_literal(model, member, receiver, node)) if receiver is not None and decorators != (CLASS_METHOD_DECORATOR,) else lambda node: UNKNOWN, renames | {id(call): applied(model.inlined[model.attribute_name(call.func.attr)][member.name], [ast.unparse(rebuilt(argument, renames)) for argument in call.args]) for call in applications if isinstance(call.func, ast.Attribute)}, self.boolean_names(function)).block(statements)
         return MethodBodies(function.name, header, bodies, None if applications else Folding(module, rewrite, lambda node: UNKNOWN, renames, self.boolean_names(function)).block(statements)[0], [] if documentation is None else rewrite.statements_source(module, [documentation]).rstrip('\n').split('\n'))
     def method_renames(self, model: CaseModel, function: ast.FunctionDef, receiver: str | None, is_classmethod: bool) -> dict[int, str]:
-        """Member references become classes, the receiver ``cls``, and reads of properties now methods become calls."""
         renames: dict[int, str] = {}
         parents = AstParentIndex.of(function).parent_by_node
         for statement in function.body:
@@ -595,7 +516,6 @@ class CasesFamily(Cases):
     @staticmethod
     def iterated(node: ast.AST, parent: ast.AST | None) -> bool: return True if isinstance(parent, ast.For | ast.comprehension) and parent.iter is node else isinstance(parent, ast.Call) and is_name(parent.func, BuiltinCallName.key_view_wrapper_names()) and (parent.args == [node])
     def boolean_names(self, function: ast.FunctionDef) -> frozenset[str]:
-        """Parameters annotated ``bool`` and locals bound once to a boolean expression."""
         names = {argument.arg for argument in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs) if is_name(argument.annotation, ['bool'])}
         assignments: dict[str, list[ast.expr]] = {}
         for node in ast.walk(function):
@@ -605,7 +525,6 @@ class CasesFamily(Cases):
         return frozenset(names)
     # -- branches on member data outside the enum ----------------------------------
     def sites(self, snapshot: CodemodSourceSnapshot, model: CaseModel, aliases: dict[ParsedModule, ModuleNames], answer: Answers) -> list[Site]:
-        """Every production block whose tests read member data through a field."""
         found: list[Site] = []
         decided = model.decided_reads
         for module in sorted(aliases, key=lambda module: module.file_path):
@@ -683,7 +602,7 @@ class CasesFamily(Cases):
             for datum in model.data:
                 if datum.name == declared.value: continue
                 lines.extend(indented(self.assignment(module, datum.name, model.expressions[member.name][datum.stored])))
-            for name in model.folded: lines.append(f'    {name} = {model.literals[member.name][name]!r}')
+            lines.extend((f'    {name} = {model.literals[member.name][name]!r}' for name in model.folded))
             for method in rewrite_methods:
                 if (body := method.override(member, model.enum.members)) is not None:
                     lines.append('')
@@ -698,7 +617,6 @@ class CasesFamily(Cases):
         return [f'{name} = {first}', *textwrap.dedent('\n'.join(rest)).split('\n')] if rest else [f'{name} = {first}']
     # -- reads of the enum everywhere else -----------------------------------------
     def rewrite_reads(self, rewrite: Rewrite, module: ParsedModule, names: ModuleNames, model: CaseModel, handled: set[int]) -> None:
-        """Member references, annotations and iteration; the root keeps the enum's name."""
         parents = module.fact(ModuleNodeIndex).parents
         annotations = {id(node): annotation for annotated in ast.walk(module.module) for annotation in annotations_of(annotated) for node in type_positions(annotation)}
         bound = module_bound_names(module.module)
@@ -733,10 +651,6 @@ class CasesFamily(Cases):
             if isinstance(parent, ast.Call) and (parent.func is node or is_name(parent.func, BuiltinCallName.type_test_names())):
                 raise handback(module, node, f'enum {node.id} called or instance-checked; members are classes now')
     def rewrite_called(self, rewrite: Rewrite, snapshot: CodemodSourceSnapshot, model: CaseModel, handled: set[int]) -> None:
-        """A property that is not data per member becomes a method; its reads, calls.
-
-            Reads are matched by attribute name, so no other class may declare the name.
-            """
         if not model.called: return
         for module in snapshot.parsed_modules:
             for node in ast.walk(module.module):
@@ -751,12 +665,9 @@ class CasesFamily(Cases):
                     rewrite.span(module, end, end, '()')
                     handled.add(id(node))
 
-def provably_text(argument: ast.expr, call: ast.Call, parents: dict[ast.AST, ast.AST]) -> bool:
-    """``argument`` is a string literal or a name declared ``str``: a value, never a member."""
-    return isinstance(argument.value, str) if isinstance(argument, ast.Constant) else isinstance(argument, ast.Name) and is_name(declared_type(argument.id, call, parents), ['str'])
+def provably_text(argument: ast.expr, call: ast.Call, parents: dict[ast.AST, ast.AST]) -> bool: return isinstance(argument.value, str) if isinstance(argument, ast.Constant) else isinstance(argument, ast.Name) and is_name(declared_type(argument.id, call, parents), ['str'])
 
 def declared_type(name: str, node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.expr | None:
-    """The type ``name`` is declared with where ``node`` reads it: a parameter's annotation, or the value type of the mapping a ``match`` captured it from."""
     if (parent := parents.get(node)) is None: return None
     if isinstance(parent, ast.match_case) and (isinstance((subject := parents.get(parent)), ast.Match) and any((isinstance(pattern, ast.MatchMapping) and any((isinstance(value, ast.MatchAs) and (not match_patterns(value)) and (value.name == name) for value in pattern.patterns)) for pattern in ast.walk(parent.pattern)))) and isinstance(subject.subject, ast.Name):
         return mapping_value_type(declared_type(subject.subject.id, subject, parents))
@@ -773,14 +684,12 @@ def mapping_value_type(annotation: ast.expr | None) -> ast.expr | None:
 TYPE_WRAPPERS = frozenset({'Annotated', 'ClassVar', 'Final', 'Literal', 'Optional', 'Union', 'None'})
 
 def held_type(annotation: ast.expr) -> ast.expr:
-    """The type an annotation holds: ``Annotated`` metadata and ``| None`` dropped, a string annotation read as its expression."""
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
         try: return held_type(ast.parse(annotation.value, mode='eval').body)
         except SyntaxError: return annotation
     return held_type(annotation.slice.elts[0]) if isinstance(annotation, ast.Subscript) and (is_name(annotation.value, ['Annotated']) or (isinstance(annotation.value, ast.Attribute) and annotation.value.attr == 'Annotated')) and isinstance(annotation.slice, ast.Tuple) and annotation.slice.elts else held_type(sides[0]) if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr) and (len((sides := [side for side in (annotation.left, annotation.right) if not CompactValueExpression.project(side).value_is_none_literal])) == 1) else annotation
 
 def scope_walk(scope: ast.AST) -> Iterator[ast.AST]:
-    """The nodes of one scope: nested functions are scopes of their own."""
     pending = list(ast.iter_child_nodes(scope))
     while pending:
         node = pending.pop()
@@ -788,48 +697,32 @@ def scope_walk(scope: ast.AST) -> Iterator[ast.AST]:
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda): pending.extend(ast.iter_child_nodes(node))
 
 def may_carry_value(annotation: ast.expr) -> bool:
-    """Whether a value of this annotation may have a ``value`` attribute of its own: any type it names that is neither a builtin nor a typing wrapper."""
     builtin = set(dir(builtins)) | TYPE_WRAPPERS
     return any((isinstance(node, ast.Attribute) and node.attr not in builtin or (isinstance(node, ast.Name) and node.id not in builtin) for node in type_positions(held_type(annotation))))
 
 CONTAINERS = frozenset({'tuple', 'list', 'set', 'frozenset', 'Sequence', 'Iterable', 'Collection'})
 
 class DeclaredType(ABC):
-    """What declarations alone say an expression's type is: an annotation, or nothing."""
     @abstractmethod
     def declared_class(self, types: DeclaredTypes) -> DeclaredClass: raise NotImplementedError
     @abstractmethod
-    def element(self) -> DeclaredType:
-        """The type every element of this container has."""
-        raise NotImplementedError
+    def element(self) -> DeclaredType: raise NotImplementedError
     @abstractmethod
-    def element_at(self, index: int) -> DeclaredType:
-        """The type of one position of this container."""
-        raise NotImplementedError
+    def element_at(self, index: int) -> DeclaredType: raise NotImplementedError
     @abstractmethod
-    def otherwise(self, alternative: DeclaredType) -> DeclaredType:
-        """This type when declarations name one, else the alternative."""
-        raise NotImplementedError
+    def otherwise(self, alternative: DeclaredType) -> DeclaredType: raise NotImplementedError
     @abstractmethod
-    def rename_member_read(self, reads: ValueReads, read: MemberValueRead, subject: ast.Attribute) -> None:
-        """Rename `read` when this type says `subject` holds an enum member."""
-        raise NotImplementedError
+    def rename_member_read(self, reads: ValueReads, read: MemberValueRead, subject: ast.Attribute) -> None: raise NotImplementedError
 
 @dataclass(frozen=True)
 class Typed(DeclaredType):
-    """An annotation read in the module that wrote it."""
     module: ParsedModule
     annotation: ast.expr
     def declared_class(self, types: DeclaredTypes) -> DeclaredClass:
-        if not isinstance((held := held_type(self.annotation)), ast.Name): return UNKNOWN_CLASS
-        if len((found := types.classes.get(held.id, []))) != 1: return UNKNOWN_CLASS
+        if not isinstance((held := held_type(self.annotation)), ast.Name) or len((found := types.classes.get(held.id, []))) != 1: return UNKNOWN_CLASS
         module, node = found[0]
         return KnownClass(module, node)
-    def _elements(self) -> tuple[bool, list[ast.expr]]:
-        """Whether the container is a tuple, and its element annotations (none if not one)."""
-        if not (isinstance((held := held_type(self.annotation)), ast.Subscript) and is_name(held.value, CONTAINERS)): return (False, [])
-        elements = held.slice.elts if isinstance(held.slice, ast.Tuple) else [held.slice]
-        return (is_name(held.value, ['tuple']), elements)
+    def _elements(self) -> tuple[bool, list[ast.expr]]: return (False, []) if not (isinstance((held := held_type(self.annotation)), ast.Subscript) and is_name(held.value, CONTAINERS)) else (is_name(held.value, ['tuple']), held.slice.elts if isinstance(held.slice, ast.Tuple) else [held.slice])
     def _variadic(self, elements: list[ast.expr]) -> bool: return len(elements) == 2 and isinstance(elements[1], ast.Constant) and (elements[1].value is Ellipsis)
     def element(self) -> DeclaredType:
         is_tuple, elements = self._elements()
@@ -842,7 +735,6 @@ class Typed(DeclaredType):
         if reads.holds_member(self.module, self.annotation): read.rename()
 
 class UnknownType(DeclaredType):
-    """Declarations alone do not say what this expression is."""
     def declared_class(self, types: DeclaredTypes) -> DeclaredClass: return UNKNOWN_CLASS
     def element(self) -> DeclaredType: return self
     def element_at(self, index: int) -> DeclaredType: return self
@@ -865,7 +757,6 @@ class UnknownType(DeclaredType):
 UNKNOWN_TYPE = UnknownType()
 
 class DeclaredClass(ABC):
-    """The one class a declared type names, or none."""
     @abstractmethod
     def field(self, types: DeclaredTypes, name: str, depth: int) -> DeclaredType: raise NotImplementedError
 
@@ -885,13 +776,11 @@ UnknownClass = declare_member('UnknownClass', (DeclaredClass,), field=lambda sel
 UNKNOWN_CLASS = UnknownClass()
 
 class Scope(ABC):
-    """Where a read sits, which decides what a bare name in it is declared as."""
     @abstractmethod
     def name_type(self, types: DeclaredTypes, module: ParsedModule, node: ast.Name, depth: int) -> DeclaredType: raise NotImplementedError
 
 @dataclass(frozen=True)
 class FunctionScope(Scope):
-    """A read inside a function: its parameters and locals declare bare names."""
     function: ast.FunctionDef | ast.AsyncFunctionDef
     @staticmethod
     def arguments_of(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.arg]: return [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]
@@ -923,7 +812,6 @@ class FunctionScope(Scope):
 
 @dataclass(frozen=True)
 class MethodScope(FunctionScope):
-    """A read inside a method bound to `owner`: its receiver is an `owner`."""
     owner: ast.ClassDef
     receiver: ast.arg
     def name_type(self, types: DeclaredTypes, module: ParsedModule, node: ast.Name, depth: int) -> DeclaredType: return Typed(module, ast.Name(self.owner.name, ast.Load())) if node.id == self.receiver.arg else super().name_type(types, module, node, depth)
@@ -932,7 +820,6 @@ ModuleScope = declare_member('ModuleScope', (Scope,), name_type=lambda self, typ
 MODULE_SCOPE = ModuleScope()
 
 class Enclosure(ABC):
-    """The body a def statement sits in, which decides the scope it opens."""
     @abstractmethod
     def scope_for(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> FunctionScope: raise NotImplementedError
 
@@ -941,7 +828,6 @@ FreeBody = declare_member('FreeBody', (Enclosure,), scope_for=lambda self, funct
 FREE_BODY = FreeBody()
 
 class ScopeCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Maps each node of a module to the scope its bare names are read in."""
     def __init__(self, module: ParsedModule) -> None:
         self.found: dict[int, Scope] = {}
         self.enclosure: Enclosure = FREE_BODY
@@ -960,12 +846,6 @@ class ScopeCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
 
 @dataclass
 class DeclaredTypes:
-    """Static types read from declarations alone: annotations, the receiver, a name
-    bound once, and loops over annotated containers. Anything else is unknown.
-
-    Classes are found by name across the snapshot; a name two classes share is
-    unknown.
-    """
     snapshot: CodemodSourceSnapshot
     @cached_property
     def classes(self) -> dict[str, list[tuple[ParsedModule, ast.ClassDef]]]:
@@ -984,16 +864,6 @@ class DeclaredTypes:
 
 @dataclass
 class ValueReads:
-    """Reads of a member's value, renamed to the attribute the declared root carries
-    it in when that is not ``value``.
-
-    A ``.value`` read is a member's when its subject is a member reference, an enum
-    decode, a name a parameter annotated with the enum or a loop over it binds, the
-    receiver's own field declared holding the enum, or any field of that name some
-    class declares holding the enum. That last match is by name (closed world): a
-    field of the same name declared with a type that may carry its own ``value``
-    hands the read back.
-    """
     model: CaseModel
     snapshot: CodemodSourceSnapshot
     aliases: dict[ParsedModule, ModuleNames]
@@ -1007,11 +877,9 @@ class ValueReads:
     @cached_property
     def ambiguous_fields(self) -> frozenset[str]: return frozenset((statement.target.id for module, _owner, statement in self.declarations if isinstance(statement.target, ast.Name) and statement.target.id in self.held_fields and (not self.holds_member(module, statement.annotation)) and may_carry_value(statement.annotation)))
     def held_subjects(self, module: ParsedModule) -> frozenset[int]:
-        """Nodes of ``module`` that hold a member: typed names and own fields."""
         names = self.enum_names(module)
         held: set[int] = set()
-        scopes = [node for node in ast.walk(module.module) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda)]
-        for scope in [module.module, *scopes]:
+        for scope in [module.module, *[node for node in ast.walk(module.module) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda)]]:
             typed = {argument.arg for argument in ([*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs] if not isinstance(scope, ast.Module) else []) if self.holds_member(module, argument.annotation)}
             typed.update((loop.target.id for loop in scope_walk(scope) if isinstance(loop, ast.For | ast.AsyncFor | ast.comprehension) and is_name(loop.iter, names) and isinstance(loop.target, ast.Name)))
             held.update((id(node) for node in scope_walk(scope) if isinstance(node, ast.Name) and node.id in typed))
@@ -1026,7 +894,6 @@ class ValueReads:
     @cached_property
     def types(self) -> DeclaredTypes: return DeclaredTypes(self.snapshot)
     def rename_if_member(self, read: MemberValueRead, held: frozenset[int], scope: Scope) -> None:
-        """Rename `read` when its subject holds an enum member."""
         subject = read.node.value
         names = self.enum_names(read.module)
         if id(subject) in held: read.rename()
@@ -1047,7 +914,6 @@ class ValueReads:
 
 @dataclass(frozen=True)
 class MemberValueRead:
-    """One `.value` load; renaming it is the work a member read does."""
     rewrite: Rewrite
     module: ParsedModule
     node: ast.Attribute
@@ -1066,7 +932,6 @@ def literal_value(expression: ast.expr) -> object:
 def annotations_of(node: ast.AST) -> tuple[ast.expr, ...]: return declared_annotations(node) if isinstance(node, ast.arg) else (node.annotation,) if isinstance(node, ast.AnnAssign) else declared_annotations(node) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) else ()
 
 class SourceLines:
-    """Offsets of nodes parsed from one source string."""
     def __init__(self, source: str) -> None:
         self.starts = [0]
         for line in source.splitlines(keepends=True): self.starts.append(self.starts[-1] + len(line))
@@ -1152,8 +1017,6 @@ def _held_member_compare_visitor_fn(_target: ast.AST, receiver: str, held: froze
 
 def _match_held_member_compare(node: ast.AST, receiver: str, held: set[str] | frozenset[str], model: CaseModel, enum_names: frozenset[str]) -> tuple[str, frozenset[str], bool] | None: return _held_member_compare_visitor_fn(node, receiver, frozenset(held), model, enum_names)
 
-def _if_test_node_probe(node: ast.AST) -> tuple[ast.expr, ...]: return () if (node := as_ast(node, ast.If)) is None else (node.test,)
-
 def _field_attribute_renames_collector(_roots: Iterable[ast.AST], site: Site, model: CaseModel):
     _site = site
     _model = model
@@ -1169,7 +1032,6 @@ _InstalledSitePlan = declare_record('_InstalledSitePlan', [('raw_return_type', '
 
 @dataclass
 class Site:
-    """A run of a reader's ``if`` statements deciding member data or identity through one field."""
     module: ParsedModule
     owner: ast.ClassDef
     function: ast.FunctionDef
@@ -1183,11 +1045,9 @@ class Site:
     enum_names: frozenset[str] = frozenset()
     @classmethod
     def decoded(cls, module: ParsedModule, owner: ast.ClassDef, function: ast.FunctionDef, receiver: str, field_name: str, fields: dict[str, ast.AnnAssign], body: list[ast.stmt], start: int, end: int, *, enum_names: frozenset[str]=frozenset()) -> Site:
-        """A guard, or a block."""
         return Guard(module, owner, function, receiver, field_name, fields, body, start, end, enum_names=enum_names) if cls.guards(body, start, end) else Block(module, owner, function, receiver, field_name, fields, body, start, end, enum_names=enum_names)
     @staticmethod
     def guards(body: list[ast.stmt], start: int, end: int) -> bool:
-        """A lone ``if ...: return`` with statements after it."""
         statement = body[start]
         return end == start + 1 and end < len(body) and isinstance(statement, ast.If) and (not statement.orelse) and (len(statement.body) == 1) and isinstance(statement.body[0], ast.Return) and (literal_value(statement.body[0].value or ast.Constant(None)) is None)
     @property
@@ -1218,24 +1078,19 @@ class Site:
         handled.update((id(node) for statement in plan.handled_statements for node in ast.walk(statement)))
         return MethodBodies(self.method, header, bodies, plan.generic)
     def resolvable(self, model: CaseModel, annotation: str) -> str:
-        """``annotation``, if every name in it is bound where the family lives."""
-        bound = module_bound_names(model.enum.module.module) | {model.enum.name} | set(dir(builtins))
-        if (missing := sorted(loaded_names([ast.parse(annotation, mode='eval')]) - bound)): raise handback(self.module, self.node, f"annotation {annotation!r} names {missing}, unbound in the family's module")
+        if (missing := sorted(loaded_names([ast.parse(annotation, mode='eval')]) - (module_bound_names(model.enum.module.module) | {model.enum.name} | set(dir(builtins))))):
+            raise handback(self.module, self.node, f"annotation {annotation!r} names {missing}, unbound in the family's module")
         return member_type(model.enum.name, annotation)
     def family_call(self, returns: bool, arguments: list[str], col_offset: int) -> str:
-        """The call to the family method; past 88 columns, one argument per line."""
         prefix = ('return ' if returns else '') + f'{self.receiver}.{self.field_name}.{self.method}('
         return call + '\n' if col_offset + len((call := f"{prefix}{', '.join(arguments)})")) <= 88 else '\n'.join([prefix, *(f'    {argument},' for argument in arguments), ')\n'])
     def replace_statements(self, rewrite: Rewrite, statements: list[ast.stmt], source: str, handled: set[int]) -> None:
         geometry = rewrite.geometry(self.module)
-        start = geometry.line_offsets[statements[0].lineno - 1]
-        end = geometry.required_node_offsets(statements[-1])[1]
-        rewrite.span(self.module, start, end, textwrap.indent(source, ' ' * statements[0].col_offset).rstrip('\n'))
+        rewrite.span(self.module, geometry.line_offsets[statements[0].lineno - 1], geometry.required_node_offsets(statements[-1])[1], textwrap.indent(source, ' ' * statements[0].col_offset).rstrip('\n'))
         handled.update((id(node) for statement in statements for node in ast.walk(statement)))
 
 @dataclass
 class Block(Site):
-    """The run moves whole: free reads become parameters, its returns the method's."""
     def _field_read_roots(self) -> Iterable[ast.AST]: return self.statements
     def _plan_install(self, family: CasesFamily, model: CaseModel, rewrite: Rewrite, answer: Answers, field_attr_renames: dict[int, str]) -> _InstalledSitePlan:
         statements = self.statements
@@ -1253,24 +1108,23 @@ class Block(Site):
         parents = AstParentIndex.of(ast.Module(body=list(statements), type_ignores=[])).parent_by_node
         for statement in statements:
             for node in ast.walk(statement):
-                if id(node) in renames: continue
-                if self.field_read(node):
-                    if not (isinstance((parent := parents.get(node)), ast.Attribute) and id(parent) in renames): renames[id(node)] = 'cls'
-                elif isinstance(node, ast.Attribute) and is_name(node.value, self.enum_names) and (node.attr in model.class_names): renames[id(node)] = model.class_names[node.attr]
-                elif isinstance(node, ast.Attribute) and is_name(node.value, [self.receiver]):
-                    if node.attr not in self.fields or not isinstance(node.ctx, ast.Load): raise handback(module, node, f'branch reads {self.receiver}.{node.attr}, not a declared field')
-                    renames[id(node)] = node.attr
-                    parameters.setdefault(node.attr, ast.unparse(self.fields[node.attr].annotation))
-                    arguments.setdefault(node.attr, f'{self.receiver}.{node.attr}')
-                elif is_name(node, [self.receiver]):
-                    if not (isinstance((parent := parents.get(node)), ast.Attribute) and (id(parent) in renames or self.field_read(parent))): raise handback(module, node, f'branch reads {self.receiver} itself')
-                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in bound_before):
-                    if (annotation := local_annotations.get(node.id)) is not None: parameters.setdefault(node.id, ast.unparse(annotation))
-                    elif node.id in boolean_names: parameters.setdefault(node.id, 'bool')
-                    else: raise handback(module, node, f'branch reads local {node.id!r} of undeclared type')
-                    arguments.setdefault(node.id, node.id)
-        family_bound = module_bound_names(model.enum.module.module) | set(dir(builtins))
-        if (free := (loaded_names(statements) - stored_names(statements) - set(parameters) - {self.receiver} - family_bound)):
+                if id(node) not in renames:
+                    if self.field_read(node):
+                        if not (isinstance((parent := parents.get(node)), ast.Attribute) and id(parent) in renames): renames[id(node)] = 'cls'
+                    elif isinstance(node, ast.Attribute) and is_name(node.value, self.enum_names) and (node.attr in model.class_names): renames[id(node)] = model.class_names[node.attr]
+                    elif isinstance(node, ast.Attribute) and is_name(node.value, [self.receiver]):
+                        if node.attr not in self.fields or not isinstance(node.ctx, ast.Load): raise handback(module, node, f'branch reads {self.receiver}.{node.attr}, not a declared field')
+                        renames[id(node)] = node.attr
+                        parameters.setdefault(node.attr, ast.unparse(self.fields[node.attr].annotation))
+                        arguments.setdefault(node.attr, f'{self.receiver}.{node.attr}')
+                    elif is_name(node, [self.receiver]):
+                        if not (isinstance((parent := parents.get(node)), ast.Attribute) and (id(parent) in renames or self.field_read(parent))): raise handback(module, node, f'branch reads {self.receiver} itself')
+                    elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in bound_before):
+                        if (annotation := local_annotations.get(node.id)) is not None: parameters.setdefault(node.id, ast.unparse(annotation))
+                        elif node.id in boolean_names: parameters.setdefault(node.id, 'bool')
+                        else: raise handback(module, node, f'branch reads local {node.id!r} of undeclared type')
+                        arguments.setdefault(node.id, node.id)
+        if (free := (loaded_names(statements) - stored_names(statements) - set(parameters) - {self.receiver} - (module_bound_names(model.enum.module.module) | set(dir(builtins))))):
             raise handback(module, self.node, f"branch reads {sorted(free)}, unbound in the family's module")
         if 'cls' in parameters: raise handback(module, self.node, 'branch parameters collide')
         booleans = frozenset(boolean_names | {name for name, annotation in parameters.items() if annotation == 'bool'})
@@ -1282,18 +1136,15 @@ class Block(Site):
 
 @dataclass
 class Guard(Site):
-    """``if decided: return`` before the rest: the family runs the rest or not.
-
-    The rest stays on its class as the tail method; members that fall through
-    call it back through the parameter the family method takes.
-    """
     tail: str = ''
     callback: str = ''
     def ask(self, answer: Answers) -> None:
         super().ask(answer)
         self.tail = answer(TailName(self.module, self.node))
         self.callback = answer(CallbackName(self.module, self.node))
-    def _field_read_roots(self) -> Iterable[ast.AST]: return _if_test_node_probe(self.node)
+    def _field_read_roots(self) -> Iterable[ast.AST]:
+        node = self.node
+        return () if (node := as_ast(node, ast.If)) is None else (node.test,)
     def _plan_install(self, family: CasesFamily, model: CaseModel, rewrite: Rewrite, answer: Answers, field_attr_renames: dict[int, str]) -> _InstalledSitePlan:
         module = self.module
         guard = self.node

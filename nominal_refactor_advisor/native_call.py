@@ -1,4 +1,3 @@
-"""Native call declarations own execution, returned values and installation separately."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -15,7 +14,7 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import SourceModule
 from nominal_refactor_advisor.captured_reference import AdmittedExecutionPrefixABC, CapturedReferenceKernel, CapturedNativeObject, CapturedReferenceResolution, CapturedReferenceViolation, CreatedNamespaceDictionary, InitialNativeIsland, NamespaceContentsABC, NamespaceEvidenceABC, NamespaceMemberInventory, NativeTypeCapture, OpaqueCapturedObjectOperations, OpenCapturedReference, CompletedSourceOperation, SourceDefinitionApplicationAuthorityABC
 from nominal_refactor_advisor.call_binding import CompactCallArgument, CompactCallBinding, CompactFunctionParameter, CompactFunctionSignature
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.lexical_bindings import FunctionParameterSource
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.native_compilation import CPythonClassConstruction, NativeCreationBackend, NativePythonCompilation
@@ -32,21 +31,11 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, eq=False)
 class CallAuthority(CompletedSourceOperation):
-    """One invocation, retaining its original source operation and activation."""
     node = AliasProperty[ast.Call]('operation.node')
     call = AliasProperty[CompactFunctionCall]('operation.event')
-    def require_signature_binding(self) -> tuple[CompactFunctionDeclaration, ...]:
-        """Require binding and retain its source declarations, never body execution."""
-        raise ValueError('Original invocation has no proved signature binding')
-    def initializer_signature_projection(self) -> None:
-        """The invocation family owns exclusion from a source initializer ABI."""
-        raise ValueError('Class-call target is not uniquely selected')
+    def require_signature_binding(self) -> tuple[CompactFunctionDeclaration, ...]: raise ValueError('Original invocation has no proved signature binding')
+    def initializer_signature_projection(self) -> None: raise ValueError('Class-call target is not uniquely selected')
     def require_inert_native_binding(self, declaration: NativeDeclaration) -> None:
-        """Bind an explicitly proved value-independent native protocol with inert values.
-
-        This never evaluates source arguments or provides returned-object identity.
-        Callers must separately prove real argument effects and the chosen protocol.
-        """
         if any((argument.is_unpacked for argument in (*self.call.arguments.positional, *self.call.arguments.keywords))): raise ValueError('Native argument expansion remains unproved')
         try: declaration.declaration(*(None for argument in self.call.arguments.positional), **{keyword.name: None for keyword in self.call.arguments.keywords})
         except TypeError as error: raise ValueError('Native argument binding rejected') from error
@@ -59,19 +48,12 @@ class CallAuthority(CompletedSourceOperation):
         if not any((call is self.call for call in self.context.flow.calls)): raise ValueError('Call is absent from its actual flow')
 
 class SignatureCallAuthorityABC(CallAuthority):
-    """An original invocation bound by its actual Python signature declaration.
-
-    Exact parameter binding and evaluated arguments are shared obligations.
-    They supply neither body execution nor a returned-object identity.
-    """
     @property
     @abstractmethod
     def signature(self) -> CompactFunctionSignature: raise NotImplementedError
     @property
     @abstractmethod
-    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
-        """Source ABI identities established by this actual invocation."""
-        raise NotImplementedError
+    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]: raise NotImplementedError
     def require_signature_binding(self) -> tuple[CompactFunctionDeclaration, ...]:
         _ = self.bound_arguments
         return self.source_signature_declarations
@@ -84,14 +66,11 @@ class SignatureCallAuthorityABC(CallAuthority):
 
 @dataclass(frozen=True, eq=False)
 class NativeCallAuthority(SignatureCallAuthorityABC, NativeDeclarationFamily):
-    """One native invocation, retaining its canonical original operation only."""
     def require_signature_binding(self) -> tuple[CompactFunctionDeclaration, ...]:
-        """Close the actual native protocol, not a nonexistent project-source ABI."""
         self.require_original_operation()
         self.require_closed()
         return self.source_signature_declarations
-    @property
-    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]: return ()
+    source_signature_declarations = ConstantProperty(())
     @property
     def python_source(self) -> NativePythonFunctionSource: return NativePythonFunctionSource.from_function(self.declaration.declaration)
     signature = AliasProperty[CompactFunctionSignature]('python_source.signature')
@@ -106,15 +85,12 @@ class NativeCallAuthority(SignatureCallAuthorityABC, NativeDeclarationFamily):
     def for_call(cls, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> NativeCallAuthority: return cls.select_from_capture(environment.kernel._read_use(call.target_use, context, frozenset()))(environment, environment.source_operation(context, call))
 
 class DefaultObjectConstruction(CallAuthority):
-    """Default object construction shared by source and native class evidence."""
     native_constructor = NativeDeclaration(object)
     allocation_hooks = (NativeDeclaration(native_constructor.declaration.__new__),)
     construction_hooks = (*allocation_hooks, NativeDeclaration(native_constructor.declaration.__init__))
     installation_hooks = (NativeDeclaration(property.__set_name__),)
     @abstractmethod
-    def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
-        """Require default instance behavior on this invocation's actual class."""
-        raise NotImplementedError
+    def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None: raise NotImplementedError
     def require_closed(self) -> None:
         self.require_instance_hooks(self.construction_hooks)
         self.require_inert_native_binding(self.native_constructor)
@@ -126,7 +102,6 @@ class DefaultObjectConstruction(CallAuthority):
         self.require_instance_hooks(self.installation_hooks)
 
 class NativeObjectConstruction(NativeTypeCapture, DefaultObjectConstruction, NativeCallAuthority):
-    """Exact builtin object allocation, not a source subclass or analyzer identity."""
     native_declarations = (DefaultObjectConstruction.native_constructor,)
     native_type = DefaultObjectConstruction.native_constructor.declaration
     def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
@@ -138,7 +113,6 @@ class NativeObjectConstruction(NativeTypeCapture, DefaultObjectConstruction, Nat
                 raise ValueError('Native object hook differs from the default protocol')
 
 class NativeTypeQueryCall(NativeCallAuthority):
-    """One original type(x) operation; construction and unknown operands stay open."""
     native_declarations = (NativeDeclaration(type),)
     @property
     def operand(self) -> CapturedReferenceResolution:
@@ -161,22 +135,17 @@ class NativeTypeQueryCall(NativeCallAuthority):
 
 @dataclass(frozen=True, eq=False)
 class NativePythonFunctionSource:
-    """Current function code joined to its exact compact source-flow declaration."""
     function: FunctionType
     compilation: NativePythonCompilation
     @property
     def flow(self) -> CompactFunctionFlow:
-        """Revalidate current code before using the retained body projection."""
-        current_span = self.compilation.function_source_span(self.function)
-        if (declaration := (flow := self._flow).owner.declaration) is None or declaration.source_span != current_span: raise ValueError('Native function body changed after source-flow capture')
+        if (declaration := (flow := self._flow).owner.declaration) is None or declaration.source_span != self.compilation.function_source_span(self.function):
+            raise ValueError('Native function body changed after source-flow capture')
         return flow
     @property
-    def signature(self) -> CompactFunctionSignature:
-        """Source parameter structure with the function's current default presence."""
-        return CompactFunctionSignature.from_arguments(self.definition.args).with_default_names(frozenset((default.parameter_name for default in self.defaults)))
+    def signature(self) -> CompactFunctionSignature: return CompactFunctionSignature.from_arguments(self.definition.args).with_default_names(frozenset((default.parameter_name for default in self.defaults)))
     @property
     def defaults(self) -> tuple[NativeParameterDefault, ...]:
-        """Current associations, not values reconstructed from source defaults."""
         _ = self.definition
         return NativeParameterDefault.from_function(self.function)
     @classmethod
@@ -190,13 +159,10 @@ class NativePythonFunctionSource:
         _ = compilation.function_source_span(function)
         return NativePythonFunctionSource(function, compilation)
     @property
-    def definition(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
-        """Expose fresh syntax, never mutable AST stored in a completed proof cache."""
-        return self.compilation.function_definition(self.function)
+    def definition(self) -> ast.FunctionDef | ast.AsyncFunctionDef: return self.compilation.function_definition(self.function)
     @cached_property
     def _flow(self) -> CompactFunctionFlow: return compact_function_flow_projection(SourceModule.from_source_path(Path(self.compilation.file_path), self.compilation.source).parse(), self.compilation.function_source_span(self.function))
     def require_builtin_at_call(self, authority: CallAuthority, name: str, expected: NativeDeclaration) -> None:
-        """Join one creator-global lookup to entry facts and revalidate its dependencies."""
         if name in (*(code := self.function.__code__).co_varnames, *code.co_cellvars, *code.co_freevars): raise ValueError('Native body dependency is not a global/builtin lookup')
         initial = authority.environment.kernel.initial
         globals_namespace = initial.namespace_for_storage(self.function.__globals__)
@@ -211,7 +177,6 @@ class NativePythonFunctionSource:
         captured.require_native((expected,))
 
 class NativeMroRegistryLookupCall(NativeCallAuthority):
-    """Current-source nearest-MRO lookup with independently proved mapping operations."""
     native_declarations = (NativeDeclaration(mro_registry_value),)
     def require_lookup_source(self) -> NativePythonFunctionSource:
         if not isinstance((definition := (source := NativePythonFunctionSource.from_function(self.declaration.declaration)).definition), ast.FunctionDef):
@@ -264,18 +229,10 @@ class NativeMroRegistryLookupCall(NativeCallAuthority):
 
 @dataclass(frozen=True)
 class NativeReturnedClosureFactorySource:
-    """Current-source proof of one inert branch returning a fresh closure.
-
-    This proof admits only an exact synchronous Python function whose selected
-    ``parameter is None`` path creates and returns one undecorated closure. All
-    other parameters must be captured by that returned closure, so frame cleanup
-    cannot destroy an argument. The closure body remains entirely unexecuted.
-    """
     source: NativePythonFunctionSource
     function = AliasProperty[FunctionType]('source.function')
     @property
     def definition(self) -> ast.FunctionDef:
-        """The source owner rejoins actual code and exposes fresh syntax."""
         if not isinstance((definition := self.source.definition), ast.FunctionDef): raise ValueError('Native closure factory requires a synchronous function')
         return definition
     @classmethod
@@ -296,8 +253,7 @@ class NativeReturnedClosureFactorySource:
     @property
     def selected_parameter_name(self) -> str:
         branch = self.body[1]
-        closure = self.closure_definition
-        if not isinstance(branch, ast.If) or branch.orelse or len(branch.body) != 1 or (not isinstance(branch.body[0], ast.Return)) or (not isinstance(branch.body[0].value, ast.Name)) or (branch.body[0].value.id != closure.name) or (not isinstance(branch.test, ast.Compare)) or (not isinstance(branch.test.left, ast.Name)) or (len(branch.test.ops) != 1) or (not isinstance(branch.test.ops[0], ast.Is)) or (len(branch.test.comparators) != 1) or (not CompactValueExpression.project(branch.test.comparators[0]).value_is_none_literal):
+        if not isinstance(branch, ast.If) or branch.orelse or len(branch.body) != 1 or (not isinstance(branch.body[0], ast.Return)) or (not isinstance(branch.body[0].value, ast.Name)) or (branch.body[0].value.id != self.closure_definition.name) or (not isinstance(branch.test, ast.Compare)) or (not isinstance(branch.test.left, ast.Name)) or (len(branch.test.ops) != 1) or (not isinstance(branch.test.ops[0], ast.Is)) or (len(branch.test.comparators) != 1) or (not CompactValueExpression.project(branch.test.comparators[0]).value_is_none_literal):
             raise ValueError('Native factory has no inert None-selected return branch')
         return branch.test.left.id
     @property
@@ -307,36 +263,23 @@ class NativeReturnedClosureFactorySource:
             raise ValueError('Returned closure has no unique native code declaration')
         return candidates[0]
     def require_returned_closure(self, parameter_name: str) -> None:
-        """Prove closure creation/retention for the selected declaration parameter."""
         with ScanCache.scope():
             if parameter_name != self.selected_parameter_name: raise ValueError('Native factory selector differs from its declaration')
             closure = self.closure_definition
             if not isinstance((fallback := self.body[2]), ast.Return) or not isinstance(fallback.value, ast.Call) or fallback.value.keywords or (len(fallback.value.args) != 1) or (not isinstance(fallback.value.func, ast.Name)) or (fallback.value.func.id != closure.name) or (not isinstance(fallback.value.args[0], ast.Name)) or (fallback.value.args[0].id != parameter_name):
                 raise ValueError('Native factory fallback differs from its closure protocol')
-            parameters = FunctionParameterSource.from_arguments(self.definition.args)
-            parameter_names = frozenset((parameter.argument.arg for parameter in parameters))
+            parameter_names = frozenset((parameter.argument.arg for parameter in FunctionParameterSource.from_arguments(self.definition.args)))
             retained_parameter_names = parameter_names - {parameter_name}
             if frozenset((code := self.function.__code__).co_cellvars) != retained_parameter_names or frozenset(self.closure_code.co_freevars) != retained_parameter_names or frozenset(code.co_varnames) != parameter_names | {closure.name}:
                 raise ValueError('Returned closure does not retain the factory parameters')
 
 class NativeDefinitionApplicationAuthorityABC(NativeDeclarationFamily, ABC):
-    """Nominal native semantics for one original definition application."""
     @classmethod
     def for_application(cls, application: SourceDefinitionApplicationAuthorityABC, callee: CapturedReferenceResolution) -> NativeDefinitionApplicationAuthorityABC: return cls.select_from_capture(callee)(application)
     @abstractmethod
     def result(self) -> CapturedReferenceResolution: raise NotImplementedError
-    def attribute_namespace(self, initial: InitialNativeIsland, attribute: str) -> NamespaceEvidenceABC | OpenCapturedReference:
-        """Require transformed attribute storage, independently of returned identity.
-
-            An admitted native application may preserve its input object while changing
-            its dictionary. The selected authority must prove that dictionary's creation
-            and initial entries; its namespace then authenticates availability at the
-            consumer's admitted prefix and uses the existing mutation inventory.
-            """
-        return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
-    def require_plain_class_base(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> type:
-        """Require transformation-specific preservation of the class-base protocol."""
-        raise ValueError('Definition application may change the class-base protocol')
+    def attribute_namespace(self, initial: InitialNativeIsland, attribute: str) -> NamespaceEvidenceABC | OpenCapturedReference: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
+    def require_plain_class_base(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> type: raise ValueError('Definition application may change the class-base protocol')
 
 @dataclass(frozen=True, eq=False)
 class NativeDataclassDefinitionApplicationABC(
@@ -344,7 +287,6 @@ class NativeDataclassDefinitionApplicationABC(
     NativeDefinitionApplicationAuthorityABC,
     ABC,
 ):
-    """Current dataclass source proving one in-place class transformation."""
     # Factory-produced closures have no fixed native declaration to select by.
     # Direct applications supply their captured native identity in the member.
     native_declarations: ClassVar[tuple[NativeDeclaration, ...]] = ()
@@ -367,9 +309,7 @@ class NativeDataclassDefinitionApplicationABC(
         if len((matches := tuple((parameter for parameter in self.factory_parameters if parameter.name == name)))) != 1: raise ValueError('Native dataclass selector has no unique parameter')
         return matches[0]
     @abstractmethod
-    def explicit_parameter_value(self, parameter: CompactFunctionParameter) -> NativeConstantContentsABC | None:
-        """Return an explicitly supplied factory value or no supplied value."""
-        raise NotImplementedError
+    def explicit_parameter_value(self, parameter: CompactFunctionParameter) -> NativeConstantContentsABC | None: raise NotImplementedError
     def parameter_value(self, parameter: CompactFunctionParameter) -> NativeConstantContentsABC:
         if parameter.name == self.selector_parameter.name: return self.application.argument
         if (explicit := self.explicit_parameter_value(parameter)) is not None: return explicit
@@ -402,14 +342,12 @@ class NativeDataclassDefinitionApplicationABC(
             raise ValueError('Native dataclass closure calls another processor')
         argument_names = tuple((cast(ast.Name, argument).id for argument in call.args))
         factory_names = tuple((parameter.name for parameter in factory_parameters))
-        processor_names = tuple((parameter.name for parameter in processor_parameters))
-        if argument_names != factory_names or processor_names != factory_names: raise ValueError('Native dataclass processor binding differs from its factory')
+        if argument_names != factory_names or tuple((parameter.name for parameter in processor_parameters)) != factory_names: raise ValueError('Native dataclass processor binding differs from its factory')
         if not (binding := CompactFunctionSignature(processor_parameters).bind(tuple((CompactCallArgument(parameter) for parameter in factory_parameters)), ())).is_exact or any((bound is None or len(bound.values) != 1 or bound.values[0] is not factory_parameter for processor_parameter, factory_parameter in zip(processor_parameters, factory_parameters, strict=True) for bound in (binding.argument_for(processor_parameter.name),))):
             raise ValueError('Native dataclass processor call binding is not exact')
     def require_processor_at_application(self) -> None:
         environment = self.application.environment
-        namespace = environment.initial.namespace_for_storage(vars(dataclasses))
-        NamespaceMemberInventory(environment.kernel, namespace, self.application.application_prefix).require_member(self.processor_declaration.declaration.__name__).require_native_identity(self.processor_declaration)
+        NamespaceMemberInventory(environment.kernel, environment.initial.namespace_for_storage(vars(dataclasses)), self.application.application_prefix).require_member(self.processor_declaration.declaration.__name__).require_native_identity(self.processor_declaration)
     def require_factory_activation(self) -> None: """Require any earlier factory call before using its captured options."""
     def result(self) -> CapturedReferenceResolution:
         with ScanCache.scope():
@@ -424,19 +362,12 @@ class NativeDataclassDefinitionApplicationABC(
                 raise ValueError('Native dataclass processor returned another parameter')
             return self.application.argument
     def require_plain_class_base(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> type:
-        """Preserve the input class's inheritance protocol for in-place dataclasses."""
         _ = self.result()
         return self.application.argument.require_plain_class_base(resolver, context, position)
 
 NativeDataclassDefinitionApplication = declare_record('NativeDataclassDefinitionApplication', _bases=(NativeDataclassDefinitionApplicationABC,), eq=False, namespace={'native_declarations': (DataclassRuntimeDeclaration.DATACLASS.native_declaration,), 'explicit_parameter_value': lambda self, parameter: None})
 
 class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
-    """Create a dataclass decorator, without claiming its later application.
-
-    Binding and the returned-closure proof use the current exact declaration,
-    never a placeholder call into Python code or an independently maintained
-    keyword schema. The later decorator application remains separate.
-    """
     native_declarations = (DataclassRuntimeDeclaration.DATACLASS.native_declaration,)
     native_type = FunctionType
     def definition_application_authority(self, application: SourceDefinitionApplicationAuthorityABC) -> NativeDefinitionApplicationAuthorityABC: return NativeDataclassFactoryDefinitionApplication(application, self)
@@ -452,7 +383,6 @@ class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
 
 @dataclass(frozen=True, eq=False)
 class NativeDataclassFactoryDefinitionApplication(NativeDataclassDefinitionApplicationABC):
-    """Application of the exact decorator returned by a dataclass factory call."""
     factory: NativeDataclassFactoryCall
     def require_factory_activation(self) -> None: self.factory.require_closed()
     def explicit_parameter_value(self, parameter: CompactFunctionParameter) -> NativeConstantContentsABC | None:
@@ -461,12 +391,10 @@ class NativeDataclassFactoryDefinitionApplication(NativeDataclassDefinitionAppli
         return self.factory.environment.kernel._read_use(argument.values[0], self.factory.context, frozenset())
 
 class NativeDescriptorArgumentABC(ABC):
-    """Creation evidence for metadata inspected by native descriptor wrapping."""
     @abstractmethod
     def require_descriptor_argument(self) -> None: raise NotImplementedError
 
 class NativeDescriptorResult(NativeDescriptorArgumentABC, OpaqueCapturedObjectOperations):
-    """Native descriptor creation and installation, without runtime identity."""
     native_declarations = CPythonClassConstruction.descriptor_wrappers
     violation = CapturedReferenceViolation.UNPROVED_ACCESS
     def result(self) -> CapturedReferenceResolution:
@@ -476,13 +404,11 @@ class NativeDescriptorResult(NativeDescriptorArgumentABC, OpaqueCapturedObjectOp
     def require_class_installation(self) -> None: self.require_closed()
 
 class NativeDecoratorContract(NativeDeclarationFamily):
-    """What applying one family of native decorators requires beyond its argument's descriptor metadata, which every member's application reads."""
     @classmethod
     @abstractmethod
     def require_application(cls, application: SourceDefinitionDecoratorApplicationABC, declaration: NativeDeclaration) -> None: raise NotImplementedError
 
 class CachedPropertyDecoratorContract(CachedPropertyDescriptor, NativeDecoratorContract):
-    """A fresh cached descriptor installs the same name without reading its owner."""
     @classmethod
     def require_application(cls, application: SourceDefinitionDecoratorApplicationABC, declaration: NativeDeclaration) -> None:
         if application.index != 0: raise ValueError('Cached descriptor wrapping requires the fresh source function')
@@ -491,8 +417,6 @@ class CachedPropertyDecoratorContract(CachedPropertyDescriptor, NativeDecoratorC
 NativeDescriptorDecoratorContract = declare_member('NativeDescriptorDecoratorContract', (NativeDecoratorContract,), native_declarations=CPythonClassConstruction.descriptor_wrappers, require_application=classmethod(lambda cls, application, declaration: (NativeCreationBackend.current().require_descriptor_wrapping(declaration), None)[1]))
 
 class OwnerIndependentDecoratorContract(NativeDecoratorContract):
-    """A wrapper whose `update_wrapper` call reads the freshly created source function;
-    an earlier decorator's result could carry a `__dict__` or attribute hooks of its own."""
     native_declarations = OwnerIndependentMethodWrapper.admitted_native_declarations()
     @classmethod
     def require_application(
@@ -512,18 +436,14 @@ class NativeDescriptorCall(NativeDescriptorResult, NativeCallAuthority):
         self.require_inert_native_binding(self.declaration)
 
 class NativeDictionaryResultCall(NativeCallAuthority, ABC):
-    def require_closed(self) -> None:
-        """Admit the input namespace before borrowing or copying its dictionary."""
-        self.namespace()
+    def require_closed(self) -> None: self.namespace()
     def namespace(self) -> NamespaceEvidenceABC:
         if isinstance((namespace := self._namespace()), OpenCapturedReference): namespace.require_closed()
         namespace = cast(NamespaceEvidenceABC, namespace)
         namespace.require_admitted(self.environment.kernel.initial)
         return namespace
     @abstractmethod
-    def _namespace(self) -> NamespaceEvidenceABC | OpenCapturedReference:
-        """Select the namespace consumed by the exact native call protocol."""
-        raise NotImplementedError
+    def _namespace(self) -> NamespaceEvidenceABC | OpenCapturedReference: raise NotImplementedError
     def _single_argument(self) -> CapturedReferenceResolution:
         if len((arguments := self.call.arguments.positional)) != 1 or arguments[0].is_unpacked: raise ValueError('Native namespace call requires one explicit object')
         return self.environment.kernel._read_use(arguments[0].value, self.context, frozenset())
@@ -543,7 +463,6 @@ class NativeGlobalsCall(NativeBorrowedNamespaceCall):
         return self.prefix.endpoint.frame.globals
 
 class CopiedNativeNamespace(CreatedNamespaceDictionary, NativeDictionaryResultCall, NamespaceContentsABC):
-    """The actual copy invocation owns its fresh dictionary, not a result-table wrapper."""
     kernel = AliasProperty[CapturedReferenceKernel]('environment.kernel')
     initial = AliasProperty[InitialNativeIsland]('environment.kernel.initial')
     @property
@@ -554,7 +473,6 @@ class CopiedNativeNamespace(CreatedNamespaceDictionary, NativeDictionaryResultCa
     names = AliasProperty[frozenset[NativeDictionaryKey]]('initial_names')
     @classmethod
     def from_call(cls, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> CopiedNativeNamespace:
-        """Require the canonical result of an independently admitted native copy."""
         if not isinstance((authority := environment.call_authority(environment.context_for_owner(operation.owner), operation.event)), NativeDictCopyCall) or authority.operation is not operation:
             raise ValueError('Selected call is not an admitted native dictionary copy')
         authority.require_closed()

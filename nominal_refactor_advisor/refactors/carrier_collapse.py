@@ -26,7 +26,6 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_index import AstTargetDigest
 
 class _CarrierCollapseNameLoadTransformer(ast.NodeTransformer):
-    """Rewrite one participant's proven flat field parameters to its carrier."""
     def __init__(self, *, carrier_parameter_name: str, fields_by_parameter_name: Mapping[str, str]) -> None:
         self.carrier_parameter_name = carrier_parameter_name
         self.fields_by_parameter_name = fields_by_parameter_name
@@ -51,8 +50,7 @@ class _CarrierCollapseParticipantRewrite:
         arguments = copy.deepcopy(self.node.args)
         mapped_names = self.mapped_parameter_names
         positional_parameters = (*arguments.posonlyargs, *arguments.args)
-        positional_defaults = (*(None for _ in range(len(positional_parameters) - len(arguments.defaults))), *arguments.defaults)
-        retained_positional = tuple(((parameter, default) for parameter, default in zip(positional_parameters, positional_defaults, strict=True) if parameter.arg not in mapped_names))
+        retained_positional = tuple(((parameter, default) for parameter, default in zip(positional_parameters, (*(None for _ in range(len(positional_parameters) - len(arguments.defaults))), *arguments.defaults), strict=True) if parameter.arg not in mapped_names))
         retained_positional_only_count = sum((parameter.arg not in mapped_names for parameter in arguments.posonlyargs))
         arguments.posonlyargs = [parameter for parameter, _default in retained_positional[:retained_positional_only_count]]
         arguments.args = [parameter for parameter, _default in retained_positional[retained_positional_only_count:]]
@@ -66,7 +64,6 @@ class _CarrierCollapseParticipantRewrite:
 
 @dataclass(frozen=True)
 class _ClosedCarrierCollapseSourceRewrite:
-    """Derive one atomic physical rewrite from a current proven component."""
     context: CodemodSourceSnapshot
     component: ClosedCarrierCollapseComponent
     rationale: str
@@ -94,7 +91,6 @@ class _ClosedCarrierCollapseSourceRewrite:
             rewrites.append(_CarrierCollapseParticipantRewrite(participant=participant, target=target, node=node, field_mapping=field_mapping, carrier_parameter_name=self._carrier_parameter_name(participant, node, frozenset((parameter_name for _field_name, parameter_name in field_mapping))), carrier_annotation=self._carrier_annotation(target, node)))
         return tuple(rewrites)
     def _carrier_annotation(self, target: AstTargetDigest, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr:
-        """The carrier class as a reference where the participant's module resolves it, else quoted."""
         name = self.authority_target.name
         return ast.Name(id=name, ctx=ast.Load()) if ModuleReferenceScope(self.context.module_nodes_by_file_path[target.file_path]).resolves(name, node.lineno, annotation=True, interpreter=DeclaredInterpreter.of(Path(target.file_path))) else ast.Constant(value=name)
     @cached_property
@@ -165,7 +161,6 @@ class _ClosedCarrierCollapseSourceRewrite:
 
 @dataclass(frozen=True, kw_only=True)
 class CarrierCollapseOperationABC(RepositorySourceReprovedOperation):
-    """Re-prove every carrier component before one authority-wide collapse."""
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return tuple((edit for component in self._current_components(snapshot) for edit in _ClosedCarrierCollapseSourceRewrite(context=snapshot, component=component, rationale=self.rationale).source_edits()))
     def _current_components(self, snapshot: CodemodSourceSnapshot) -> tuple[ClosedCarrierCollapseComponent, ...]:
         _target_identifier, authority_target, _authority_node = self.target_node_from_context(snapshot)
@@ -178,15 +173,12 @@ class CarrierCollapseOperationABC(RepositorySourceReprovedOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseClosedParameterConveyorOperation(CarrierCollapseOperationABC):
-    """Collapse every closed constructor-derived conveyor for one authority."""
     def current_components_for_authority(self, snapshot: CodemodSourceSnapshot, authority_target: AstTargetDigest) -> tuple[ClosedCarrierCollapseComponent, ...]:
         authority_symbol = snapshot.source_index.symbol_for_target(authority_target)
         return tuple((component for component in ClosedParameterConveyorComponentBuilder.from_modules(snapshot.parsed_modules).assessed_components() if component.authority.class_symbol == authority_symbol))
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseDeclaredCarrierExpansionOperation(CarrierCollapseOperationABC):
-    """Collapse every declaration-typed carrier expansion for one authority."""
     def current_components_for_authority(self, snapshot: CodemodSourceSnapshot, authority_target: AstTargetDigest) -> tuple[ClosedCarrierCollapseComponent, ...]:
         authority_symbol = snapshot.source_index.symbol_for_target(authority_target)
-        builder = DeclaredCarrierExpansionBuilder.from_modules(snapshot.parsed_modules)
-        return tuple((assessment for assessment in builder.assessed_components() if assessment.component.carrier_class_symbol == authority_symbol))
+        return tuple((assessment for assessment in DeclaredCarrierExpansionBuilder.from_modules(snapshot.parsed_modules).assessed_components() if assessment.component.carrier_class_symbol == authority_symbol))

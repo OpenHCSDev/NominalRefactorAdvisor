@@ -1,4 +1,3 @@
-"""Admission phases carried from the zygote to the existing operation receipt and stream."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import os
@@ -20,30 +19,24 @@ _CONTEXT_OBSERVER: ContextVar[Callable[[], None] | None] = ContextVar('nra_progr
 
 @dataclass(frozen=True)
 class HeavyRunProgress:
-    """No phase has been recorded; this is not evidence of queueing or execution."""
     label: ClassVar[str] = 'UNKNOWN'
     _publisher: ClassVar[Callable[[HeavyRunProgress], None]] = _write_progress
     _publisher_pid: ClassVar[int | None] = None
     @classmethod
     def publish_through(cls, publisher: Callable[[HeavyRunProgress], None]) -> None:
-        """Bind this worker's existing progress channel before executing its request."""
         cls._publisher = publisher
         cls._publisher_pid = os.getpid()
     @classmethod
-    def has_bound_publisher(cls) -> bool:
-        """Whether this execution is streaming progress through a bound host server channel."""
-        return _CONTEXT_PUBLISHER.get() is not None or cls._publisher_pid == os.getpid()
+    def has_bound_publisher(cls) -> bool: return _CONTEXT_PUBLISHER.get() is not None or cls._publisher_pid == os.getpid()
     @classmethod
     @contextmanager
     def scoped_publisher(cls, publisher: Callable[[HeavyRunProgress], None]) -> Iterator[None]:
-        """Bind a per-thread/per-request progress publisher inside a shared resident worker."""
         token = _CONTEXT_PUBLISHER.set(publisher)
         try: yield
         finally: _CONTEXT_PUBLISHER.reset(token)
     @classmethod
     @contextmanager
     def observing(cls, observe: Callable[[], None]) -> Iterator[None]:
-        """Collect ready results at existing progress updates and on scope exit."""
         previous = _CONTEXT_OBSERVER.get()
         execution_pid = os.getpid()
         def observe_here() -> None:
@@ -58,7 +51,6 @@ class HeavyRunProgress:
     @classmethod
     @contextmanager
     def retaining_to(cls, write: Callable[[HeavyRunProgress], object]) -> Iterator[None]:
-        """Retain this operation's updates while preserving its current display."""
         if (previous := _CONTEXT_PUBLISHER.get()) is None: previous = cls._publisher
         execution_pid = os.getpid()
         display_context = copy_context()
@@ -68,7 +60,6 @@ class HeavyRunProgress:
                 display_context.copy().run(previous, progress)
         with cls.scoped_publisher(retain_and_publish): yield
     def publish(self) -> None:
-        """Publish partial progress, without completing or reaping the operation."""
         if (observe := _CONTEXT_OBSERVER.get()) is not None: observe()
         ExecutionCancelToken.check(self.label)
         self._deliver()
@@ -80,9 +71,7 @@ class HeavyRunProgress:
         HeavyRunProgress._publisher(self)
     description = ConstantProperty[str]('No admission phase has been recorded')
     @property
-    def display_key(self) -> object:
-        """Facts whose change warrants another live progress line."""
-        return self
+    def display_key(self) -> object: return self
     def summary(self) -> dict[str, object]: return {'phase': self.label, 'description': self.description, **asdict(self)}
     def retain_result(self, write: Callable[[HeavyRunProgress], None]) -> None: """Ordinary phase updates carry no independently completed result."""
 
@@ -91,14 +80,11 @@ CodemodStageProgress = declare_record('CodemodStageProgress', _bases=(Structural
 QueuedProgress = declare_record('QueuedProgress', _bases=(HeavyRunProgress,), namespace={'label': 'QUEUED', 'description': ConstantProperty[str]('Waiting for repository and host memory capacity')})
 
 class ResidentQueueBlocker(ABC):
-    """Reason a queued resident job cannot be admitted onto an idle worker slot."""
     blocker_kind: ClassVar[str]
     @abstractmethod
     def describe(self) -> str: """Human-readable explanation of why admission is currently blocked."""
     @property
-    def display_key(self) -> object:
-        """A new reason matters; fluctuating capacity figures remain in the receipt."""
-        return type(self)
+    def display_key(self) -> object: return type(self)
     def _extra_summary_fields(self) -> dict[str, object]: return {}
     def summary_fields(self) -> dict[str, object]:
         result: dict[str, object] = {"blocker": self.blocker_kind}
@@ -115,7 +101,6 @@ ResidentBudgetMemoryBlocker = declare_record('ResidentBudgetMemoryBlocker', [('b
 
 @dataclass(frozen=True)
 class ResidentSlotHolder:
-    """Execution identity reported by a resident slot or the host reservation ledger."""
     execution_id: str
     worker_pid: int
     repository: str = ''
@@ -129,7 +114,6 @@ class ResidentSlotHolder:
 
 @dataclass(frozen=True)
 class ResidentQueuedProgress(QueuedProgress):
-    """Waiting for admission onto a resident worker slot."""
     ahead: int
     active_workers: int
     worker_count: int
@@ -155,15 +139,13 @@ class ResidentQueuedProgress(QueuedProgress):
 
 @dataclass(frozen=True)
 class QueuedMemoryProgress(QueuedProgress):
-    """The scheduler's capacity snapshot when this job entered its queue."""
     forecast_kib: int
     host_budget_kib: int
     reserved_growth_kib: int
     lane: AdmissionLane = HeavyAuditLane()
     @property
     def description(self) -> str:
-        shortfall_kib = max(0, self.forecast_kib + self.reserved_growth_kib - self.host_budget_kib)
-        return f'{super().description} [{self.lane.lane_name}]; at queue entry: forecast {self.forecast_kib} KiB (including initial-fork floor), host budget {self.host_budget_kib} KiB (after reserve), remaining reservations {self.reserved_growth_kib} KiB, memory shortfall {shortfall_kib} KiB'
+        return f'{super().description} [{self.lane.lane_name}]; at queue entry: forecast {self.forecast_kib} KiB (including initial-fork floor), host budget {self.host_budget_kib} KiB (after reserve), remaining reservations {self.reserved_growth_kib} KiB, memory shortfall {max(0, self.forecast_kib + self.reserved_growth_kib - self.host_budget_kib)} KiB'
     def summary(self) -> dict[str, object]: return {**super().summary(), 'lane': self.lane.lane_name}
 
 RunningProgress = declare_record('RunningProgress', _bases=(HeavyRunProgress,), namespace={'label': 'RUNNING', 'description': ConstantProperty[str]('The admitted worker is running')})

@@ -1,4 +1,3 @@
-"""Source-address index for compact, evidence-grounded agent targeting."""
 from __future__ import annotations
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
@@ -30,7 +29,6 @@ StableIdAuthority = declare_record('StableIdAuthority', namespace={'build': lamb
 STABLE_ID_AUTHORITY = StableIdAuthority()
 
 class AstTargetNodeKind(AttributedStrEnum):
-    """Source-index AST target kinds."""
     MODULE = ('module', (ast.Module,))
     CLASS = ('class', (ast.ClassDef,))
     FUNCTION = ('function', (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -51,7 +49,6 @@ SourceFileDigest = declare_record('SourceFileDigest', [('file_id', 'str'), ('mod
 
 @dataclass(frozen=True, slots=True)
 class AstTargetDigest(DataclassJsonReport):
-    """Stable AST target address for one module, class, function, or method."""
     target_id: str
     file_id: str
     file_path: str
@@ -64,21 +61,17 @@ class AstTargetDigest(DataclassJsonReport):
     decorators: tuple[str, ...] = ()
     base_names: tuple[str, ...] = ()
     def require_kind(self, required_kind: AstTargetNodeKind, message: str) -> None:
-        """Prove one operation-specific target-kind precondition."""
         if self.node_kind is not required_kind: raise ValueError(message)
     def contains_line(self, line: int) -> bool: return self.line <= line <= self.end_line
     def contains_span(self, start_line: int, end_line: int) -> bool: return self.line <= start_line and self.end_line >= end_line
     def matches_symbol(self, symbol: str) -> bool: return symbol in self.lookup_symbols
     @property
-    def lookup_symbols(self) -> tuple[str, ...]:
-        """Exact declaration names accepted by source-target lookup."""
-        return tuple(dict.fromkeys((self.qualname, self.name)))
+    def lookup_symbols(self) -> tuple[str, ...]: return tuple(dict.fromkeys((self.qualname, self.name)))
 EvidenceDigest = declare_record('EvidenceDigest', [('evidence_id', 'str'), ('file_id', 'str | None'), ('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('finding_ids', 'tuple[str, ...]'), ('target_ids', 'tuple[str, ...]', ())], _bases=(DataclassJsonReport,), slots=True)
 SourceTargetKey = declare_record('SourceTargetKey', [('target_id', 'str'), ('label', 'str')])
 
 @dataclass(frozen=True)
 class TupleIndex(Mapping[IndexKeyT, tuple[IndexValueT, ...]], Generic[IndexKeyT, IndexValueT]):
-    """Deterministic tuple-valued lookup used by source-index authorities."""
     items_by_key: TupleIndexItems
     def __contains__(self, key: IndexKeyT) -> bool: return key in self.items_by_key
     def __getitem__(self, key: IndexKeyT) -> tuple[IndexValueT, ...]: return self.items_by_key[key]
@@ -90,7 +83,6 @@ class TupleIndex(Mapping[IndexKeyT, tuple[IndexValueT, ...]], Generic[IndexKeyT,
 
 @dataclass(frozen=True)
 class EvidenceTargetRelation:
-    """Bidirectional finding-to-target relation derived from evidence rows."""
     target_ids_by_finding_id: TupleIndex[str, str]
     finding_ids_by_target_id: TupleIndex[str, str]
     @classmethod
@@ -104,7 +96,6 @@ class EvidenceTargetRelation:
 
 @dataclass(frozen=True)
 class TargetsByFileIndex:
-    """Source-index targets grouped by file path."""
     targets_by_file_path: TupleIndex[str, AstTargetDigest]
     @classmethod
     def from_targets(cls, targets: Iterable[AstTargetDigest]) -> TargetsByFileIndex:
@@ -116,7 +107,6 @@ class TargetsByFileIndex:
     def items(self) -> Iterable[tuple[str, tuple[AstTargetDigest, ...]]]: return self.targets_by_file_path.items()
     def contains_file(self, file_path: str) -> bool: return file_path in self.targets_by_file_path
     def smallest_enclosing_target(self, file_path: str, start_line: int, end_line: int) -> AstTargetDigest | None:
-        """Return the narrowest indexed declaration containing one source span."""
         return None if not (candidates := tuple((target for target in self.targets_by_file_path.tuple_for_key(file_path) if target.contains_span(start_line, end_line)))) else min(candidates, key=lambda target: (target.end_line - target.line, target.line, target.qualname))
 
 def evidence_digest_builder_append_finding(_source_location_index: UniqueIdentityIndexAuthority[str, SourceLocation, SourceLocation], _finding_ids_by_evidence_id: TupleListIndexBuilder[str, str], finding: RefactorFinding) -> None:
@@ -132,7 +122,6 @@ def evidence_digest_builder_build(_source_location_index: UniqueIdentityIndexAut
 
 @dataclass
 class TupleListIndexBuilder(Generic[IndexKeyT, IndexValueT]):
-    """Build deterministic tuple-valued indexes without inline setdefault loops."""
     _items_by_key: dict[IndexKeyT, list[IndexValueT]]
     def __init__(self) -> None: self._items_by_key = {}
     def append(self, key: IndexKeyT, value: IndexValueT) -> None:
@@ -142,7 +131,6 @@ class TupleListIndexBuilder(Generic[IndexKeyT, IndexValueT]):
 
 @dataclass
 class TupleSetIndexBuilder(Generic[IndexKeyT, IndexValueT]):
-    """Build deterministic tuple-valued indexes from set membership."""
     _items_by_key: dict[IndexKeyT, set[IndexValueT]]
     def __init__(self) -> None: self._items_by_key = {}
     def update(self, key: IndexKeyT, values: Iterable[IndexValueT]) -> None:
@@ -152,7 +140,6 @@ class TupleSetIndexBuilder(Generic[IndexKeyT, IndexValueT]):
 
 @dataclass(frozen=True)
 class SourceIndex(DataclassJsonReport):
-    """Bidirectional source-address index derived from parsed code and findings."""
     files: tuple[SourceFileDigest, ...] = ()
     ast_targets: tuple[AstTargetDigest, ...] = ()
     evidence: tuple[EvidenceDigest, ...] = ()
@@ -166,12 +153,8 @@ class SourceIndex(DataclassJsonReport):
     def evidence_by_id(self) -> dict[str, EvidenceDigest]: return UniqueIdentityIndexAuthority.declarations_by_handle(self.evidence, lambda item: item.evidence_id)
     @cached_property
     def target_by_id(self) -> dict[str, AstTargetDigest]: return UniqueIdentityIndexAuthority.declarations_by_handle(self.ast_targets, lambda item: item.target_id)
-    def symbol_for_target(self, target: AstTargetDigest) -> str:
-        """Derive a target's repository symbol from its owning source file."""
-        return target.qualname if target.node_kind.is_module else f'{self.file_by_id[target.file_id].module_name}.{target.qualname}'
-    def with_findings(self, findings: Iterable[RefactorFinding]) -> SourceIndex:
-        """This index's sources with evidence rows for `findings`, and only those: which findings name a target is a fact of the findings at hand, so a state's index never keeps another state's rows."""
-        return replace(self, evidence=evidence_digests_authority_digests(SourceIndexBuildAuthority._file_ids_by_path(self.files), self.targets_by_file, UniqueIdentityIndexAuthority.declarations_by_handle(tuple(findings), lambda finding: finding.stable_id).values()))
+    def symbol_for_target(self, target: AstTargetDigest) -> str: return target.qualname if target.node_kind.is_module else f'{self.file_by_id[target.file_id].module_name}.{target.qualname}'
+    def with_findings(self, findings: Iterable[RefactorFinding]) -> SourceIndex: return replace(self, evidence=evidence_digests_authority_digests(SourceIndexBuildAuthority._file_ids_by_path(self.files), self.targets_by_file, UniqueIdentityIndexAuthority.declarations_by_handle(tuple(findings), lambda finding: finding.stable_id).values()))
     @cached_property
     def targets_by_file(self) -> TargetsByFileIndex: return TargetsByFileIndex.from_targets(self.ast_targets)
     @cached_property
@@ -189,7 +172,6 @@ class SourceIndex(DataclassJsonReport):
         return builder.to_tuple_index()
     @cached_property
     def targets_by_repository_symbol(self) -> TupleIndex[str, AstTargetDigest]:
-        """Index declarations by their module-qualified source identity."""
         builder = TupleListIndexBuilder[str, AstTargetDigest]()
         for target in self.ast_targets: builder.append(self.symbol_for_target(target), target)
         return builder.to_tuple_index()
@@ -201,58 +183,46 @@ class SourceIndex(DataclassJsonReport):
     def target_ids_by_finding_id(self) -> TupleIndex[str, str]: return self.evidence_target_relation.target_ids_by_finding_id
     @cached_property
     def finding_ids_by_target_id(self) -> TupleIndex[str, str]: return self.evidence_target_relation.finding_ids_by_target_id
-    def target_ids_for_finding_ids(self, finding_ids: Iterable[str]) -> tuple[str, ...]:
-        target_ids: set[str] = set()
-        for finding_id in finding_ids:
-            if finding_id in self.target_ids_by_finding_id: target_ids.update(self.target_ids_by_finding_id[finding_id])
-        return sorted_tuple(target_ids)
+    def target_ids_for_finding_ids(self, finding_ids: Iterable[str]) -> tuple[str, ...]: return sorted_tuple({_item for finding_id in finding_ids if finding_id in self.target_ids_by_finding_id for _item in self.target_ids_by_finding_id[finding_id]})
     def finding_ids_for_target_id(self, target_id: str) -> tuple[str, ...]: return () if target_id not in self.finding_ids_by_target_id else self.finding_ids_by_target_id[target_id]
     def source_target_keys_for_finding(self, finding: RefactorFinding) -> tuple[SourceTargetKey, ...]:
-        """Return deterministic AST target declarations touched by a finding."""
         keys_by_target_id: dict[str, SourceTargetKey] = {}
         for source_location in finding.evidence:
-            if (evidence_id := stable_source_location_id(source_location)) not in self.evidence_by_id: continue
-            for target_id in self.evidence_by_id[evidence_id].target_ids:
-                if target_id not in self.target_by_id: continue
-                target = self.target_by_id[target_id]
-                if target_id not in keys_by_target_id: keys_by_target_id[target_id] = SourceTargetKey(target_id=target_id, label=f'{target.file_path}:{target.qualname}')
+            if (evidence_id := stable_source_location_id(source_location)) in self.evidence_by_id:
+                for target_id in self.evidence_by_id[evidence_id].target_ids:
+                    if target_id not in self.target_by_id: continue
+                    target = self.target_by_id[target_id]
+                    if target_id not in keys_by_target_id: keys_by_target_id[target_id] = SourceTargetKey(target_id=target_id, label=f'{target.file_path}:{target.qualname}')
         return tuple((keys_by_target_id[target_id] for target_id in sorted(keys_by_target_id)))
 IndexedSourceAuthority = declare_record('IndexedSourceAuthority', [('source_index', 'SourceIndex'), ('sources_by_file_path', 'Mapping[str, str]')])
 CodemodSourceIndexReport = declare_record('CodemodSourceIndexReport', [('source_index', 'SourceIndex', json_report_field(included=False))], _bases=(DataclassJsonReport,), namespace={'target_count': json_report_property()(lambda self: len(self.source_index.ast_targets)), 'file_count': json_report_property()(lambda self: len(self.source_index.files)), 'evidence_count': json_report_property()(lambda self: len(self.source_index.evidence)), 'files': json_report_property()(lambda self: self.source_index.files), 'ast_targets': json_report_property(field_name='targets')(lambda self: self.source_index.ast_targets), 'evidence': json_report_property()(lambda self: self.source_index.evidence), 'target_ids_by_finding_id': json_report_property()(lambda self: self.source_index.target_ids_by_finding_id), 'finding_ids_by_target_id': json_report_property()(lambda self: self.source_index.finding_ids_by_target_id)})
 
 @dataclass(frozen=True)
 class AstTargetNodeIndex:
-    """Parsed AST nodes addressed by their canonical source-index targets."""
     nodes_by_target_id: AstTargetNodeMap
     @classmethod
     def from_modules(cls, source_index: SourceIndex, modules: Iterable[ParsedModule]) -> AstTargetNodeIndex:
-        """Join stable indexed target addresses to freshly parsed AST nodes."""
         node_index = UniqueIdentityIndexAuthority[str, AstTargetDigest, AstTargetNode]()
         for module in modules:
             artifacts = module.fact(ModuleAstTargetArtifacts).artifacts
             projected_targets_by_id = UniqueIdentityIndexAuthority.declarations_by_handle(artifacts.targets, lambda target: target.target_id)
             for target_id, node in artifacts.node_index.nodes_by_target_id.items(): node_index.add(target_id, projected_targets_by_id[target_id], node)
         current_nodes_by_target_id = node_index.values_by_handle()
-        stable_target_ids = source_index.target_by_id.keys() & current_nodes_by_target_id.keys()
-        return cls({target_id: current_nodes_by_target_id[target_id] for target_id in stable_target_ids})
+        return cls({target_id: current_nodes_by_target_id[target_id] for target_id in source_index.target_by_id.keys() & current_nodes_by_target_id.keys()})
     @classmethod
-    def from_source_mapping(cls, source_index: SourceIndex, sources_by_file_path: Mapping[str, str]) -> AstTargetNodeIndex:
-        """Parse indexed sources and derive their canonical node handles."""
-        return cls.from_modules(source_index, (source_index.module_path_authority.source_module(Path(file_path), source).parse() for file_path, source in sorted(sources_by_file_path.items())))
+    def from_source_mapping(cls, source_index: SourceIndex, sources_by_file_path: Mapping[str, str]) -> AstTargetNodeIndex: return cls.from_modules(source_index, (source_index.module_path_authority.source_module(Path(file_path), source).parse() for file_path, source in sorted(sources_by_file_path.items())))
     @property
     def function_nodes_by_target_id(self) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]: return {target_id: node for target_id, node in self.nodes_by_target_id.items() if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 AstTargetBuildArtifacts = declare_record('AstTargetBuildArtifacts', [('targets', 'tuple[AstTargetDigest, ...]'), ('node_index', 'AstTargetNodeIndex')])
 
 @dataclass(frozen=True)
 class SourceIndexBuildArtifacts:
-    """Complete source-index build output for codemod snapshot reuse."""
     source_index: SourceIndex
     node_index: AstTargetNodeIndex
     def projected_with_module_overlay(self, projected_modules: tuple[ParsedModule, ...], changed_modules: tuple[ParsedModule, ...]) -> SourceIndexBuildArtifacts:
-        """Reindex only changed modules while preserving exact target identity."""
         changed_modules_by_path = UniqueIdentityIndexAuthority.declarations_by_handle(changed_modules, lambda module: module.file_path)
-        projected_modules_by_path = UniqueIdentityIndexAuthority.declarations_by_handle(projected_modules, lambda module: module.file_path)
-        if not changed_modules_by_path.keys() <= projected_modules_by_path.keys(): raise ValueError('Changed modules must belong to the projected source state')
+        if not changed_modules_by_path.keys() <= UniqueIdentityIndexAuthority.declarations_by_handle(projected_modules, lambda module: module.file_path).keys():
+            raise ValueError('Changed modules must belong to the projected source state')
         files_by_path = UniqueIdentityIndexAuthority.declarations_by_handle(self.source_index.files, lambda source_file: source_file.file_path)
         targets_by_file = self.source_index.targets_by_file
         existing_nodes = self.node_index.nodes_by_target_id
@@ -279,7 +249,6 @@ class SourceIndexBuildArtifacts:
 _COMPOUND_TOP_LEVEL_STATEMENTS = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.Match)
 
 def iter_statement_definition_nodes(statements: Iterable[ast.stmt]) -> Iterable[ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]:
-    """Yield nested class/function statements without visiting expression trees."""
     for statement in statements:
         if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)): yield statement
         elif isinstance(statement, (ast.If, ast.For, ast.AsyncFor, ast.While)):
@@ -356,16 +325,14 @@ AstTargetDigestFamily = declare_member('AstTargetDigestFamily', (CollectedFamily
 
 @dataclass(frozen=True)
 class EvidenceTargetResolver:
-    """Resolve finding evidence coordinates to source-index target ids."""
     targets_by_file: TargetsByFileIndex
     def target_ids_for_evidence(self, evidence: SourceLocation) -> tuple[str, ...]:
-        file_targets = () if evidence.file_path not in self.targets_by_file else self.targets_by_file[evidence.file_path]
         symbol = evidence.subject_symbol
         symbol_matches: list[AstTargetDigest] = []
         non_module_matches: list[AstTargetDigest] = []
         module_matches: list[AstTargetDigest] = []
         line_matches: list[AstTargetDigest] = []
-        for target in file_targets:
+        for target in () if evidence.file_path not in self.targets_by_file else self.targets_by_file[evidence.file_path]:
             if not target.contains_line(evidence.line): continue
             line_matches.append(target)
             if target.matches_symbol(symbol): symbol_matches.append(target)
@@ -383,7 +350,6 @@ def evidence_digests_authority_digests(file_ids_by_path: dict[str, str], targets
 
 @dataclass(frozen=True)
 class SourceIndexBuildAuthority:
-    """Build and warm the source-address index from parsed modules and findings."""
     modules: tuple[ParsedModule, ...]
     findings: tuple[RefactorFinding, ...]
     def build(self) -> SourceIndex: return self.build_artifacts().source_index
@@ -402,7 +368,6 @@ class SourceIndexBuildAuthority:
         return SourceIndexBuildArtifacts(source_index=source_index, node_index=target_artifacts.node_index)
     _LAZY_ARTIFACT_WAVE_SIZE: ClassVar[int] = 128
     def build_lazy_artifacts(self) -> SourceIndexBuildArtifacts:
-        """Build SourceIndex using bounded-wave SQLite-cached AstTargetDigestFamily."""
         files = self._file_digests()
         targets: list[AstTargetDigest] = []
         wave_size = self._LAZY_ARTIFACT_WAVE_SIZE
@@ -445,14 +410,8 @@ class SourceIndexBuildAuthority:
 
 def _source_index_build_authority(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildAuthority: return SourceIndexBuildAuthority(modules=tuple(modules), findings=tuple(findings))
 
-def build_source_index(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndex:
-    """Build a source-address index from parsed modules and emitted findings."""
-    return _source_index_build_authority(modules, findings).build()
+def build_source_index(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndex: return _source_index_build_authority(modules, findings).build()
 
-def build_source_index_artifacts(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildArtifacts:
-    """Build a source index and parsed-node cache from one AST traversal."""
-    return _source_index_build_authority(modules, findings).build_artifacts()
+def build_source_index_artifacts(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildArtifacts: return _source_index_build_authority(modules, findings).build_artifacts()
 
-def build_lazy_source_index_artifacts(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildArtifacts:
-    """Build a source index from cached target digests with an on-demand AST node cache."""
-    return _source_index_build_authority(modules, findings).build_lazy_artifacts()
+def build_lazy_source_index_artifacts(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildArtifacts: return _source_index_build_authority(modules, findings).build_lazy_artifacts()

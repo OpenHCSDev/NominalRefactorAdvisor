@@ -1,10 +1,3 @@
-"""What an agent is trying to do, and the `nra` command that does it.
-
-One declaration of the task-first table: `nra --help` renders every section, `nra query
---help` and `nra codemod --help` render their own, so the three screens never disagree
-about which command answers which question.
-"""
-
 from __future__ import annotations
 from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -22,7 +15,6 @@ MERGE_GATE = AgentTask('Can I merge? (NEW: 0; Compression -LOC frontier + genera
 GATE = AgentTaskSection('Prove it before you merge:', (MERGE_GATE, AgentTask('Prove a cleanup PR compressed structure (blocks salami-slicing)', 'nra PATHS --diff-base origin/main --fail-on-new --require-compression'), AgentTask('Credit cross-repo net LOC & sibling consumers on multi-repo refactors', 'nra PATHS --with SIBLING --diff-base origin/main --fail-on-new --require-compression'), AgentTask('Enforce a minimum net LOC + structural reduction', 'nra PATHS --diff-base origin/main --fail-on-new --min-net-reduction 20'), AgentTask('Did my refactor change behaviour?', 'nra verify --diff-base origin/main --probe probe.py'), AgentTask('Clear a whole pattern class at once', 'nra PATHS --class P37 --expect-zero'), AgentTask('Rank multi-step refactors by edit-surface payoff', 'nra PKG --search-refactors'), AgentTask('Synthesize and apply the top refactor frontier in one pass', 'nra fix --frontier --apply --drop-failing PKG'), AgentTask('Every finding, cached (plans & economics on by default)', 'nra PATHS --raw-findings [--json]'), AgentTask('Run the NRA checkout you are editing', 'nra --from CHECKOUT ARGS...')))
 
 def render_sections(sections: Iterable[AgentTaskSection]) -> str:
-    """The sections, their task column aligned across all of them."""
     chosen = tuple(sections)
     width = max((len(task.question) for section in chosen for task in section.tasks))
     return '\n\n'.join((section.render(width) for section in chosen))

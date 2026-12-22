@@ -1,18 +1,3 @@
-"""Families whose methods all take the same leading argument: a missing bound owner.
-
-`MetadataHandler` (arraypipe) declares sixteen methods whose first parameter after `self` is
-`dataset_root: str | Path`; every caller threads one root through several of them, and some
-methods answer one fact from another (`get_metadata_pixel_size` returns `get_pixel_size(...)`
-or a default). The family is missing an owner bound to the argument: `handler.read(root)`
-gives an object whose properties are those facts, computed once (IMPL-12 / IDEN-5).
-
-Three signals, each read from the query index:
-- shared leading argument: at least `--min-methods` methods a class introduces take the same
-  first explicit parameter;
-- co-calls: one scope passes the same expression as that argument to two or more of them;
-- derived pairs: one public method calls another with its own leading parameter, so one fact
-  is answered twice (a lenient getter wrapping a strict one).
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -31,19 +16,16 @@ DerivedPair = declare_record('DerivedPair', [('answering', 'str'), ('answered_fr
 
 @dataclass(frozen=True)
 class WrapperPair(DerivedPair):
-    """A method whose whole body is a sibling's answer plus `fallback`: one fact, two names."""
     fallback: str
     @property
     def text(self) -> str: return f'{super().text}: {self.fallback}'
 BoundArgumentFamily = declare_record('BoundArgumentFamily', [('owner', 'str'), ('parameter', 'str'), ('methods', 'tuple[str, ...]'), ('introducers', 'tuple[str, ...]'), ('co_calls', 'tuple[str, ...]'), ('derived_pairs', 'tuple[DerivedPair, ...]'), ('wrapper_pairs', 'tuple[WrapperPair, ...]'), ('codemod_hint', 'str')], _bases=(TextReportRow,), namespace={'strength': property(lambda self: (len(self.wrapper_pairs), len(self.co_calls), len(self.derived_pairs), len(self.methods))), 'lines': lambda self: [f"  {self.owner.rsplit('.', 1)[-1]} [{self.location}]: {len(self.methods)} methods take `{self.parameter}` first; {len(self.co_calls)} co-call scope(s), {len(self.derived_pairs)} derived pair(s), {len(self.wrapper_pairs)} wrapper pair(s)", f"    methods: {', '.join(self.methods)}", *([f"    introduced across: {', '.join(self.introducers)}"] if len(self.introducers) > 1 else []), *(f'    co-call  {co_call}' for co_call in self.co_calls), *(f'    wrapper  {pair.text}' for pair in self.wrapper_pairs), *(f'    derived  {pair.text}' for pair in self.derived_pairs if DerivedPair(pair.answering, pair.answered_from) not in {DerivedPair(w.answering, w.answered_from) for w in self.wrapper_pairs}), f'    Next: {self.codemod_hint}']})
 
 def _bound_argument_families_introducer(index: RepositoryQueryIndex, method_fqn: str) -> str:
-    """The topmost class in the declaring class's MRO that declares the method."""
     cls, _, name = method_fqn.rpartition('.')
     return next((f'{ancestor}.{name}' for ancestor in reversed(index.c3_mro(cls)) if (record := index.classes_by_fqn.get(ancestor)) is not None and any((member[0] == name for member in record.members))), method_fqn)
 
 def _bound_argument_families_groups(index: RepositoryQueryIndex, min_methods: int) -> dict[tuple[str, str], dict[str, tuple[str, str]]]:
-    """(family root, leading parameter) -> method name -> (introducing class, annotation). A subclass that introduces more methods on the same parameter joins its topmost such ancestor: one hierarchy threading one argument is one family."""
     introduced: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
     for func_fqn, (leading, annotation) in index.leading_params.items():
         if (cls := func_fqn.rpartition('.')[0]) in index.classes_by_fqn and _bound_argument_families_introducer(index, func_fqn) == func_fqn: introduced[cls, leading][func_fqn.rpartition('.')[2]] = (cls, annotation)
@@ -67,8 +49,7 @@ def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_m
             if caller_key == key and leading_arg == key[1]:
                 if not caller_name.startswith('_') and (not member.startswith('_')) and (caller_name != member): derived[key].add(DerivedPair(caller_name, member))
                 continue
-            site = (index.relpath(module.source_path), scope, leading_arg)
-            co_called[key][site].add(f'{member}@{line}')
+            co_called[key][index.relpath(module.source_path), scope, leading_arg].add(f'{member}@{line}')
     rows = []
     for (cls, leading), methods in groups.items():
         record = index.classes_by_fqn[cls]

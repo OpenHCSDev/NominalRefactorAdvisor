@@ -1,4 +1,3 @@
-"""Detect manually enumerated crossing capability products via bipartite graph optimization."""
 from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
@@ -13,17 +12,13 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.refactor_concepts import ClassBodyCompositionConcept
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import PrewarmSynthesizerMixin
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.refactors.product_mixins import plan_from_bundles
 
 class ManualProductEnumerationDetector(FocusedClassOverlapDetectorBase[ProductFactorizationCandidate], PrewarmSynthesizerMixin, FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassBodyCompositionConcept):
-    """Three or more classes manually enumerating crossing capability bundles."""
     finding_spec = finding_spec_template(PatternId.MANUAL_PRODUCT_ENUMERATION, 'Classes manually enumerate a crossing product of capabilities', 'Three or more classes in a connected component manually re-declare crossing capability bundles (single-parent ancestry gap d_down > 0), including manual Cartesian products. Extracting pairwise mixins one overlap at a time leaves the crossing fragmented; declaring each orthogonal capability mixin once and composing them via multiple inheritance at the owner derives the whole product automatically (Paper 1 Proposition 4.2, Theorem 4.5, Corollary 4.12).', 'one orthogonal mixin per capability bundle composed via multiple inheritance at the owning classes', 'connected component of >= 3 classes with >= 2 crossing capability bundles (each >= 1 identical concrete method or >= 2 identical declarations) and positive single-parent ancestry gap d_down > 0', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST))
     finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.summary(), evidence=lambda candidate: candidate.evidence, metrics=lambda candidate: candidate.metrics())
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
@@ -64,8 +59,7 @@ class ManualProductEnumerationDetector(FocusedClassOverlapDetectorBase[ProductFa
         if context is None: return self.stopped_evaluation(NeedsInput('a manual product enumeration finding needs source context', NeededInput.PROOF))
         try:
             if not (bundles := finding.metrics.product_factorization_bundles()): raise NeedsInput('a manual product enumeration finding needs its bundles', NeededInput.PROOF)
-            if (plan := plan_from_bundles(context.execution_snapshot(), finding.metrics.product_factorization_family_base(), bundles)) is None:
-                raise NeedsInput('crossing capability bundles are no longer present in the current source', NeededInput.PROOF)
+            plan = NeedsInput.require_some(plan_from_bundles(context.execution_snapshot(), finding.metrics.product_factorization_family_base(), bundles), 'crossing capability bundles are no longer present in the current source', NeededInput.PROOF)
             base_pick = finding.metrics.picked_base
             owner_name = finding.metrics.base_pick_owner_name(finding.authority_evidence)
             if not (explicit_axes := (() if base_pick is None else base_pick.explicit_product_axes())): raise NeedsInput(plan.owner_pick_hint(owner_name), NeededInput.OWNER_PICK)

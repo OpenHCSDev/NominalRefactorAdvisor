@@ -1,12 +1,10 @@
-"""Current-source reproof contracts for semantic codemod operations."""
 from __future__ import annotations
-from nominal_refactor_advisor.captured_reference import CapturedReferenceViolation
+from nominal_refactor_advisor.captured_reference import CapturedReferenceViolation, CapturedReferenceRejection
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import ClassVar, TypeVar
-from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection
+from typing import ClassVar, TypeVar, Any
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
@@ -19,18 +17,14 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
-from typing import Any
 SourceReproofValueT = TypeVar('SourceReproofValueT')
 ReproofCauseDiagnostic = declare_record('ReproofCauseDiagnostic', [('violation', 'CapturedReferenceViolation | None'), ('message', 'str')], _bases=(CodemodPayloadRecord,))
 
 @dataclass(frozen=True)
 class SourceReproofDiagnostic(SourceRewriteTargetPreflightDetail):
-    """Source target and the ordered evidence that stopped it, without runtime object graphs."""
     causes: tuple[ReproofCauseDiagnostic, ...]
     @property
-    def message(self) -> str:
-        """The selected source target and every retained cause, including its address."""
-        return f'{json_report_object(self.target)}: ' + ' <- '.join((cause.message for cause in self.causes))
+    def message(self) -> str: return f'{json_report_object(self.target)}: ' + ' <- '.join((cause.message for cause in self.causes))
     @classmethod
     def from_error(cls, target: SourceRewriteTarget, error: BaseException) -> SourceReproofDiagnostic:
         causes = []
@@ -44,29 +38,20 @@ class SourceReproofDiagnostic(SourceRewriteTargetPreflightDetail):
 
 @dataclass(frozen=True, kw_only=True)
 class SourceReprovedOperation(RefactorRecipeOperation):
-    """Operation whose physical edits must be re-derived from current source."""
     def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
-        """Edits derived on the current source holding the files this operation creates: a recipe's rewrite context already holds them, and a probe of the operation alone gets them here."""
         snapshot = context.execution_snapshot()
         if (uncreated := tuple((creation for creation in self.source_file_creations(context) if creation.file_path not in snapshot.sources_by_file_path))): snapshot = snapshot.with_source_file_creations(uncreated)
         return snapshot.retained_operation_derivation((self, SourceReprovedOperation.source_edits), lambda: self.required_reproof(lambda: self.source_edits_from_snapshot(snapshot)))
     def required_reproof(self, derivation: Callable[[], SourceReproofValueT]) -> SourceReproofValueT:
-        """Evaluate one current-source derivation through the shared failure contract."""
         try: return derivation()
         except CodemodOperationPreflightError: raise
         except ValueError as error: raise self.failed_preflight(error) from error
     def simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]: return self.required_reproof(lambda: self.reproved_simulation_reports(simulation))
-    def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
-        """Inspect declared relations against the rendered document under reproof."""
-        return super().simulation_reports(simulation)
+    def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]: return super().simulation_reports(simulation)
     def declared_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]: return self.required_reproof(lambda: self.current_source_authority_claims(context))
-    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
-        """Derive authority claims only from the current source snapshot."""
-        return super().declared_authority_claims(context)
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]: return super().declared_authority_claims(context)
     def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return self.required_reproof(lambda: self.current_source_architecture_guard_rules(context))
-    def current_source_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
-        """Derive post-refactor invariants only from the current source snapshot."""
-        return super().declared_architecture_guard_rules(context)
+    def current_source_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return super().declared_architecture_guard_rules(context)
     preflight_passed_message: ClassVar[str] = ''
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         if not (message := type(self).preflight_passed_message): return super().preflight_reports(context)
@@ -80,12 +65,10 @@ class SourceReprovedOperation(RefactorRecipeOperation):
         return stopped
     @abstractmethod
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: raise NotImplementedError
-
 RepositorySourceReprovedOperation = declare_record('RepositorySourceReprovedOperation', [('source_dependency_scope', 'ClassVar[CodemodSourceDependencyScope]', CodemodSourceDependencyScope.REPOSITORY)], _bases=(SourceReprovedOperation,), kw_only=True)
 
 @dataclass(frozen=True, kw_only=True)
 class DerivationBackedReprovedOperationABC(RepositorySourceReprovedOperation):
-    """Repository-scoped reproved operation delegating edits to `required_derivation(snapshot)`."""
     @abstractmethod
     def required_derivation(self, snapshot: CodemodSourceSnapshot) -> Any: raise NotImplementedError
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return self.required_derivation(snapshot).source_edits()

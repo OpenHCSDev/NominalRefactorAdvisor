@@ -1,5 +1,5 @@
-"""Lexical dependency projection for movable Python declarations."""
 from __future__ import annotations
+from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import copy
@@ -21,11 +21,9 @@ from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 MovableDeclaration: TypeAlias = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.Assign | ast.AnnAssign | ast.TypeAlias | ast.If
 
 def _has_private_identifiers(nodes: tuple[ast.AST, ...]) -> bool:
-    names = (*(node.id for node in nodes if isinstance(node, ast.Name)), *(node.attr for node in nodes if isinstance(node, ast.Attribute)), *(node.arg for node in nodes if isinstance(node, ast.arg)), *(node.name for node in nodes if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))))
-    return any((name.startswith('__') and (not name.endswith('__')) for name in names))
+    return any((name.startswith('__') and (not name.endswith('__')) for name in (*(node.id for node in nodes if isinstance(node, ast.Name)), *(node.attr for node in nodes if isinstance(node, ast.Attribute)), *(node.arg for node in nodes if isinstance(node, ast.arg)), *(node.name for node in nodes if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))))))
 
 class ClassScopeDependency(AttributedStrEnum):
-    """Python syntax whose meaning can depend on its enclosing class owner."""
     SUPER_REFERENCE = ('super_reference', lambda nodes: any((isinstance(node, ast.Name) and node.id == 'super' for node in nodes)), 'preserve the super binding, current class cell, and receiver/MRO lookup; source-level composed ancestry alone is not a runtime certificate')
     CLASS_CELL_REFERENCE = ('class_cell_reference', lambda nodes: any((isinstance(node, ast.Name) and node.id == '__class__' for node in nodes)), 'preserve class-cell identity and current contents')
     PRIVATE_NAME_MANGLING = ('private_name_mangling', _has_private_identifiers, 'preserve the identifiers Python compiles under the original class name')
@@ -103,7 +101,6 @@ class ClassScopeDependency(AttributedStrEnum):
         return tuple(found)
 
 class ModuleBindingResolutionPhase(AttributedStrEnum):
-    """Module snapshot from which one direct source reference resolves."""
     SOURCE_POSITION = ('source_position', lambda line: line)
     FINAL_MODULE = ('final_module', lambda _line: None)
     snapshot_line_resolver: Callable[[int], int | None]
@@ -111,7 +108,6 @@ class ModuleBindingResolutionPhase(AttributedStrEnum):
     def snapshot_line_at(self, line: int) -> int | None: return self.snapshot_line_resolver(line)
 
 class DeclarationDependencyUse(AttributedStrEnum):
-    """Execution context and evaluation policy of an external reference."""
     EXECUTION = ('execution', True, False, lambda phase, _eager: phase)
     EVALUATED_ANNOTATION = ('evaluated_annotation', True, True, lambda phase, eager: phase if eager else ModuleBindingResolutionPhase.FINAL_MODULE)
     DEFERRED_ANNOTATION = ('deferred_annotation', False, False, lambda _phase, _eager: ModuleBindingResolutionPhase.FINAL_MODULE)
@@ -122,7 +118,6 @@ class DeclarationDependencyUse(AttributedStrEnum):
 
 @dataclass(frozen=True)
 class ModuleNameReferenceSurface(ModuleNameReferenceScope):
-    """One direct source name and its module-binding evaluation phase."""
     reference: ast.Name
     use: DeclarationDependencyUse
     binding_phase: ModuleBindingResolutionPhase
@@ -137,7 +132,6 @@ class ModuleNameReferenceSurface(ModuleNameReferenceScope):
 
 @dataclass(frozen=True)
 class DeclarationDependencyProjection:
-    """External names partitioned by their use in moved declarations."""
     execution_names: frozenset[str]
     evaluated_annotation_names: frozenset[str]
     deferred_annotation_names: frozenset[str]
@@ -156,7 +150,6 @@ class DeclarationDependencyProjection:
 
 @dataclass(frozen=True)
 class ModuleLexicalDependencyProjection:
-    """Reference-bearing dependency surfaces from one lexical traversal."""
     name_surfaces: tuple[ModuleNameReferenceSurface, ...]
     stringized_annotations: tuple[StringizedAnnotationSurface, ...]
     annotation_count: int
@@ -165,18 +158,11 @@ class ModuleLexicalDependencyProjection:
     stringized_stmt_indices: tuple[int, ...] = ()
     def names_for_use(self, use: DeclarationDependencyUse) -> frozenset[str]: return frozenset((surface.reference.id for surface in self.name_surfaces if surface.use is use))
     @cached_property
-    def direct_external_bindings(self) -> tuple[ModuleNameReferenceSurface, ...]:
-        """Direct-source reads that no enclosing function or class scope binds: the module, a builtin, or nothing must answer them."""
-        return tuple((surface for surface in self.name_bindings if surface.use.is_direct_source and surface.resolution is LexicalNameResolution.EXTERNAL))
+    def direct_external_bindings(self) -> tuple[ModuleNameReferenceSurface, ...]: return tuple((surface for surface in self.name_bindings if surface.use.is_direct_source and surface.resolution is LexicalNameResolution.EXTERNAL))
     @cached_property
     def direct_name_surfaces(self) -> tuple[ModuleNameReferenceSurface, ...]: return tuple((surface for surface in self.name_surfaces if surface.use.is_direct_source))
     @classmethod
     def require_class_body_independence(cls, node: ast.ClassDef) -> None:
-        """Check direct lexical dependencies before removing a class scope.
-
-            Compare references by AST identity, not just name: a lambda's parameter
-            may shadow a class field with exactly the same spelling.
-            """
         if node.decorator_list or node.keywords or _type_parameter_names(node): raise ValueError('class scope header contains unrepresented declarations')
         if any((isinstance(statement, ast.AnnAssign) for statement in node.body)): raise ValueError('class scope contains annotations not carried by the declaration')
         if (dependencies := ClassScopeDependency.from_node(node)): raise ValueError(f"class scope dependencies: {', '.join(dependencies)}")
@@ -190,8 +176,6 @@ class ModuleLexicalDependencyProjection:
         cls,
         statement: ast.stmt,
     ) -> list[str]:
-        """Collect external name IDs referenced by one standalone statement
-        without polluting the module-level WeakKeyDictionary cache."""
         ast_type = ast.AST
         list_type = list
         name_type = ast.Name
@@ -367,22 +351,19 @@ class ModuleLexicalDependencyProjection:
         projection = cls(name_surfaces=tuple(collector.name_surfaces), stringized_annotations=tuple(collector.stringized_annotation_surfaces), annotation_count=collector.annotation_count, name_bindings=tuple(collector.name_bindings), name_surface_stmt_indices=tuple(collector.name_surface_stmt_indices), stringized_stmt_indices=tuple(collector.stringized_stmt_indices))
         _MODULE_LEXICAL_DEPENDENCY_CACHE[module] = projection
         return projection
-    @property
-    def external_name_references(self) -> tuple[ast.Name, ...]: return tuple((surface.required_reference for surface in self.direct_name_surfaces))
+    external_name_references = CollectionAttributeProjection('direct_name_surfaces', 'required_reference')
     @property
     def direct_annotation_name_surfaces(self) -> tuple[ModuleNameReferenceSurface, ...]: return tuple((surface for surface in self.direct_name_surfaces if surface.use.is_direct_annotation))
     def external_surfaces_named(self, name: str) -> tuple[ModuleNameReferenceSurface, ...]: return tuple((surface for surface in self.direct_name_surfaces if surface.reference.id == name))
     def external_references_named(self, name: str) -> tuple[ast.Name, ...]: return tuple((surface.required_reference for surface in self.external_surfaces_named(name)))
     def referenced_names_among(self, names: Iterable[str]) -> frozenset[str]:
-        """Project candidate module references from retained source evidence."""
         candidates = frozenset(names)
         return frozenset((surface.reference.id for surface in self.direct_name_surfaces if surface.reference.id in candidates)) | frozenset((name for name in candidates if any((surface.reference_count(name) and surface.resolves_module_name(name, None) for surface in self.stringized_annotations))))
     def referenced_names_excluding_statements(self, excluded_stmt_indices: frozenset[int], names: Iterable[str]) -> frozenset[str]:
-        """Project candidate module references outside excluded top-level statements."""
         if not excluded_stmt_indices: return self.referenced_names_among(names)
         if not (candidates := frozenset(names)): return frozenset()
-        direct_names = frozenset((surface.reference.id for surface, stmt_idx in zip(self.name_surfaces, self.name_surface_stmt_indices) if stmt_idx not in excluded_stmt_indices and surface.use.is_direct_source and (surface.reference.id in candidates)))
-        if not (remaining := (candidates - direct_names)) or not self.stringized_annotations: return direct_names
+        if not (remaining := (candidates - (direct_names := frozenset((surface.reference.id for surface, stmt_idx in zip(self.name_surfaces, self.name_surface_stmt_indices) if stmt_idx not in excluded_stmt_indices and surface.use.is_direct_source and (surface.reference.id in candidates)))))) or not self.stringized_annotations:
+            return direct_names
         retained_stringized = tuple((surface for surface, stmt_idx in zip(self.stringized_annotations, self.stringized_stmt_indices) if stmt_idx not in excluded_stmt_indices))
         return direct_names if not retained_stringized else direct_names | frozenset((name for name in remaining if any((surface.reference_count(name) and surface.resolves_module_name(name, None) for surface in retained_stringized))))
 
@@ -390,16 +371,11 @@ _MODULE_LEXICAL_DEPENDENCY_CACHE: weakref.WeakKeyDictionary[ast.Module, ModuleLe
 
 @dataclass(frozen=True)
 class FunctionBindingsABC(ABC):
-    """Recover owned reads after removing the selected lexical bindings once."""
     node: ast.FunctionDef | ast.AsyncFunctionDef
     @abstractmethod
-    def selected_names(self) -> frozenset[str]:
-        """The bindings removed by this projection."""
-        raise NotImplementedError
+    def selected_names(self) -> frozenset[str]: raise NotImplementedError
     @abstractmethod
-    def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
-        """Project the function without this binding, retaining reference identities."""
-        raise NotImplementedError
+    def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef: raise NotImplementedError
     def required_references(self) -> tuple[ast.Name, ...]:
         without_binding = self.without_binding()
         bindings = FunctionBindingProjection.from_function(without_binding)
@@ -416,7 +392,6 @@ class FunctionBindingsABC(ABC):
 
 @dataclass(frozen=True)
 class FunctionBindingABC(FunctionBindingsABC):
-    """One selected binding using the shared multi-binding reference proof."""
     binding_name: str
     selection_type: ClassVar[type[FunctionNamedBindingsABC]]
     def selected_names(self) -> frozenset[str]: return frozenset((self.binding_name,))
@@ -424,7 +399,6 @@ class FunctionBindingABC(FunctionBindingsABC):
 FunctionNamedBindingsABC = declare_record('FunctionNamedBindingsABC', [('binding_names', 'frozenset[str]')], _bases=(FunctionBindingsABC,), namespace={'selected_names': lambda self: self.binding_names})
 
 class ParameterBindingSelection(FunctionBindingsABC):
-    """Remove selected parameters without changing reference identities."""
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
         if (missing := ((names := self.selected_names()) - LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node))): raise ValueError(f'No parameters {sorted(missing)!r} on {self.node.name!r}')
         arguments = copy.copy(self.node.args)
@@ -439,7 +413,6 @@ FunctionParameterBindings = declare_record('FunctionParameterBindings', _bases=(
 FunctionParameterBinding = declare_record('FunctionParameterBinding', _bases=(FunctionBindingABC, ParameterBindingSelection), namespace={'selection_type': FunctionParameterBindings})
 
 class LocalBindingSelection(FunctionBindingsABC):
-    """Select and remove direct single-name initializers in one pass."""
     @cached_property
     def assignments_by_name(self) -> dict[str, ast.stmt]: return {SingleAssignmentAndValueNameProjection(statement).required_name: statement for statement in NamedAssignmentSelection(tuple(sorted(self.selected_names()))).statements(self.node.body)}
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
@@ -464,7 +437,6 @@ FunctionLocalBinding = declare_record('FunctionLocalBinding', _bases=(FunctionBi
 
 @dataclass(frozen=True)
 class FunctionBindingSelections(FunctionBindingsABC):
-    """Joint parameter/local selection, sharing the final lexical traversal."""
     selections: tuple[FunctionBindingsABC, ...]
     def selected_names(self) -> frozenset[str]: return frozenset().union(*(selection.selected_names() for selection in self.selections))
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
@@ -478,7 +450,6 @@ class FunctionBindingSelections(FunctionBindingsABC):
 
 @dataclass(frozen=True)
 class _AnnotatedAssignmentReads(StatementValueQuestion[None]):
-    """A valued annotation reads its value, then its target; a bare one reads neither."""
     collector: _DeclarationDependencyCollector
     target: ast.expr
     def _visit_value(self, value: ast.expr) -> None: self.collector.visit(value)
@@ -490,9 +461,7 @@ class _AnnotatedAssignmentReads(StatementValueQuestion[None]):
 _TypeAliasAnnotatedAssignmentReads = declare_record('_TypeAliasAnnotatedAssignmentReads', _bases=(_AnnotatedAssignmentReads,), namespace={'_visit_value': lambda self, value: (self.collector.visit_annotation(value), None)[1]})
 
 class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeContext, DictionaryEvaluationVisitor[None]):
-    """Resolve names against the lexical scopes carried by moved declarations."""
     def visit_unordered_annotations(self, roots: tuple[ast.expr, ...]) -> None:
-        """Inventory cannot choose class bindings from an unknown root order."""
         if (scope := self._active_class_scope) is None:
             super().visit_unordered_annotations(roots)
             return
@@ -596,7 +565,6 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
                 if surface.expression is not None: self._visit_deferred_annotation(surface.expression)
     visit_annotation = _visit_annotation
     def _visit_deferred_annotation(self, expression: ast.expr) -> None:
-        """Visit names recursively encoded by one annotation string."""
         with self._dependency_use(DeclarationDependencyUse.DEFERRED_ANNOTATION):
             self.visit(expression)
             for surface in StringizedAnnotationSurface.from_annotation(expression):
@@ -649,7 +617,6 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
         self.visit(node.left)
         self._visit_short_circuit(node.comparators)
     def _visit_unproved_control_flow(self, node: ast.AST) -> None:
-        """Retain uncertainty for effects needing loop or exception path proofs."""
         if (scope := self._active_class_scope) is None:
             self.generic_visit(node)
             return

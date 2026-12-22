@@ -10,7 +10,6 @@ from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImpo
 
 @dataclass(frozen=True, kw_only=True)
 class InheritDeclaredContractOperation(SourceReprovedOperation, DeclaredNameImport):
-    """Add a stateless production ABC base class onto a conforming test class."""
     contract_file_path: str
     contract_name: str
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
@@ -23,7 +22,6 @@ class InheritDeclaredContractOperation(SourceReprovedOperation, DeclaredNameImpo
         source_text = snapshot.sources_by_file_path[source_path]
         geometry = SourceTextGeometry(source_text)
         line_start, line_end = geometry.line_span_offsets(node.lineno, node.lineno)
-        line_text = source_text[line_start:line_end]
-        if (matched := re.compile(f'^(\\s*class\\s+{re.escape(node.name)})(?:\\(\\s*\\))?:').match(line_text)) is None:
+        if (matched := re.compile(f'^(\\s*class\\s+{re.escape(node.name)})(?:\\(\\s*\\))?:').match(source_text[line_start:line_end])) is None:
             raise NeedsInput(f'could not locate single-line class header for `{node.name}` at {source_path}:{node.lineno}', NeededInput.PROOF)
         return geometry.nominal_edit(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=line_start, end_offset=line_start + matched.end(), replacement_source=f'{matched.group(1)}({self.contract_name}):'),), rationale=self.rationale_text(f'Inherit declared production contract `{self.contract_name}` on `{node.name}`.'))

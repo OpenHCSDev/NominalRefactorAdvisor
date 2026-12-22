@@ -1,4 +1,3 @@
-"""Absolute scan-deadline authority shared by CLI and analysis phases."""
 from __future__ import annotations
 import signal
 import threading
@@ -10,11 +9,6 @@ from time import monotonic
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken
 
 class ScanDeadlineExceeded(Exception):
-    """Raised when a scan crosses its declared absolute wall-clock budget.
-
-    A spent budget is not an operating-system failure: as an OSError it was
-    swallowed by the cache stores' ``except OSError`` whenever the wall timer
-    fired inside one."""
     def __init__(self, deadline: ScanDeadline) -> None:
         self.budget_seconds = deadline.budget_seconds
         self.elapsed_seconds = deadline.elapsed_seconds
@@ -23,7 +17,6 @@ class ScanDeadlineExceeded(Exception):
 
 @dataclass
 class ScanDeadline:
-    """One monotonic execution deadline that excludes pre-admission queue wait."""
     budget_seconds: float
     started_at: float
     stage: str = 'startup'
@@ -37,13 +30,11 @@ class ScanDeadline:
     @property
     def remaining_seconds(self) -> float: return max(0.0, self.budget_seconds - self.elapsed_seconds)
     def suspend_for_queue(self) -> None:
-        """Pause admitted execution accounting while waiting in an admission queue."""
         if self.paused_at is not None: return
         self.paused_at = monotonic()
         self.stage = 'queued'
         if self._alarm_armed: signal.setitimer(signal.ITIMER_REAL, 0.0)
     def resume_from_queue(self) -> None:
-        """Resume admitted execution accounting once a worker or lock slot is granted."""
         if self.paused_at is None: return
         self.queued_seconds += max(0.0, monotonic() - self.paused_at)
         self.paused_at = None
@@ -56,16 +47,13 @@ class ScanDeadline:
 _ACTIVE_SCAN_DEADLINE: ContextVar[ScanDeadline | None] = ContextVar('active_scan_deadline', default=None)
 
 def scan_deadline_checkpoint(stage: str) -> None:
-    """Check the active deadline and cooperative cancel token, if any."""
     ExecutionCancelToken.check(stage)
     if (deadline := _ACTIVE_SCAN_DEADLINE.get()) is not None: deadline.checkpoint(stage)
 
 def suspend_active_scan_deadline_for_queue() -> None:
-    """Pause the active execution deadline while waiting for admission."""
     if (deadline := _ACTIVE_SCAN_DEADLINE.get()) is not None: deadline.suspend_for_queue()
 
 def resume_active_scan_deadline_from_queue() -> None:
-    """Resume the active execution deadline once admitted."""
     if (deadline := _ACTIVE_SCAN_DEADLINE.get()) is not None: deadline.resume_from_queue()
 
 @contextmanager
@@ -74,7 +62,6 @@ def enforce_scan_deadline(
     *,
     hard_timeout: Callable[[ScanDeadlineExceeded], None] | None = None,
 ) -> Iterator[None]:
-    """Activate cooperative checks plus a hard main-thread wall timer."""
     token = _ACTIVE_SCAN_DEADLINE.set(deadline)
     alarm_supported = (
         threading.current_thread() is threading.main_thread()

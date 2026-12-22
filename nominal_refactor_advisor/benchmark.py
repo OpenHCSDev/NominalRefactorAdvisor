@@ -1,4 +1,3 @@
-"""Reproducible cold/warm focused-scan benchmark runner."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -41,7 +40,6 @@ def rss_bytes(root_pid: int) -> int | None:
 
 @dataclass(frozen=True, kw_only=True)
 class FocusedScanBenchmark:
-    """Run NRA twice against the same targets and isolated cache."""
     python_executable: Path
     advisor_root: Path
     targets: tuple[Path, ...]
@@ -91,21 +89,13 @@ class FocusedScanBenchmark:
         except json.JSONDecodeError as error: return ({}, (stderr_text.strip() or stdout_text.strip() or str(error))[-2000:])
         return ({}, 'benchmark subprocess emitted a non-object JSON payload') if not isinstance(payload, dict) else (payload, None)
     @staticmethod
-    def _optional_int(payload: object, key: str) -> int | None:
-        if not isinstance(payload, dict): return None
-        return value if isinstance((value := payload.get(key)), int) and (not isinstance(value, bool)) else None
+    def _optional_int(payload: object, key: str) -> int | None: return None if not isinstance(payload, dict) else value if isinstance((value := payload.get(key)), int) and (not isinstance(value, bool)) else None
     @staticmethod
-    def _optional_str(payload: object, key: str) -> str | None:
-        if not isinstance(payload, dict): return None
-        return value if isinstance((value := payload.get(key)), str) else None
+    def _optional_str(payload: object, key: str) -> str | None: return None if not isinstance(payload, dict) else value if isinstance((value := payload.get(key)), str) else None
     @staticmethod
-    def _optional_bool(payload: object, key: str) -> bool | None:
-        if not isinstance(payload, dict): return None
-        return value if isinstance((value := payload.get(key)), bool) else None
+    def _optional_bool(payload: object, key: str) -> bool | None: return None if not isinstance(payload, dict) else value if isinstance((value := payload.get(key)), bool) else None
     @staticmethod
-    def _optional_float(payload: object, key: str) -> float | None:
-        if not isinstance(payload, dict): return None
-        return float(value) if isinstance((value := payload.get(key)), (int, float)) else None
+    def _optional_float(payload: object, key: str) -> float | None: return None if not isinstance(payload, dict) else float(value) if isinstance((value := payload.get(key)), (int, float)) else None
 
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='Measure cold and warm focused NRA loop scans.')
@@ -128,7 +118,6 @@ def _report_failed(report: FocusedScanBenchmarkReport, args: argparse.Namespace)
     return True if any((run.return_code != 0 or run.timed_out or run.payload_error is not None or (run.scan_mode != 'focused_local_partial') or (run.scan_complete is not False) or (run.finding_count is None) for run in runs)) or report.cold.finding_count != report.warm.finding_count else any((_exceeds(report.cold.wall_seconds, args.max_cold_seconds), _exceeds(report.cold.peak_rss_mb, args.max_cold_rss_mb), _exceeds(report.warm.wall_seconds, args.max_warm_seconds), _exceeds(report.warm.peak_rss_mb, args.max_warm_rss_mb)))
 
 def main(argv: list[str] | None=None) -> int:
-    """Run the benchmark CLI and return a budget-aware process status."""
     args = _argument_parser().parse_args(argv)
     args.work_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='focused-scan-', dir=args.work_dir) as cache_root_text:
@@ -136,8 +125,5 @@ def main(argv: list[str] | None=None) -> int:
         print(json.dumps(json_report_object(report), indent=2))
         return 1 if _report_failed(report, args) else 0
 
-def process_main() -> None:
-    """Console-script entrypoint."""
-    raise SystemExit(main())
-
+def process_main() -> None: raise SystemExit(main())
 if __name__ == '__main__': process_main()

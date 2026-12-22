@@ -1,29 +1,9 @@
-"""Facts a diff writes that someone must remember to update: a hand-bumped version, a library
-version typed into a key.
-
-pm-trainer-b-chat 30325, from personal-model #3036: each fact below is written once, so no
-duplication rule sees it, and each fails silently the day someone forgets it.
-
-- **A hand-bumped revision.** `FORMAT_VERSION: ClassVar[int] = 3` beside a cache class's code: the
-  value means "the code that produced these entries", and nothing changes it when that code
-  changes; someone has to remember to bump it (17 personal-model cache classes; NRA's own
-  `_QUERY_CACHE_SCHEMA_VERSION`, whose forgotten bump served a stale index on 2026-12-09, is now
-  `query_records.query_cache_revision()`). The value a derivation owns is the producer's source
-  digest.
-- **A library version typed into a key.** `CacheKeyEncoder(...).encode((..., torch.__version__))`
-  or a record field `torch_version: str = torch.__version__`: the lock file owns which version is
-  installed, and the key restates the one library someone remembered to list.
-
-A site counts as this diff's when its line's text is absent from the base copy of its file, as
-the string-identity rules count theirs.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from collections.abc import Iterable, Mapping
-from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, FunctionDefVisitorMixin
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
@@ -31,20 +11,16 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _ConstantValueAdapter
 from nominal_refactor_advisor.string_identity import TextSite, TextSiteFinding
 from nominal_refactor_advisor.semantic_match import as_ast
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 REVISION_NAME = re.compile('^_?([A-Z0-9_]*_)?(VERSION|REVISION)$')
-
-"""A constant or ClassVar named for the revision of something: `FORMAT_VERSION`, `REVISION`,
-`_QUERY_CACHE_SCHEMA_VERSION`, which this rule retired."""
-
+'A constant or ClassVar named for the revision of something: `FORMAT_VERSION`, `REVISION`,\n`_QUERY_CACHE_SCHEMA_VERSION`, which this rule retired.'
 KEY_CALL = re.compile('key|digest|encode|hash|fingerprint', re.IGNORECASE)
-"""Calls whose arguments become a key: `CacheKeyEncoder(...).encode(...)`, `digest_json(...)`."""
+'Calls whose arguments become a key: `CacheKeyEncoder(...).encode(...)`, `digest_json(...)`.'
 DIAGNOSTIC_CALL = re.compile('^(print|pprint|pformat|dumps?|format|write|writelines|log|debug|info|warning|warn|error|exception|critical)$', re.IGNORECASE)
-"""Calls that serialize or emit diagnostic/provenance output rather than keys."""
+'Calls that serialize or emit diagnostic/provenance output rather than keys.'
+
 def _literal_value_probe(node: ast.AST): return False if (node := as_ast(node, ast.Constant)) is None else _ConstantValueAdapter.decode(node.value).is_revision_literal()
 
 class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """The two shapes in one module: revisions assigned a literal at module or class level, and `<module>.__version__` read where it becomes part of a value rather than a message."""
     def __init__(self, path: str, module: ParsedModule) -> None:
         self.path = path
         self.lines = module.source.splitlines()
@@ -87,16 +63,13 @@ class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         other_reads = self._scope_other_reads.pop()
         self._depth -= 1
         diagnostic_only = diag_reads - other_reads
-        for site, library, target in pending:
-            if target not in diagnostic_only: self.versions.append((site, library))
+        self.versions.extend(((site, library) for site, library, target in pending if target not in diagnostic_only))
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._scope(node)
     def _stored(self, node: ast.AST) -> None:
-        """Visit `node` as a value that is kept: assigned, collected, or handed to a key."""
         self._storing += 1
         self.visit(node)
         self._storing -= 1
     def _read(self, node: ast.AST) -> None:
-        """Visit `node`'s parts as values that are only looked at (a message, a test, a call)."""
         saved, self._storing = (self._storing, 0)
         self._reading += 1
         self.generic_visit(node)
@@ -138,7 +111,6 @@ class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
             else: self.versions.append((self.site(node), library))
         self.generic_visit(node)
     def _library_version(self, node: ast.Attribute) -> str:
-        """The imported library `node` reads `__version__` of, or "" when it reads anything else."""
         owner = ExpressionReference.decoded(node.value).identifier or ''
         return owner if node.attr == '__version__' and owner in self.imported else ''
 
@@ -153,12 +125,10 @@ def _import_aliases_probe(node: ast.AST) -> list[ast.alias]:
             _result.extend(node.names)
             return _result
         case _: return []
-
 HandBumpedRevision = declare_record('HandBumpedRevision', [('site', 'TextSite'), ('name', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.HAND_BUMPED_REVISION, 'detector_id': 'hand_bumped_revision', 'title': 'Diff writes a revision someone must remember to bump', 'why': 'A revision typed beside the code it describes changes only when someone remembers: the code changes, the number does not, and every entry it keys is served stale (Paper1 Cor 4.10).', 'capability_gap': "derive the revision from what it describes: the producer's source digest", 'summary': property(lambda self: f'`{self.site.text}`: `{self.name}` is a number someone bumps by hand when the code it describes changes. Key by a digest of that code instead.')})
 LibraryVersionInKey = declare_record('LibraryVersionInKey', [('site', 'TextSite'), ('library', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.LIBRARY_VERSION_IN_KEY, 'detector_id': 'library_version_in_key', 'title': "Diff writes a library's version into a value", 'why': 'The lock file owns which version of each library is installed; a key that lists `torch.__version__` restates one of them and forgets the rest (Paper1 Thm 4.7).', 'capability_gap': "key by the lock file's digest, which covers every dependency", 'summary': property(lambda self: f'`{self.site.text}` writes `{self.library}.__version__` into a value. The lock file owns installed versions; key by its digest instead of listing libraries.')})
 
 def remembered_facts_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str]) -> tuple[DiffGateFinding, ...]:
-    """Both rules over `modules` (repository-relative path, parse); a site counts when its file is in `changed` and its line's text is absent from that file's base copy."""
     base_lines = {path: frozenset((line.strip() for line in source.splitlines())) for path, source in base_sources.items()}
     def written(site: TextSite) -> bool: return site.path in changed and site.text not in base_lines.get(site.path, frozenset())
     findings: list[DiffGateFinding] = []

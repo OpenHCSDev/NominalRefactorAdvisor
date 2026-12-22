@@ -1,19 +1,16 @@
-"""Shared taxonomy values for certification, confidence, and capability labels."""
 from __future__ import annotations
 from enum import StrEnum
 import inspect
 from typing import Self
 
 class AttributedStrEnum(StrEnum):
-    """String enum binding extra tuple member values to declared annotations in MRO order."""
     def __new__(cls, value: str, *extras: object) -> Self:
         member = str.__new__(cls, value)
         member._value_ = value
         names: list[str] = []
         seen: set[str] = set()
         for base in reversed(cls.__mro__):
-            if base in (AttributedStrEnum, StrEnum, str, object): continue
-            if (annotations := inspect.get_annotations(base)):
+            if base not in (AttributedStrEnum, StrEnum, str, object) and (annotations := inspect.get_annotations(base)):
                 for attr_name, ann in annotations.items():
                     if attr_name not in seen and (not str(ann).startswith('ClassVar')):
                         seen.add(attr_name)
@@ -23,7 +20,6 @@ class AttributedStrEnum(StrEnum):
         return member
 
 class CertificationLevel(StrEnum):
-    """How strongly the advisor believes a finding follows from the evidence."""
     CERTIFIED = 'certified'
     STRONG_HEURISTIC = 'strong_heuristic'
     SPECULATIVE = 'speculative'
@@ -32,18 +28,15 @@ class CertificationLevel(StrEnum):
     def actionable_certification_levels(cls) -> frozenset[str]: return frozenset((cls.CERTIFIED.value, cls.STRONG_HEURISTIC.value))
 
 class ConfidenceLevel(StrEnum):
-    """Human-facing confidence bucket for findings and plans."""
     HIGH = 'high'
     MEDIUM = 'medium'
     @classmethod
     def actionable_confidence_levels(cls) -> frozenset[str]: return frozenset((cls.HIGH.value, cls.MEDIUM.value))
 
 class LabeledStrEnum(AttributedStrEnum):
-    """String enum whose members carry their display label."""
     label: str
 
 class CapabilityTag(LabeledStrEnum):
-    """Capabilities recovered or prescribed by the canonical pattern library."""
     distinction: str
     AUTHORITATIVE_DISPATCH = ('authoritative_dispatch', 'authoritative closed-family dispatch', 'which declared rule family owns dispatch')
     AUTHORITATIVE_MAPPING = ('authoritative_mapping', 'authoritative mapping ownership', 'which mapping is the single writable source')
@@ -66,7 +59,6 @@ class CapabilityTag(LabeledStrEnum):
     VIRTUAL_MEMBERSHIP = ('virtual_membership', 'explicit virtual membership', 'which classes explicitly claim a runtime role')
 
 class ObservationTag(LabeledStrEnum):
-    """Observation families used to explain evidence and partial views."""
     ACCESSOR_WRAPPER = ('accessor_wrapper', 'accessor wrapper methods')
     ATTRIBUTE_PROBE = ('attribute_probe', 'attribute probes')
     BRANCH_DISPATCH = ('branch_dispatch', 'branch-level value checks')
@@ -104,7 +96,6 @@ class ObservationTag(LabeledStrEnum):
     SENTINEL_TYPE = ('sentinel_type', 'sentinel-type markers')
     STRING_DISPATCH = ('string_dispatch', 'string dispatch')
     TYPE_NAMESPACE = ('type_namespace', 'class namespace mutation')
-
 CERTIFIED = CertificationLevel.CERTIFIED
 STRONG_HEURISTIC = CertificationLevel.STRONG_HEURISTIC
 SPECULATIVE = CertificationLevel.SPECULATIVE

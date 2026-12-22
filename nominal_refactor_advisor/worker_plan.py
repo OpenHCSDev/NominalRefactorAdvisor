@@ -33,23 +33,11 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 WorkItemT = TypeVar('WorkItemT')
 WorkResultT = TypeVar('WorkResultT')
 
-def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext | None:
-    """Use copy-on-write workers for AST-heavy analysis pools on Linux.
-
-    Python 3.14 defaults process pools to forkserver, making every cold worker
-    import the full detector registry again and deserialize its own copy of the
-    parsed repository.  Analysis pools receive immutable state and are created
-    only after earlier parser pools have closed, so Linux fork preserves the
-    existing isolation while sharing both the imported detector authority and
-    the read-only AST graph.  Other platforms retain their supported default
-    start method.
-    """
-    return None if threading.current_thread() is not threading.main_thread() else multiprocessing.get_context('fork') if sys.platform.startswith('linux') else None
+def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext | None: return None if threading.current_thread() is not threading.main_thread() else multiprocessing.get_context('fork') if sys.platform.startswith('linux') else None
 
 ParentBatchAllocation = declare_member('ParentBatchAllocation', parent_batch_count=ConstantProperty[int](1))
 
 def _claim_work_chunk(work_r: int) -> int | None:
-    """Atomically claim the next 4-byte work-chunk index from a shared pipe."""
     if not (raw := os.read(work_r, 4)): return None
     while len(raw) < 4:
         if not (piece := os.read(work_r, 4 - len(raw))): return None
@@ -57,7 +45,6 @@ def _claim_work_chunk(work_r: int) -> int | None:
     return cast(int, struct.unpack('<I', raw)[0])
 
 def _pid_private_kib(pid: int | str) -> int:
-    """Read `Private_Clean + Private_Dirty` in KiB from `/proc/{pid}/smaps_rollup`."""
     private_kib = 0
     try: rollup = Path(f'/proc/{pid}/smaps_rollup').read_text(encoding='ascii')
     except OSError: return 0
@@ -65,12 +52,9 @@ def _pid_private_kib(pid: int | str) -> int:
         if line.startswith(('Private_Clean:', 'Private_Dirty:')): private_kib += int(line.split()[1])
     return private_kib
 
-def _child_private_kib(parent_rss_kib: int) -> int:
-    """Measure this forked worker's incremental physical RAM in KiB, excluding read-only COW pages shared with the parent and unrelated subprocesses."""
-    return max(_pid_private_kib('self'), max(0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - parent_rss_kib))
+def _child_private_kib(parent_rss_kib: int) -> int: return max(_pid_private_kib('self'), max(0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - parent_rss_kib))
 
 def _terminate_forked_children(children_fds_pids: Sequence[tuple[int, int]], *, max_child_kib: int, memory_cost: WorkerMemoryCost | None) -> None:
-    """Close pipes, record live private KiB peaks, terminate, and reap forked children."""
     child_pids: list[int] = []
     for fd, pid in children_fds_pids:
         if (live_child_kib := _pid_private_kib(pid)) > max_child_kib: max_child_kib = live_child_kib
@@ -106,7 +90,6 @@ def fork_run_tasks(
     initialize_scan_cache: bool = True,
     worker_label: str = "forked worker",
 ) -> list[WorkResultT]:
-    """Run independent callables in forked children with GC freeze, cancel checks, peak-RAM tracking, and eager reaping."""
     if not tasks:
         if parent_task is not None: parent_task()
         return []
@@ -215,7 +198,6 @@ def _fork_map_batches(
     progress_label: str | None = None,
     item_label: Callable[[WorkItemT], str] | None = None,
 ) -> list[WorkResultT]:
-    """Distribute work dynamically between the parent and its admitted forked children."""
     w = min(worker_count, len(items))
     inline_only = threading.current_thread() is not threading.main_thread() or w <= 1
     if inline_only:
@@ -379,13 +361,10 @@ def _fork_map_batches(
 
 @dataclass(frozen=True)
 class ProcessTreeMemory:
-    """Physical pages charged to a process tree, counting shared COW pages proportionally."""
     proportional_kib: int
     @classmethod
     def read(cls, pid: int) -> ProcessTreeMemory:
-        try:
-            owner = ProcessIdentity.for_pid(pid)
-            pids = (pid, *(process.pid for process in owner.descendants()))
+        try: pids = (pid, *(process.pid for process in ProcessIdentity.for_pid(pid).descendants()))
         except NoSuchProcess: return cls(0)
         total = 0
         for current in pids:
@@ -396,7 +375,6 @@ class ProcessTreeMemory:
 
 @dataclass(frozen=True)
 class NraHostProcesses:
-    """The NRA processes running on this host that hold their own memory: each scan's top process, not the workers it forks (their pages are its own, copy-on-write, and their growth already shows in `MemAvailable`)."""
     resident_kib_by_pid: dict[int, int]
     _ENTRY_POINT_PREFIX = 'nra'
     _PACKAGE = 'nominal_refactor_advisor'
@@ -431,7 +409,6 @@ class NraHostProcesses:
     def _is_python_executable(word: str) -> bool: return word.rsplit('/', 1)[-1].startswith('python')
     @classmethod
     def _inline_python_code(cls, argv: list[bytes]) -> str:
-        """Return the `-c` source snippet for a Python invocation, or empty string."""
         if len((words := [word.decode(errors='replace') for word in argv if word])) < 3 or not cls._is_python_executable(words[0]): return ''
         idx = 1
         while idx < len(words):
@@ -445,7 +422,6 @@ class NraHostProcesses:
     def _is_zygote_worker(cls, argv: list[bytes]) -> bool: return cls._SERVER_MODULE in (code := cls._inline_python_code(argv)) and '_serve_zygote_fd' in code
     @classmethod
     def _runs_nra(cls, argv: list[bytes]) -> bool:
-        """An `nra*` entry point (`bin/nra`, `nra-mcp`, run directly or by its interpreter with flags like `-I`), `python -m nominal_refactor_advisor`, or a resident/zygote worker launched via `python -I -c ... nominal_refactor_advisor...`; never a shell whose script merely mentions one."""
         if not (words := [word.decode(errors='replace') for word in argv if word]): return False
         if words[0].rsplit('/', 1)[-1].startswith(cls._ENTRY_POINT_PREFIX): return True
         if not cls._is_python_executable(words[0]): return False
@@ -464,38 +440,22 @@ class NraHostProcesses:
         except OSError: return None
         return int(statm.split()[1]) * os.sysconf('SC_PAGE_SIZE') // 1024
     @classmethod
-    def current_rss_kib(cls) -> int:
-        """Current process resident set size in KiB (0 when `/proc` is unavailable)."""
-        return cls._resident_kib(os.getpid()) or 0
+    def current_rss_kib(cls) -> int: return cls._resident_kib(os.getpid()) or 0
     def resident_kib(self) -> int: return sum(self.resident_kib_by_pid.values())
     def own_resident_kib(self) -> int: return self.resident_kib_by_pid[os.getpid()]
 
-class AnalysisMemoryBudget(ABC):
-    """The memory authority for analysis children of this process."""
-    @abstractmethod
-    def available_kib(self, host_available_kib: int) -> int: ...
+AnalysisMemoryBudget = declare_member('AnalysisMemoryBudget', (ABC,), available_kib=abstractmethod(lambda self, host_available_kib: None))
 
 SharedHostMemoryBudget = declare_member('SharedHostMemoryBudget', (AnalysisMemoryBudget,), available_kib=lambda self, host_available_kib: host_available_kib * (processes := NraHostProcesses.read()).own_resident_kib() // max(1, processes.resident_kib()))
 AdmittedJobMemoryBudget = declare_record('AdmittedJobMemoryBudget', [('peak_kib', 'int'), ('owner_pid', 'int')], _bases=(AnalysisMemoryBudget,), namespace={'available_kib': lambda self, host_available_kib: 0 if os.getpid() != self.owner_pid else min(host_available_kib, max(0, self.peak_kib - ProcessTreeMemory.read(self.owner_pid).proportional_kib))})
 
 class WorkerMemoryBudget:
-    """An admitted worker inherits its job's cap; its children cannot open nested pools."""
     current: ClassVar[AnalysisMemoryBudget] = SharedHostMemoryBudget()
     @classmethod
     def admit(cls, peak_kib: int) -> None: cls.current = AdmittedJobMemoryBudget(peak_kib, os.getpid())
 
 @dataclass(frozen=True)
 class WorkerMemoryCost:
-    """What one forked worker costs in incremental physical RAM: the largest
-    private COW memory (`Private_Clean + Private_Dirty`, bounded below by self
-    HWM growth above pre-fork parent RSS) reported by forked workers, remembered
-    per working directory.
-
-    Measuring each forked worker's own private pages avoids two bugs in the old
-    `RUSAGE_CHILDREN.ru_maxrss` accounting: (1) unrelated mypy child processes
-    peaking at 1.3–3.1 GB poisoned every directory's worker budget, collapsing
-    12-core scans to serial `w=1`, and (2) `ru_maxrss` double-counted frozen
-    read-only COW pages shared with the parent."""
     record: Path
     _RECORD_DIRECTORY: ClassVar[str] = 'worker-private-peak'
     _MIN_WORKER_KIB: ClassVar[int] = 64000
@@ -506,9 +466,7 @@ class WorkerMemoryCost:
     @classmethod
     def here(cls) -> Self: return cls.at(str(ExecutionWorkingDirectory.current()))
     @classmethod
-    def at(cls, directory: str) -> Self:
-        key = hashlib.sha1(directory.encode()).hexdigest()[:16]
-        return cls(advisor_cache_layout.persistent_cache_home() / cls._RECORD_DIRECTORY / key)
+    def at(cls, directory: str) -> Self: return cls(advisor_cache_layout.persistent_cache_home() / cls._RECORD_DIRECTORY / hashlib.sha1(directory.encode()).hexdigest()[:16])
     def _remembered_kib(self) -> int:
         try: return int(self.record.read_text(encoding='ascii'))
         except FileNotFoundError: return 0
@@ -517,7 +475,6 @@ class WorkerMemoryCost:
         cow_floor = parent_resident_kib * self._COW_FLOOR_NUMERATOR // self._COW_FLOOR_DENOMINATOR if parent_resident_kib >= self._COW_LARGE_PARENT_KIB else 0
         return max(self._MIN_WORKER_KIB, measured, cow_floor) if measured > 0 else max(self._MIN_WORKER_KIB, parent_resident_kib // 2, cow_floor)
     def remember_peak(self, peak: int) -> None:
-        """Keep `peak` KiB as this directory's measurement; a non-positive one says nothing."""
         if peak <= 0: return
         recorded = max(peak, self._session_peaks.get(self.record, 0))
         self._session_peaks[self.record] = recorded
@@ -531,7 +488,6 @@ SynthesisWorkerMemoryCost = declare_record('SynthesisWorkerMemoryCost', [('_RECO
 
 @dataclass(frozen=True)
 class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
-    """Resolve detector-analysis process parallelism for one scan."""
     memory_cost_type: ClassVar[type[WorkerMemoryCost]] = WorkerMemoryCost
     requested_worker_count: int
     work_item_count: int
@@ -540,7 +496,6 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
     @property
     def memory_cost(self) -> WorkerMemoryCost: return self.memory_cost_type.here()
     def map(self, function: Callable[[WorkItemT], WorkResultT], items: Iterable[WorkItemT], *, initializer: Callable[..., None]=ScanCache.initialize_worker, initargs: tuple[object, ...]=()) -> list[WorkResultT]:
-        """Run independent preparation tasks under this plan's worker budget."""
         if len((item_list := list(items))) <= 1: return [function(item) for item in item_list]
         if _analysis_process_pool_mp_context() is not None and initializer == ScanCache.initialize_worker and (not initargs):
             return _fork_map_batches(item_list, self.effective_worker_count, lambda batch: [function(item) for item in batch], parent_batch_count=self.parent_batch_count, memory_cost=self.memory_cost)
@@ -548,7 +503,6 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
         with self.pool(initializer, initargs) as executor: return list(executor.map(function, item_list, chunksize=1))
     @contextmanager
     def pool(self, initializer: Callable[..., None], initargs: tuple[object, ...]=()) -> Iterator[ProcessPoolExecutor]:
-        """The plan's worker pool. Workers fork from this process and share its parsed tree copy-on-write; the cyclic collector would walk every tracked object in each of them and dirty those pages, so the tree is frozen out of its reach while the pool runs."""
         if (froze_here := (gc.isenabled() and gc.get_freeze_count() == 0)): gc.freeze()
         try:
             with ProcessPoolExecutor(max_workers=max(1, min(self.desired_worker_count, self.memory_worker_ceiling)), mp_context=_analysis_process_pool_mp_context(), initializer=initializer, initargs=initargs) as executor:
@@ -571,15 +525,6 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
         return max(1, min(self.requested_worker_count, self.work_item_count))
     @cached_property
     def memory_worker_ceiling(self) -> int:
-        """How many workers this scan's share of the host's free memory holds.
-
-                Every NRA scan on the host draws on one `MemAvailable`, and each one
-                deciding alone that it may fill all of it is how ten agents' scans put a
-                16 GB box 17 GB into swap (2026-12-09). The free memory is shared out in
-                proportion to what each live NRA process holds, and this scan's share is
-                divided by what one of its workers costs (`WorkerMemoryCost`). Read once,
-                so every answer this plan gives agrees. Without `/proc` there is no
-                ceiling."""
         try: memory = HostMemory.read()
         except OSError: return self.max_auto_worker_count
         spare_kib = HeavyAuditLane().budget_kib(memory)
@@ -593,7 +538,6 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
 ReceivingAnalysisWorkerPlan = declare_member('ReceivingAnalysisWorkerPlan', (DetectorAnalysisWorkerPlan,), memory_cost_type=QueryWorkerMemoryCost, _worker_capacity=AliasProperty[int]('memory_worker_ceiling'), parent_batch_count=property(lambda self: int(not self.uses_process_pool)))
 
 class RecipeSynthesisWorkerPlan(DetectorAnalysisWorkerPlan):
-    """Memory-bounded fork plan for codemod recipe synthesis."""
     memory_cost_type = SynthesisWorkerMemoryCost
     @classmethod
     def for_synthesis_batch(cls, work_item_count: int) -> RecipeSynthesisWorkerPlan: return cls(requested_worker_count=0, work_item_count=work_item_count, minimum_auto_work_items=4, max_auto_worker_count=4)

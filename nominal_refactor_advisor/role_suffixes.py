@@ -1,9 +1,3 @@
-"""Shared domain-role class suffixes and method-name classification helpers.
-
-Kept strictly stdlib-only so both `nra query` (sub-second startup) and
-compact detectors / `--diff-base` share one owner with zero duplication.
-"""
-
 from __future__ import annotations
 from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member
@@ -18,12 +12,9 @@ GENERIC_CONSTRUCTOR_METHOD_NAMES: frozenset[str] = frozenset({'of', 'from_raw', 
 
 @sheddable_lru_cache(maxsize=8192)
 def trailing_role_suffix(class_name: str) -> str | None:
-    """Return the longest matching domain role suffix when `class_name` carries a prefix."""
     stripped = class_name.lstrip('_')
     return next((suffix for suffix in DOMAIN_ROLE_SUFFIXES if stripped.endswith(suffix) and len(stripped) > len(suffix)), None)
 
-def is_non_dunder_method(method_name: str) -> bool:
-    """Whether `method_name` is not a Python dunder method (`__foo__`)."""
-    return not (method_name.startswith('__') and method_name.endswith('__'))
+def is_non_dunder_method(method_name: str) -> bool: return not (method_name.startswith('__') and method_name.endswith('__'))
 
 __all__ = ['DOMAIN_ROLE_SUFFIXES', 'EXTERNAL_NON_FAMILY_BASES', 'GENERIC_CONSTRUCTOR_METHOD_NAMES', 'VISITOR_BASE_NAMES', 'AstNodeVisitorDispatch', 'NameDispatchConvention', 'TextualMessagePumpDispatch', 'is_non_dunder_method', 'trailing_role_suffix']

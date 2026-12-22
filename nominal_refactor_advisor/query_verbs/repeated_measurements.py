@@ -1,9 +1,3 @@
-"""`nra query repeated-measurements`: the same pure measurement taken twice on unchanged values.
-
-The rule and its limits are in `repeated_measurement`; this verb runs it over the whole indexed
-repository and lists every repeat with the measurement both calls reach, the owner to memoize.
-"""
-
 from __future__ import annotations
 import argparse
 import ast

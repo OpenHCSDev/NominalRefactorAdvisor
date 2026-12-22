@@ -1,4 +1,3 @@
-"""A membership guard that raises becomes a method the capability overrides (E1 S2)."""
 from __future__ import annotations
 import ast
 import copy
@@ -16,15 +15,12 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 
 @dataclass(frozen=True)
 class CapabilityGuard:
-    """One statement of a function that refuses a value lacking a capability, read once from its source: `if not issubclass(x, C): raise ...`, `if not isinstance(x, C): raise ...` or `if x is not C: raise ...`, where `x` is a name or an attribute of the function's own receiver."""
     statement: ast.If
     subject: ast.expr
     capability: ast.expr
     raised: ast.Raise
     on_class: bool
-    'Whether the subject is a class rather than an instance.'
     exact: bool
-    'Whether the test is the class itself (`is not`) rather than a subclass.'
     @classmethod
     def in_function(cls, function: ast.FunctionDef | ast.AsyncFunctionDef) -> CapabilityGuard:
         for statement in function.body:
@@ -35,7 +31,6 @@ class CapabilityGuard:
                     return cls(statement, subject, capability, raised, True, True)
         raise ValueError(f'`{function.name}` has no capability guard that raises at its top level')
     def raised_on(self, receiver: str) -> str:
-        """The raise with the subject read as the method's own receiver."""
         subject = ast.dump(self.subject)
         class Receiver(ast.NodeTransformer):
             def visit(self, node: ast.AST) -> ast.AST: return ast.Name(id=receiver, ctx=ast.Load()) if isinstance(node, ast.expr) and ast.dump(node) == subject else super().visit(node)
@@ -43,24 +38,6 @@ class CapabilityGuard:
 
 @dataclass(frozen=True, kw_only=True)
 class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
-    """Turn a guard that refuses every value lacking a capability into a method the
-    capability answers (IMPL-3: the test re-derives at the consumer what the class
-    already is).
-
-    The target is the function holding `if not issubclass(x, Capability): raise E`
-    (or `isinstance`); `base` is the class that answers the default, and
-    `method_name` names the method. `base` gains `method_name`, which raises E,
-    and `Capability` overrides it to pass. The guard becomes `x.method_name()`;
-    when the target is `base.method_name` itself and the guard is all it does,
-    its body becomes the raise.
-
-    The proof is the MRO of every class `x` can be: the subject's declared family
-    (the enclosing class for `cls` or `self`, else the parameter's or field's
-    annotation, `type[T]` or `T`, read through re-exports; an unannotated subject
-    takes the type checker's class at the guard). For each, `method_name` must resolve to the capability's
-    override exactly when the class is one, and to `base` otherwise. Another
-    declaration of the name on the way, or a class that reaches neither, refuses.
-    """
     base: SourceRewriteTarget
     method_name: str
     preflight_passed_message = "Every class the subject can be dispatches to the capability's answer"
@@ -70,12 +47,10 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         class_name, _, function_name = qualname.rpartition('.')
         module = snapshot.module_nodes_by_file_path[source_path]
         owner = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name)) if class_name else None
-        body = module.body if owner is None else owner.node.body
-        if (function := next((node for node in body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function_name), None)) is None:
+        if (function := next((node for node in (module.body if owner is None else owner.node.body) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function_name), None)) is None:
             raise ValueError(f'{qualname!r} is not a function declared in {source_path!r}')
         guard = CapabilityGuard.in_function(function)
-        base = ResolvedClassTarget.from_rewrite_target(snapshot, self.base)
-        if (capability := (base_answer := AnsweredMethod(snapshot, base, function)).class_symbol(source_path, guard.capability, (parents := snapshot.parsed_module_for_source_path(source_path).fact(ModuleNodeIndex).parents))) is None:
+        if (capability := (base_answer := AnsweredMethod(snapshot, (base := ResolvedClassTarget.from_rewrite_target(snapshot, self.base)), function)).class_symbol(source_path, guard.capability, (parents := snapshot.parsed_module_for_source_path(source_path).fact(ModuleNodeIndex).parents))) is None:
             raise ValueError(f'`{ast.unparse(guard.capability)}` is not a class the scan declares')
         subject = self.subject_family(snapshot, base_answer, owner, function, guard, parents, source_path)
         base_symbol = base.required_symbol(snapshot)
@@ -102,12 +77,9 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         if self.method_name in capability_class.bound_names: raise ValueError(f'`{capability_class.qualname}` already binds {self.method_name!r}')
         add(capability_class.file_path, *self.appended(geometry(capability_class.file_path), capability_class.node, f'{decorator}{signature}\n    """Every {capability_class.node.name} passes."""'))
         return tuple((geometry(file_path).nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for start, end, text in spans)), rationale=self.rationale or f'{capability_class.node.name} answers {self.method_name!r}; the guard asks it.') for file_path, spans in replacements.items()))
-    def subject_family(self, snapshot, answered, owner, function, guard, parents, source_path) -> frozenset[str]:
-        """Every class the guarded subject can be: a declared type and its descendants."""
-        return frozenset(((declared := self.declared_subject(snapshot, answered, owner, function, guard, parents, source_path)), *snapshot.required_class_family_index.descendant_symbols(declared)))
+    def subject_family(self, snapshot, answered, owner, function, guard, parents, source_path) -> frozenset[str]: return frozenset(((declared := self.declared_subject(snapshot, answered, owner, function, guard, parents, source_path)), *snapshot.required_class_family_index.descendant_symbols(declared)))
     @classmethod
     def declared_subject(cls, snapshot, answered, owner, function, guard, parents, source_path) -> str:
-        """The class the guarded subject is declared as: the enclosing class for its receiver, else its parameter's or field's annotation."""
         first = function.args.args[0].arg if function.args.args else None
         annotation: ast.expr | None = None
         match guard.subject:
@@ -124,7 +96,6 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         return declared
     @staticmethod
     def inferred(snapshot: CodemodSourceSnapshot, subject: ast.expr, source_path: str) -> str | None:
-        """The class the type checker gives the unannotated subject where it is tested: one class the scan declares, every value an instance and none of them None, since `x.method()` runs on every value the test used to skip."""
         span = ReceiverSpan.of(source_path, subject)
         if not isinstance((answer := snapshot.type_checker.receiver_types((span,)).get(span)), InferredReceiverType): return None
         spelled = ast.unparse(subject)
@@ -136,7 +107,6 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         raise ValueError(f'the type checker infers `{answer.spelled}` for `{spelled}`, which is not one class the scan declares: it needs the value decoded into the family where it enters')
     @staticmethod
     def undeclared(function: ast.FunctionDef | ast.AsyncFunctionDef, subject: ast.expr, annotation: ast.expr | None) -> str:
-        """Why the subject names no class of the scan, and the input that would."""
         spelled = ast.unparse(subject)
         parameters = {argument.arg for argument in ast.walk(function.args) if isinstance(argument, ast.arg)}
         match subject:
@@ -146,7 +116,6 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         return f'`{spelled}` has no annotation naming a class the scan declares: it needs the declared class of that expression'
     @staticmethod
     def annotated(answered, guard, parents, source_path, annotation: ast.expr | None) -> str | None:
-        """The class an annotation names for the subject: `type[T]` for a class, `T` for an instance."""
         match annotation:
             case ast.Subscript(value=ast.Name(id='type'), slice=inner) if guard.on_class: annotation = inner
         match annotation:
@@ -170,7 +139,6 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
     def class_target(snapshot: CodemodSourceSnapshot, symbol: str) -> SourceRewriteTarget: return SourceRewriteTarget(file_path=(declaration := snapshot.required_class_family_index.classes_by_symbol[symbol]).file_path, qualname=declaration.qualname)
     @staticmethod
     def appended(geometry: SourceTextGeometry, node: ast.ClassDef, member: str) -> tuple[int, int, str]:
-        """A member appended to a class body, at the body's indentation."""
         last = node.body[-1]
         _start, end = geometry.required_node_offsets(last)
         indent = ' ' * last.col_offset

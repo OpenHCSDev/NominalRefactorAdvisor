@@ -1,5 +1,5 @@
-"""Declaration-derived refactoring capabilities of registered detectors."""
 from __future__ import annotations
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC
 from dataclasses import dataclass
@@ -16,7 +16,6 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 class DetectorContributionRole(AttributedStrEnum):
-    """Closed detector contributions derived from nominal execution contracts."""
     REQUIRED_RELATION_OBSERVATION = ('required_relation_observation', IssueDetector, 'Executes one declaration-owned required-relation observation.')
     AUTHORITY_BOUNDARY_EVIDENCE = ('authority_boundary_evidence', SsotAuthorityBoundaryDetector, 'Requires projection evidence at an SSOT boundary; authority may remain unknown.')
     SEMANTIC_MIRROR_EVIDENCE = ('semantic_mirror_evidence', SemanticMirrorIssueDetector, 'Identifies a semantic mirror while preserving unknown authority.')
@@ -24,20 +23,16 @@ class DetectorContributionRole(AttributedStrEnum):
     RECIPE_SYNTHESIS_CAPABILITY = ('recipe_synthesis_capability', FindingRecipeSynthesizer, 'Can produce an executable recipe after runtime proof succeeds; membership alone is not success evidence.')
     _contract_type: type[ABC]
     _description: str
-    @property
-    def contract_type(self) -> type[ABC]: return self._contract_type
-    @property
-    def description(self) -> str: return self._description
+    contract_type = AliasProperty('_contract_type')
+    description = AliasProperty('_description')
     def applies_to(self, detector_type: type[IssueDetector]) -> bool: return issubclass(detector_type, self.contract_type)
     def evidence_for(self, detector_type: type[IssueDetector]) -> DetectorContributionEvidence | None:
-        """Recover this contribution and every abstract slot it fulfills."""
         if not self.applies_to(detector_type): return None
         abstract_member_names = self.contract_type.__abstractmethods__
         return DetectorContributionEvidence(role=self, contract=NominalDeclarationIdentity.from_declaration(self.contract_type), mro_resolution_path=tuple((NominalDeclarationIdentity.from_declaration(candidate) for candidate in detector_type.__mro__[:detector_type.__mro__.index(self.contract_type) + 1])), member_evidence=tuple((NominalContractMemberEvidence.from_mro(detector_type, self.contract_type, member_name) for member_name in sorted(abstract_member_names))))
 
 @dataclass(frozen=True)
 class NominalContractMemberEvidence(DataclassJsonReport):
-    """MRO proof that one nominal contract slot has an implementation owner."""
     member_name: str
     requirement: NominalDeclarationIdentity
     implementation: NominalDeclarationIdentity
@@ -52,18 +47,15 @@ class NominalContractMemberEvidence(DataclassJsonReport):
 
 @cache
 def _declaration_member_source(declaration_type: type[ABC], member_name: str) -> SourceLocation:
-    """Recover one physical member source once for every composed leaf."""
     if isinstance((member := vars(declaration_type)[member_name]), (classmethod, staticmethod)): member = member.__func__
     if (source_path := inspect.getsourcefile(member)) is None: raise TypeError(f'Cannot recover source for {declaration_type.__qualname__}.{member_name}')
     _source_lines, first_line = inspect.getsourcelines(member)
     return SourceLocation(source_path, first_line, f'{declaration_type.__qualname__}.{member_name}')
-
 DetectorContributionEvidence = declare_record('DetectorContributionEvidence', [('role', 'DetectorContributionRole'), ('contract', 'NominalDeclarationIdentity'), ('mro_resolution_path', 'tuple[NominalDeclarationIdentity, ...]'), ('member_evidence', 'tuple[NominalContractMemberEvidence, ...]')], _bases=(DataclassJsonReport,))
 DetectorContributionSummary = declare_record('DetectorContributionSummary', [('role', 'DetectorContributionRole'), ('description', 'str'), ('contract', 'NominalDeclarationIdentity'), ('detector_count', 'int')], _bases=(DataclassJsonReport,))
 
 @dataclass(frozen=True)
 class DetectorRefactorCapability(DataclassJsonReport):
-    """MRO-derived capabilities of one detector leaf, not execution evidence."""
     detector_type: type[IssueDetector] = json_report_field(included=False)
     @json_report_property()
     def detector(self) -> NominalDeclarationIdentity: return NominalDeclarationIdentity.from_declaration(self.detector_type)
@@ -82,5 +74,4 @@ class DetectorRefactorCapability(DataclassJsonReport):
     def contribution_for(self, role: DetectorContributionRole) -> DetectorContributionEvidence | None: return next((contribution for contribution in self.contributions if contribution.role is role), None)
     @json_report_property(omit_none=True)
     def recipe_synthesis_concept(self) -> NominalDeclarationIdentity | None: return None if not DetectorContributionRole.RECIPE_SYNTHESIS_CAPABILITY.applies_to(self.detector_type) else NominalDeclarationIdentity.from_declaration(RefactorConcept.leaf_concept_for_declaration(self.detector_type))
-
 DetectorRefactorCapabilityReport = declare_record('DetectorRefactorCapabilityReport', [('capabilities', 'tuple[DetectorRefactorCapability, ...]')], _bases=(DataclassJsonReport,), namespace={'from_registered_detectors': classmethod(lambda cls: cls(tuple((DetectorRefactorCapability(detector_type) for detector_type in IssueDetector.registered_detector_types())))), 'contribution_count': lambda self, role: sum((capability.contribution_for(role) is not None for capability in self.capabilities)), 'contribution_summary': json_report_cached_property()(lambda self: tuple((DetectorContributionSummary(role=role, description=role.description, contract=NominalDeclarationIdentity.from_declaration(role.contract_type), detector_count=self.contribution_count(role)) for role in DetectorContributionRole)))})

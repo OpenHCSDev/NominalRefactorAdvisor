@@ -1,9 +1,3 @@
-"""What an installed class outside the scan declares, read from its source and never run.
-
-The query index, the diff gate and the detectors ask it which members an external base gives
-a repository class; a base whose source cannot be read answers nothing, so no reader of it is
-called stale."""
-
 from __future__ import annotations
 from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
@@ -14,13 +8,12 @@ import enum
 import typing
 from functools import lru_cache
 from pathlib import Path
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import CollectedFamily
 from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, installed_class_declarations_declaration
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
-from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 from collections.abc import Iterable
 _TRIVIAL_EXTERNAL_BASES = frozenset((f'{module.__name__}.{name}' for module, markers in ((builtins, (object,)), (abc, (abc.ABC,)), (typing, (typing.Generic, typing.Protocol, typing.NamedTuple, typing.TypedDict)), (enum, (enum.Enum, enum.IntEnum, enum.StrEnum))) for name, value in vars(module).items() if any((value is marker for marker in markers))))
 
@@ -43,19 +36,16 @@ def _self_attribute_writes(_roots: Iterable[ast.AST]):
 def _installed_module(file_path: str) -> ast.Module: return ast.parse(Path(file_path).read_text(encoding='utf-8'), filename=file_path)
 
 class _ClassAtLine(ast.NodeVisitor):
-    """The class statement a compact declaration's line points at."""
     def __init__(self, name: str, line: int) -> None:
         self.name, self.line = (name, line)
         self.found: tuple[ast.ClassDef, ...] = ()
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if node.name == self.name and node.lineno <= self.line <= (node.end_lineno or node.lineno): self.found = (node,)
         self.generic_visit(node)
-
 InstalledClassSelfAttributes = declare_record('InstalledClassSelfAttributes', [('simple_name', 'str'), ('line', 'int'), ('end_line', 'int'), ('names', 'frozenset[str]')])
 InstalledClassSelfAttributesFamily = declare_member('InstalledClassSelfAttributesFamily', (CollectedFamily[InstalledClassSelfAttributes],), item_type=InstalledClassSelfAttributes, collect=classmethod(lambda cls, parsed_module: [InstalledClassSelfAttributes(simple_name=node.name, line=node.lineno, end_line=node.end_lineno or node.lineno, names=frozenset(_self_attribute_writes((node,)))) for node in iter_ast_nodes(parsed_module.module, ast.ClassDef)]))
 
 def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]:
-    """The attributes an installed class's methods assign on `self`, read from its source. A source that cannot be read or parsed contributes none: its other members still count."""
     if (cached_items := InstalledModule.family_items(declaration.module_name, InstalledClassSelfAttributesFamily)) is not None:
         matched: InstalledClassSelfAttributes | None = None
         for item in cached_items:
@@ -66,16 +56,10 @@ def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]
     finder = _ClassAtLine(declaration.simple_name, declaration.line)
     finder.visit(module)
     return frozenset(_self_attribute_writes(finder.found))
-
 InstalledAncestry = declare_record('InstalledAncestry', [('qualified_names', 'frozenset[str]'), ('member_names', 'frozenset[str]'), ('proves_member_absence', 'ClassVar[bool]', True)], namespace={'may_declare': lambda self, member: member in self.member_names, 'self_attribute_contract': lambda self, dynamic_members: None if self.member_names & dynamic_members else self.member_names, 'dispatches': lambda self, method_name: any((convention.dispatches(method_name) and (not convention.roots.isdisjoint(self.qualified_names)) for convention in NameDispatchConvention.conventions()))})
 PartialInstalledAncestry = declare_member('PartialInstalledAncestry', (InstalledAncestry,), proves_member_absence=False, may_declare=lambda self, member: True, self_attribute_contract=lambda self, dynamic_members: None)
 
 def installed_external_ancestry(qualified_name: str, unscanned: CompactRepositoryPublicExposureIndex, cache: dict[str, InstalledAncestry | None]) -> InstalledAncestry | None:
-    """Keep known declarations and the evidence for a complete member namespace.
-
-    Stubs and unread parents leave absence unproved without erasing members
-    already declared. None means even the root declaration could not be read.
-    """
     if qualified_name in cache: return cache[qualified_name]
     if (root := installed_class_declarations_declaration(qualified_name, unscanned)) is None:
         cache[qualified_name] = None
@@ -104,7 +88,6 @@ def installed_external_ancestry(qualified_name: str, unscanned: CompactRepositor
     ancestry = ancestry_type(frozenset(seen), frozenset(members))
     cache[qualified_name] = ancestry
     return ancestry
-
 _PLURAL_COLLECTION_ANNOTATION_NAMES = frozenset({'Collection', 'FrozenSet', 'Iterable', 'List', 'MutableSequence', 'Sequence', 'Set', 'frozenset', 'list', 'set'})
 
 def _annotation_is_plural_collection(node: ast.expr | None) -> bool:
@@ -119,7 +102,6 @@ def _annotation_is_plural_collection(node: ast.expr | None) -> bool:
     return (node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else '') in _PLURAL_COLLECTION_ANNOTATION_NAMES
 
 def external_method_declares_plural_return(qualified_name: str, method_name: str, unscanned: CompactRepositoryPublicExposureIndex) -> bool:
-    """Whether an installed external class or any of its resolved ancestors declares `method_name` with a variable-length plural collection return annotation (such as `tuple[T, ...]` or `Sequence[T]`)."""
     if (root := installed_class_declarations_declaration(qualified_name, unscanned)) is None: return False
     pending: list[CompactIndexedClass] = [root]
     seen: set[str] = {qualified_name}

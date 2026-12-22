@@ -1,11 +1,3 @@
-"""Lightweight local ghost-path hit telemetry for `nra`, `agent-comms`, and `toad`.
-
-Records `(path_id, repo, first_hit_ts, last_hit_ts, hit_count)` in a WAL-mode SQLite
-database under `RuntimeLayout.default().ghost_telemetry / "hits.sqlite3"` using only
-the Python standard library so any CLI entrypoint or fallback branch can call
-`record_ghost_hit(path_id, repo=...)` with sub-millisecond overhead.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import sqlite3
@@ -23,7 +15,6 @@ GhostHitRecord = declare_record('GhostHitRecord', [('path_id', 'str'), ('repo', 
 
 @dataclass(frozen=True, slots=True)
 class GhostTelemetryStore:
-    """Durable WAL SQLite hit store under NRA's host data directory."""
     db_path: Path
     db_filename: ClassVar[str] = _DEFAULT_DB_FILENAME
     @classmethod
@@ -34,14 +25,12 @@ class GhostTelemetryStore:
         if create: conn.execute(_SCHEMA_SQL)
         return conn
     def record(self, path_id: str, *, repo: str='', timestamp: float | None=None) -> None:
-        """Record one live hit for `(path_id, repo)` atomically."""
         if not path_id: return
         now = time.time() if timestamp is None else float(timestamp)
         if (conn := self._connect(create=True)) is None: return
         try: conn.execute(_UPSERT_SQL, (path_id, repo, now, now))
         finally: conn.close()
     def records(self, *, repo: str='') -> tuple[GhostHitRecord, ...]:
-        """Return all persisted hit records, optionally filtered by `repo`."""
         if (conn := self._connect(create=False)) is None: return ()
         try:
             rows = conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits WHERE repo = ? ORDER BY last_hit_ts ASC, path_id ASC', (repo,)).fetchall() if repo else conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits ORDER BY last_hit_ts ASC, path_id ASC').fetchall()
@@ -55,7 +44,6 @@ def record_ghost_hit(
     repo: str = "",
     db_path: Path | None = None,
 ) -> None:
-    """One-line telemetry hook for CLI entry points and fallback branches."""
     store = GhostTelemetryStore(db_path) if db_path else GhostTelemetryStore.default()
     try: store.record(path_id, repo=repo)
     except (OSError, sqlite3.Error):

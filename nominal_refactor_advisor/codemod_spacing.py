@@ -1,28 +1,19 @@
-"""Spacing primitives for composable codemod source insertions."""
 from dataclasses import dataclass
 from enum import StrEnum
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 class SourceInsertionLayer(StrEnum):
-    """Where an insertion's lines stand among the others at its line: a module's
-    imports head it, class members finish their preceding class before hoisted
-    module constants and body declarations sharing the line, whichever edit the
-    plan produced first. Independent module-constant and class-member insertions
-    commute within their layer and sort canonically by declared member name."""
     IMPORTS = 'imports'
     CLASS_MEMBER = 'class_member'
     MODULE_CONSTANT = 'module_constant'
     BODY = 'body'
     @property
     def rank(self) -> int: return tuple(type(self)).index(self)
-    def sort_bucket(self, *, indentation: int, attaches_to_following: bool) -> tuple[int, int, int, int]:
-        """Order same-anchor insertions: imports first, deeper blocks closed before outer/top-level, attached decorators last."""
-        return (0 if self is SourceInsertionLayer.IMPORTS else 1, -indentation, 1 if attaches_to_following else 0, self.rank)
+    def sort_bucket(self, *, indentation: int, attaches_to_following: bool) -> tuple[int, int, int, int]: return (0 if self is SourceInsertionLayer.IMPORTS else 1, -indentation, 1 if attaches_to_following else 0, self.rank)
     @property
     def commutes_within_layer(self) -> bool: return self in {SourceInsertionLayer.MODULE_CONSTANT, SourceInsertionLayer.CLASS_MEMBER}
 
 class SourceInsertionBoundary(AttributedStrEnum):
-    """Typed leading separation owned by the inserted declaration."""
     PRESERVE = ('preserve', None)
     ONE_BLANK_LINE = ('one_blank_line', 1)
     TWO_BLANK_LINES = ('two_blank_lines', 2)
@@ -32,11 +23,8 @@ class SourceInsertionBoundary(AttributedStrEnum):
         if self._blank_line_count is None: raise ValueError('Preserved insertion boundaries have no required spacing')
         return self._blank_line_count
     @classmethod
-    def from_declaration_line(cls, source_line: str) -> 'SourceInsertionBoundary':
-        """Derive module-level versus nested spacing from declaration geometry."""
-        return cls.ONE_BLANK_LINE if source_line[:len(source_line) - len(source_line.lstrip())] else cls.TWO_BLANK_LINES
+    def from_declaration_line(cls, source_line: str) -> 'SourceInsertionBoundary': return cls.ONE_BLANK_LINE if source_line[:len(source_line) - len(source_line.lstrip())] else cls.TWO_BLANK_LINES
     def coalesce_lines(self, preceding_lines: tuple[str, ...], inserted_lines: tuple[str, ...]) -> tuple[str, ...]:
-        """Join same-anchor insertions through this insertion's boundary."""
         if self is SourceInsertionBoundary.PRESERVE: return (*preceding_lines, *inserted_lines)
         preceding_content = _without_trailing_blank_lines(preceding_lines)
         inserted_content = inserted_lines[next((index for index, line in enumerate(inserted_lines) if line.strip()), len(inserted_lines)):]
@@ -46,13 +34,11 @@ def _without_trailing_blank_lines(lines: tuple[str, ...]) -> tuple[str, ...]: re
 
 @dataclass(frozen=True)
 class DestinationInsertionSpacing:
-    """Whitespace policy for inserting moved symbols into a destination module."""
     has_preceding_content: bool
     preceding_blank_line_count: int
     has_following_content: bool
     following_blank_line_count: int
     following_content_is_definition: bool
-    'Whether the first statement after the insertion is a `def`, `class` or a\n    decorator: an import block keeps two blank lines before one, one before any\n    other statement.'
     inserted_source_is_import_block: bool
     boundary: SourceInsertionBoundary
     @classmethod
@@ -60,12 +46,9 @@ class DestinationInsertionSpacing:
         lines = source.splitlines(keepends=True)
         preceding_lines = lines[:insertion_line - 1]
         following_lines = lines[insertion_line - 1:]
-        preceding_blank_line_count = next((index for index, line in enumerate(reversed(preceding_lines)) if line.strip()), len(preceding_lines))
-        following_blank_line_count = next((index for index, line in enumerate(following_lines) if line.strip()), len(following_lines))
-        return cls(following_content_is_definition=next((line.lstrip() for line in following_lines if line.strip()), '').startswith(('def ', 'async def ', 'class ', '@')), has_preceding_content=any((line.strip() for line in preceding_lines)), preceding_blank_line_count=preceding_blank_line_count, has_following_content=any((line.strip() for line in following_lines)), following_blank_line_count=following_blank_line_count, inserted_source_is_import_block=inserted_source_is_import_block, boundary=boundary)
+        return cls(following_content_is_definition=next((line.lstrip() for line in following_lines if line.strip()), '').startswith(('def ', 'async def ', 'class ', '@')), has_preceding_content=any((line.strip() for line in preceding_lines)), preceding_blank_line_count=next((index for index, line in enumerate(reversed(preceding_lines)) if line.strip()), len(preceding_lines)), has_following_content=any((line.strip() for line in following_lines)), following_blank_line_count=next((index for index, line in enumerate(following_lines) if line.strip()), len(following_lines)), inserted_source_is_import_block=inserted_source_is_import_block, boundary=boundary)
     @property
     def leading_separator(self) -> str: return '' if not self.has_preceding_content else '\n' * max(0, self.boundary.required_blank_line_count - self.preceding_blank_line_count)
     @property
     def trailing_separator(self) -> str:
-        missing_blank_lines = max(0, self.boundary.required_blank_line_count - self.following_blank_line_count)
-        return ('' if not self.has_following_content else '\n' * max(0, (2 if self.following_content_is_definition else 1) - self.following_blank_line_count)) if self.inserted_source_is_import_block else '\n' if not self.has_following_content else '\n' * (1 + missing_blank_lines)
+        return ('' if not self.has_following_content else '\n' * max(0, (2 if self.following_content_is_definition else 1) - self.following_blank_line_count)) if self.inserted_source_is_import_block else '\n' if not self.has_following_content else '\n' * (1 + max(0, self.boundary.required_blank_line_count - self.following_blank_line_count))

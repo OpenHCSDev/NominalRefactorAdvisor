@@ -1,24 +1,10 @@
-"""Detect FieldCodec container-dataclass landmines (P168) and non-nominal declarations (P169-P170).
-
-All three detectors share one cached single-pass AST projection (`NonNominalAndCodecModuleFamily`):
-1. `MappingDataclassCodecLandmineDetector` (P168): flags `@dataclass` classes inheriting a
-   codec-intercepted container (`Mapping`, `MutableMapping`, `dict`, `list`, `tuple`, `frozenset`)
-   without `WireValue`/`FieldRepresentation` when passed to or transitively embedded in a
-   `FieldCodec` / `TypedTable` / `LockedStore` record.
-2. `NonNominalRecordDeclarationDetector` (P169): flags internal `TypedDict` (outside PEP 692
-   `Unpack[...]` / `**kwargs` unpacking) and non-Numba `NamedTuple` domain records that cannot
-   participate in nominal multiple-inheritance MRO factoring.
-3. `FreeFunctionReceiverClusterDetector` (P170): flags non-test modules declaring `>= 4`
-   top-level functions taking the same module-declared nominal class as parameter 1.
-"""
 from __future__ import annotations
 from dataclasses import dataclass
-from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.ast_projection import visit_children, AstNodeVisitor, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from collections import defaultdict, deque
-from collections.abc import Sequence
-from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from collections.abc import Sequence, Iterable
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.declared_family import DeclaredFamily
@@ -27,10 +13,7 @@ from nominal_refactor_advisor.detectors._relocation_escapes import is_test_modul
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.semantic_match import as_ast
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
-from collections.abc import Iterable
+from nominal_refactor_advisor.semantic_match import as_ast, is_classvar_annotation as _is_classvar_annotation
 _CODEC_INTERCEPTED_CONTAINER_BASES: frozenset[str] = frozenset({'Mapping', 'MutableMapping', 'dict', 'list', 'tuple', 'frozenset'})
 _WIRE_REPRESENTATION_BASES: frozenset[str] = frozenset({'WireValue', 'WireForm', 'FieldRepresentation'})
 _CODEC_BOUND_RECORD_BASES: frozenset[str] = frozenset({DeclaredFamily.__name__, 'ToolRequest', 'Command', 'ProducedRow', 'ServedRequest'})
@@ -103,7 +86,6 @@ def _excluded_receiver_annotation_probe(node: ast.AST):
         case _: return False
 
 class _NameLoadProbe(AstNodeVisitor):
-    """Check whether a specific identifier is loaded inside a function body."""
     def __init__(self, target: str) -> None:
         self._target = target
         self.found = False
@@ -111,7 +93,6 @@ class _NameLoadProbe(AstNodeVisitor):
         if node.id == self._target and LoadContextProbe.is_load_context(node.ctx): self.found = True
 
 class _KwargsUnpackExprProbe(ShallowAstNodeProbe):
-    """Resolve `**expr` to any typed variable or function return type name."""
     def __init__(self, local_var_types: dict[str, str], func_return_types: dict[str, str], out: set[str]) -> None:
         self._local_var_types = local_var_types
         self._func_return_types = func_return_types
@@ -149,8 +130,7 @@ def _top_level_index_probe(_roots: Iterable[ast.AST]):
     for _node in _roots:
         match _node:
             case ast.ClassDef():
-                bases = _class_base_names(_node)
-                if not any((b in _EXCLUDED_RECEIVER_BASES for b in bases)): same_module_nominal_classes.add(_node.name)
+                if not any((b in _EXCLUDED_RECEIVER_BASES for b in _class_base_names(_node))): same_module_nominal_classes.add(_node.name)
             case ast.FunctionDef() | ast.AsyncFunctionDef(): _record_function_return(_node)
     return (func_return_types, same_module_nominal_classes)
 
@@ -163,7 +143,6 @@ def _collect_annotation_type_names(expr: ast.expr) -> tuple[str, ...]: return tu
 def _class_base_names(node: ast.ClassDef) -> tuple[str, ...]: return tuple((name for base in node.bases if (name := _leaf_name(base))))
 
 class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
-    """Single-pass AST collector for P168, P169, and P170 module facts."""
     def __init__(self, module: ast.Module) -> None:
         self.uses_field_codec = False
         self.uses_numba = False
@@ -191,9 +170,8 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         is_td = 'TypedDict' in bases
         is_nt = 'NamedTuple' in bases
         if not (is_dc or is_td or is_nt): return
-        _roots = node.body
         fields: list[tuple[str, int, ast.expr]] = []
-        for _node in _roots:
+        for _node in node.body:
             match _node:
                 case ast.AnnAssign():
                     if _is_classvar_annotation(_node.annotation): continue
@@ -211,8 +189,8 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
     def inspect_top_level_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
             if _decorator_name(dec) in _NUMBA_DECORATOR_NAMES: self.uses_numba = True
-        if node.name.startswith('test_') or any((_decorator_name(dec) in _EXCLUDED_FREE_FUNC_DECORATORS for dec in node.decorator_list)) or (not (positional := (*node.args.posonlyargs, *node.args.args))): return
-        if not (first_ann := (first := positional[0]).annotation) or _excluded_receiver_annotation_probe(first_ann) or (ann_name := _leaf_name(first_ann)) not in self._same_module_nominal_classes: return
+        if node.name.startswith('test_') or any((_decorator_name(dec) in _EXCLUDED_FREE_FUNC_DECORATORS for dec in node.decorator_list)) or (not (positional := (*node.args.posonlyargs, *node.args.args))) or (not (first_ann := (first := positional[0]).annotation)) or _excluded_receiver_annotation_probe(first_ann) or ((ann_name := _leaf_name(first_ann)) not in self._same_module_nominal_classes):
+            return
         load_probe = _NameLoadProbe(first.arg)
         for stmt in node.body:
             load_probe.visit(stmt)
@@ -250,22 +228,18 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         if _func_probe_codec_method:
             self.uses_field_codec = True
             if (method_name := _func_probe_codec_method) in _CODEC_TARGET_CLASS_METHODS and node.args:
-                for type_name in _collect_annotation_type_names(node.args[0]): self.codec_targets.append(CodecTargetReference(type_name, node.lineno, f'FieldCodec.{method_name}'))
+                self.codec_targets.extend((CodecTargetReference(type_name, node.lineno, f'FieldCodec.{method_name}') for type_name in _collect_annotation_type_names(node.args[0])))
             elif method_name in _CODEC_VALUE_METHODS and node.args and (arg_probe := _codec_value_arg_probe(node.args[0], self._local_var_types)):
                 self.codec_targets.append(CodecTargetReference(arg_probe, node.lineno, f'FieldCodec.{method_name}'))
             return
         if _func_probe_boundary_callee:
             self.uses_field_codec = True
-            callee = _func_probe_boundary_callee
-            arg_index = 0 if callee == 'compile_decoder' else 1
-            if len(node.args) > arg_index:
-                for type_name in _collect_annotation_type_names(node.args[arg_index]): self.codec_targets.append(CodecTargetReference(type_name, node.lineno, callee))
+            if len(node.args) > (arg_index := (0 if (callee := _func_probe_boundary_callee) == 'compile_decoder' else 1)):
+                self.codec_targets.extend((CodecTargetReference(type_name, node.lineno, callee) for type_name in _collect_annotation_type_names(node.args[arg_index])))
             for kw in node.keywords:
-                if kw.arg in _CODEC_KEYWORD_ARG_NAMES:
-                    for type_name in _collect_annotation_type_names(kw.value): self.codec_targets.append(CodecTargetReference(type_name, node.lineno, callee))
+                if kw.arg in _CODEC_KEYWORD_ARG_NAMES: self.codec_targets.extend((CodecTargetReference(type_name, node.lineno, callee) for type_name in _collect_annotation_type_names(kw.value)))
 
 class NonNominalAndCodecModuleFamily(CollectedFamily[NonNominalAndCodecModuleProjection]):
-    """Cached single-pass AST projection for P168, P169, and P170."""
     item_type = NonNominalAndCodecModuleProjection
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[NonNominalAndCodecModuleProjection]:
@@ -275,20 +249,17 @@ class NonNominalAndCodecModuleFamily(CollectedFamily[NonNominalAndCodecModulePro
 
 def _class_ancestor_simple_names(class_index: CompactClassFamilyIndex, symbol: str, indexed: CompactIndexedClass) -> frozenset[str]:
     names: set[str] = set(indexed.declared_base_names)
-    for base_ref in indexed.base_references:
-        if base_ref.source_parts: names.add(base_ref.source_parts[-1])
+    names.update((base_ref.source_parts[-1] for base_ref in indexed.base_references if base_ref.source_parts))
     for anc_sym in class_index.ancestor_symbols(symbol):
         names.add(anc_sym.rsplit('.', 1)[-1])
         if (anc_cls := class_index.class_for(anc_sym)) is not None:
             names.add(anc_cls.simple_name)
             names.update(anc_cls.declared_base_names)
-            for anc_base in anc_cls.base_references:
-                if anc_base.source_parts: names.add(anc_base.source_parts[-1])
+            names.update((anc_base.source_parts[-1] for anc_base in anc_cls.base_references if anc_base.source_parts))
     return frozenset(names)
 _NonNominalAndCodecDetector = declare_member('_NonNominalAndCodecDetector', (SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection],), primary_projection_family=NonNominalAndCodecModuleFamily)
 
 class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
-    """P168: `@dataclass` inheriting `Mapping`/container used inside `FieldCodec` records."""
     detector_id = 'mapping_dataclass_codec_landmine'
     finding_spec = finding_spec_template(PatternId.MAPPING_DATACLASS_CODEC_LANDMINE, 'Container-inheriting `@dataclass` is silently intercepted by `FieldCodec` (IDEN-2 / BOUND-1)', "A `@dataclass` inheriting a codec-intercepted container (`Mapping`, `MutableMapping`, `dict`, `list`, `tuple`, `frozenset`) without declaring `WireValue`/`FieldRepresentation` is matched by `FieldCodec`'s container `ValueDecoder` ahead of dataclass decoding, so round-tripping silently decodes it back as a plain `dict`/`list`/`tuple`.", 'separate the read-only container view from the serialized `@dataclass` record, or implement `WireValue` (`to_wire`/`from_wire`) on the container dataclass', 'container-inheriting `@dataclass` participating in `FieldCodec` / `TypedTable` / `LockedStore` serialization', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY,))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
@@ -319,20 +290,18 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
                     queue.append(child_name)
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for cls_name, entries in sorted(vulnerable_by_name.items()):
-            if (witness := reached_witness.get(cls_name)) is None: continue
-            for indexed, container_base in entries:
-                if in_scope_paths and (indexed.file_path not in in_scope_paths and witness.file_path not in in_scope_paths): continue
-                primary = SourceLocation(indexed.file_path, indexed.line, indexed.qualname)
-                matches.append((f"`{indexed.qualname}` is a `@dataclass` inheriting `{container_base}` without `WireValue`/`FieldRepresentation` while participating in `FieldCodec` serialization via `{witness.symbol}` (`FieldCodec` matches `{container_base}`'s container decoder ahead of dataclass decoding and silently decodes it back as a plain container); split the container view from the serialized record or inherit `WireValue`.", (primary,) if witness == primary else (primary, witness)))
+            if (witness := reached_witness.get(cls_name)) is not None:
+                for indexed, container_base in entries:
+                    if in_scope_paths and (indexed.file_path not in in_scope_paths and witness.file_path not in in_scope_paths): continue
+                    primary = SourceLocation(indexed.file_path, indexed.line, indexed.qualname)
+                    matches.append((f"`{indexed.qualname}` is a `@dataclass` inheriting `{container_base}` without `WireValue`/`FieldRepresentation` while participating in `FieldCodec` serialization via `{witness.symbol}` (`FieldCodec` matches `{container_base}`'s container decoder ahead of dataclass decoding and silently decodes it back as a plain container); split the container view from the serialized record or inherit `WireValue`.", (primary,) if witness == primary else (primary, witness)))
         return matches
 
 class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
-    """P169: Internal `TypedDict` / non-Numba `NamedTuple` declarations blocking nominal MRO."""
     detector_id = 'non_nominal_record_declaration'
     finding_spec = finding_spec_template(PatternId.NON_NOMINAL_RECORD_DECLARATION, 'Non-nominal structural record (`TypedDict` / `NamedTuple`) excluded from nominal MRO', "Internal `TypedDict` declarations (outside PEP 692 `Unpack` / `**kwargs` typing) and non-Numba `NamedTuple` domain records cannot inherit shared concrete bases or compose capabilities through Python's C3 MRO; promote them to `@dataclass(frozen=True, slots=True)` so NRA's inheritance graph can factor shared structure.", 'a nominal `@dataclass(frozen=True, slots=True)` participating in the class hierarchy', 'internal `TypedDict` or non-Numba `NamedTuple` structural record declaration', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE), (ObservationTag.INTERFACE_IDENTITY,))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        all_kwargs_unpacked: set[str] = set()
-        for proj in projections: all_kwargs_unpacked.update(proj.kwargs_unpacked_types)
+        all_kwargs_unpacked: set[str] = {_item for proj in projections for _item in proj.kwargs_unpacked_types}
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
             if proj.is_test_module or (in_scope_paths and proj.file_path not in in_scope_paths): continue
@@ -348,7 +317,6 @@ class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
         return matches
 
 class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
-    """P170: >=4 same-module top-level functions taking the same module-declared nominal class."""
     detector_id = 'free_function_receiver_cluster'
     finding_spec = finding_spec_template(PatternId.FREE_FUNCTION_RECEIVER_CLUSTER, 'Same-module free-function cluster slices behaviour off a nominal receiver class', "Four or more top-level functions in the same module take the same module-declared nominal class as parameter 1 and read it, keeping cohesive behaviour outside that class's MRO where subclasses cannot override or inherit it (Paper1 Thm 4.6).", 'methods declared directly on the owning class in the same module', 'cluster of >= 4 top-level functions sharing a same-module nominal receiver parameter', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.INTERFACE_IDENTITY,))
     def _focused_target_modules(self, modules: ParsedModuleSet, in_scope_modules: tuple[ParsedModule, ...]) -> tuple[ParsedModule, ...]: return in_scope_modules

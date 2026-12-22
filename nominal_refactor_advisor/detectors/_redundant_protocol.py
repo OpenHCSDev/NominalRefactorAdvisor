@@ -1,12 +1,3 @@
-"""Detector and recipe synthesizer for dead and single-owner Protocols (P165).
-
-Shares one `AstFreeCollectedFamily` per-module projection (`RedundantProtocolModuleFamily`):
-1. Dead `Protocol` classes with zero references and zero subclasses across the repository
-   (and thin contract modules emptied by deleting them).
-2. Single-owner acyclic `Protocol` classes whose required methods/attributes are supplied by
-   exactly one minimal inheritance root owner in scanned production code and whose owner
-   module is acyclically importable from every referencing module.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
@@ -21,9 +12,8 @@ from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.collapse_mixin import _CollapseAstProbe, _base_simple_name, _declares_open_extension_attr
-from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AnyReferenceFinder, _ContractBodyInspector, _ThinModuleStatementProbe, _StructuralSatisfierIndex, _TopLevelClassCollector, _is_protocol_class, _minimal_inheritance_roots, _mro_member_sets_for_class, _structural_satisfiers, evaluate_collapse_protocol_finding
+from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AnyReferenceFinder, _ContractBodyInspector, _ThinModuleStatementProbe, _StructuralSatisfierIndex, _TopLevelClassCollector, _is_protocol_class, _minimal_inheritance_roots, _mro_member_sets_for_class, _structural_satisfiers, evaluate_collapse_protocol_finding, CollapseProtocolOperation
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtocolOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
@@ -78,7 +68,6 @@ def _module_only_declares_protocols(tree_mod: ast.Module, file_path: str) -> boo
     return all((not not _ThinModuleStatementProbe.is_boilerplate(stmt) for stmt in tree_mod.body if not id(stmt) in class_ids))
 
 class RedundantProtocolModuleFamily(AstFreeCollectedFamily[RedundantProtocolModuleProjection]):
-    """Per-module AST-free facts for `RedundantProtocolDetector`."""
     item_type = RedundantProtocolModuleProjection
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[RedundantProtocolModuleProjection]:
@@ -101,7 +90,6 @@ def _has_open_extension_lineage(cls: CompactIndexedClass, class_index: CompactCl
     return False
 
 class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolModuleProjection], ClassTargetFindingRecipeSynthesizer):
-    """Flag dead unreferenced Protocols and single-owner acyclic Protocols (P165)."""
     detector_id = 'redundant_protocol'
     recipe_reason = 'Collapse dead or single-owner Protocol directly onto its real owner.'
     collapse_operation_type = CollapseProtocolOperation
@@ -130,9 +118,7 @@ class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolMo
                     if any((proto.required_methods.issubset(call_m) and req_all.issubset(all_m) for all_m, call_m in in_scope_member_sets)): candidate_pairs.append((proj, proto, proto_sym))
             if not candidate_pairs: return []
         else:
-            for proj in proto_projs:
-                for proto in proj.protocols:
-                    if (proto_sym := class_index.symbol_for(file_path=proj.file_path, qualname=proto.qualname)) is not None: candidate_pairs.append((proj, proto, proto_sym))
+            for proj in proto_projs: candidate_pairs.extend(((proj, proto, proto_sym) for proto in proj.protocols if (proto_sym := class_index.symbol_for(file_path=proj.file_path, qualname=proto.qualname)) is not None))
             if not candidate_pairs: return []
         known_modules = frozenset((proj.module_name for proj in projections))
         match_cache: dict[str, str] = {}
@@ -183,8 +169,7 @@ class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolMo
         for proj, proto, proto_sym in candidate_pairs:
             if (proto_cls := class_index.classes_by_symbol.get(proto_sym)) is None or _has_open_extension_lineage(proto_cls, class_index): continue
             ref_mods_all: set[str] = set(importers_all.get((proj.module_name, proto.simple_name), ()))
-            for bare_mod_name in bare_importers.get(proj.module_name, ()):
-                if (bare_proj := proj_by_module.get(bare_mod_name)) is not None and proto.simple_name in bare_proj.referenced_names: ref_mods_all.add(bare_mod_name)
+            ref_mods_all.update((bare_mod_name for bare_mod_name in bare_importers.get(proj.module_name, ()) if (bare_proj := proj_by_module.get(bare_mod_name)) is not None and proto.simple_name in bare_proj.referenced_names))
             if proto.has_same_module_ref: ref_mods_all.add(proj.module_name)
             explicit_descendants = [desc_sym for desc_sym in class_index.descendant_symbols(proto_sym) if (desc_cls := class_index.classes_by_symbol.get(desc_sym)) is not None and (not is_test_module_path(desc_cls.file_path))]
             if not ref_mods_all and (not explicit_descendants):
@@ -193,8 +178,8 @@ class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolMo
                 summary = f'`{proto.qualname}` is an unreferenced dead Protocol with 0 references and 0 subclasses across scanned sources; delete it via `CollapseProtocolOperation`{thin_note}.'
                 matches.append((summary, (SourceLocation(proj.file_path, proto.line, proto.qualname),)))
                 continue
-            if proto.is_generic or (owner_sym := self._unique_owner_symbol(class_index, proto_sym, proto, explicit_descendants, _get_satisfier_index)) is None: continue
-            if _path_outside_scope((proj.file_path, (owner_cls := class_index.classes_by_symbol[owner_sym]).file_path), in_scope_paths): continue
+            if proto.is_generic or (owner_sym := self._unique_owner_symbol(class_index, proto_sym, proto, explicit_descendants, _get_satisfier_index)) is None or _path_outside_scope((proj.file_path, (owner_cls := class_index.classes_by_symbol[owner_sym]).file_path), in_scope_paths):
+                continue
             owner_mod = owner_cls.module_name
             prod_ref_mods = set(importers_prod.get((proj.module_name, proto.simple_name), ()))
             if proto.has_same_module_ref: prod_ref_mods.add(proj.module_name)
@@ -211,6 +196,5 @@ class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolMo
             owner_lineage = frozenset((owner_sym, *class_index.descendant_symbols(owner_sym)))
             req_all = proto.required_methods | proto.required_attrs
             return None if len(req_all) >= 2 and proto.required_methods and [s for s in _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()) if s not in owner_lineage] else owner_sym
-        if len((req_all := (proto.required_methods | proto.required_attrs))) < 2 or not proto.required_methods: return None
-        return None if len((roots := _minimal_inheritance_roots(class_index, _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index())))) != 1 else roots[0]
+        return None if len((req_all := (proto.required_methods | proto.required_attrs))) < 2 or not proto.required_methods else None if len((roots := _minimal_inheritance_roots(class_index, _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index())))) != 1 else roots[0]
 RedundantProtocolFindingRecipeSynthesizer = declare_member('RedundantProtocolFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (RedundantProtocolDetector,)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('collapsing a redundant protocol requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_protocol_finding(self, finding, context))

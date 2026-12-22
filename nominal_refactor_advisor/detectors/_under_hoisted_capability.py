@@ -1,12 +1,5 @@
-"""Detect capabilities inherited by some family siblings and hand-wired by peers (PatternId 105).
-
-When one or more concrete subclasses of a shared base inherit a capability/policy/mixin
-class in their MRO while peer subclasses of the same base construct or reference that
-same capability class by hand in their class body or declaring module, the lattice is
-split: hand-wired peers restate wiring their siblings inherit natively and drift out
-of sync (Paper 1 Thm 4.3, Thm 4.6; MEMB-2).
-"""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -23,31 +16,15 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
-@dataclass(frozen=True)
-class UnderHoistedCapabilityCandidate:
-    """One capability class inherited by some concrete family siblings and hand-wired by peers."""
-    base_symbol: str
-    base_name: str
-    capability_symbol: str
-    capability_name: str
-    capability_file_path: str
-    capability_line: int
-    inheriting_names: tuple[str, ...]
-    hand_wired_leaves: tuple[tuple[str, str, int], ...]
-    def summary(self) -> str:
-        hand_names = ', '.join((name for name, _, _ in self.hand_wired_leaves[:5]))
-        return f"Under `{self.base_name}`, sibling(s) `{', '.join(self.inheriting_names[:5])}` inherit `{self.capability_name}` while peer(s) `{hand_names}` wire/reference `{self.capability_name}` by hand instead of inheriting it. Template: `class {self.hand_wired_leaves[0][0]}({self.capability_name}, {self.base_name}): ...` (or hoist `{self.capability_name}` onto `{self.base_name}`) and delete the manual wiring."
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]: return tuple((SourceLocation(file_path, line, f'{name} (hand-wires {self.capability_name})') for name, file_path, line in self.hand_wired_leaves[:5])) + (SourceLocation(self.capability_file_path, self.capability_line, self.capability_name),)
-    def metrics(self) -> HierarchyCandidateMetrics: return HierarchyCandidateMetrics(duplicate_group_count=1, class_count=len(self.inheriting_names) + len(self.hand_wired_leaves))
+UnderHoistedCapabilityCandidate = declare_record('UnderHoistedCapabilityCandidate', [('base_symbol', 'str'), ('base_name', 'str'), ('capability_symbol', 'str'), ('capability_name', 'str'), ('capability_file_path', 'str'), ('capability_line', 'int'), ('inheriting_names', 'tuple[str, ...]'), ('hand_wired_leaves', 'tuple[tuple[str, str, int], ...]')], namespace={'summary': lambda self: f"Under `{self.base_name}`, sibling(s) `{', '.join(self.inheriting_names[:5])}` inherit `{self.capability_name}` while peer(s) `{', '.join((name for name, _, _ in self.hand_wired_leaves[:5]))}` wire/reference `{self.capability_name}` by hand instead of inheriting it. Template: `class {self.hand_wired_leaves[0][0]}({self.capability_name}, {self.base_name}): ...` (or hoist `{self.capability_name}` onto `{self.base_name}`) and delete the manual wiring.", 'evidence': property(lambda self: tuple((SourceLocation(file_path, line, f'{name} (hand-wires {self.capability_name})') for name, file_path, line in self.hand_wired_leaves[:5])) + (SourceLocation(self.capability_file_path, self.capability_line, self.capability_name),)), 'metrics': lambda self: HierarchyCandidateMetrics(duplicate_group_count=1, class_count=len(self.inheriting_names) + len(self.hand_wired_leaves))})
 
 def _concrete_leaf_symbols_by_base(index: CompactClassFamilyIndex) -> dict[str, tuple[str, ...]]:
     classes = index.classes_by_symbol
     concrete_descendants: dict[str, list[str]] = defaultdict(list)
     for symbol, indexed in classes.items():
-        if indexed.is_abstract or is_test_module_path(indexed.file_path): continue
-        for ancestor in index.ancestor_symbols(symbol):
-            if ancestor in classes: concrete_descendants[ancestor].append(symbol)
+        if not (indexed.is_abstract or is_test_module_path(indexed.file_path)):
+            for ancestor in index.ancestor_symbols(symbol):
+                if ancestor in classes: concrete_descendants[ancestor].append(symbol)
     return {base_symbol: leaves for base_symbol, descendants in concrete_descendants.items() if len((leaves := tuple(sorted((symbol for symbol in descendants if not concrete_descendants.get(symbol)))))) >= 2}
 
 def _body_referenced_classes_by_owner(projections: Sequence[CompactModuleClassProjection], index: CompactClassFamilyIndex, *, allowed_owners: frozenset[str] | None=None) -> dict[str, set[str]]:
@@ -60,25 +37,21 @@ def _body_referenced_classes_by_owner(projections: Sequence[CompactModuleClassPr
     resolver = CompactClassReferenceResolver.from_index(scoped_projections, index)
     referenced: dict[str, set[str]] = defaultdict(set)
     for projection in scoped_projections:
-        if is_test_module_path(projection.file_path): continue
-        for ref in projection.class_references:
-            if not ref.consumer or ref.role is not ClassReferenceRole.CONSTRUCTION: continue
-            owner_head = ref.consumer.split('.', 1)[0]
-            owner_symbol = f'{projection.module_name}.{owner_head}'
-            if allowed_owners is not None and owner_symbol not in allowed_owners or (owner_class := classes.get(owner_symbol)) is None or ref.line <= owner_class.line: continue
-            if (target_symbol := resolver.symbol_for(module_name=projection.module_name, reference_parts=ref.reference_parts, allow_unique_unqualified=False)) and target_symbol != owner_symbol:
-                referenced[owner_symbol].add(target_symbol)
+        if not is_test_module_path(projection.file_path):
+            for ref in projection.class_references:
+                if not ref.consumer or ref.role is not ClassReferenceRole.CONSTRUCTION: continue
+                owner_symbol = f"{projection.module_name}.{ref.consumer.split('.', 1)[0]}"
+                if allowed_owners is not None and owner_symbol not in allowed_owners or (owner_class := classes.get(owner_symbol)) is None or ref.line <= owner_class.line: continue
+                if (target_symbol := resolver.symbol_for(module_name=projection.module_name, reference_parts=ref.reference_parts, allow_unique_unqualified=False)) and target_symbol != owner_symbol:
+                    referenced[owner_symbol].add(target_symbol)
     return referenced
 
 def _competes_on_shared_other_family(index: CompactClassFamilyIndex, cap_symbol: str, leaf_symbol: str, base_ancestors: frozenset[str]) -> bool:
-    """Return True when `cap_symbol` and `leaf_symbol` are competing sibling branches of another shared indexed family outside `base_ancestors` (Paper 1 Thm 4.17)."""
     classes = index.classes_by_symbol
-    cap_ancestors = {ancestor for ancestor in index.ancestor_symbols(cap_symbol) if ancestor in classes}
-    if not (shared_other_families := ((cap_ancestors & (leaf_ancestors := {ancestor for ancestor in index.ancestor_symbols(leaf_symbol) if ancestor in classes})) - base_ancestors)): return False
-    cap_branch = ({cap_symbol} | cap_ancestors) - shared_other_families
-    leaf_branch = ({leaf_symbol} | leaf_ancestors) - shared_other_families
-    cap_methods = {name for sym in cap_branch if (indexed := classes.get(sym)) is not None for name in indexed.method_names if not name.startswith('__')}
-    leaf_methods = {name for sym in leaf_branch if (indexed := classes.get(sym)) is not None for name in indexed.method_names if not name.startswith('__')}
+    if not (shared_other_families := (((cap_ancestors := {ancestor for ancestor in index.ancestor_symbols(cap_symbol) if ancestor in classes}) & (leaf_ancestors := {ancestor for ancestor in index.ancestor_symbols(leaf_symbol) if ancestor in classes})) - base_ancestors)):
+        return False
+    cap_methods = {name for sym in ({cap_symbol} | cap_ancestors) - shared_other_families if (indexed := classes.get(sym)) is not None for name in indexed.method_names if not name.startswith('__')}
+    leaf_methods = {name for sym in ({leaf_symbol} | leaf_ancestors) - shared_other_families if (indexed := classes.get(sym)) is not None for name in indexed.method_names if not name.startswith('__')}
     return not cap_methods.isdisjoint(leaf_methods)
 
 def _under_hoisted_capability_candidates_for_index(index: CompactClassFamilyIndex, projections_loader: Callable[[frozenset[str]], Sequence[CompactModuleClassProjection]], *, target_class_symbols: frozenset[str] | None=None) -> tuple[UnderHoistedCapabilityCandidate, ...]:
@@ -106,11 +79,9 @@ def _under_hoisted_capability_candidates_for_index(index: CompactClassFamilyInde
     for _symbol, _indexed in _classes.items():
         if not (_indexed.declares_autoregister_meta or _indexed.has_class_creation_hook): continue
         subfamily_roots = [child for child in direct_children.get(_symbol, ()) if direct_children.get(child)]
-        subfamily_packages = {_classes[child].module_name.rsplit('.', 1)[0] for child in subfamily_roots}
-        if len(subfamily_roots) >= 3 and len(subfamily_packages) >= 2:
+        if len(subfamily_roots) >= 3 and len({_classes[child].module_name.rsplit('.', 1)[0] for child in subfamily_roots}) >= 2:
             framework_roots.add(_symbol)
-            for _ancestor in index.ancestor_symbols(_symbol):
-                if _ancestor in _classes: framework_roots.add(_ancestor)
+            framework_roots.update((_ancestor for _ancestor in index.ancestor_symbols(_symbol) if _ancestor in _classes))
     framework_roots = frozenset(framework_roots)
     planned: list[tuple[str, frozenset[str], tuple[str, ...], list[tuple[str, tuple[str, ...]]]]] = []
     candidate_leaf_owners: set[str] = set()
@@ -128,15 +99,11 @@ def _under_hoisted_capability_candidates_for_index(index: CompactClassFamilyInde
                 continue
             inheriting_set = frozenset(inheriting_leaves)
             if not (non_inheriting := [leaf for leaf in leaves if leaf not in inheriting_set]): continue
-            if target_class_symbols is not None:
-                cap_in_target = cap_symbol in target_class_symbols
-                leaf_in_target = any((leaf in target_class_symbols for leaf in non_inheriting))
-                if not cap_in_target and (not leaf_in_target): continue
+            if target_class_symbols is not None and (not cap_symbol in target_class_symbols) and (not any((leaf in target_class_symbols for leaf in non_inheriting))): continue
             cap_entries.append((cap_symbol, tuple(inheriting_leaves)))
             candidate_leaf_owners.update(non_inheriting)
         if cap_entries: planned.append((base_symbol, base_ancestors, leaves, cap_entries))
-    if not planned: return ()
-    if not (referenced_by_owner := _body_referenced_classes_by_owner(projections_loader((owner_set := frozenset(candidate_leaf_owners))), index, allowed_owners=owner_set)): return ()
+    if not planned or not (referenced_by_owner := _body_referenced_classes_by_owner(projections_loader((owner_set := frozenset(candidate_leaf_owners))), index, allowed_owners=owner_set)): return ()
     external_bases_cache: dict[str, frozenset[str]] = {}
     def external_bases_of(symbol: str) -> frozenset[str]:
         if (cached := external_bases_cache.get(symbol)) is None:
@@ -146,10 +113,7 @@ def _under_hoisted_capability_candidates_for_index(index: CompactClassFamilyInde
                 if (indexed := classes.get(current)) is None: continue
                 resolved = set(indexed.resolved_base_symbols)
                 resolved_simple = {classes[base_symbol].simple_name for base_symbol in resolved if base_symbol in classes}
-                for reference in indexed.base_references:
-                    if not ClassSymbolResolutionAuthority.establishes_nominal_family((qualified := (reference.qualified_name or '.'.join(reference.source_parts)))) or qualified in classes or qualified in resolved or (reference.source_parts[-1] in resolved_simple):
-                        continue
-                    external.add(qualified)
+                external.update((qualified for reference in indexed.base_references if not (not ClassSymbolResolutionAuthority.establishes_nominal_family((qualified := (reference.qualified_name or '.'.join(reference.source_parts)))) or qualified in classes or qualified in resolved or (reference.source_parts[-1] in resolved_simple))))
             cached = frozenset(external)
             external_bases_cache[symbol] = cached
         return cached
@@ -175,7 +139,6 @@ def _under_hoisted_capability_candidates_for_index(index: CompactClassFamilyInde
     return tuple(candidates)
 
 class UnderHoistedCapabilityDetector(CompactClassRepositoryCandidateDetector[UnderHoistedCapabilityCandidate]):
-    """Capability class inherited by some family siblings while peers wire it by hand."""
     candidate_type = UnderHoistedCapabilityCandidate
     supports_focused_report_scope = True
     finding_spec = high_confidence_spec(PatternId.UNDER_HOISTED_CAPABILITY, 'Capability inherited by some family siblings and hand-wired by peers', "Concrete siblings of one family inherit a capability class in their MRO while peer siblings of the exact same base construct or reference it by hand in their class bodies. Hand-wiring splits the lattice so peers restate wiring and silently drift (Paper 1 Thm 4.3, Thm 4.6; MEMB-2). Template: add the capability to the peer's base list (`class Peer(Capability, Base): ...`) or hoist it onto `Base` if every leaf needs it, and delete the manual wiring.", 'every sibling needing the capability inherits it via the MRO instead of hand-wiring it', 'base family with >= 2 concrete leaves where >= 1 leaf inherits a capability class and >= 1 peer leaf references it in its body without inheriting it', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
@@ -192,6 +155,5 @@ class UnderHoistedCapabilityDetector(CompactClassRepositoryCandidateDetector[Und
             with suspend_cyclic_gc():
                 if needed_mods: CollectedFamilyCacheContext.preload_family_batches(needed_mods, CompactModuleClassProjectionFamily)
                 return tuple((proj for mod in needed_mods for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)))
-        candidates = _under_hoisted_capability_candidates_for_index(class_index, load_projections, target_class_symbols=target_class_symbols)
-        return self._normalize_findings([self._finding_for_candidate(candidate) for candidate in candidates if any((includes_path(Path(loc.file_path)) for loc in candidate.evidence))], config)
+        return self._normalize_findings([self._finding_for_candidate(candidate) for candidate in _under_hoisted_capability_candidates_for_index(class_index, load_projections, target_class_symbols=target_class_symbols) if any((includes_path(Path(loc.file_path)) for loc in candidate.evidence))], config)
 __all__ = ['UnderHoistedCapabilityCandidate', 'UnderHoistedCapabilityDetector']

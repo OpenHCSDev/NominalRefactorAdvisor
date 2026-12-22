@@ -1,14 +1,13 @@
-"""Pure-AST extraction, symbol/reference collection, and static receiver typing for `nra query`."""
 from __future__ import annotations
 import ast
 import dataclasses
 import hashlib
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Iterable
 from functools import partial
 from typing import ClassVar
 from nominal_refactor_advisor.ast_field_decoders import capture_names, declared_annotations, end_line_numbers, import_modules, optional_values, variadic_parameters
-from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe, FunctionDefVisitorMixin
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.class_index import ModuleNominalBindingTimeline
 from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_def
@@ -21,10 +20,7 @@ from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
 from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _CallFuncUnwrapProbe, _collect_bound_targets, _constant_str_values, _ConstantValueAdapter, _CtxModeProbe, _DeclaredNameKwProbe, _dotted_name, _is_property_decorator, _FirstUseIndex, _ModuleSyntaxProbe, _name_or_attr_tail
 from nominal_refactor_advisor.query_collector import _ReferenceAndFieldCollector, first_docstring_line
 from nominal_refactor_advisor.query_records import _BUILTIN_NAMES, _ENUM_BASE_NAMES, _MEMBER_ROSTER_ATTR_NAMES, _STDLIB_ROOTS, AssignmentDecl, AsyncFunctionDecl, ClassDecl, ClassMemberTuple, DataclassFieldTuple, DefaultFactoryTuple, FamilyKeySpecTuple, InstanceFieldTuple, FunctionDecl, ImportEdgeTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, TypeAliasDecl
-from nominal_refactor_advisor.semantic_match import as_ast
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
-from collections.abc import Iterable
+from nominal_refactor_advisor.semantic_match import as_ast, is_classvar_annotation as _is_classvar_annotation
 def _node_end_line(node: ast.stmt) -> int: return ends[0] if (ends := end_line_numbers(node)) else node.lineno
 
 class _TrueKeywordProbe(ShallowAstNodeProbe):
@@ -49,12 +45,9 @@ def _function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     _probe_prefix, _probe_decl_kind = _async_fn_prefix_probe_fn(node)
     args_src = ast.unparse(node.args)
     ret_anns = declared_annotations(node)
-    ret_src = f' -> {ast.unparse(ret_anns[0])}' if ret_anns else ''
-    return f"""{_probe_prefix}{node.name}{(f"[{', '.join((ast.unparse(parameter) for parameter in node.type_params))}]" if node.type_params else '')}({args_src}){ret_src}"""
+    return f"""{_probe_prefix}{node.name}{(f"[{', '.join((ast.unparse(parameter) for parameter in node.type_params))}]" if node.type_params else '')}({args_src}){(f' -> {ast.unparse(ret_anns[0])}' if ret_anns else '')}"""
 
-def _decorator_label_probe(node: ast.AST):
-    if (node := as_ast(node, ast.Call)) is None: return ''
-    return f'{dotted}(...)' if (dotted := _dotted_name(node.func)) else ast.unparse(node)
+def _decorator_label_probe(node: ast.AST): return '' if (node := as_ast(node, ast.Call)) is None else f'{dotted}(...)' if (dotted := _dotted_name(node.func)) else ast.unparse(node)
 
 def _decorator_label(decorator: ast.expr) -> str: return _decorator_label_probe(decorator) or _expr_label(decorator)
 
@@ -88,19 +81,17 @@ def _dataclass_decorator_probe_fn(_target: ast.AST):
     return (is_dataclass, is_frozen, kw_only_default, init_enabled)
 
 def _dataclass_decorator_flags(decorator: ast.expr) -> tuple[bool, bool, bool, bool]:
-    """Return `(is_dataclass, is_frozen, kw_only_default, init_enabled)` for one decorator."""
     _probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled = _dataclass_decorator_probe_fn(decorator)
     return (_probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled)
 
-def _single_dispatch_attr_probe(node: ast.AST): return '' if (node := as_ast(node, ast.Attribute)) is None else _bare_name_id(node.value) if node.attr == 'register' else ''
-
 def _singledispatch_register_owner(decorator: ast.expr) -> str:
-    """Return `<owner>` if decorator is `@<owner>.register(...)`, else empty string."""
     unwrap = _CallFuncUnwrapProbe()
     unwrap.visit(decorator)
-    return _single_dispatch_attr_probe(unwrap.funcs[0] if unwrap.funcs else decorator)
+    node = unwrap.funcs[0] if unwrap.funcs else decorator
+    return '' if (node := as_ast(node, ast.Attribute)) is None else _bare_name_id(node.value) if node.attr == 'register' else ''
 
-def _named_annotation_probe_fn(_target: ast.AST, target_name: str, *, allow_string: bool=False):
+def _is_initvar_annotation(annotation: ast.expr) -> bool:
+    _target, target_name, allow_string = (annotation, 'InitVar', False)
     matched = False
     match _target:
         case ast.Name() as node: matched = node.id == target_name
@@ -110,15 +101,12 @@ def _named_annotation_probe_fn(_target: ast.AST, target_name: str, *, allow_stri
             if not allow_string: return matched
             matched = str(node.value).strip().startswith((target_name, f'typing.{target_name}'))
     return matched
-
-def _is_initvar_annotation(annotation: ast.expr) -> bool: return _named_annotation_probe_fn(annotation, 'InitVar', allow_string=False)
 _DEFAULT_FACTORY_KEYWORD: str = dataclasses.Field.default_factory.__name__  # type: ignore[misc,union-attr]
 
 """The `field(...)` keyword naming a default factory: the `dataclasses.Field` slot it fills (read
 off the class, where the slot is its member descriptor; mypy types only instance access)."""
 
 class _FieldDefaultProbe(ShallowAstNodeProbe):
-    """A class-body default as text, and the keywords of the `field(...)` call it is, if any."""
     def __init__(self) -> None:
         self.rendered = ''
         self.field_keywords: tuple[ast.keyword, ...] = ()
@@ -135,13 +123,9 @@ class _FieldDefaultProbe(ShallowAstNodeProbe):
         probe.visit(value)
         return probe
     @property
-    def summary(self) -> str:
-        """The default as text, cut to 64 characters."""
-        return f'{rendered[:61]}...' if len((rendered := self.rendered)) > 64 else rendered
+    def summary(self) -> str: return f'{rendered[:61]}...' if len((rendered := self.rendered)) > 64 else rendered
     @property
-    def default_factories(self) -> tuple[ast.expr, ...]:
-        """What the `field(...)` call passes as `default_factory`."""
-        return tuple((kw.value for kw in self.field_keywords if kw.arg == _DEFAULT_FACTORY_KEYWORD))
+    def default_factories(self) -> tuple[ast.expr, ...]: return tuple((kw.value for kw in self.field_keywords if kw.arg == _DEFAULT_FACTORY_KEYWORD))
 
 def _extract_field_default(value: ast.expr) -> str: return _FieldDefaultProbe.of(value).summary
 
@@ -166,7 +150,6 @@ def _dataclass_field_stmt_probe(_roots, items: list[DataclassFieldTuple], factor
     for _item in _roots: _visit(_item)
 
 def _extract_dataclass_fields(class_node: ast.ClassDef) -> tuple[tuple[DataclassFieldTuple, ...], tuple[DefaultFactoryTuple, ...], tuple[str, ...], tuple[str, ...]]:
-    """A dataclass body's fields, `field(default_factory=...)` calls, `InitVar` and `ClassVar` names."""
     items: list[DataclassFieldTuple] = []
     factories: list[DefaultFactoryTuple] = []
     init_vars: list[str] = []
@@ -182,8 +165,7 @@ def _class_member_stmt_probe(_roots, members: list[ClassMemberTuple]):
         is_cls = any((_decorator_label(d) == 'classmethod' for d in stmt.decorator_list))
         is_static = any((_decorator_label(d) == 'staticmethod' for d in stmt.decorator_list))
         _members.append((stmt.name, 'property' if is_prop else 'classmethod' if is_cls else 'staticmethod' if is_static else 'method', stmt.lineno, _function_signature(stmt), is_abs, True))
-    def _record_slots(node: ast.Assign) -> None:
-        for slot in (name for item in ast.walk(node.value) for name in _constant_str_values(item)): _members.append((slot, 'slot', node.lineno, slot, False, False))
+    def _record_slots(node: ast.Assign) -> None: _members.extend(((slot, 'slot', node.lineno, slot, False, False) for slot in (name for item in ast.walk(node.value) for name in _constant_str_values(item))))
     def _visit(_node):
         match _node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _record_function(node)
@@ -211,8 +193,7 @@ def _method_digest_probe(_roots: Iterable[ast.AST]):
                 if (attr_name := _bare_name_id(_node.target)): digests.append((attr_name, _field_declaration_digest(_node)))
             case ast.Assign():
                 digest = hashlib.sha256(ast.dump(_node.value).encode()).hexdigest()[:16]
-                for target in _node.targets:
-                    if (attr_name := _bare_name_id(target)): digests.append((attr_name, digest))
+                digests.extend(((attr_name, digest) for target in _node.targets if (attr_name := _bare_name_id(target))))
     return digests
 
 def _implementation_digest(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
@@ -221,11 +202,10 @@ def _implementation_digest(function: ast.FunctionDef | ast.AsyncFunctionDef) -> 
 
 def _field_declaration_digest(node: ast.AnnAssign) -> str:
     parts = [ast.dump(node.annotation)]
-    for val in optional_values(node): parts.append(ast.dump(val))
+    parts.extend((ast.dump(val) for val in optional_values(node)))
     return hashlib.sha256('\n'.join(parts).encode()).hexdigest()[:16]
 
 class _SelfAttrNameProbe(ShallowAstNodeProbe):
-    """Extract `<attr>` when an expression is `<self_name>.<attr>`."""
     def __init__(self, self_name: str) -> None:
         self._self_name = self_name
         self.attr_name = ''
@@ -250,7 +230,6 @@ def _value_meaning_probe(node: ast.AST):
         case _: return ''
 
 class _MethodStmtFieldProbe(ShallowAstNodeProbe):
-    """Collect ``self.<attr>`` writes inside a method body, skipping nested scopes."""
     def __init__(self, method_name: str) -> None:
         self._method_name = method_name
         self.pending: list[ast.stmt] = []
@@ -265,8 +244,7 @@ class _MethodStmtFieldProbe(ShallowAstNodeProbe):
         self.writes.append((attr_name, self._method_name, lineno, meaning))
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if not (attr_name := _read_self_attr(node.target)): return
-        meaning = ast.unparse(node.annotation)
-        self._record(attr_name, node.lineno, meaning)
+        self._record(attr_name, node.lineno, ast.unparse(node.annotation))
     def visit_Assign(self, node: ast.Assign) -> None:
         meaning = _value_meaning_probe(node.value)
         lineno = node.lineno
@@ -317,11 +295,6 @@ def _class_instance_field_probe(_node: ast.AST):
         case ast.FunctionDef() | ast.AsyncFunctionDef(): _visit_method(_node)
     return writes
 
-def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:
-    members: list[ClassMemberTuple] = []
-    _class_member_stmt_probe(class_node.body, members)
-    return tuple(members)
-
 def _family_body_name_probe(node: ast.AST):
     match node:
         case ast.Assign():
@@ -340,13 +313,11 @@ def _family_body_name_probe(node: ast.AST):
 def _enum_member_assign_probe(node: ast.AST) -> list[tuple[str, str]]:
     if (node := as_ast(node, ast.Assign)) is None: return []
     _result: list[tuple[str, str]] = []
-    if len(node.targets) != 1: return _result
-    if not (member_name := _bare_name_id(node.targets[0])) or member_name.startswith('_'): return _result
-    for raw in _constant_str_values(node.value): _result.append((member_name, raw))
+    if len(node.targets) != 1 or not (member_name := _bare_name_id(node.targets[0])) or member_name.startswith('_'): return _result
+    _result.extend(((member_name, raw) for raw in _constant_str_values(node.value)))
     return _result
 
 def _extract_family_key_spec(class_node: ast.ClassDef) -> FamilyKeySpecTuple:
-    """Extract `(affix, explicit_declared_name, is_unnamed_intermediate)` from a class declaration."""
     kw_map = {kw.arg: kw.value for kw in class_node.keywords if kw.arg}
     affix = ''
     if (affix_node := kw_map.get('affix')) is not None:
@@ -365,15 +336,12 @@ def _extract_family_key_spec(class_node: ast.ClassDef) -> FamilyKeySpecTuple:
                 break
     return (affix, explicit_name, is_unnamed)
 
-def _extract_enum_member_values(class_node: ast.ClassDef, raw_bases: tuple[str, ...]) -> tuple[tuple[str, str], ...]: return () if not any((b.rsplit('.', 1)[-1] in _ENUM_BASE_NAMES for b in raw_bases)) else tuple((_item for stmt in class_node.body for _item in _enum_member_assign_probe(stmt)))
-
 def _is_nominal_family_class(class_node: ast.ClassDef, raw_bases: tuple[str, ...]) -> bool:
     for base in raw_bases:
         if (tail := base.rsplit('.', 1)[-1]).endswith('Family') or tail == 'Case': return True
     return True if not {kw.arg for kw in class_node.keywords if kw.arg}.isdisjoint({'affix', 'declared_name'}) else any((_dotted_name(kw.value).rsplit('.', 1)[-1] == 'AutoRegisterMeta' for kw in class_node.keywords))
 
 def _class_bases_with_pep695_generic(cls_node: ast.ClassDef, raw_bases: tuple[str, ...], resolved_bases: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Synthesize PEP-695's implicit `typing.Generic` base when `cls_node.type_params` is set."""
     return (raw_bases, resolved_bases) if not cls_node.type_params else (raw_bases, resolved_bases) if any((base == 'typing.Generic' or base == 'Generic' for base in (*resolved_bases, *raw_bases))) else ((*raw_bases, 'typing.Generic'), (*resolved_bases, 'typing.Generic'))
 
 def _resolve_expr_to_symbol(expr: ast.expr, import_bindings: Mapping[str, str], module_name: str, local_top_level: frozenset[str]) -> str:
@@ -385,7 +353,6 @@ def _resolve_expr_to_symbol(expr: ast.expr, import_bindings: Mapping[str, str], 
     return f'{module_name}.{dotted}' if head in local_top_level else dotted
 
 class _FreeNameCollector(AstNodeVisitor):
-    """Collect original declaration names and retain requested child answers."""
     def __init__(self, root: ast.AST, declarations: dict[ast.AST, tuple[str, ...]], requested_functions: frozenset[ast.FunctionDef | ast.AsyncFunctionDef]=frozenset()) -> None:
         self._root = root
         self._declarations = declarations
@@ -400,8 +367,7 @@ class _FreeNameCollector(AstNodeVisitor):
         self.bound.update(child.bound)
         if len(self.loaded) < len(child.loaded): self.loaded, child.loaded = child.loaded, self.loaded
         self.loaded.update(child.loaded)
-    def _collect_args(self, args: ast.arguments) -> None:
-        for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *variadic_parameters(args)): self.bound.add(arg.arg)
+    def _collect_args(self, args: ast.arguments) -> None: self.bound.update((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *variadic_parameters(args))))
     def _collect_nested(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self.bound.add(node.name)
         child = _FreeNameCollector(node, self._declarations, self._requested_functions)
@@ -434,10 +400,8 @@ class _FreeNameCollector(AstNodeVisitor):
     def visit_comprehension(self, node: ast.comprehension) -> None:
         _collect_bound_targets(node.target, self.bound)
         self.generic_visit(node)
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names: self.bound.add(alias.asname or alias.name.split(".", 1)[0])
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        for alias in node.names: self.bound.add(alias.asname or alias.name.split(".", 1)[0])
+    def visit_Import(self, node: ast.Import) -> None: self.bound.update((alias.asname or alias.name.split('.', 1)[0] for alias in node.names))
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self.bound.update((alias.asname or alias.name.split('.', 1)[0] for alias in node.names))
     def visit_Name(self, node: ast.Name) -> None:
         ctx_probe = _CtxModeProbe()
         ctx_probe.visit(node.ctx)
@@ -445,7 +409,6 @@ class _FreeNameCollector(AstNodeVisitor):
         elif ctx_probe.is_load: self.loaded.add(node.id)
 
 class _DeclarationFreeNames:
-    """One answer per original declaration, shared by class and symbol records."""
     def __init__(self) -> None:
         self._declarations: dict[ast.AST, tuple[str, ...]] = {}
         self._requested_functions: frozenset[ast.FunctionDef | ast.AsyncFunctionDef] = frozenset()
@@ -487,7 +450,6 @@ class _NestedImportCollector(FunctionDefVisitorMixin, AstNodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self._recorder.record_import_from(node, top_level=False, enclosing_symbol=self._enclosing_symbol)
 
 class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
-    """Module bindings, including conditional imports, without scanning nested scopes."""
     def __init__(self, identity: PythonImportNamespace) -> None:
         self._identity = identity
         self.edges: list[ImportEdgeTuple] = []
@@ -513,8 +475,7 @@ class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
         if top_level:
             if self._in_type_checking: self.type_checking_imports.add(resolved)
             for alias in stmt.names:
-                if '*' in alias.name: continue
-                self.top_bindings[alias.asname or alias.name] = f'{resolved}.{alias.name}'
+                if '*' not in alias.name: self.top_bindings[alias.asname or alias.name] = f'{resolved}.{alias.name}'
         elif enclosing_symbol:
             for alias in stmt.names:
                 if '*' in alias.name: self.symbol_local_imports.add((enclosing_symbol, resolved))
@@ -540,14 +501,12 @@ class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
         self.walk_top_level(node.finalbody)
 
 class _ImportStatementCollector(_TopLevelImportStatementCollector):
-    """The same module bindings plus import edges inside nested scopes."""
     def __init__(self, identity: PythonImportNamespace) -> None:
         super().__init__(identity)
         self._nested = _NestedImportCollector(self)
     def generic_visit(self, node: ast.AST) -> None: self._nested.visit(node)
 
 def _collect_imports(tree: ast.Module, identity: PythonImportNamespace) -> tuple[tuple[ImportEdgeTuple, ...], dict[str, str], tuple[str, ...], tuple[tuple[str, str], ...]]:
-    """Collect top-level, TYPE_CHECKING, and local import edges plus bindings."""
     collector = _ImportStatementCollector(identity)
     collector.walk_top_level(tree.body)
     return (tuple(collector.edges), collector.top_bindings, tuple(sorted(collector.type_checking_imports)), tuple(sorted(collector.symbol_local_imports)))
@@ -583,12 +542,9 @@ def _pure_declaration_stmt_probe(node: ast.AST):
         case ast.If(): return _is_pure_declaration_if(node)
         case _: return False
 
-def _is_pure_declaration_if(stmt: ast.If) -> bool:
-    if _guard_test_probe_fn(stmt.test): return False
-    return bool((branch_stmts := (*stmt.body, *stmt.orelse))) and all((_pure_declaration_stmt_probe(child) for child in branch_stmts))
+def _is_pure_declaration_if(stmt: ast.If) -> bool: return False if _guard_test_probe_fn(stmt.test) else bool((branch_stmts := (*stmt.body, *stmt.orelse))) and all((_pure_declaration_stmt_probe(child) for child in branch_stmts))
 
 class _TopLevelDeclarationFlattener(ShallowAstNodeProbe):
-    """Flatten pure-declaration top-level `if` blocks while preserving guard refs."""
     def __init__(self, free_names: _DeclarationFreeNames) -> None:
         self._free_names = free_names
         self.declarations: list[tuple[ast.stmt, tuple[str, ...]]] = []
@@ -608,11 +564,6 @@ class _TopLevelDeclarationFlattener(ShallowAstNodeProbe):
         self.declarations.append((node, self._guard_free_names))
     def generic_visit(self, node: ast.AST) -> None:
         self.declarations.append((node, self._guard_free_names))  # type: ignore[arg-type]
-
-def _iter_top_level_declaration_statements(stmts: Sequence[ast.stmt], free_names: _DeclarationFreeNames) -> tuple[tuple[ast.stmt, tuple[str, ...]], ...]:
-    flattener = _TopLevelDeclarationFlattener(free_names)
-    flattener.flatten(stmts)
-    return tuple(flattener.declarations)
 
 class _TopLevelNameProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     def __init__(self, names: set[str]) -> None: self._names = names
@@ -638,7 +589,6 @@ def _collect_class_defs(stmts: Sequence[ast.stmt]) -> list[ast.ClassDef]:
     return out
 
 class _LexicalSymbolProbe(FunctionDefVisitorMixin, SourceLineSegmentAuthority, ShallowAstNodeProbe):
-    """One declaration emitter for module statements and captured lexical nodes."""
     def __init__(self, *, module_name: str, symbols: list[QuerySymbolRecord], seen_names: set[str], handler_ordinals: dict[str, int], free_names: _DeclarationFreeNames, source: str) -> None:
         SourceLineSegmentAuthority.__init__(self, source)
         self._declaration_free_names = free_names
@@ -660,10 +610,9 @@ class _LexicalSymbolProbe(FunctionDefVisitorMixin, SourceLineSegmentAuthority, S
         if (qual := (f'{prefix}.{cls_stmt.name}' if prefix else cls_stmt.name)) not in self._seen:
             self._seen.add(qual)
             bases_str = ', '.join((_expr_label(b) for b in cls_stmt.bases))
-            sig = f'class {cls_stmt.name}({bases_str})' if bases_str else f'class {cls_stmt.name}'
             cls_free = self._declaration_free_names.for_node(cls_stmt)
             if guard_free_names: cls_free = tuple(sorted({*cls_free, *guard_free_names}))
-            self._append_symbol(cls_stmt, qual, free_names=cls_free, decl_kind=ClassDecl.label, call_sig=sig)
+            self._append_symbol(cls_stmt, qual, free_names=cls_free, decl_kind=ClassDecl.label, call_sig=f'class {cls_stmt.name}({bases_str})' if bases_str else f'class {cls_stmt.name}')
         for child_cls in _collect_class_defs(cls_stmt.body): self._collect_class_symbols(child_cls, qual)
     def _append_symbol(self, stmt: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, qual: str, *, free_names: tuple[str, ...], decl_kind: str, call_sig: str, registered_owner: str='') -> None:
         self._symbols.append(QuerySymbolRecord(fqn=f'{self._module_name}.{qual}', owner_module=self._module_name, local_qualname=qual, line_span=(stmt.lineno, _node_end_line(stmt)), doc_summary=first_docstring_line(stmt), decorator_names=tuple((_decorator_label(d) for d in stmt.decorator_list)), free_names=free_names, decl_kind=decl_kind, call_sig=call_sig, registered_owner=registered_owner, source_start_line=self.decorated_node_start_line(stmt)))
@@ -702,7 +651,6 @@ class _LexicalSymbolProbe(FunctionDefVisitorMixin, SourceLineSegmentAuthority, S
             self._symbols.append(QuerySymbolRecord.binding(owner_module=self._module_name, name=name, line_span=(node.lineno, _node_end_line(node)), free_names=self._free_names, decl_kind=AssignmentDecl.label, call_sig=f'{name} = {val_src}' if val_src else name))
 
 class _MemberSourceSpanVisitor(FunctionDefVisitorMixin, SourceLineSegmentAuthority, AstNodeVisitor):
-    """Index declaration ranges once over their admitted text and syntax."""
     def __init__(self, source: str) -> None:
         SourceLineSegmentAuthority.__init__(self, source)
         self.spans: dict[int, tuple[int, int]] = {}
@@ -715,13 +663,11 @@ class _MemberSourceSpanVisitor(FunctionDefVisitorMixin, SourceLineSegmentAuthori
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None: self.spans.setdefault(node.lineno, (node.lineno, _node_end_line(node)))
 
 def member_source_spans(tree: ast.Module, source: str) -> dict[int, tuple[int, int]]:
-    """Recover every declaration range from one authenticated source snapshot."""
     visitor = _MemberSourceSpanVisitor(source)
     visitor.visit(tree)
     return visitor.spans
 
 class _RuntimeClassBases(_ModuleSyntaxProbe):
-    """The bases each `type(name, (base, ...), namespace)` call in a module names."""
     def __init__(self, tree: ast.Module) -> None:
         super().__init__(tree)
         self._bases: list[ast.expr] = []
@@ -736,7 +682,6 @@ class _RuntimeClassBases(_ModuleSyntaxProbe):
 class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases): """Original use positions and dynamic class bases share one syntax walk."""
 
 def compile_summary_request(request: PendingModuleSummary) -> ModuleCompilationOutcome:
-    """Prepare syntax and facts in one worker."""
     try: inputs, source_text, syntax, tree = request.prepare()
     except SyntaxError as error: return ForeignSyntaxSkip(source_path=error.filename or request.display_source_path, lineno=error.lineno, reason=error.msg or 'invalid syntax')
     return CompiledModuleSummary(summary=_summarize_module(inputs, tree, source_text), syntax=syntax)
@@ -755,18 +700,22 @@ def _build_class_record(cls_node: ast.ClassDef, *, module_name: str, qual: str, 
             if include_full_dataclass_flags:
                 is_frozen = is_frozen or frz
                 kw_only = kw_only or kwo
-    members = _extract_class_members(cls_node)
+    members: list[ClassMemberTuple] = []
+    _class_member_stmt_probe(cls_node.body, members)
+    members = tuple(members)
     instance_fields = tuple((_item for stmt in cls_node.body for _item in _class_instance_field_probe(stmt)))
     dc_fields, dc_factories, dc_init_vars, dc_class_vars = _extract_dataclass_fields(cls_node) if is_dc else ((), (), (), ())
-    is_abs = any((m[4] for m in members)) or any((b.rsplit('.', 1)[-1] == 'ABC' for b in raw_bases))
-    return QueryClassRecord(fqn=f'{module_name}.{qual}', owner_module=module_name, local_qualname=qual, line_span=(cls_node.lineno, _node_end_line(cls_node)), doc_summary=first_docstring_line(cls_node), decorator_names=tuple((_decorator_label(d) for d in cls_node.decorator_list)), free_names=free_names, short_name=cls_node.name, raw_bases=raw_bases, resolved_bases=resolved_bases, dataclass_flags=(is_dc, is_frozen, kw_only), is_nominal_family=_is_nominal_family_class(cls_node, raw_bases), is_abstract=is_abs, members=members, dataclass_fields=dc_fields, dataclass_init_enabled=init_enabled, dataclass_init_vars=dc_init_vars, dataclass_class_vars=dc_class_vars, default_factories=dc_factories if include_full_dataclass_flags else (), family_key_spec=_extract_family_key_spec(cls_node), enum_member_values=_extract_enum_member_values(cls_node, raw_bases), member_types=member_types, subclass_hook_computes=subclass_hook_computes, method_digests=method_digests, instance_fields=instance_fields)
+    return QueryClassRecord(fqn=f'{module_name}.{qual}', owner_module=module_name, local_qualname=qual, line_span=(cls_node.lineno, _node_end_line(cls_node)), doc_summary=first_docstring_line(cls_node), decorator_names=tuple((_decorator_label(d) for d in cls_node.decorator_list)), free_names=free_names, short_name=cls_node.name, raw_bases=raw_bases, resolved_bases=resolved_bases, dataclass_flags=(is_dc, is_frozen, kw_only), is_nominal_family=_is_nominal_family_class(cls_node, raw_bases), is_abstract=any((m[4] for m in members)) or any((b.rsplit('.', 1)[-1] == 'ABC' for b in raw_bases)), members=members, dataclass_fields=dc_fields, dataclass_init_enabled=init_enabled, dataclass_init_vars=dc_init_vars, dataclass_class_vars=dc_class_vars, default_factories=dc_factories if include_full_dataclass_flags else (), family_key_spec=_extract_family_key_spec(cls_node), enum_member_values=() if not any((b.rsplit('.', 1)[-1] in _ENUM_BASE_NAMES for b in raw_bases)) else tuple((_item for stmt in cls_node.body for _item in _enum_member_assign_probe(stmt))), member_types=member_types, subclass_hook_computes=subclass_hook_computes, method_digests=method_digests, instance_fields=instance_fields)
 
 def _summarize_module(inputs: SummaryInput, tree: ast.Module, source_text: QuerySourceText) -> ModuleSummary:
     module_name = inputs.import_name
     import_edges, top_bindings, type_checking_imports, symbol_local_imports = _collect_imports(tree, inputs)
     top_internal, all_internal, top_external, all_external = _classify_import_roots(import_edges, inputs.repo_roots)
     free_name_facts = _DeclarationFreeNames()
-    top_level_decls = _iter_top_level_declaration_statements(tree.body, free_name_facts)
+    _stmts, free_names = (tree.body, free_name_facts)
+    flattener = _TopLevelDeclarationFlattener(free_names)
+    flattener.flatten(_stmts)
+    top_level_decls = tuple(flattener.declarations)
     local_top_level_names: set[str] = set()
     name_probe = _TopLevelNameProbe(local_top_level_names)
     for stmt, _guard_names in top_level_decls: name_probe.visit(stmt)

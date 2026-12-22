@@ -15,7 +15,6 @@ DataclassPayloadProjectionCandidate = declare_record('DataclassPayloadProjection
 
 @dataclass(frozen=True)
 class DataclassPayloadProjectionDerivation(SourceDerivedDataclassProjection[DictProjectionTarget]):
-    """Current-source proof for one exhaustive dataclass dict projection."""
     field_run: DataclassInstanceFieldRunProjection
     dataclasses_reference: DataclassesModuleReference
     @classmethod
@@ -39,14 +38,11 @@ class DataclassPayloadProjectionDerivation(SourceDerivedDataclassProjection[Dict
         geometry = SourceTextGeometry(source)
         replacement_span = field_run.replacement_span(geometry)
         owner_source = geometry.segment_for_node(field_run.instance.owner_node)
-        if replacement_span is None or owner_source is None or replacement_span.contains_comment(source): return None
-        return None if (replacement_source := field_run.render_replacement_source(geometry, authority, dataclasses_reference, owner_source)) is None else replacement_span.replacement(source, replacement_source)
-
+        return None if replacement_span is None or owner_source is None or replacement_span.contains_comment(source) else None if (replacement_source := field_run.render_replacement_source(geometry, authority, dataclasses_reference, owner_source)) is None else replacement_span.replacement(source, replacement_source)
 DeriveDataclassPayloadProjectionOperation = declare_record('DeriveDataclassPayloadProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DictProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassPayloadProjectionDerivation})
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassPayloadProjectionMappingRecipeBuilder(ReturnDictFieldValueExtractor, DataclassAuthorityMappingRecipeBuilder[DictProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget]], DataclassPayloadProjectionConcept):
-    """Derive an exhaustive direct-instance mapping from dataclass fields."""
     finding: RefactorFinding
     projection_label = 'dataclass payload projection'
     executable_recipe_label = 'executable instance-field recipe'
@@ -58,9 +54,7 @@ class DataclassPayloadProjectionMappingRecipeBuilder(ReturnDictFieldValueExtract
         import_boundary = SemanticMirrorImportBoundary.from_seed(seed, self)
         return 'dataclass payload projection requires source-index-resolved files' if import_boundary is None else 'dataclass payload projection import would create a module cycle' if import_boundary.import_would_create_cycle(self) else super().rejection_reason()
     def projection_shape_is_applicable(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> bool:
-        if (function_return := FunctionReturnProjectionTarget.from_return_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line)) is not None and isinstance(function_return.return_node.value, ast.Dict):
-            return True
-        return (function := ResolvedFunctionProjectionTarget.from_source_line(self, source_path=source_path, line=seed.projection.line)) is not None and assigned_dict_statement_at_line(function, seed.projection.line) is not None
+        return True if (function_return := FunctionReturnProjectionTarget.from_return_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line)) is not None and isinstance(function_return.return_node.value, ast.Dict) else (function := ResolvedFunctionProjectionTarget.from_source_line(self, source_path=source_path, line=seed.projection.line)) is not None and assigned_dict_statement_at_line(function, seed.projection.line) is not None
     def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> DictProjectionTarget | None:
         return_target = return_dict_projection_target_authority_from_function_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)
         return return_target if return_target is not None else from_assigned_dict_location(self, source_path=source_path, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)

@@ -1,11 +1,3 @@
-"""Replace repeated collection-attribute projection properties with a single descriptor.
-
-When a class declares two or more `@property` methods of the form
-`return <container>(item.<attr> for item in self.<collection>)` over the same owned
-collection, factor the shared projection mechanics into one module-level descriptor
-(`_CollectionProjection`) and declare each view as one attribute binding.
-"""
-
 from __future__ import annotations
 from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -24,7 +16,7 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edits, source_rewrite_target
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 _SUPPORTED_CONTAINERS: frozenset[str] = frozenset({'tuple', 'list', 'set', 'frozenset'})
 _DEFAULT_DESCRIPTOR_NAME: str = '_CollectionProjection'
@@ -39,7 +31,6 @@ def _decorated_start_offset(geometry: SourceTextGeometry, node: ast.FunctionDef 
 
 @dataclass(frozen=True)
 class _ProjectedPropertySpec:
-    """One `@property` method proved to project an attribute over `self.<collection>`."""
     node: ast.FunctionDef
     property_name: str
     collection_name: str
@@ -71,7 +62,6 @@ def _has_property_accessor_override(class_node: ast.ClassDef, property_names: fr
     return False
 
 def _choose_descriptor_name(module: ast.Module) -> tuple[str, bool]:
-    """Return `(descriptor_name, needs_insertion)` for the module-level descriptor."""
     for stmt in module.body:
         if isinstance(stmt, ast.ClassDef) and stmt.name == _DEFAULT_DESCRIPTOR_NAME and (ast.dump(stmt, include_attributes=False) == ast.dump(ast.parse(_descriptor_class_source(_DEFAULT_DESCRIPTOR_NAME)).body[0], include_attributes=False)):
             return (_DEFAULT_DESCRIPTOR_NAME, False)
@@ -85,7 +75,6 @@ def _choose_descriptor_name(module: ast.Module) -> tuple[str, bool]:
 
 @dataclass(frozen=True)
 class CollectionProjectionDescriptorProof:
-    """Proof that sibling collection-projection `@property` methods can use one descriptor."""
     target_class: ResolvedClassTarget
     collection_name: str
     properties: tuple[_ProjectedPropertySpec, ...]
@@ -99,9 +88,7 @@ class CollectionProjectionDescriptorProof:
         source = snapshot.sources_by_file_path[target_class.file_path]
         geometry = SourceTextGeometry(source)
         parsed_module = snapshot.parsed_module_for_source_path(target_class.file_path)
-        matched: list[_ProjectedPropertySpec] = []
-        for stmt in target_class.node.body:
-            if (spec := _extract_projected_property(stmt, geometry)) is not None and spec.collection_name == collection_name: matched.append(spec)
+        matched: list[_ProjectedPropertySpec] = [spec for stmt in target_class.node.body if (spec := _extract_projected_property(stmt, geometry)) is not None and spec.collection_name == collection_name]
         if len(matched) < 2: raise NeedsInput(f'`{target_class.qualname}` has fewer than 2 pure collection-projection properties over `self.{collection_name}`', NeededInput.PROOF)
         if len((property_names := frozenset((spec.property_name for spec in matched)))) != len(matched):
             raise NeedsInput(f'`{target_class.qualname}` defines duplicate collection-projection property names', NeededInput.SOURCE_CHANGE)
@@ -135,30 +122,23 @@ class CollectionProjectionDescriptorProof:
         if self.needs_descriptor_insertion:
             insert_offset = source.rfind('\n', 0, _decorated_start_offset(geometry, self.target_class.node)) + 1
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=insert_offset, end_offset=insert_offset, replacement_source=f'{_descriptor_class_source(self.descriptor_name)}\n\n'))
-        for spec in self.properties: replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=spec.start_offset, end_offset=spec.end_offset, replacement_source=spec.rendered_binding(self.descriptor_name)))
+        replacements.extend((SourceTextSpanReplacement.from_offsets(start_offset=spec.start_offset, end_offset=spec.end_offset, replacement_source=spec.rendered_binding(self.descriptor_name)) for spec in self.properties))
         return (geometry.nominal_edit(file_path=file_path, replacements=tuple(replacements), rationale=rationale), *obsolete_import_edits(snapshot, file_path, tuple((spec.node for spec in self.properties)), rationale, retained_names=frozenset()))
-
 DeriveCollectionProjectionDescriptorOperation = declare_record('DeriveCollectionProjectionDescriptorOperation', [('operation_key_value', 'ClassVar[str]', 'derive_collection_projection_descriptor'), ('collection_name', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := CollectionProjectionDescriptorProof.proved(snapshot, self.target, self.collection_name)).edits(snapshot, self.rationale_text(proof.rationale()))})
 
-class CollectionProjectionPropertyFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
-    """Turn a `collection_projection_property_family` finding into a descriptor-derivation codemod."""
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence: return self.rejected_evaluation('deriving a collection-projection descriptor needs source context and property evidence', (NeededInput.PROOF,))
+class CollectionProjectionPropertyFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
+    requires_evidence = True
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         if not isinstance(finding.metrics, MappingMetrics) or '.' not in finding.metrics.mapping_name:
             return self.rejected_evaluation('deriving a collection-projection descriptor needs class and collection mapping metrics', (NeededInput.PROOF,))
         class_name, collection_name = finding.metrics.mapping_name.rsplit('.', 1)
         file_path = finding.evidence[0].file_path
         first_prop_line = finding.evidence[0].line
         snapshot = context.execution_snapshot()
-        classes = snapshot.overlap_class_index.classes_by_symbol
-        if len((matches := [indexed for indexed in classes.values() if indexed.file_path == file_path and (indexed.qualname == class_name or indexed.simple_name == class_name) and (indexed.line <= first_prop_line)])) != 1:
+        if len((matches := [indexed for indexed in snapshot.overlap_class_index.classes_by_symbol.values() if indexed.file_path == file_path and (indexed.qualname == class_name or indexed.simple_name == class_name) and (indexed.line <= first_prop_line)])) != 1:
             return self.rejected_evaluation(f'class `{class_name}` in {file_path} does not resolve uniquely', (NeededInput.PROOF,))
         target = source_rewrite_target(matches[0])
-        try:
-            proof = CollectionProjectionDescriptorProof.proved(snapshot, target, collection_name)
-            operation = DeriveCollectionProjectionDescriptorOperation(target=target, collection_name=collection_name)
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error: return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
-
+        proof = CollectionProjectionDescriptorProof.proved(snapshot, target, collection_name)
+        operation = DeriveCollectionProjectionDescriptorOperation(target=target, collection_name=collection_name)
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
 __all__ = ('CollectionProjectionDescriptorProof', 'CollectionProjectionPropertyFamilyFindingRecipeSynthesizer', 'DeriveCollectionProjectionDescriptorOperation')

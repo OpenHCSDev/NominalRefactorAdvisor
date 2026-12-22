@@ -1,4 +1,3 @@
-"""Identity assigned before a heavy operation can be admitted."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from uuid import UUID, uuid4

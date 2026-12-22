@@ -36,14 +36,14 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
         for root in inner_roots:
             if isinstance(root, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 args = root.args
-                for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs): bound.add(arg.arg)
-                for variadic_parameter in variadic_parameters(args): bound.add(variadic_parameter.arg)
+                bound.update((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)))
+                bound.update((variadic_parameter.arg for variadic_parameter in variadic_parameters(args)))
                 stack.extend(root.body)
             elif isinstance(root, ast.ClassDef): stack.extend(root.body)
             elif isinstance(root, ast.Lambda):
                 args = root.args
-                for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs): bound.add(arg.arg)
-                for variadic_parameter in variadic_parameters(args): bound.add(variadic_parameter.arg)
+                bound.update((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)))
+                bound.update((variadic_parameter.arg for variadic_parameter in variadic_parameters(args)))
                 stack.append(root.body)
             else: stack.extend(ast.iter_child_nodes(root))
         name_type = ast.Name
@@ -100,8 +100,7 @@ def _lambda_to_method_def(name: str, val: ast.expr, template: ast.stmt) -> ast.F
         case ast.Lambda() as fn: lam = fn
         case ast.Call(func=ast.Name(id='property' | 'classmethod' | 'staticmethod' as d), args=[ast.Lambda() as fn], keywords=[]): dec_name, lam = (d, fn)
         case _: return None
-    decs = [ast.copy_location(ast.Name(id=dec_name, ctx=ast.Load()), template)] if dec_name else []
-    return ast.copy_location(ast.FunctionDef(name=name, args=lam.args, body=[ast.copy_location(ast.Return(value=lam.body), template)], decorator_list=decs, returns=None), template)
+    return ast.copy_location(ast.FunctionDef(name=name, args=lam.args, body=[ast.copy_location(ast.Return(value=lam.body), template)], decorator_list=[ast.copy_location(ast.Name(id=dec_name, ctx=ast.Load()), template)] if dec_name else [], returns=None), template)
 
 def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
     stmts: list[ast.stmt] = []
@@ -195,9 +194,7 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         if fields_expr is not None: body.extend(_make_dataclass_field_stmts(fields_expr, statement))
         if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
         if '_annotations' in kw_by_name and isinstance(kw_by_name['_annotations'], ast.Dict):
-            for k, v in zip(kw_by_name['_annotations'].keys, kw_by_name['_annotations'].values):
-                if isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier() and (v is not None):
-                    body.append(ast.copy_location(ast.AnnAssign(target=ast.Name(id=k.value, ctx=ast.Store()), annotation=v, value=None, simple=1), statement))
+            body.extend((ast.copy_location(ast.AnnAssign(target=ast.Name(id=k.value, ctx=ast.Store()), annotation=v, value=None, simple=1), statement) for k, v in zip(kw_by_name['_annotations'].keys, kw_by_name['_annotations'].values) if isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier() and (v is not None)))
         skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', 'module', '_module', '_kwds', '_annotations', 'frozen', 'slots', 'kw_only', 'eq', 'order', 'repr'})
         for kw in call.keywords:
             if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
@@ -288,8 +285,7 @@ def followed_reexports(target: str, import_aliases_by_module_name: Mapping[str, 
                 matched_edge = edge
                 followed = '.'.join((rebound, *segments[end:]))
                 break
-        if matched_edge is None: return target
-        if followed in seen: return target
+        if matched_edge is None or followed in seen: return target
         used_edges.add(matched_edge)
         seen.add(followed)
         target = followed

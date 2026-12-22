@@ -1,4 +1,3 @@
-"""Detect repeated `<outer_seq>.index(<loop_var>)` scans inside loops and comprehensions."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -72,8 +71,7 @@ def _named_attr_receiver(expr: ast.expr, attr: str) -> ast.expr | None:
     return None
 
 def _extract_index_hit(node: ast.Call, active_loop_vars: frozenset[str]) -> _IndexHit | None:
-    if not active_loop_vars or not node.args or (receiver := _named_attr_receiver(node.func, 'index')) is None or _is_trivial_literal_receiver(receiver) or _loaded_names(receiver) & active_loop_vars: return None
-    return None if not (matched := sorted(_loaded_names(node.args[0]) & active_loop_vars)) else _IndexHit(line=node.lineno, receiver_expr=ast.unparse(receiver), arg_expr=ast.unparse(node.args[0]), loop_vars=tuple(matched))
+    return None if not active_loop_vars or not node.args or (receiver := _named_attr_receiver(node.func, 'index')) is None or _is_trivial_literal_receiver(receiver) or _loaded_names(receiver) & active_loop_vars else None if not (matched := sorted(_loaded_names(node.args[0]) & active_loop_vars)) else _IndexHit(line=node.lineno, receiver_expr=ast.unparse(receiver), arg_expr=ast.unparse(node.args[0]), loop_vars=tuple(matched))
 
 def _walk_generators(generators: Sequence[ast.comprehension], active_loop_vars: frozenset[str], out: list[_IndexHit]) -> frozenset[str]:
     cur = active_loop_vars
@@ -113,7 +111,6 @@ def _collect_function_scopes(node: ast.AST, class_prefix: str, out: list[tuple[s
         case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append((f'{class_prefix}.{node.name}' if class_prefix else node.name, node))
 
 class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
-    """P175: Repeated `<outer_seq>.index(<loop_var>)` linear scan inside a loop or comprehension."""
     detector_id = 'repeated_sequence_index_in_loop'
     finding_spec = finding_spec_template(PatternId.REPEATED_SEQUENCE_INDEX_IN_LOOP, 'Repeated sequence .index(...) scan inside a loop or comprehension', 'Calling `<outer_seq>.index(<loop_var>)` inside a loop or comprehension performs an O(N*M) linear scan on every iteration.', 'Pre-index the sequence into a dict once before the loop (or extend the existing index-map owner).', 'Repeated linear `.index(...)` lookup over an outer sequence keyed by a loop variable.', observation_tags=(ObservationTag.METHOD_ROLE,))
     def _build_hit_finding(self, file_path: str, qualname: str, hit: _IndexHit, nearby_maps: tuple[str, ...]) -> RefactorFinding:
@@ -131,10 +128,9 @@ class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
                 hits: list[_IndexHit] = []
                 for stmt in func_node.body: _collect_loop_index_hits(stmt, frozenset(), hits)
                 if not hits: continue
-                scope = func_node
                 owners: list[str] = []
                 seen: set[str] = set()
-                for node in ast.walk(scope): _record_map_owner_node(node, owners, seen)
+                for node in ast.walk(func_node): _record_map_owner_node(node, owners, seen)
                 nearby_maps = tuple(owners)
-                for hit in hits: findings.append(self._build_hit_finding(str(module.path), qualname, hit, nearby_maps))
+                findings.extend((self._build_hit_finding(str(module.path), qualname, hit, nearby_maps) for hit in hits))
         return findings

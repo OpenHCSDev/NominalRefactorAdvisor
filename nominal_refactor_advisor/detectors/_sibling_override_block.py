@@ -1,4 +1,3 @@
-"""Detector for repeated chained 2-statement computation blocks across sibling method overrides."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -10,18 +9,14 @@ from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProje
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.sibling_override_block import SiblingBlockOccurrenceSpec, SiblingOverrideBlockSite, _chained_blocks_in_method, _module_global_names
+from nominal_refactor_advisor.refactors.sibling_override_block import SiblingBlockOccurrenceSpec, SiblingOverrideBlockSite, _chained_blocks_in_method, _module_global_names, ExtractSiblingOverrideBlockOperation
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.sibling_override_block import ExtractSiblingOverrideBlockOperation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeActionKey
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeActionKey, FindingRecipeSynthesizer
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
-from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
@@ -31,7 +26,6 @@ CompactMethodBlocksSite = declare_record('CompactMethodBlocksSite', [('class_qua
 CompactMethodBlocksModule = declare_record('CompactMethodBlocksModule', [('sites', 'tuple[CompactMethodBlocksSite, ...]')], _bases=(RestatingSiteModule,))
 
 class _SiblingBlockCollector(ShallowMethodVisitor):
-    """Collect chained 2-statement method blocks without AST type switches."""
     def __init__(self, parsed_module: ParsedModule, mod_globals: frozenset[str]) -> None:
         self._module = parsed_module
         self._mod_globals = mod_globals
@@ -49,7 +43,6 @@ class _SiblingBlockCollector(ShallowMethodVisitor):
         self.sites.append(CompactMethodBlocksSite(file_path=self._module.file_path, lineno=node.lineno, symbol=method_symbol, group=f'{self._module.module_name}.{qual}', detail=(node.name,), class_qualname=qual, method_name=node.name, blocks=blocks))
 
 class SiblingOverrideBlockProjectionFamily(RestatingSiteFamily[CompactMethodBlocksModule]):
-    """Per-module compact projection for repeated chained blocks across sibling overrides."""
     item_type = CompactMethodBlocksModule
     focused_report_local_only = False
     @classmethod
@@ -68,11 +61,11 @@ def _find_sibling_override_blocks_from_compact(class_index: CompactClassFamilyIn
         if not any((method_site.blocks for method_site in methods.values())) or not (indexed := class_index.class_for(sym)): continue
         ancestors = class_index.ancestor_symbols(sym)
         for method_name, method_site in sorted(methods.items()):
-            if not method_site.blocks or method_name.startswith('__'): continue
-            for anc_sym in ancestors:
-                if method_name in methods_by_symbol.get(anc_sym, {}):
-                    groups[anc_sym, method_name].append((indexed, method_site))
-                    break
+            if not (not method_site.blocks or method_name.startswith('__')):
+                for anc_sym in ancestors:
+                    if method_name in methods_by_symbol.get(anc_sym, {}):
+                        groups[anc_sym, method_name].append((indexed, method_site))
+                        break
     sites: list[SiblingOverrideBlockSite] = []
     for (anc_sym, method_name), members in sorted(groups.items()):
         if len(members) < 2 or (target_symbols is not None and anc_sym not in target_symbols and (not any((indexed.symbol in target_symbols for indexed, _ in members)))) or (not (anc_class := class_index.class_for(anc_sym))):
@@ -91,8 +84,7 @@ def _find_sibling_override_blocks_from_compact(class_index: CompactClassFamilyIn
             if len(per_class) < 2: continue
             ordered_entries = sorted(per_class.values(), key=lambda item: (item[0].file_path, item[1].lineno))
             first_blk = ordered_entries[0][1]
-            occ_specs = tuple((SiblingBlockOccurrenceSpec(file_path=idx.file_path, class_qualname=idx.qualname, method_name=method_name, first_stmt_line=blk.lineno) for idx, blk in ordered_entries))
-            sites.append(SiblingOverrideBlockSite(ancestor_file_path=anc_class.file_path, ancestor_qualname=anc_class.qualname, ancestor_line=anc_line, method_name=method_name, output_var=first_blk.group, input_params=first_blk.ordered_params, occurrences=occ_specs))
+            sites.append(SiblingOverrideBlockSite(ancestor_file_path=anc_class.file_path, ancestor_qualname=anc_class.qualname, ancestor_line=anc_line, method_name=method_name, output_var=first_blk.group, input_params=first_blk.ordered_params, occurrences=tuple((SiblingBlockOccurrenceSpec(file_path=idx.file_path, class_qualname=idx.qualname, method_name=method_name, first_stmt_line=blk.lineno) for idx, blk in ordered_entries))))
     sites.sort(key=lambda s: (s.occurrences[0].file_path, s.occurrences[0].first_stmt_line, s.output_var))
     return tuple(sites)
 
@@ -102,7 +94,6 @@ class SiblingOverrideBlockDetector(
     CompactClassIndexMultiProjectionDetector,
     IssueDetector,
 ):
-    """Detect >=2 sibling overrides repeating an identical chained 2-statement computation block."""
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(
@@ -161,9 +152,7 @@ class SiblingOverrideBlockDetector(
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]: return FindingRecipeActionKey.from_finding_file_subjects(finding, tuple(((loc.file_path, f'{loc.symbol}@{loc.line}') for loc in finding.evidence[:-1])))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 3: return self.rejected_evaluation('extracting a sibling override block requires at least 2 sibling sites and the declaring ancestor', (NeededInput.PROOF,))
-        ancestor_loc = finding.evidence[-1]
-        sibling_locs = finding.evidence[:-1]
-        if '.' not in ancestor_loc.symbol: return self.rejected_evaluation('ancestor evidence must name `Ancestor.method`', (NeededInput.PROOF,))
+        if '.' not in (ancestor_loc := finding.evidence[-1]).symbol: return self.rejected_evaluation('ancestor evidence must name `Ancestor.method`', (NeededInput.PROOF,))
         ancestor_qualname, method_name = ancestor_loc.symbol.rsplit('.', 1)
         snapshot = context.execution_snapshot()
         try: anc_resolved = context.resolve_source_paths((ancestor_loc.file_path,))
@@ -171,7 +160,7 @@ class SiblingOverrideBlockDetector(
         if len(anc_resolved) != 1: return self.rejected_evaluation('ancestor source path did not resolve uniquely', (NeededInput.PROOF,))
         anc_path = next(iter(anc_resolved))
         occ_specs: list[SiblingBlockOccurrenceSpec] = []
-        for loc in sibling_locs:
+        for loc in finding.evidence[:-1]:
             if '.' not in loc.symbol: return self.rejected_evaluation(f'sibling evidence `{loc.symbol}` must name `Class.method`', (NeededInput.PROOF,))
             sib_qual, sib_method = loc.symbol.rsplit('.', 1)
             try: resolved = context.resolve_source_paths((loc.file_path,))

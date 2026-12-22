@@ -1,15 +1,8 @@
-"""Detect borrowed context-manager entry on caller-owned parameters (PatternId 97).
-
-Entering `with param:` or `async with param:` on a parameter the function did not
-construct invokes `param.__exit__` on return and silently closes or tears down
-the caller's open resource handle (Paper 1 §2; IDEN-1 / lifecycle ownership).
-"""
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference
 import ast
 from collections.abc import Iterator, Sequence
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.observation_shapes import RestatingSite
@@ -29,15 +22,13 @@ def _shallow_borrowed_with_collector(_roots, param_names: frozenset[str]):
     (rebound_names): set[str] = set()
     (entered): list[tuple[ast.With | ast.AsyncWith, str]] = []
     def _record_with(node: ast.With | ast.AsyncWith) -> None:
-        for item in node.items:
-            if (name := ExpressionReference.decoded(item.context_expr).identifier) in _param_names: entered.append((node, name))
+        entered.extend(((node, name) for item in node.items if (name := ExpressionReference.decoded(item.context_expr).identifier) in _param_names))
         visit_children(node, _visit)
     def _visit(_node):
         match _node:
             case ast.Lambda(): pass
             case ast.Assign() as node:
-                for target in node.targets:
-                    if (name := ExpressionReference.decoded(target).identifier) in _param_names: rebound_names.add(name)
+                rebound_names.update((name for target in node.targets if (name := ExpressionReference.decoded(target).identifier) in _param_names))
                 visit_children(node, _visit)
             case ast.AnnAssign() as node:
                 if node.value and (name := ExpressionReference.decoded(node.target).identifier) in _param_names: rebound_names.add(name)
@@ -53,7 +44,6 @@ def _shallow_borrowed_with_collector(_roots, param_names: frozenset[str]):
     return (entered, rebound_names)
 
 class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    """Per-module collector for `with param:` / `async with param:` on borrowed parameters."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if 'with ' not in parsed_module.source: return
@@ -62,8 +52,7 @@ class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule])
             decorators = _decorator_leaf_names(node)
             if node.name.startswith('test_') or decorators & _CM_DECORATOR_NAMES: continue
             has_receiver = is_ast(definition.owner, ast.ClassDef) and 'staticmethod' not in decorators
-            parameters = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
-            eligible: dict[str, str] = {arg.arg: ann_leaf for pos, arg in enumerate(parameters) if not (pos == 0 and has_receiver or arg.arg in _REUSABLE_CONTEXT_NAMES) if (ann_leaf := next((ast.unparse(annotation).split('[', 1)[0].rsplit('.', 1)[-1] for annotation in declared_annotations(arg)), '')) not in _REUSABLE_CONTEXT_ANNOTATIONS}
+            eligible: dict[str, str] = {arg.arg: ann_leaf for pos, arg in enumerate((*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)) if not (pos == 0 and has_receiver or arg.arg in _REUSABLE_CONTEXT_NAMES) if (ann_leaf := next((ast.unparse(annotation).split('[', 1)[0].rsplit('.', 1)[-1] for annotation in declared_annotations(arg)), '')) not in _REUSABLE_CONTEXT_ANNOTATIONS}
             if not eligible: continue
             _collector_entered, _collector_rebound_names = _shallow_borrowed_with_collector(node.body, frozenset(eligible))
             fn_symbol = definition.qualname
@@ -74,7 +63,6 @@ class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule])
                 yield cls.site(parsed_module, with_node, fn_symbol, f'{fn_symbol}:{param_name}', (param_name, eligible[param_name]))
 
 class BorrowedContextManagerEntryDetector(SingleFamilyRestatedFactDetector):
-    """Entering `with param:` on a borrowed parameter closes the caller's resource."""
     module_projection_family = BorrowedContextManagerSiteFamily
     restated = RestatedFact(fact="The function enters `with <param>:` (or `async with <param>:`) on a parameter it did not construct, invoking `__exit__` on return and silently closing or tearing down the caller's open handle.", owner="The owner of a context manager's lifecycle is the scope that constructs it (or an explicit sub-context factory like `param.reading()` / `param.transaction()`), never a callee borrowing an already-open handle.", factoring='Remove the borrowed `with <param>:` wrapper and use the already-open parameter directly (letting the constructing caller own `with`), or acquire a dedicated scoped handle via a method on the parameter.')
     finding_spec = restated.spec(PatternId.BORROWED_CONTEXT_MANAGER_ENTRY, 'Function enters `with` on a borrowed parameter', 'caller-owned resource lifecycle instead of entering `with` on a borrowed parameter', 'a non-test, non-@contextmanager function whose body executes `with <param>:` or `async with <param>:` on an un-reassigned non-receiver, non-lock parameter', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW,))

@@ -1,4 +1,3 @@
-"""Adoption-matrix, producer, pre-edit file-context, and argv-builder audit verbs for `nra query`."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -21,35 +20,13 @@ from string import Template
 import html
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
-@dataclass(frozen=True)
-class HandWiredSite(QueryReportRow):
-    """One method of a consumer class restating a capability's own method (same name, same
-    parameters) where neither the capability nor any declaration of the method is in the
-    consumer class's MRO. `relation` is "forwards" when the body calls the same-named method
-    on something else, else "implements"."""
-    unit: str
-    consumer_class: str
-    capability_fqn: str
-    method: str
-    relation: str
-    @property
-    def text(self) -> str:
-        capability = self.capability_fqn.rsplit('.', 1)[-1]
-        return f"{self.unit}: {self.consumer_class.rsplit('.', 1)[-1]}.{self.method} {self.relation} {capability}.{self.method} ({self.location})"
-    @property
-    def target(self) -> str:
-        """`file:Class` for `nra codemod adopt-mixin --targets`."""
-        return f"{self.location.rsplit(':', 1)[0]}:{self.consumer_class.rsplit('.', 1)[-1]}"
+HandWiredSite = declare_record('HandWiredSite', [('unit', 'str'), ('consumer_class', 'str'), ('capability_fqn', 'str'), ('method', 'str'), ('relation', 'str')], _bases=(QueryReportRow,), namespace={'text': property(lambda self: f"{self.unit}: {self.consumer_class.rsplit('.', 1)[-1]}.{self.method} {self.relation} {self.capability_fqn.rsplit('.', 1)[-1]}.{self.method} ({self.location})"), 'target': property(lambda self: f"{self.location.rsplit(':', 1)[0]}:{self.consumer_class.rsplit('.', 1)[-1]}")})
 
 ClassGraph = declare_record('ClassGraph', [('lineage', 'Callable[[str], tuple[str, ...]]'), ('named_in_class', 'Mapping[str, frozenset[str]]'), ('named_in_module', 'Mapping[str, frozenset[str]]')], namespace={'strict_ancestors': lambda self, classes: frozenset((ancestor for name in classes for ancestor in self.lineage(name)[1:])), 'named_by': lambda self, classes: frozenset((named for name in classes for named in self.named_in_class.get(name, frozenset())))})
 ConsumerUnit = declare_record('ConsumerUnit', [('name', 'str'), ('classes', 'frozenset[str]'), ('modules', 'frozenset[str]'), ('hand_sites', 'tuple[HandWiredSite, ...]')])
 
 @dataclass(frozen=True)
 class UnitReach:
-    """`declared` is the consumer's own classes. `held_by_hop[h]` is every class in the MRO
-    of a class reached within `h` hops: hop 0 is the consumer's own classes, and each
-    further hop is the classes the previous hop's code names. `hand_sites` is the consumer's
-    own methods restating a capability's methods."""
     declared: frozenset[str]
     held_by_hop: tuple[frozenset[str], ...]
     hand_sites: tuple[HandWiredSite, ...]
@@ -69,7 +46,6 @@ class UnitReach:
         return cls(declared=unit.classes, held_by_hop=tuple(held_by_hop), hand_sites=unit.hand_sites)
 
 class Adoption(ABC):
-    """How one consumer holds one class."""
     #: Whether the consumer has the class at all, whether it has it through an MRO, and
     #: whether it names a class it neither declares nor inherits.
     held: ClassVar[bool] = True
@@ -84,16 +60,13 @@ class Adoption(ABC):
     def admits(self, name: str, reach: UnitReach) -> bool: ...
     @classmethod
     def strongest_first(cls, hops: int) -> Iterator[Adoption]:
-        """Every way to hold a class within `hops` hops, strongest first."""
         yield Declares()
         yield Inherits()
         yield from (InheritsThrough(hop) for hop in range(1, hops + 1))
         yield ByHand()
         yield Absent()
     @classmethod
-    def of(cls, name: str, reach: UnitReach) -> Adoption:
-        hops = len(reach.held_by_hop) - 1
-        return next(member for member in cls.strongest_first(hops) if member.admits(name, reach))
+    def of(cls, name: str, reach: UnitReach) -> Adoption: return next((member for member in cls.strongest_first(len(reach.held_by_hop) - 1) if member.admits(name, reach)))
 
 Declares = declare_record('Declares', _bases=(Adoption,), namespace={'style': 'declares', 'meaning': 'declared by the consumer itself: a class only this consumer owns', 'mark': ConstantProperty[str]('declares'), 'admits': lambda self, name, reach: name in reach.declared})
 Inherits = declare_record('Inherits', _bases=(Adoption,), namespace={'inherited': True, 'style': 'inherits', 'meaning': 'in the MRO of a class the consumer declares', 'mark': ConstantProperty[str]('inherits'), 'admits': lambda self, name, reach: name in reach.held_by_hop[0]})
@@ -103,7 +76,6 @@ Absent = declare_record('Absent', _bases=(Adoption,), namespace={'held': False, 
 
 @dataclass(frozen=True)
 class AdoptionCells(CapabilityReportRow):
-    """One class against every consumer, in consumer order, with the restating methods of every consumer that holds it by hand."""
     units: tuple[str, ...]
     cells: tuple[Adoption, ...]
     hand_sites: tuple[HandWiredSite, ...]
@@ -123,13 +95,9 @@ class AdoptionCells(CapabilityReportRow):
     @property
     def holders(self) -> int: return len(self.units) - len(self.missing_units)
     @property
-    def is_split(self) -> bool:
-        """Some consumer inherits the class while another wires it by hand or lacks it."""
-        return 0 < len(self.inheriting_units) < len(self.units)
+    def is_split(self) -> bool: return 0 < len(self.inheriting_units) < len(self.units)
     @property
-    def is_hand_wired_beside_inheritors(self) -> bool:
-        """Some consumer inherits the class while another wires the same class by hand."""
-        return bool(self.inheriting_units) and bool(self.hand_wired_units)
+    def is_hand_wired_beside_inheritors(self) -> bool: return bool(self.inheriting_units) and bool(self.hand_wired_units)
     def to_payload(self) -> dict[str, object]:
         return {**super().to_payload(), 'cells': {unit: cell.mark for unit, cell in zip(self.units, self.cells, strict=True)}, 'inherits': list(self.inheriting_units), 'declares': list(self.declaring_units), 'by_hand': list(self.hand_wired_units), 'by_hand_sites': [site.to_payload() for site in self.hand_sites], 'missing': list(self.missing_units)}
 
@@ -137,7 +105,6 @@ ZeroCallerCapabilityMethod = declare_record('ZeroCallerCapabilityMethod', [('met
 
 @dataclass(frozen=True)
 class CapabilityAdoptionRow(CapabilityReportRow):
-    """Adoption coverage of one capability class across consumer units."""
     total_units: int
     mro_units: tuple[str, ...]
     ref_units: tuple[str, ...]
@@ -151,14 +118,6 @@ AdoptionMatrixSnapshot = declare_record('AdoptionMatrixSnapshot', [('unit_mode',
 
 @dataclass(frozen=True)
 class CapabilityRestatements:
-    """The capabilities' own methods by name, each with its parameter names (receiver
-    excluded), and the consumer-class methods restating them.
-
-    A consumer class restates a capability when the capability is not in its MRO, it is
-    not an ancestor of the capability, and it declares the capability's methods with the
-    same parameters (all of them for a one-method capability, at least two otherwise)
-    where no ancestor of the consumer class, in or out of the scan, declares the method.
-    Calling into or constructing the capability's family is using it, not restating it."""
     index: RepositoryQueryIndex
     contracts: Mapping[str, tuple[tuple[QueryClassRecord, frozenset[str]], ...]]
     method_counts: Mapping[str, int]
@@ -176,7 +135,6 @@ class CapabilityRestatements:
             for name in methods: contracts[name].append((cap, cls.parameters(index, f'{cap.fqn}.{name}')))
         return cls(index=index, contracts={name: tuple(entries) for name, entries in contracts.items()}, method_counts=method_counts)
     def _restated(self, cls_fqn: str, method: str, mro: Sequence[str]) -> tuple[QueryClassRecord, ...]:
-        """Capabilities outside `cls_fqn`'s lineage declaring `method` with its parameters."""
         if (method_fqn := f'{cls_fqn}.{method}') not in self.index.signatures: return ()
         params = self.parameters(self.index, method_fqn)
         return tuple((cap for cap, cap_params in self.contracts.get(method, ()) if cap_params == params and cap.fqn not in mro and (cls_fqn not in self.index.c3_mro(cap.fqn))))
@@ -332,7 +290,6 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
         external_abc_excluded_count = 0
         ext_base_callables_cache: dict[str, frozenset[str] | None] = {}
         def _external_base_callables(base_ref: str) -> frozenset[str] | None:
-            """Return callable member names across installed external MRO for `base_ref`, or `None` if unresolved."""
             if (cached := ext_base_callables_cache.get(base_ref)) is not None or base_ref in ext_base_callables_cache: return cached
             if not (ext_entries := index.find_external_classes(base_ref)): ext_entries = index.find_external_classes(base_ref.rsplit('.', 1)[-1])
             if not ext_entries:
@@ -374,10 +331,8 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                         ext_base_refs_list.append(base_ref)
             cap_ext_base_refs = tuple(ext_base_refs_list)
             for member_name, kind, lineno, _sig, is_abs, is_callable in cap.members:
-                if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable) or kind == 'property' or any((member_name in declared_callables_by_fqn.get(anc_fqn, ()) for anc_fqn in cap_override_ancestors)):
+                if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable) or kind == 'property' or any((member_name in declared_callables_by_fqn.get(anc_fqn, ()) for anc_fqn in cap_override_ancestors)) or [(mod_name, scope) for mod_name, scope in external_call_scopes_by_name.get(member_name, set()) if not (mod_name == cap.owner_module and (scope == cap.local_qualname or scope.startswith(own_scope_prefix)))]:
                     continue
-                ext_scopes = external_call_scopes_by_name.get(member_name, set())
-                if [(mod_name, scope) for mod_name, scope in ext_scopes if not (mod_name == cap.owner_module and (scope == cap.local_qualname or scope.startswith(own_scope_prefix)))]: continue
                 if any(((ext_callables := _external_base_callables(base_ref)) is not None and member_name in ext_callables for base_ref in cap_ext_base_refs)):
                     external_abc_excluded_count += 1
                     continue
@@ -397,8 +352,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             mro_units = tuple((u for u in consumer_unit_names if cap.fqn in unit_mro_fqns[u]))
             ref_units = tuple((u for u in consumer_unit_names if u not in mro_units and cap.fqn in unit_ref_fqns[u]))
             adopted = tuple(sorted(set(mro_units) | set(ref_units)))
-            missing = tuple((u for u in consumer_unit_names if u not in adopted))
-            row = CapabilityAdoptionRow(capability=cap.short_name, capability_fqn=cap.fqn, location=f'{cap_rel}:{cap.line_span[0]}', total_units=total_units, mro_units=mro_units, ref_units=ref_units, adopted_units=adopted, missing_units=missing)
+            row = CapabilityAdoptionRow(capability=cap.short_name, capability_fqn=cap.fqn, location=f'{cap_rel}:{cap.line_span[0]}', total_units=total_units, mro_units=mro_units, ref_units=ref_units, adopted_units=adopted, missing_units=tuple((u for u in consumer_unit_names if u not in adopted)))
             if not adopted: unadopted_rows.append(row)
             elif len(adopted) == total_units: full_rows.append(row)
             else: partial_rows.append(row)
@@ -429,8 +383,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             cap_mod = modules_by_name.get(cap.owner_module)
             cap_rel = index.relpath(cap_mod.source_path) if cap_mod else cap.owner_module
             cell_rows.append(AdoptionCells.of(cap.short_name, cap.fqn, f'{cap_rel}:{cap.line_span[0]}', reach_by_unit))
-        hand_wired_rows = sorted((row for row in cell_rows if row.is_hand_wired_beside_inheritors), key=lambda row: (-len(row.hand_wired_units), row.capability))
-        return AdoptionMatrixSnapshot(unit_mode=unit_mode, cap_globs=cap_globs, consumer_prefixes=consumer_prefixes, consumer_unit_names=consumer_unit_names, capability_count=len(capability_classes), hops=hops, zero_caller_rows=tuple(zero_caller_rows), partial_rows=tuple(partial_rows), full_rows=tuple(full_rows), unadopted_rows=tuple(unadopted_rows), cell_rows=tuple(cell_rows), hand_wired_rows=tuple(hand_wired_rows), sibling_roots=tuple((str(sibling.root) for sibling in siblings)), external_abc_excluded_count=external_abc_excluded_count)
+        return AdoptionMatrixSnapshot(unit_mode=unit_mode, cap_globs=cap_globs, consumer_prefixes=consumer_prefixes, consumer_unit_names=consumer_unit_names, capability_count=len(capability_classes), hops=hops, zero_caller_rows=tuple(zero_caller_rows), partial_rows=tuple(partial_rows), full_rows=tuple(full_rows), unadopted_rows=tuple(unadopted_rows), cell_rows=tuple(cell_rows), hand_wired_rows=tuple(sorted((row for row in cell_rows if row.is_hand_wired_beside_inheritors), key=lambda row: (-len(row.hand_wired_units), row.capability))), sibling_roots=tuple((str(sibling.root) for sibling in siblings)), external_abc_excluded_count=external_abc_excluded_count)
     @classmethod
     def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult: return cls._render(index, args, cls.analyze(index, args, siblings=siblings))
     @classmethod
@@ -443,17 +396,11 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
         lines = [f'ADOPTION-MATRIX root={index.root} mode={snap.unit_mode}{siblings_note}', f"  capabilities={snap.capability_count} (globs={','.join(snap.cap_globs)}) | consumer_units={total_units} ({', '.join(snap.consumer_unit_names[:12])}{(' ...' if total_units > 12 else '')})", f"  summary: zero_caller_methods={len(snap.zero_caller_rows)} | partial_adoption={len(snap.partial_rows)} | full_adoption={len(snap.full_rows)} | unadopted={len(snap.unadopted_rows)}{(f' | external_abc_overrides_excluded={snap.external_abc_excluded_count}' if snap.external_abc_excluded_count else '')}"]
         lines.append('')
         lines.append(f'ZERO-CALLER CAPABILITY METHODS (SUITCASES) ({len(snap.zero_caller_rows)}):')
-        for zero_row in limit.take(snap.zero_caller_rows):
-            ext_note = f"  [unresolved external base: {', '.join(zero_row.unresolved_external_bases)} — pass --with to check ABC contract]" if zero_row.unresolved_external_bases else ''
-            lines.append(f'  {zero_row.capability}.{zero_row.method}  ({zero_row.location}, inherited_by={zero_row.subclass_count}, external_callers=0){ext_note}')
+        lines.extend((f"""  {zero_row.capability}.{zero_row.method}  ({zero_row.location}, inherited_by={zero_row.subclass_count}, external_callers=0){(f"  [unresolved external base: {', '.join(zero_row.unresolved_external_bases)} — pass --with to check ABC contract]" if zero_row.unresolved_external_bases else '')}""" for zero_row in limit.take(snap.zero_caller_rows)))
         lines.extend(limit.more(len(snap.zero_caller_rows), '  '))
         lines.append('')
         lines.append(f'PARTIAL-ADOPTION SKEW ({len(snap.partial_rows)}):')
-        for adopt_row in limit.take(snap.partial_rows):
-            adopted_str = ', '.join(adopt_row.adopted_units[:6])
-            missing_str = ', '.join(adopt_row.missing_units[:6])
-            missing_more = f' (+{len(adopt_row.missing_units) - 6})' if len(adopt_row.missing_units) > 6 else ''
-            lines.append(f'  {adopt_row.adopted_count}/{adopt_row.total_units}  {adopt_row.capability} ({adopt_row.location})  has=[{adopted_str}]  missing=[{missing_str}{missing_more}]')
+        lines.extend((f"  {adopt_row.adopted_count}/{adopt_row.total_units}  {adopt_row.capability} ({adopt_row.location})  has=[{', '.join(adopt_row.adopted_units[:6])}]  missing=[{', '.join(adopt_row.missing_units[:6])}{(f' (+{len(adopt_row.missing_units) - 6})' if len(adopt_row.missing_units) > 6 else '')}]" for adopt_row in limit.take(snap.partial_rows)))
         lines.extend(limit.more(len(snap.partial_rows), '  '))
         lines.append('')
         lines.append(f'INHERITED BY SOME, WIRED BY HAND BY OTHERS ({len(snap.hand_wired_rows)}, hops={snap.hops}):')
@@ -470,7 +417,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             lines.append('')
             lines.append(f'UNADOPTED IN CONSUMERS ({len(snap.unadopted_rows)}):')
             shown_unadopted = limit.within(20).take(snap.unadopted_rows)
-            for unadopted_row in shown_unadopted: lines.append(f'  0/{unadopted_row.total_units}  {unadopted_row.capability} ({unadopted_row.location})')
+            lines.extend((f'  0/{unadopted_row.total_units}  {unadopted_row.capability} ({unadopted_row.location})' for unadopted_row in shown_unadopted))
             lines.extend(ResultLimit.hidden_line(len(snap.unadopted_rows), len(shown_unadopted), '  '))
         if snap.hand_wired_rows or snap.zero_caller_rows:
             lines.append('')
@@ -478,9 +425,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                 sample_cap = snap.hand_wired_rows[0]
                 sample_targets = tuple(dict.fromkeys((site.target for site in sample_cap.hand_sites)))
                 capability = index.classes_by_fqn[sample_cap.capability_fqn]
-                adopt = AdoptMixinArguments.example_command(base=f'{index.module_source_path(capability.owner_module)}:{capability.local_qualname}', targets=sample_targets, root=str(index.root))
-                hoist = HoistBaseArguments.example_command(root=str(index.root))
-                lines.append(f'Next (by-hand wiring): {adopt}  |  {hoist}')
+                lines.append(f"Next (by-hand wiring): {AdoptMixinArguments.example_command(base=f'{index.module_source_path(capability.owner_module)}:{capability.local_qualname}', targets=sample_targets, root=str(index.root))}  |  {HoistBaseArguments.example_command(root=str(index.root))}")
             if snap.zero_caller_rows:
                 sample_zero = snap.zero_caller_rows[0]
                 lines.append('Next (suitcase check): ' + SymbolQueryVerb.example_command(targets=(f'{sample_zero.capability}.{sample_zero.method}',), root_override=str(index.root), include_tests=True))

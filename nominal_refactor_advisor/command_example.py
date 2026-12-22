@@ -1,4 +1,3 @@
-"""Render a shell example from the argument declarations that actually parse it."""
 from __future__ import annotations
 import argparse
 from abc import ABC, abstractmethod

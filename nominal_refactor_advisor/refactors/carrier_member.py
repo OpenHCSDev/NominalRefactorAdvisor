@@ -1,4 +1,3 @@
-"""A text field that only carries a family member's declared name becomes the member (BOUND-8)."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -42,7 +41,6 @@ CarriedMember = declare_record('CarriedMember', [('expression', 'ast.expr'), ('s
 
 @dataclass(frozen=True)
 class CarrierField:
-    """The field, its family and the members it may carry, read once from the snapshot."""
     snapshot: CodemodSourceSnapshot
     answered: AnsweredField
     family: ResolvedClassTarget
@@ -52,46 +50,20 @@ class CarrierField:
     def members(self) -> frozenset[str]: return frozenset((self.family_symbol, *self.snapshot.required_class_family_index.descendant_symbols(self.family_symbol)))
     @cached_property
     def optional(self) -> bool:
-        """Whether the annotation admits None: `str | None` or `Optional[str]`."""
         if (classified := _text_annotation_probe(self.annotation)) is not None: return classified
-        text = ast.unparse(self.annotation)
-        raise ValueError(f'{self.answered.symbol}.{self.answered.name} is typed {text!r}, not text')
+        raise ValueError(f'{self.answered.symbol}.{self.answered.name} is typed {ast.unparse(self.annotation)!r}, not text')
     @property
     def annotation(self) -> ast.expr:
         declaration = self.answered.method
         assert isinstance(declaration, ast.AnnAssign)
         return declaration.annotation
     def carried(self, file_path: str, value: ast.expr, parents: dict[ast.AST, ast.AST], where: str) -> CarriedMember | None:
-        """The member a written value carries; None for an admitted None; refuses anything else."""
         if isinstance(value, ast.Constant) and value.value is None and self.optional: return None
         if isinstance(value, ast.Attribute) and value.attr == DECLARED_NAME and ((symbol := self.answered.class_symbol(file_path, value.value, parents)) in self.members): return CarriedMember(value.value, symbol)
         raise ValueError(f"{where} writes {ast.unparse(value)!r} to {self.answered.name!r}, not a {self.family.qualname} member's declared_name")
 
 @dataclass(frozen=True, kw_only=True)
 class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
-    """Retype a text field that only ever carries a family member's declared name
-    to the member class itself, so consumers ask the member instead of comparing
-    its spelling (BOUND-8).
-
-    The target is `Class.field`, declared `field: str` or `field: str | None` in
-    the class body; `family` is the declared family whose members it carries.
-    The proof is closed-world over the scan, with every receiver typed:
-
-    - every write is `Member.declared_name` for a member of `family` (or None
-      where the annotation admits it): the field's default, constructor keywords
-      of the class or a descendant, and attribute stores on a family receiver.
-      A positional constructor argument, a `**` splat into a family constructor,
-      a `replace(...)` naming the field or any other value refuses;
-    - every read on a family receiver is rewritten: `== M.declared_name` and
-      `!= M.declared_name` become `is M` and `is not M`, a membership test over
-      a literal of them becomes one over the members, and any other read reads
-      `.declared_name` off the member, the text it always was.
-
-    The annotation becomes `type[Family]`, keeping `| None`. Encoding is the
-    decoder's: a codec that spells a member class by its declared name (agent-
-    comms FieldCodec's `_FamilyNameDecoder`) keeps every encoded byte. The
-    operation does not see the codec; naming `family` asserts it.
-    """
     family: SourceRewriteTarget
     preflight_passed_message = 'Every write carries a family member and every read is rewritten'
     def carrier(self, snapshot: CodemodSourceSnapshot) -> CarrierField:
@@ -132,7 +104,6 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
         edits.extend(self.family_import(snapshot, carrier, source_path))
         return tuple(edits)
     def constructor_writes(self, carrier, file_path, call, parents, replace) -> None:
-        """Rewrite the field's keyword in a constructor of the class family; refuse a write the keywords cannot show."""
         answered = carrier.answered
         where = f'{file_path}:{call.lineno}'
         if attribute_lookup_callee_name(call.func) == 'replace' and any((keyword.arg == answered.name for keyword in call.keywords)): raise ValueError(f'{where} replaces {answered.name!r} through replace()')
@@ -152,7 +123,6 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
             return
         replace(use.file_path, attribute, f'{ast.unparse(attribute)}.{DECLARED_NAME}')
     def compared(self, carrier, file_path, compare: ast.Compare, attribute, parents) -> str | None:
-        """The comparison asked of the member instead of its spelling, when every other side spells members; None leaves the read to read the spelling."""
         if len(compare.ops) != 1: return None
         op, = compare.ops
         other, = [side for side in (compare.left, *compare.comparators) if side is not attribute]
@@ -173,7 +143,6 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
         except ValueError: return None
         return None
     def family_import(self, snapshot: CodemodSourceSnapshot, carrier: CarrierField, source_path: str) -> tuple[ModuleImportMutation, ...]:
-        """The family's import into the field's module, when it does not bind it."""
         family_path = carrier.family.file_path
         name = carrier.family.node.name
         if family_path == source_path: return ()

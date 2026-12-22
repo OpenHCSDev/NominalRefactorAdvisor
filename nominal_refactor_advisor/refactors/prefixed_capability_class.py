@@ -1,8 +1,3 @@
-"""Detect and rename consumer-prefixed capability classes (`<Prefix><Core>` -> `<Core>`).
-
-Purely repo-agnostic: uses CamelCase tokenization, the resolved inheritance graph,
-and declared member bindings/AST bodies with zero project-specific vocabulary.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -31,14 +26,11 @@ _MIN_SIBLING_SHARED_MEMBERS = 2
 _MIN_SIBLING_OVERLAP_RATIO = 0.75
 _MAX_SUFFIX_BUCKET_SIZE = 25
 
-def split_camel_tokens(name: str) -> tuple[str, ...]:
-    """Split a public CamelCase class name into ordered word/version tokens."""
-    return () if not name or name.startswith('_') else tuple(_CAMEL_TOKEN_PATTERN.findall(name))
+def split_camel_tokens(name: str) -> tuple[str, ...]: return () if not name or name.startswith('_') else tuple(_CAMEL_TOKEN_PATTERN.findall(name))
 
 def _is_top_level_public_non_enum(indexed: CompactIndexedClass) -> bool: return '.' not in indexed.qualname and (not indexed.simple_name.startswith('_')) and (not indexed.enum_declaration.identity_reasons)
 
 class _PrefixMentionVisitor(ast.NodeVisitor):
-    """AST visitor checking whether non-docstring nodes inside one class mention a prefix."""
     def __init__(self, self_name: str, prefix_lower: str) -> None:
         self.self_name = self_name
         self.prefix_lower = prefix_lower
@@ -54,7 +46,6 @@ class _PrefixMentionVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 class _TopLevelClassLookup(ast.NodeVisitor):
-    """Locate one top-level class definition by name and start line."""
     def __init__(self, name: str, line: int) -> None:
         self.name = name
         self.line = line
@@ -68,16 +59,12 @@ class _TopLevelClassLookup(ast.NodeVisitor):
         return None
 
 def _body_mentions_prefix_ast(indexed: CompactIndexedClass, prefix_lower: str, parsed_module: ast.Module | None) -> bool:
-    """Check whether a class's declared members or non-docstring AST reference `prefix_lower`."""
     for decl in indexed.body_declarations:
         if prefix_lower in decl.name.lower(): return True
         for bound_name, bound_target in decl.bindings:
-            if bound_name == indexed.simple_name: continue
-            target_leaf = bound_target.rpartition('.')[2].lower()
-            if prefix_lower in bound_name.lower() or prefix_lower in target_leaf: return True
+            if bound_name != indexed.simple_name and (prefix_lower in bound_name.lower() or prefix_lower in bound_target.rpartition('.')[2].lower()): return True
     for member in indexed.direct_member_declarations:
-        expression = member.expression or ''
-        if prefix_lower in member.name.lower() or prefix_lower in expression.lower(): return True
+        if prefix_lower in member.name.lower() or prefix_lower in (member.expression or '').lower(): return True
     if (module_ast := parsed_module) is None:
         try: module_ast = ast.parse(Path(indexed.file_path).read_text(encoding='utf-8'), filename=indexed.file_path)
         except (OSError, SyntaxError): return True
@@ -90,7 +77,6 @@ def _body_mentions_prefix_ast(indexed: CompactIndexedClass, prefix_lower: str, p
     return False
 
 class PrefixedCapabilityClassCandidate(ABC):
-    """One under-abstracted class carrying a consumer or sibling prefix."""
     @property
     @abstractmethod
     def sort_key(self) -> tuple[str, int, str]: raise NotImplementedError
@@ -106,7 +92,6 @@ class PrefixedCapabilityClassCandidate(ABC):
 
 @dataclass(frozen=True)
 class PrefixedStandaloneCapabilityCandidate(PrefixedCapabilityClassCandidate):
-    """A standalone capability class `<Prefix><Core>` with zero prefix dependencies serving other families."""
     indexed: CompactIndexedClass
     prefix: str
     core_name: str
@@ -119,8 +104,7 @@ class PrefixedStandaloneCapabilityCandidate(PrefixedCapabilityClassCandidate):
     @property
     def evidence(self) -> tuple[SourceLocation, ...]: return (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),)
     def summary(self) -> str:
-        families = ', '.join(self.distinct_family_names[:4])
-        return f"Capability class `{self.indexed.qualname}` glues concrete prefix `{self.prefix}` (witnessed by {', '.join(self.prefix_witness_names[:3])}) onto `{self.core_name}` with zero `{self.prefix}`-specific references while serving {self.non_prefix_descendant_count} non-`{self.prefix}` subclass(es) across families ({families}); rename to `{self.core_name}`."
+        return f"Capability class `{self.indexed.qualname}` glues concrete prefix `{self.prefix}` (witnessed by {', '.join(self.prefix_witness_names[:3])}) onto `{self.core_name}` with zero `{self.prefix}`-specific references while serving {self.non_prefix_descendant_count} non-`{self.prefix}` subclass(es) across families ({', '.join(self.distinct_family_names[:4])}); rename to `{self.core_name}`."
     def metrics(self) -> FindingMetrics: return MappingMetrics.from_field_names(mapping_site_count=self.prefix_descendant_count + self.non_prefix_descendant_count, mapping_name=self.core_name, field_names=self.distinct_family_names)
     def synthesize_recipe(self, finding: RefactorFinding, context: CodemodSelectorContext, synthesizer: PrefixedCapabilityClassFindingRecipeSynthesizer) -> FindingRecipeEvaluation:
         operation = RenameTopLevelDeclarationAuthorityOperation(target=source_rewrite_target(self.indexed), new_name=self.core_name, rationale=f'Rename consumer-prefixed capability class `{self.indexed.qualname}` to `{self.core_name}` across all repository consumers with zero compatibility alias.')
@@ -131,7 +115,6 @@ class PrefixedStandaloneCapabilityCandidate(PrefixedCapabilityClassCandidate):
 
 @dataclass(frozen=True)
 class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
-    """Sibling prefixed classes `<PrefixA><Core>`, `<PrefixB><Core>` repeating identical members."""
     members: tuple[CompactIndexedClass, ...]
     core_name: str
     shared_member_names: tuple[str, ...]
@@ -139,10 +122,7 @@ class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
     def sort_key(self) -> tuple[str, int, str]: return ((lead := self.members[0]).file_path, lead.line, lead.qualname)
     @property
     def evidence(self) -> tuple[SourceLocation, ...]: return tuple((SourceLocation(member.file_path, member.line, member.qualname) for member in self.members))
-    def summary(self) -> str:
-        names = ', '.join((f'`{member.qualname}`' for member in self.members))
-        shared = ', '.join(self.shared_member_names[:5])
-        return f'Prefixed sibling classes {names} repeat suffix `{self.core_name}` and {len(self.shared_member_names)} identical member declaration(s) ({shared}) instead of deriving from one unprefixed `{self.core_name}` base.'
+    def summary(self) -> str: return f"Prefixed sibling classes {', '.join((f'`{member.qualname}`' for member in self.members))} repeat suffix `{self.core_name}` and {len(self.shared_member_names)} identical member declaration(s) ({', '.join(self.shared_member_names[:5])}) instead of deriving from one unprefixed `{self.core_name}` base."
     def metrics(self) -> FindingMetrics: return MappingMetrics.from_field_names(mapping_site_count=len(self.members), mapping_name=self.core_name, field_names=self.shared_member_names)
     def synthesize_recipe(self, finding: RefactorFinding, context: CodemodSelectorContext, synthesizer: PrefixedCapabilityClassFindingRecipeSynthesizer) -> FindingRecipeEvaluation:
         index = context.execution_snapshot().overlap_class_index
@@ -194,8 +174,7 @@ def _prefix_structural_maps(class_index: CompactClassFamilyIndex) -> _PrefixStru
     return _PrefixStructuralIndex(last_token_counts=last_token_counts, compound_prefix_counts=compound_prefix_counts, prefix_family_witnesses=prefix_family_witnesses, module_core_suffixes=module_core_suffixes, repo_core_suffixes=repo_core_suffixes)
 
 def _standalone_candidate_for(symbol: str, class_index: CompactClassFamilyIndex, structural: _PrefixStructuralIndex, parsed_modules_by_path: dict[str, ast.Module] | None=None) -> PrefixedStandaloneCapabilityCandidate | None:
-    classes = class_index.classes_by_symbol
-    if (indexed := classes.get(symbol)) is None or not _is_top_level_public_non_enum(indexed) or (not (False if indexed.is_abstract or indexed.abstract_method_names or indexed.is_registration_authority or indexed.resolved_base_symbols else bool(indexed.body_declarations))):
+    if (indexed := (classes := class_index.classes_by_symbol).get(symbol)) is None or not _is_top_level_public_non_enum(indexed) or (not (False if indexed.is_abstract or indexed.abstract_method_names or indexed.is_registration_authority or indexed.resolved_base_symbols else bool(indexed.body_declarations))):
         return None
     direct_subclasses = tuple((sub for sub in class_index.children_by_symbol.get(symbol, ()) if sub in classes and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[sub].file_path, indexed.file_path))))
     if len((all_descendants := tuple((desc for desc in class_index.descendant_symbols(symbol) if desc in classes and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[desc].file_path, indexed.file_path)))))) < 2 or len((tokens := split_camel_tokens(indexed.simple_name))) < 2:
@@ -209,10 +188,8 @@ def _standalone_candidate_for(symbol: str, class_index: CompactClassFamilyIndex,
         non_prefix_descs = tuple((desc for desc in all_descendants if not classes[desc].simple_name.startswith(prefix)))
         if len(prefix_descs) < 1 or len(non_prefix_descs) < 2 or len(non_prefix_descs) <= len(prefix_descs): continue
         other_bases = {base_sym for sub in direct_subclasses for base_sym in classes[sub].resolved_base_symbols if base_sym != symbol and base_sym in classes}
-        if len((distinct_families := tuple(sorted((base_sym for base_sym in other_bases if not set(class_index.ancestor_symbols(base_sym)) & other_bases and (not classes[base_sym].simple_name.startswith(prefix))))))) < 2:
+        if len((distinct_families := tuple(sorted((base_sym for base_sym in other_bases if not set(class_index.ancestor_symbols(base_sym)) & other_bases and (not classes[base_sym].simple_name.startswith(prefix))))))) < 2 or _body_mentions_prefix_ast(indexed, prefix.lower(), None if parsed_modules_by_path is None else parsed_modules_by_path.get(indexed.file_path)):
             continue
-        parsed_mod = None if parsed_modules_by_path is None else parsed_modules_by_path.get(indexed.file_path)
-        if _body_mentions_prefix_ast(indexed, prefix.lower(), parsed_mod): continue
         return PrefixedStandaloneCapabilityCandidate(indexed=indexed, prefix=prefix, core_name=core_name, prefix_descendant_count=len(prefix_descs), non_prefix_descendant_count=len(non_prefix_descs), distinct_family_names=tuple((classes[fam].simple_name for fam in distinct_families)), prefix_witness_names=tuple(sorted((classes[w].simple_name for w in witnesses))[:5]))
     return None
 
@@ -222,53 +199,49 @@ def _repeated_suffixed_sibling_candidates(class_index: CompactClassFamilyIndex, 
     if target_symbols is not None:
         target_core_names = set()
         for symbol in target_symbols:
-            if (indexed := classes.get(symbol)) is None or not _is_top_level_public_non_enum(indexed) or len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS or (len((tokens := split_camel_tokens(indexed.simple_name))) < 2):
-                continue
-            for split_idx in range(1, len(tokens)):
-                core_tokens = tokens[split_idx:]
-                if len((core_name := ''.join(core_tokens))) < _MIN_SIBLING_CORE_LENGTH or not core_name[0].isupper() or (len(core_tokens) == 1 and last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT):
-                    continue
-                target_core_names.add(core_name)
+            if not ((indexed := classes.get(symbol)) is None or not _is_top_level_public_non_enum(indexed) or len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS or (len((tokens := split_camel_tokens(indexed.simple_name))) < 2)):
+                for split_idx in range(1, len(tokens)):
+                    core_tokens = tokens[split_idx:]
+                    if len((core_name := ''.join(core_tokens))) < _MIN_SIBLING_CORE_LENGTH or not core_name[0].isupper() or (len(core_tokens) == 1 and last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT):
+                        continue
+                    target_core_names.add(core_name)
         if not target_core_names: return ()
     suffix_groups: dict[str, list[str]] = defaultdict(list)
     for symbol, indexed in sorted(classes.items()):
-        if not _is_top_level_public_non_enum(indexed) or len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS or len((tokens := split_camel_tokens(indexed.simple_name))) < 2: continue
-        for split_idx in range(1, len(tokens)):
-            core_tokens = tokens[split_idx:]
-            core_name = ''.join(core_tokens)
-            if target_core_names is not None and core_name not in target_core_names or len(core_name) < _MIN_SIBLING_CORE_LENGTH or (not core_name[0].isupper()) or (len(core_tokens) == 1 and last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT):
-                continue
-            suffix_groups[core_name].append(symbol)
+        if not (not _is_top_level_public_non_enum(indexed) or len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS or len((tokens := split_camel_tokens(indexed.simple_name))) < 2):
+            for split_idx in range(1, len(tokens)):
+                core_tokens = tokens[split_idx:]
+                core_name = ''.join(core_tokens)
+                if target_core_names is not None and core_name not in target_core_names or len(core_name) < _MIN_SIBLING_CORE_LENGTH or (not core_name[0].isupper()) or (len(core_tokens) == 1 and last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT):
+                    continue
+                suffix_groups[core_name].append(symbol)
     emitted_pairs: set[tuple[str, str]] = set()
     candidates: list[RepeatedSuffixedSiblingCandidate] = []
     for core_name, symbols in sorted(suffix_groups.items(), key=lambda item: (-len(item[0]), item[0])):
-        if len(symbols) < 2 or len(symbols) > _MAX_SUFFIX_BUCKET_SIZE or (target_symbols is not None and (not any((sym in target_symbols for sym in symbols)))): continue
-        for left_idx in range(len(symbols)):
-            left_sym = symbols[left_idx]
-            left_cls = classes[left_sym]
-            left_decls = {(decl.name, decl.kind, decl.digest) for decl in left_cls.body_declarations}
-            for right_idx in range(left_idx + 1, len(symbols)):
-                right_sym = symbols[right_idx]
-                if target_symbols is not None and (not target_symbols.intersection((left_sym, right_sym))) or (pair := ((left_sym, right_sym) if left_sym < right_sym else (right_sym, left_sym))) in emitted_pairs or left_sym in class_index.ancestor_symbols(right_sym) or (right_sym in class_index.ancestor_symbols(left_sym)):
-                    continue
-                right_cls = classes[right_sym]
-                if left_cls.simple_name == right_cls.simple_name or PythonSourcePathPolicy.crosses_test_to_production_boundary(left_cls.file_path, right_cls.file_path) or PythonSourcePathPolicy.crosses_test_to_production_boundary(right_cls.file_path, left_cls.file_path):
-                    continue
-                right_decls = {(decl.name, decl.kind, decl.digest) for decl in right_cls.body_declarations}
-                if len((shared := (left_decls & right_decls))) < _MIN_SIBLING_SHARED_MEMBERS or len(shared) / max(len(left_decls), len(right_decls)) < _MIN_SIBLING_OVERLAP_RATIO: continue
-                emitted_pairs.add(pair)
-                candidates.append(RepeatedSuffixedSiblingCandidate(members=tuple(sorted((left_cls, right_cls), key=lambda cls: (cls.file_path, cls.line, cls.qualname))), core_name=core_name, shared_member_names=tuple(sorted({name for name, _, _ in shared}))))
+        if not (len(symbols) < 2 or len(symbols) > _MAX_SUFFIX_BUCKET_SIZE or (target_symbols is not None and (not any((sym in target_symbols for sym in symbols))))):
+            for left_idx in range(len(symbols)):
+                left_sym = symbols[left_idx]
+                left_cls = classes[left_sym]
+                left_decls = {(decl.name, decl.kind, decl.digest) for decl in left_cls.body_declarations}
+                for right_idx in range(left_idx + 1, len(symbols)):
+                    right_sym = symbols[right_idx]
+                    if target_symbols is not None and (not target_symbols.intersection((left_sym, right_sym))) or (pair := ((left_sym, right_sym) if left_sym < right_sym else (right_sym, left_sym))) in emitted_pairs or left_sym in class_index.ancestor_symbols(right_sym) or (right_sym in class_index.ancestor_symbols(left_sym)):
+                        continue
+                    right_cls = classes[right_sym]
+                    if left_cls.simple_name == right_cls.simple_name or PythonSourcePathPolicy.crosses_test_to_production_boundary(left_cls.file_path, right_cls.file_path) or PythonSourcePathPolicy.crosses_test_to_production_boundary(right_cls.file_path, left_cls.file_path):
+                        continue
+                    right_decls = {(decl.name, decl.kind, decl.digest) for decl in right_cls.body_declarations}
+                    if len((shared := (left_decls & right_decls))) < _MIN_SIBLING_SHARED_MEMBERS or len(shared) / max(len(left_decls), len(right_decls)) < _MIN_SIBLING_OVERLAP_RATIO: continue
+                    emitted_pairs.add(pair)
+                    candidates.append(RepeatedSuffixedSiblingCandidate(members=tuple(sorted((left_cls, right_cls), key=lambda cls: (cls.file_path, cls.line, cls.qualname))), core_name=core_name, shared_member_names=tuple(sorted({name for name, _, _ in shared}))))
     return tuple(candidates)
 
 def prefixed_capability_candidates(class_index: CompactClassFamilyIndex, parsed_modules_by_path: dict[str, ast.Module] | None=None, *, target_symbols: frozenset[str] | None=None) -> tuple[PrefixedCapabilityClassCandidate, ...]:
-    """Collect all repo-agnostic prefixed-capability and repeated-suffixed-sibling candidates."""
     structural = _prefix_structural_maps(class_index)
-    candidate_symbols = sorted(class_index.classes_by_symbol) if target_symbols is None else sorted(target_symbols & class_index.classes_by_symbol.keys())
-    standalone = tuple((candidate for symbol in candidate_symbols if (candidate := _standalone_candidate_for(symbol, class_index, structural, parsed_modules_by_path)) is not None))
+    standalone = tuple((candidate for symbol in (sorted(class_index.classes_by_symbol) if target_symbols is None else sorted(target_symbols & class_index.classes_by_symbol.keys())) if (candidate := _standalone_candidate_for(symbol, class_index, structural, parsed_modules_by_path)) is not None))
     return tuple(sorted((*standalone, *_repeated_suffixed_sibling_candidates(class_index, structural.last_token_counts, target_symbols=target_symbols)), key=lambda item: item.sort_key))
 
 class PrefixedCapabilityClassFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
-    """Synthesize a proved rename for a consumer-prefixed capability class."""
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         return self.rejected_evaluation('renaming a prefixed capability class requires source context', (NeededInput.PROOF,)) if context is None else self._evaluate_with_context(finding, finding.evidence, context)
     def _evaluate_with_context(self, finding: RefactorFinding, evidence_items: tuple[SourceLocation, ...], context: CodemodSelectorContext) -> FindingRecipeEvaluation:
@@ -276,8 +249,8 @@ class PrefixedCapabilityClassFindingRecipeSynthesizer(PrimaryEvidenceActionKeysM
         evidence = evidence_items[0]
         if (symbol := (index := (snapshot := context.execution_snapshot()).overlap_class_index).symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)) is None:
             return self.rejected_evaluation(f'`{evidence.symbol}` left the source', (NeededInput.PROOF,))
-        parsed_by_path = {mod.file_path: mod.module for mod in snapshot.parsed_modules}
-        if (standalone := _standalone_candidate_for(symbol, index, (structural := _prefix_structural_maps(index)), parsed_by_path)) is not None: return standalone.synthesize_recipe(finding, context, self)
+        if (standalone := _standalone_candidate_for(symbol, index, (structural := _prefix_structural_maps(index)), {mod.file_path: mod.module for mod in snapshot.parsed_modules})) is not None:
+            return standalone.synthesize_recipe(finding, context, self)
         for sibling in _repeated_suffixed_sibling_candidates(index, structural.last_token_counts):
             if sibling.members[0].symbol == symbol: return sibling.synthesize_recipe(finding, context, self)
         return self.rejected_evaluation(f'`{evidence.symbol}` no longer matches a prefixed capability class candidate', (NeededInput.PROOF,))

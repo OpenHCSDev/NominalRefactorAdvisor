@@ -1,10 +1,3 @@
-"""Detector for a call into a no-op hook that no class anywhere overrides.
-
-arraypipe's `ArtifactKind._preserve_declared_output_axis` is a docstring, a `del` and
-`return None`, and `contextualize_projected_output` calls it where a direct call to the real
-projection used to be. No class defines the hook again, so the call always gets `None`: per-plane
-ROI provenance was lost for weeks while every test passed. A hook nothing overrides is a deleted
-call with a better name."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -27,7 +20,6 @@ _BINDING_DECORATORS = frozenset((kind.decorator_name for kind in MethodBindingKi
 _EMPTY_RESULTS: tuple[object, ...] = (None, False, 0, '', ())
 
 def _inert(statement: ast.stmt) -> bool:
-    """A statement that does nothing a caller can observe: a docstring, `...`, `pass`, `del`."""
     match statement:
         case ast.Pass() | ast.Delete(): return True
         case ast.Expr(value=ast.Constant()): return True
@@ -48,7 +40,6 @@ HookCallSite = declare_record('HookCallSite', [('class_symbol', 'str')], _bases=
 MethodDefinitionModule = declare_record('MethodDefinitionModule', [('sites', 'tuple[MethodDefinitionSite, ...]'), ('calls', 'tuple[HookCallSite, ...]')], _bases=(RestatingSiteModule,))
 
 def _own_call(node: ast.Call) -> str:
-    """The method a call reaches through its own class: `cls.m`, `self.m` or `super().m`."""
     match node:
         case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS: return method
         case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=method)): return method
@@ -57,7 +48,6 @@ def _own_call(node: ast.Call) -> str:
 def _method_definition_items_have_sites_or_calls(items: tuple[object, ...], config: object) -> bool: return any((isinstance(item, MethodDefinitionModule) and (bool(item.sites) or bool(item.calls)) for item in items))
 
 class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionModule]):
-    """Per-module projection of method definitions and the own-class calls into them."""
     report_presence_predicate = staticmethod(_method_definition_items_have_sites_or_calls)
     item_type = MethodDefinitionModule
     focused_report_local_only = False
@@ -83,10 +73,7 @@ class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionMod
 OrphanedHookCall = declare_record('OrphanedHookCall', [('call', 'HookCallSite'), ('hook', 'MethodDefinitionSite')])
 
 def _readable_family(class_index: CompactClassFamilyIndex, class_symbol: str) -> bool:
-    """Whether every base of the class's family is in the scan: no external class or Protocol could declare or dispatch the hook by name."""
-    if (decl := class_index.classes_by_symbol.get(class_symbol)) is None or external_base_qualified_names(decl, class_index): return False
-    family = (class_symbol, *class_index.ancestor_symbols(class_symbol))
-    return not any((base.rsplit('.', 1)[-1] == 'Protocol' for symbol in family if (member := class_index.classes_by_symbol.get(symbol)) is not None for base in member.declared_base_names))
+    return False if (decl := class_index.classes_by_symbol.get(class_symbol)) is None or external_base_qualified_names(decl, class_index) else not any((base.rsplit('.', 1)[-1] == 'Protocol' for symbol in (class_symbol, *class_index.ancestor_symbols(class_symbol)) if (member := class_index.classes_by_symbol.get(symbol)) is not None for base in member.declared_base_names))
 
 def _orphaned_calls(class_index: CompactClassFamilyIndex, modules: Sequence[MethodDefinitionModule]) -> Iterator[OrphanedHookCall]:
     definers: dict[str, set[str]] = defaultdict(set)
@@ -103,7 +90,6 @@ def _orphaned_calls(class_index: CompactClassFamilyIndex, modules: Sequence[Meth
                 if call.class_symbol in family: yield OrphanedHookCall(call, hook)
 
 class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
-    """Detect a call into a no-op hook method that no class in the scan overrides."""
     detector_id = 'orphaned_noop_hook'
     supports_focused_report_scope = True
     @classmethod
@@ -111,8 +97,8 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         target_mods = tuple((item for item in scope_context.target_items_by_family.get(MethodDefinitionProjectionFamily, ()) if isinstance(item, MethodDefinitionModule)))
         target_sites = tuple((site for mod in target_mods for site in mod.sites))
         target_calls = tuple((call for mod in target_mods for call in mod.calls))
-        if not target_sites and (not target_calls): return {}
-        if not (watch_names := ({hook.name for hook in target_sites if hook.no_op_hook} | {call.name for call in target_calls if call.name.startswith('_') and (not call.name.startswith('__'))})): return {}
+        if not target_sites and (not target_calls) or not (watch_names := ({hook.name for hook in target_sites if hook.no_op_hook} | {call.name for call in target_calls if call.name.startswith('_') and (not call.name.startswith('__'))})):
+            return {}
         class_index = scope_context.class_index
         definers_by_name: dict[str, set[str]] = defaultdict(set)
         for sym, indexed in class_index.classes_by_symbol.items():
@@ -125,9 +111,8 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
                 needed_symbols.update(class_index.ancestor_symbols(hook.class_symbol))
                 needed_symbols.update(class_index.descendant_symbols(hook.class_symbol))
         for call in target_calls:
-            if not call.name.startswith('_') or call.name.startswith('__') or (not (defs := definers_by_name.get(call.name))) or (len(defs) != 1) or (not _readable_family(class_index, (definer := next(iter(defs))))):
-                continue
-            if call.class_symbol in (family := {definer, *class_index.ancestor_symbols(definer), *class_index.descendant_symbols(definer)}): needed_symbols.update(family)
+            if not (not call.name.startswith('_') or call.name.startswith('__') or (not (defs := definers_by_name.get(call.name))) or (len(defs) != 1) or (not _readable_family(class_index, (definer := next(iter(defs)))))) and call.class_symbol in (family := {definer, *class_index.ancestor_symbols(definer), *class_index.descendant_symbols(definer)}):
+                needed_symbols.update(family)
         return {} if not needed_symbols else {MethodDefinitionProjectionFamily: frozenset(set(scope_context.target_module_names) | scope_context.module_names_for_symbols(needed_symbols))}
     module_projection_families = (MethodDefinitionProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.ORPHANED_NOOP_HOOK, 'Call into a no-op hook nothing overrides (FAIL-LOUD)', 'A method whose whole body is a docstring, `del`, `pass` or an empty `return` is called through its own class, and no class anywhere in the scan defines it again: the call always gets the empty answer, so whatever the call site used to compute is silently gone.', 'call the implementation the hook stands in for, or make the hook abstract so every member must supply it; delete a hook no member needs', 'own-class call into a no-op hook with no override anywhere', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY,))

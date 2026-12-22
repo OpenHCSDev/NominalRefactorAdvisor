@@ -1,4 +1,3 @@
-"""Cross-repo attribute/field access lookup verb (`nra query field`)."""
 from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
@@ -53,8 +52,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
         else:
             lines = [f'FIELD {field_name!r} in {index.root} ({total} indexed attribute sites: {summary_counts})']
             if (typed_breakdown := [f'{name} ({cnt})' for name, cnt in sorted(all_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]):
-                extra_types = f' (+{len(all_receiver_counts) - 10} more)' if len(all_receiver_counts) > 10 else ''
-                lines.append(f"  receivers: {', '.join(typed_breakdown)}{extra_types}")
+                lines.append(f"  receivers: {', '.join(typed_breakdown)}{(f' (+{len(all_receiver_counts) - 10} more)' if len(all_receiver_counts) > 10 else '')}")
         lines.append(f'  constructor-keyword caller coverage: {cls.constructor_keyword_coverage} (attribute sites are not a complete constructor-call search)')
         counts_json: dict[str, int] = {}
         sites_json: dict[str, list[dict[str, object]]] = {}
@@ -76,9 +74,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
                 lines.append(f'    {index.relpath(u_path)}:{u_line}  in {u_scope}  ({u_owner}.{field_name}) [{u_mode}]{loop_tag}')
             lines.extend(limit.more(len(untyped_sites), '    '))
         if receiver_filter is not None and other_receiver_counts:
-            other_summary = ', '.join((f'{name} ({cnt})' for name, cnt in sorted(other_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]))
-            extra = f' (+{len(other_receiver_counts) - 10} types)' if len(other_receiver_counts) > 10 else ''
-            lines.append(f'  [excluded other typed receivers] ({other_total}): {other_summary}{extra}')
+            lines.append(f"  [excluded other typed receivers] ({other_total}): {', '.join((f'{name} ({cnt})' for name, cnt in sorted(other_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]))}{(f' (+{len(other_receiver_counts) - 10} types)' if len(other_receiver_counts) > 10 else '')}")
         inspector = StaleReferences(index)
         coverage_reads = [inspector.read_coverage(field_name, (path, line, scope, ReadAccess.label, owner, loop, receiver)) for path, line, scope, owner, loop, receiver in by_mode.get(ReadAccess.label, ())]
         coverage_reads.extend((inspector.read_coverage(field_name, (path, line, scope, mode, owner, loop, '')) for path, line, scope, mode, owner, loop in untyped_sites if mode == ReadAccess.label))

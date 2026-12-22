@@ -1,4 +1,3 @@
-"""Source-derived proof models for registry refactors."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -8,12 +7,11 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import TypeAlias
-from nominal_refactor_advisor.ast_projection import StatementValue
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import StatementValue, ExpressionReference
 from nominal_refactor_advisor.ast_tools import EagerNameLoadCollector, ParsedModule, REGISTRATION_CALL_FAMILY, REGISTRATION_DECORATOR_FAMILY
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, NominalReferences
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
-from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
+from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection, AliasProperty
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -22,7 +20,6 @@ from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.registry_identity import DEFAULT_REGISTRY_KEY_ATTRIBUTE, REGISTRY_ATTRIBUTE_NAME, AutoRegisterClassAuthority, KeyedMetaclassFamily
 from nominal_refactor_advisor.value_expression import CompactValueExpression, LexicalValueReference, LiteralExpressionEffects, MappingKeyResolverABC
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY, PythonEnumDeclarationAuthority
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 RegistryAssignment: TypeAlias = ast.Assign | ast.AnnAssign
 
 def _assignment_target(statement: RegistryAssignment) -> ast.expr:
@@ -34,7 +31,6 @@ def _assignment_value(statement: RegistryAssignment) -> ast.AST | None: return s
 
 @dataclass(frozen=True)
 class DirectModuleClassGraph:
-    """Direct top-level class graph recovered from one module declaration."""
     module: ast.Module
     @cached_property
     def classes_by_name(self) -> dict[str, ast.ClassDef]:
@@ -54,7 +50,6 @@ class DirectModuleClassGraph:
 
 @dataclass(frozen=True)
 class SourceModuleMappingKeyAuthority(MappingKeyResolverABC[ast.Module]):
-    """Resolve AST key expressions from their exact module-local declarations."""
     module: ast.Module
     @cached_property
     def parsed_module(self) -> ParsedModule: return ParsedModule(Path('__nra_registry_key__.py'), '__nra_registry_key__', self.module, ast.unparse(self.module))
@@ -75,19 +70,11 @@ class SourceModuleMappingKeyAuthority(MappingKeyResolverABC[ast.Module]):
 
 @dataclass(frozen=True)
 class SourceClassKeyEntry:
-    """One class/key semantic edge recovered from current source."""
     class_node: ast.ClassDef
     key_node: ast.expr
     value_node: ast.expr
-    def require_original_value(self, environment: NativeReferenceEnvironment) -> None:
-        """Authenticate the original registered operand, not the proposed replacement."""
-        self.require_class_value(self.captured_class(environment), environment)
+    def require_original_value(self, environment: NativeReferenceEnvironment) -> None: self.require_class_value(self.captured_class(environment), environment)
     def require_class_value(self, value: CapturedReferenceResolution, environment: NativeReferenceEnvironment) -> None:
-        """Require this entry's actual class value in the supplied execution.
-
-        A matching source producer in another activation is not the same class.
-        This relation does not establish class behavior across rewritten programs.
-        """
         expected = environment.capture_definition(self.class_node)
         expected.require_closed()
         value.require_closed()
@@ -107,7 +94,6 @@ class SourceClassKeyEntry:
 
 @dataclass(frozen=True)
 class ConstructorClassKeyEntry(SourceClassKeyEntry):
-    """An original instance entry consumes a class and executes its constructor."""
     value_node: ast.Call
     def captured_class(self, environment: NativeReferenceEnvironment) -> CapturedReferenceResolution: return environment.capture(self.value_node.func)
     def require_original_value(self, environment: NativeReferenceEnvironment) -> None:
@@ -115,7 +101,6 @@ class ConstructorClassKeyEntry(SourceClassKeyEntry):
         environment.capture_value(self.value_node).require_closed()
 
 class RegistryEntries(ABC):
-    """Original declaration/key edges share ordering and native-key obligations."""
     module: ast.Module
     entries: tuple[SourceClassKeyEntry, ...]
     class_names = CollectionAttributeProjection[str]('entries', 'class_name')
@@ -125,11 +110,9 @@ class RegistryEntries(ABC):
         authority = SourceModuleMappingKeyAuthority(self.module)
         return tuple((CompactValueExpression.project(entry.key_node).resolve_mapping_key(authority, self.module) for entry in self.entries))
     def require_original_entry_values(self, environment: NativeReferenceEnvironment) -> None:
-        """Prove original operands only; new activation and observation remain separate."""
         if environment.source.module.module is not self.module: raise ValueError('Registry entries require their original source module')
         for entry in self.entries: entry.require_original_value(environment)
     def require_class_mapping(self, contents: NamespaceContentsABC, environment: NativeReferenceEnvironment) -> None:
-        """Require complete unordered keys and source class values at this observation."""
         contents.require_closed()
         if contents.kernel is not environment.kernel or environment.source.module.module is not self.module: raise ValueError('Class mapping requires its original source execution')
         if len(frozenset((keys := self.mapping_key_values))) != len(keys): raise ValueError('Class mapping requires unique declared keys')
@@ -146,15 +129,13 @@ DirectManualRegistryEntry = declare_record('DirectManualRegistryEntry', [('regis
 
 @dataclass(frozen=True)
 class DirectManualRegistryComponent(RegistryEntries):
-    """Complete direct-registration component anchored by one registered class."""
     module: ast.Module
     registry_assignment: RegistryAssignment
     entries: tuple[DirectManualRegistryEntry, ...]
     @property
     def reuses_registry_binding(self) -> bool:
         authority = self.existing_authority_node
-        authority_line = authority.lineno if authority is not None else min((node.lineno for node in self.class_nodes))
-        return self.initializes_empty_registry and self.registry_assignment.lineno < authority_line
+        return self.initializes_empty_registry and self.registry_assignment.lineno < (authority.lineno if authority is not None else min((node.lineno for node in self.class_nodes)))
     @cached_property
     def destination_authority(self) -> AutoRegisterClassAuthority: return AutoRegisterClassAuthority.for_registration(self.authority_name, ast.Name(id=self.registry_name, ctx=ast.Load()) if self.reuses_registry_binding else ast.Dict(keys=[], values=[]))
     @classmethod
@@ -192,8 +173,7 @@ class DirectManualRegistryComponent(RegistryEntries):
         if not isinstance(statement, ast.Assign) or len(statement.targets) != 1: return None
         target = statement.targets[0]
         class_name = ExpressionReference.decoded(statement.value).identifier
-        if not isinstance(target, ast.Subscript) or class_name not in class_nodes: return None
-        return None if (registry_name := ExpressionReference.decoded(target.value).identifier) is None else DirectManualRegistryEntry(registry_name=registry_name, class_node=class_nodes[class_name], key_node=target.slice, value_node=statement.value, removal_node=statement)
+        return None if not isinstance(target, ast.Subscript) or class_name not in class_nodes else None if (registry_name := ExpressionReference.decoded(target.value).identifier) is None else DirectManualRegistryEntry(registry_name=registry_name, class_node=class_nodes[class_name], key_node=target.slice, value_node=statement.value, removal_node=statement)
     @staticmethod
     def registry_assignments(module: ast.Module, registry_name: str) -> tuple[RegistryAssignment, ...]:
         assignments = []
@@ -229,34 +209,28 @@ class DirectManualRegistryComponent(RegistryEntries):
         class_nodes = self.classes_by_name
         if not (direct_base_sets := tuple((frozenset((base.id for base in class_node.bases if isinstance(base, ast.Name) and base.id in class_nodes)) for class_node in self.class_nodes))) or not (common_names := set.intersection(*(set(names) for names in direct_base_sets))):
             return None
-        if len(common_names) != 1: raise NeedsInput('Registered classes have multiple shared local bases', NeededInput.PROOF)
+        NeedsInput.fail_if(len(common_names) != 1, 'Registered classes have multiple shared local bases', NeededInput.PROOF)
         authority_name = next(iter(common_names))
-        authority_node = class_nodes[authority_name]
         descendants = self.class_graph.descendants_of(authority_name)
         registered_names = frozenset(self.class_names)
         if (unsafe_descendants := tuple((node.name for node in descendants if node.name not in registered_names and (any((self.class_graph.descends_from(node, registered_name) for registered_name in registered_names)) or _class_declares_non_null_name(node, DEFAULT_REGISTRY_KEY_ATTRIBUTE))))):
             raise NeedsInput(f'Shared registry base {authority_name!r} has implicitly registered descendants {unsafe_descendants!r} outside the registry component', NeededInput.PROOF)
-        return authority_node
+        return class_nodes[authority_name]
     @property
-    def generated_authority_name(self) -> str:
-        if (suffix := CLASS_NAME_ALGEBRA.shared_declared_suffix(self.class_names)): return f'Registered{suffix}'
-        return f'Registered{registry_suffix}' if (registry_suffix := CLASS_NAME_ALGEBRA.pascal_identifier(self.registry_name.lower())) else 'RegisteredRegistry'
+    def generated_authority_name(self) -> str: return f'Registered{suffix}' if (suffix := CLASS_NAME_ALGEBRA.shared_declared_suffix(self.class_names)) else f'Registered{registry_suffix}' if (registry_suffix := CLASS_NAME_ALGEBRA.pascal_identifier(self.registry_name.lower())) else 'RegisteredRegistry'
     @property
     def authority_name(self) -> str: return authority.name if (authority := self.existing_authority_node) is not None else self.generated_authority_name
     def require_complete(self) -> None:
-        if len(self.entries) < 2: raise NeedsInput('Manual registry conversion requires at least two classes', NeededInput.OPERATION)
+        NeedsInput.fail_if(len(self.entries) < 2, 'Manual registry conversion requires at least two classes', NeededInput.OPERATION)
         self.require_ordered_unique_entries()
-        if not isinstance(self.registry_value, ast.Dict): raise NeedsInput(f'Registry {self.registry_name!r} is not initialized as a dict', NeededInput.OPERATION)
-        if self.unsupported_registration_nodes: raise NeedsInput(f'Registry {self.registry_name!r} includes behavior-bearing registration calls or decorators', NeededInput.SOURCE_CHANGE)
-        if self.eager_observation_before_registration: raise NeedsInput(f'Registry {self.registry_name!r} is observed while its manual population is still in progress', NeededInput.PROOF)
-        if not self.declares_registry_entries and (not self.initializes_empty_registry): raise NeedsInput(f'Registry {self.registry_name!r} is neither empty nor a direct class map', NeededInput.OPERATION)
-        if self.existing_authority_node is None and any((class_node.keywords for class_node in self.class_nodes)):
-            raise NeedsInput('Generated registry authority cannot cross class keyword boundaries', NeededInput.OPERATION)
+        NeedsInput.fail_if(not isinstance(self.registry_value, ast.Dict), f'Registry {self.registry_name!r} is not initialized as a dict', NeededInput.OPERATION)
+        NeedsInput.fail_if(self.unsupported_registration_nodes, f'Registry {self.registry_name!r} includes behavior-bearing registration calls or decorators', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(self.eager_observation_before_registration, f'Registry {self.registry_name!r} is observed while its manual population is still in progress', NeededInput.PROOF)
+        NeedsInput.fail_if(not self.declares_registry_entries and (not self.initializes_empty_registry), f'Registry {self.registry_name!r} is neither empty nor a direct class map', NeededInput.OPERATION)
+        NeedsInput.fail_if(self.existing_authority_node is None and any((class_node.keywords for class_node in self.class_nodes)), 'Generated registry authority cannot cross class keyword boundaries', NeededInput.OPERATION)
         if self.existing_authority_node is None:
-            if tuple((base for class_node in self.class_nodes for base in class_node.bases if not (isinstance(base, ast.Name) and base.id in {'ABC', 'object'}))):
-                raise NeedsInput('Generated registry authority requires empty, object, or ABC leaf bases', NeededInput.OPERATION)
-            if self.generated_authority_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.module.body):
-                raise NeedsInput(f'Generated authority name {self.generated_authority_name!r} is bound', NeededInput.OWNER_PICK)
+            NeedsInput.fail_if(tuple((base for class_node in self.class_nodes for base in class_node.bases if not (isinstance(base, ast.Name) and base.id in {'ABC', 'object'}))), 'Generated registry authority requires empty, object, or ABC leaf bases', NeededInput.OPERATION)
+            NeedsInput.fail_if(self.generated_authority_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.module.body), f'Generated authority name {self.generated_authority_name!r} is bound', NeededInput.OWNER_PICK)
     @cached_property
     def unsupported_registration_nodes(self) -> tuple[ast.AST, ...]:
         nodes: list[ast.AST] = []
@@ -264,9 +238,7 @@ class DirectManualRegistryComponent(RegistryEntries):
             if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Attribute) and (statement.value.func.attr in REGISTRATION_CALL_FAMILY.names) and (ExpressionReference.decoded(statement.value.func.value).identifier == self.registry_name):
                 nodes.append(statement)
             if not isinstance(statement, ast.ClassDef): continue
-            for decorator in statement.decorator_list:
-                if isinstance(decorator, ast.Call) and ExpressionReference.decoded(decorator.func).terminal_name in REGISTRATION_DECORATOR_FAMILY.names and decorator.args and (ExpressionReference.decoded(decorator.args[0]).identifier == self.registry_name):
-                    nodes.append(decorator)
+            nodes.extend((decorator for decorator in statement.decorator_list if isinstance(decorator, ast.Call) and ExpressionReference.decoded(decorator.func).terminal_name in REGISTRATION_DECORATOR_FAMILY.names and decorator.args and (ExpressionReference.decoded(decorator.args[0]).identifier == self.registry_name)))
         return tuple(nodes)
     @cached_property
     def eager_observation_before_registration(self) -> tuple[ast.Name, ...]:
@@ -277,7 +249,6 @@ class DirectManualRegistryComponent(RegistryEntries):
 
 @dataclass(frozen=True)
 class AutoRegisterInstanceViewComponent(RegistryEntries):
-    """One constructor-valued view proved against its AutoRegister authority."""
     module: ast.Module
     authority: KeyedMetaclassFamily
     assignment: RegistryAssignment
@@ -287,11 +258,10 @@ class AutoRegisterInstanceViewComponent(RegistryEntries):
         super().require_original_entry_values(environment)
     @classmethod
     def from_module_authority(cls, module: ast.Module, authority_name: str) -> AutoRegisterInstanceViewComponent:
-        if (authority_node := (class_graph := DirectModuleClassGraph(module)).classes_by_name.get(authority_name)) is None:
-            raise NeedsInput(f'AutoRegister authority {authority_name!r} is not a top-level class', NeededInput.OPERATION)
+        authority_node = NeedsInput.require_some((class_graph := DirectModuleClassGraph(module)).classes_by_name.get(authority_name), f'AutoRegister authority {authority_name!r} is not a top-level class', NeededInput.OPERATION)
         authority = AutoRegisterClassAuthority.decoded(authority_node).keyed_family()
         candidates = tuple((candidate for statement in module.body if (candidate := cls.from_assignment(module, authority, statement, class_graph)) is not None))
-        if len(candidates) != 1: raise NeedsInput(f'AutoRegister authority {authority_name!r} must identify exactly one constructor-valued instance view', NeededInput.OPERATION)
+        NeedsInput.fail_if(len(candidates) != 1, f'AutoRegister authority {authority_name!r} must identify exactly one constructor-valued instance view', NeededInput.OPERATION)
         component = candidates[0]
         component.require_complete(class_graph)
         return component

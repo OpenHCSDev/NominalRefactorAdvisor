@@ -8,18 +8,14 @@ from nominal_refactor_advisor.semantic_match import loaded_nominal_descendants
 from nominal_refactor_advisor.stage_proof import RescannedStages, StageProof
 
 class RefactorConcept(ABC):
-    """Nominal refactor semantics inherited by executable declarations."""
     stage_proof: ClassVar[type[StageProof]] = RescannedStages
     search_nice: ClassVar[int] = 15
     @classmethod
     def concept_key(cls) -> str: return class_name_registry_key(cls.__name__.removesuffix('Concept'), cls)
     @classmethod
-    def trajectory_depth(cls, target_count: int, declared: int) -> int:
-        """The stage budget a goal run proves within; the declared one by default."""
-        return declared
+    def trajectory_depth(cls, target_count: int, declared: int) -> int: return declared
     @classmethod
     def declaration_types(cls) -> tuple[type[RefactorConcept], ...]:
-        """Return pure concept declarations without cataloging execution classes."""
         descendants = frozenset(loaded_nominal_descendants(cls))
         declarations: set[type[RefactorConcept]] = {cls}
         while True:
@@ -29,7 +25,6 @@ class RefactorConcept(ABC):
         return tuple((declarations_by_key[key] for key in sorted(declarations_by_key)))
     @classmethod
     def declaration_for_key(cls, key: str) -> type[RefactorConcept]:
-        """Resolve one exact declaration from the declaration-derived key view."""
         declarations_by_key = UniqueIdentityIndexAuthority.declarations_by_handle(cls.declaration_types(), lambda declaration: declaration.concept_key())
         try: return declarations_by_key[key]
         except KeyError as error: raise ValueError(f'Unknown refactor concept {key!r}') from error

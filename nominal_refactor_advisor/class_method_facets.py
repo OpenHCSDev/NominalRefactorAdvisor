@@ -1,4 +1,3 @@
-"""What each method of a class reads, writes and requires of its receiver."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -23,17 +22,13 @@ from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 class DecoratorBindings(ABC):
-    """What the bindings at a class statement's line say each decorator names. The module's binding snapshot is one; this module asks only this question of it."""
     @abstractmethod
-    def decorators_bound_to(self, definition: ast.FunctionDef | ast.AsyncFunctionDef, identities: frozenset[str]) -> tuple[bool, ...]:
-        """For each decorator of the definition, in order, whether it is a name path the bindings resolve to one of the identities."""
-        raise NotImplementedError
+    def decorators_bound_to(self, definition: ast.FunctionDef | ast.AsyncFunctionDef, identities: frozenset[str]) -> tuple[bool, ...]: raise NotImplementedError
 
 MethodFamilyResidueRole = StrEnum('MethodFamilyResidueRole', {'CLASS_VARIABLE': 'class_variable', 'PROPERTY_HOOK': 'property_hook', 'BEHAVIOR_HOOK': 'behavior_hook'}, module=__name__)
 MethodFamilyResidueNameBuilder: TypeAlias = Callable[[str, int], str]
 
 class CompactMethodSemanticCoordinateKind(AttributedStrEnum):
-    """Closed coordinate grammar with declaration-owned residue semantics."""
     CONSTANT = ('constant', MethodFamilyResidueRole.CLASS_VARIABLE, lambda method_name, index: f'{method_name}_constant_{index}'.upper())
     NAME = ('name', MethodFamilyResidueRole.PROPERTY_HOOK, lambda method_name, index: f'{method_name}_value_{index}')
     SELF_ATTRIBUTE = ('self_attr', MethodFamilyResidueRole.PROPERTY_HOOK, lambda method_name, index: f'{method_name}_property_{index}')
@@ -49,7 +44,6 @@ MethodPromotionInspection = declare_record('MethodPromotionInspection', [('metho
 
 @dataclass(frozen=True)
 class ClassMethodReceiverRequirements:
-    """Receiver members required directly or through local aliases."""
     member_names: frozenset[str]
     @classmethod
     def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> ClassMethodReceiverRequirements:
@@ -71,20 +65,10 @@ class ClassMethodReceiverRequirements:
                 pending.append(target_name)
         return frozenset(aliases)
     @staticmethod
-    def receiver_name(method: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
-        if any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in method.decorator_list)): return None
-        return positional_parameters[0].arg if (positional_parameters := (*method.args.posonlyargs, *method.args.args)) else None
+    def receiver_name(method: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None: return None if any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in method.decorator_list)) else positional_parameters[0].arg if (positional_parameters := (*method.args.posonlyargs, *method.args.args)) else None
 
 @dataclass(frozen=True, slots=True)
 class ClassMethodReceiverSteps:
-    """What a method does through its receiver: the members it reads on it and the calls it
-    makes along them, by member path (`self.submissions.settle()` is `submissions.settle`,
-    `self.settle()` is `settle`).
-
-    Kept for every method, whatever its size: two classes that override one inherited method
-    differently are compared by the steps each takes (`SiblingOverrideStepDetector`), and a
-    hook that is one statement long is where a step goes missing.
-    """
     members: frozenset[str]
     calls: tuple[str, ...]
     @classmethod
@@ -155,7 +139,6 @@ class ClassMethodReceiverSteps:
         return cls(members, calls)
     @staticmethod
     def member_path(callee: ast.expr, aliases: frozenset[str]) -> str | None:
-        """The member path a callee names on the receiver, when it is nothing else."""
         names: list[str] = []
         while isinstance(callee, ast.Attribute):
             names.append(callee.attr)
@@ -165,13 +148,11 @@ class ClassMethodReceiverSteps:
 MethodPromotionHazardPredicate: TypeAlias = Callable[[MethodPromotionInspection], bool]
 
 def _decorator_head(decorator: ast.expr) -> str | None:
-    """The name a decorator path starts from, when the decorator is a name path."""
     while isinstance(decorator, ast.Attribute):
         decorator = decorator.value
     return decorator.id if isinstance(decorator, ast.Name) else None
 
 def _has_custom_method_decorator(inspection: MethodPromotionInspection) -> bool:
-    """A decorator promotes only when it is a name path the class statement's bindings resolve to a declaration the receiving class admits; a name the class body binds first is the class's."""
     bound = inspection.binding_snapshot.decorators_bound_to(inspection.method, inspection.admitted_decorators)
     return any(((head := _decorator_head(decorator)) is None or head in inspection.class_bound_names or (not promotable) for decorator, promotable in zip(inspection.method.decorator_list, bound, strict=True)))
 
@@ -180,22 +161,16 @@ MRO_LOOKUP_PICKLE_HOOKS: frozenset[str] = frozenset({'__getstate__', '__setstate
 def _is_direct_namespace_sensitive(inspection: MethodPromotionInspection) -> bool: return not (not ((name := inspection.method.name).startswith('__') and name.endswith('__')) or (inspection.admit_mro_pickle_hooks and name in MRO_LOOKUP_PICKLE_HOOKS))
 
 def _is_pure_constant_default(expression: ast.expr) -> bool:
-    """Whether a default argument expression is a pure immutable literal with no evaluation-scope or aliasing hazard when promoted onto another class."""
     match expression:
         case ast.Constant(): return True
         case ast.UnaryOp(op=ast.UAdd() | ast.USub() | ast.Not(), operand=operand): return _is_pure_constant_default(operand)
         case ast.Tuple(elts=elements): return all((_is_pure_constant_default(element) for element in elements))
         case _: return False
 
-def _has_evaluated_default(inspection: MethodPromotionInspection) -> bool:
-    defaults = (*inspection.method.args.defaults, *(default for default in inspection.method.args.kw_defaults if default is not None))
-    return any((not _is_pure_constant_default(default) for default in defaults))
+def _has_evaluated_default(inspection: MethodPromotionInspection) -> bool: return any((not _is_pure_constant_default(default) for default in (*inspection.method.args.defaults, *(default for default in inspection.method.args.kw_defaults if default is not None))))
 
-def _method_annotation_nodes(method: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.expr, ...]:
-    arguments = (*method.args.posonlyargs, *method.args.args, *method.args.kwonlyargs, *variadic_parameters(method.args))
-    return (*(argument.annotation for argument in ParameterAnnotations.of(arguments).annotated), *declared_annotations(method))
-
-def _has_class_local_annotation_reference(inspection: MethodPromotionInspection) -> bool: return any((isinstance(node, ast.Name) and node.id in inspection.class_bound_names for annotation in _method_annotation_nodes(inspection.method) for node in ast.walk(annotation)))
+def _has_class_local_annotation_reference(inspection: MethodPromotionInspection) -> bool:
+    return any((isinstance(node, ast.Name) and node.id in inspection.class_bound_names for annotation in (*(argument.annotation for argument in ParameterAnnotations.of((*inspection.method.args.posonlyargs, *inspection.method.args.args, *inspection.method.args.kwonlyargs, *variadic_parameters(inspection.method.args))).annotated), *declared_annotations(inspection.method)) for node in ast.walk(annotation)))
 
 def _has_attached_leading_comment(inspection: MethodPromotionInspection) -> bool:
     if (start_line := statement_start_line(inspection.method)) <= 1 or start_line > len(inspection.source_lines): return False
@@ -205,7 +180,6 @@ def _has_attached_leading_comment(inspection: MethodPromotionInspection) -> bool
     return preceding_line[:len(preceding_line) - len(preceding_line.lstrip())] == method_indent and preceding_line.lstrip().startswith('#')
 
 class MethodPromotionHazard(AttributedStrEnum):
-    """One promotion hazard carrying its own syntax recognition behavior."""
     CUSTOM_METHOD_DECORATOR = ('custom_method_decorator', _has_custom_method_decorator, "prove the decorator's binding and application at both class definitions")
     DIRECT_NAMESPACE_SENSITIVE_METHOD = ('direct_namespace_sensitive_method', _is_direct_namespace_sensitive, 'prove preservation of the directly declared class namespace and generated methods; MRO-inherited pickle hooks (__getstate__, __setstate__, __getnewargs__, __getnewargs_ex__, __reduce__, __reduce_ex__) are admitted automatically on plain undecorated classes without a custom metaclass keyword')
     EVALUATED_DEFAULT = ('evaluated_default', _has_evaluated_default, 'prove the moved defaults retain their definition-time values and effects')
@@ -217,11 +191,8 @@ class MethodPromotionHazard(AttributedStrEnum):
 
 @dataclass(frozen=True)
 class ClassMethodPromotionSafetyProfile:
-    """Complete promotion hazards derived from one current method declaration."""
     hazards: tuple[ClassScopeDependency | MethodPromotionHazard, ...]
-    def failure_at(self, *, qualname: str, file_path: str, line: int) -> str:
-        """Explain present hazards at the original declaration, not another owner."""
-        return f"Class method {qualname} at {file_path}:{line} needs promotion evidence: {'; '.join((f'{hazard.value}: {hazard.promotion_requirement}' for hazard in self.hazards))}"
+    def failure_at(self, *, qualname: str, file_path: str, line: int) -> str: return f"Class method {qualname} at {file_path}:{line} needs promotion evidence: {'; '.join((f'{hazard.value}: {hazard.promotion_requirement}' for hazard in self.hazards))}"
     @classmethod
     def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, binding_snapshot: DecoratorBindings, class_bound_names: frozenset[str]=frozenset(), *, source_lines: tuple[str, ...], admitted_decorators: frozenset[str]=PROMOTABLE_METHOD_DECORATOR_IDENTITIES, admit_zero_arg_super: bool=False, admit_mro_pickle_hooks: bool=False) -> ClassMethodPromotionSafetyProfile:
         inspection = MethodPromotionInspection(method, binding_snapshot, class_bound_names, source_lines, admitted_decorators, admit_mro_pickle_hooks)
@@ -229,7 +200,6 @@ class ClassMethodPromotionSafetyProfile:
 
 @dataclass(frozen=True)
 class CompactClassMethod:
-    """AST-free method fact shared by exact promotion and anti-unification."""
     class_symbol: str
     method_name: str
     line: int
@@ -243,12 +213,12 @@ class CompactClassMethod:
     "The members read and the calls made through the receiver, for a method of any size\n    (`receiver_member_names` is exact promotion's and is kept for a tiny method only)."
     statement_count = AliasProperty[int]('body_statement_count')
     @property
-    def exact_promotion_source_digest(self) -> str | None:
-        """Return the source identity only when exact promotion is safe."""
-        return None if self.promotion_hazards else self.exact_source_digest
+    def exact_promotion_source_digest(self) -> str | None: return None if self.promotion_hazards else self.exact_source_digest
     @cached_property
     def semantic_profile(self) -> CompactClassMethodSemanticProfile:
-        statements = _compact_class_method_statements_from_sources(self.statement_sources)
+        statement_sources = self.statement_sources
+        if len((statements := tuple(ast.parse('\n'.join(statement_sources)).body))) != len(statement_sources): raise ValueError('Method-family statement source lost its AST boundary')
+        statements = statements
         coordinates = tuple((coordinate for statement_index, statement in enumerate(statements) for coordinate in _compact_class_method_coordinates(statement, ('body', statement_index))))
         return CompactClassMethodSemanticProfile(skeleton=tuple((fast_ast_dump(_CompactClassMethodSemanticSkeletonNormalizer().visit(statement)) for statement in statements)), coordinates=coordinates)
 
@@ -265,16 +235,12 @@ def _compact_class_method_coordinates(node: ast.AST, path: tuple[object, ...]=()
     elif isinstance(node, ast.Call): coordinates.append(CompactMethodSemanticCoordinate(tuple((str(item) for item in (*path, 'func'))), CompactMethodSemanticCoordinateKind.CALL, ast.unparse(node.func)))
     skipped_fields = {'func'} if isinstance(node, ast.Call) else set()
     for field_name, value in ast.iter_fields(node):
-        if field_name in skipped_fields: continue
-        if isinstance(value, ast.AST): coordinates.extend(_compact_class_method_coordinates(value, (*path, field_name)))
-        elif isinstance(value, list):
-            for index, item in enumerate(value):
-                if isinstance(item, ast.AST): coordinates.extend(_compact_class_method_coordinates(item, (*path, field_name, index)))
+        if field_name not in skipped_fields:
+            if isinstance(value, ast.AST): coordinates.extend(_compact_class_method_coordinates(value, (*path, field_name)))
+            elif isinstance(value, list):
+                for index, item in enumerate(value):
+                    if isinstance(item, ast.AST): coordinates.extend(_compact_class_method_coordinates(item, (*path, field_name, index)))
     return tuple(coordinates)
-
-def _compact_class_method_statements_from_sources(statement_sources: tuple[str, ...]) -> tuple[ast.stmt, ...]:
-    if len((statements := tuple(ast.parse('\n'.join(statement_sources)).body))) != len(statement_sources): raise ValueError('Method-family statement source lost its AST boundary')
-    return statements
 
 def _compact_class_method(class_symbol: str, method: ast.FunctionDef | ast.AsyncFunctionDef, source_lines: tuple[str, ...], binding_snapshot: DecoratorBindings, class_bound_names: frozenset[str], *, include_family_semantics: bool, body: list[ast.stmt]) -> CompactClassMethod:
     start_line = statement_start_line(method)
@@ -284,9 +250,7 @@ def _compact_class_method(class_symbol: str, method: ast.FunctionDef | ast.Async
     return CompactClassMethod(class_symbol=class_symbol, method_name=method.name, line=start_line, line_count=max(1, (method.end_lineno or method.lineno) - start_line + 1), body_statement_count=len(body), statement_sources=tuple((ast.unparse(statement) for statement in body)) if include_family_semantics and len(body) >= 3 else (), exact_source_digest=hashlib.blake2s(''.join(source_lines[start_line - 1:method.end_lineno or method.lineno]).encode('utf-8'), digest_size=16).hexdigest() if is_tiny_role else None, promotion_hazards=() if safety_profile is None else safety_profile.hazards, receiver_member_names=receiver_steps.members if is_tiny_role else frozenset(), receiver_steps=receiver_steps)
 
 @ScanCache.cached
-def _cached_class_methods() -> dict[tuple[str, str, frozenset[str] | None, tuple[tuple[bool, ...], ...]], tuple[int, tuple[CompactClassMethod, ...]]]:
-    """Reuse compact method facets for unchanged classes across virtual snapshots."""
-    return {}
+def _cached_class_methods() -> dict[tuple[str, str, frozenset[str] | None, tuple[tuple[bool, ...], ...]], tuple[int, tuple[CompactClassMethod, ...]]]: return {}
 
 def _compact_class_methods(parsed_module: ParsedModule, indexed_class_nodes: tuple[tuple[str, ast.ClassDef], ...], binding_snapshots: Mapping[int | None, DecoratorBindings], *, method_names: frozenset[str] | None=None) -> tuple[CompactClassMethod, ...]:
     methods: list[CompactClassMethod] = []
@@ -296,13 +260,11 @@ def _compact_class_methods(parsed_module: ParsedModule, indexed_class_nodes: tup
         class_symbol = f'{parsed_module.module_name}.{qualname}'
         if not (fn_stmts := tuple((statement for statement in FunctionDefinition.within(node.body) if method_names is None or statement.name in method_names))): continue
         bindings = binding_snapshots[node.lineno]
-        if cache is not None and node.end_lineno is not None:
-            key = (class_symbol, ''.join(source_lines[node.lineno - 1:node.end_lineno]), method_names, tuple((bindings.decorators_bound_to(statement, PROMOTABLE_METHOD_DECORATOR_IDENTITIES) if statement.decorator_list else () for statement in fn_stmts)))
-            if (cached := cache.get(key)) is not None:
-                cached_lineno, cached_methods = cached
-                if (delta := (node.lineno - cached_lineno)) == 0: methods.extend(cached_methods)
-                else: methods.extend((replace(method, line=method.line + delta) for method in cached_methods))
-                continue
+        if cache is not None and node.end_lineno is not None and ((cached := cache.get((key := (class_symbol, ''.join(source_lines[node.lineno - 1:node.end_lineno]), method_names, tuple((bindings.decorators_bound_to(statement, PROMOTABLE_METHOD_DECORATOR_IDENTITIES) if statement.decorator_list else () for statement in fn_stmts)))))) is not None):
+            cached_lineno, cached_methods = cached
+            if (delta := (node.lineno - cached_lineno)) == 0: methods.extend(cached_methods)
+            else: methods.extend((replace(method, line=method.line + delta) for method in cached_methods))
+            continue
         class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
         establishes_nominal_family = any((ClassSymbolResolutionAuthority.establishes_nominal_family(declared_name) for base in node.bases if (declared_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None))
         class_methods: list[CompactClassMethod] = []

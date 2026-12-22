@@ -1,4 +1,3 @@
-"""A plan package's documents, and the checks run on it before agents receive it."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import re
@@ -15,7 +14,6 @@ Document = declare_record('Document', [('name', 'str'), ('text', 'str'), ('link_
 
 @dataclass(frozen=True)
 class SurfaceDocument(Document):
-    """A surface receipt, named by its surface ID (S12-typed-tables.md, T1-settings.md)."""
     id_pattern: ClassVar[re.Pattern] = re.compile('([A-Z]+\\d+[a-z]?)[-_]')
     @classmethod
     def claims(cls, name: str) -> bool: return bool(cls.id_pattern.match(name))
@@ -47,21 +45,15 @@ class PlanPackage:
             for document in ordered: archive.write(self.root / document.name, f'{self.root.name}/{document.name}')
         return len(ordered)
 
-class CheckResult(ABC):
-    fails: ClassVar[bool] = False
-    @abstractmethod
-    def render(self, check: str) -> str: ...
+CheckResult = declare_member('CheckResult', (ABC,), _annotations={'fails': 'ClassVar[bool]'}, fails=False, render=abstractmethod(lambda self, check: None))
 
 Passed = declare_member('Passed', (CheckResult,), render=lambda self, check: f'{check}: OK')
 NeedsReview = declare_record('NeedsReview', [('lines', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'render': lambda self, check: '\n'.join([f'{check}: {len(self.lines)} lines to review', *(f'    {line}' for line in self.lines[:30])])})
 Failed = declare_record('Failed', [('problems', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'fails': True, 'render': lambda self, check: '\n'.join([f'{check}: {len(self.problems)} FAILED', *(f'    {p}' for p in self.problems)])})
 
-class Check(Family, ABC, root=True, affix='Check'):
-    @abstractmethod
-    def run(self, package: PlanPackage) -> CheckResult: ...
+Check = declare_member('Check', (Family, ABC), _kwds={'root': True, 'affix': 'Check'}, run=abstractmethod(lambda self, package: None))
 
 class LinksCheck(Check):
-    """Every relative .md link and #anchor resolves."""
     def run(self, package: PlanPackage) -> CheckResult: return Failed(problems) if (problems := tuple(self._broken(package))) else Passed()
     @staticmethod
     def _broken(package: PlanPackage) -> Iterator[str]:
@@ -73,7 +65,6 @@ class LinksCheck(Check):
 LeaksCheck = declare_member('LeaksCheck', (Check,), _annotations={'suspect': 'ClassVar[re.Pattern]', 'prohibits': 'ClassVar[re.Pattern]'}, suspect=re.compile('backward|compat\\w*|legacy|fallback|byte-identical|read identically|keep reading|remain readable|for now|follow-up|to be safe|first phase|phase 1', re.I), prohibits=re.compile('\\b(no|never|not|delete[sd]?|without|revoked|forbid\\w*|zero|none|remove[sd]?|ends?|nothing|cannot|there is no|instead of|replac\\w*)\\b|by another name', re.I), run=lambda self, package: NeedsReview(lines) if (lines := tuple((f'{d.name}:{number}: {line.strip()[:110]}' for d in package.documents for number, line in enumerate(d.text.splitlines(), 1) if self.suspect.search(line) and (not self.prohibits.search(line))))) else Passed())
 
 class ConsistencyCheck(Check):
-    """The shared-abstractions table and every surface header name the same builders and users."""
     def run(self, package: PlanPackage) -> CheckResult:
         match package.of_kind(AbstractionsDocument):
             case []: return Passed()

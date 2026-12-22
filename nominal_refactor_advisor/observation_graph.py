@@ -1,9 +1,3 @@
-"""Observation graph substrate for fibers, witness groups, and cohorts.
-
-The advisor normalizes collected semantic shapes into structural observations and
-then groups them into fibers and witness cohorts. Detectors use these groupings to
-reason about partial views, confusability, and coherence.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
@@ -27,7 +21,6 @@ _CoherenceCohortCacheKey = declare_record('_CoherenceCohortCacheKey', [('observa
 StructuralObservation = declare_record('StructuralObservation', [('file_path', 'str'), ('owner_symbol', 'str'), ('nominal_witness', 'str'), ('line', 'int'), ('observation_kind', 'ObservationKind'), ('execution_level', 'StructuralExecutionLevel'), ('observed_name', 'str'), ('fiber_key', 'str')], _bases=(SemanticRecord,), namespace={'structural_identity': property(lambda self: (self.file_path, self.line, self.owner_symbol))})
 
 class StructuralObservationCarrier(ABC, metaclass=AutoRegisterMeta):
-    """ABC for objects that can project to a structural observation."""
     __registry_key__ = 'OBSERVATION_KIND'
     __skip_if_no_key__ = True
     @property
@@ -36,7 +29,6 @@ class StructuralObservationCarrier(ABC, metaclass=AutoRegisterMeta):
 
 @dataclass(frozen=True)
 class ObservationGroup(RegistryProtocolMixin, SemanticRecord, metaclass=AutoRegisterMeta):
-    """Common carrier for grouped observations under one structural axis."""
     observation_kind: ObservationKind
     execution_level: StructuralExecutionLevel
     observations: tuple[StructuralObservation, ...]
@@ -47,7 +39,6 @@ ObservationCohort = declare_record('ObservationCohort', [('observation_kind', 'O
 
 @dataclass(frozen=True)
 class ObservationGraph:
-    """Query surface over normalized structural observations."""
     observations: tuple[StructuralObservation, ...]
     _coherence_cohorts_cache: dict[_CoherenceCohortCacheKey, tuple[ObservationCohort, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
     @cached_property
@@ -71,8 +62,7 @@ class ObservationGraph:
     def coherence_cohorts_for(self, observation_kind: ObservationKind, execution_level: StructuralExecutionLevel, minimum_witnesses: int=2, minimum_fibers: int=2) -> tuple[ObservationCohort, ...]:
         cache_key = _CoherenceCohortCacheKey(observation_kind=observation_kind, execution_level=execution_level, minimum_witnesses=minimum_witnesses, minimum_fibers=minimum_fibers)
         if (cached := self._coherence_cohorts_cache.get(cache_key)) is not None: return cached
-        fibers = self.fibers_for(observation_kind, execution_level)
-        relevant_fibers = {fiber.fiber_key: fiber for fiber in fibers if len(fiber.nominal_witnesses) >= minimum_witnesses}
+        relevant_fibers = {fiber.fiber_key: fiber for fiber in self.fibers_for(observation_kind, execution_level) if len(fiber.nominal_witnesses) >= minimum_witnesses}
         witness_to_fiber_keys = {group.nominal_witness: frozenset((fiber_key for fiber_key in group.fiber_keys if fiber_key in relevant_fibers)) for group in self.witness_groups_for(observation_kind, execution_level)}
         witness_names = sorted_tuple((witness for witness, fiber_keys in witness_to_fiber_keys.items() if len(fiber_keys) >= minimum_fibers))
         cohorts: dict[tuple[tuple[str, ...], tuple[str, ...]], ObservationCohort] = {}
@@ -87,8 +77,6 @@ class ObservationGraph:
         self._coherence_cohorts_cache[cache_key] = cohorts
         return cohorts
 
-def collect_structural_observations(parsed_module: ParsedModule) -> tuple[StructuralObservation, ...]:
-    """Collect and sort structural observations for one parsed module."""
-    return parsed_module.structural_observations
+def collect_structural_observations(parsed_module: ParsedModule) -> tuple[StructuralObservation, ...]: return parsed_module.structural_observations
 _PUBLIC_EXPORT_POLICY = PublicExportPolicy(module_name=__name__, types_only=False, allow_callables=True)
 __all__ = derive_public_exports(globals(), _PUBLIC_EXPORT_POLICY)

@@ -1,23 +1,11 @@
-"""AST-template expression pattern rewriting with metavariables and automatic import management.
-
-Supports value-object and idiom migrations across one or many modules, e.g.:
-- `time.perf_counter()` -> `PassClock.stopwatch()`
-- `round(max(0.0, (time.perf_counter() - $X) * 1000.0), 4)` -> `$X.elapsed_ms()`
-- `(time.perf_counter() - $X) * 1000.0` -> `$X.elapsed_ms()`
-
-Matches are structural AST matches (never regex text replacements), applied outermost-first,
-with optional `bound_from_source` scoping, companion `add_import`, and automatic pruning of
-imports whose last module reference was eliminated by the rewrite.
-"""
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe, iter_ast_preorder
 import ast
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Iterable
 from dataclasses import dataclass
 from typing import cast
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import BooleanPayloadValueCodec, codemod_payload_field
@@ -31,8 +19,6 @@ from nominal_refactor_advisor.foreign_family import DeleteStatement, EagerCompre
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.require_param import StatementBlocks
-from nominal_refactor_advisor.ast_projection import iter_ast_preorder
-from collections.abc import Iterable
 _METAVAR_RE = re.compile('\\$([A-Za-z_][A-Za-z0-9_]*)')
 _METAVAR_PREFIX = '__nra_pat_'
 _METAVAR_SUFFIX = '__'
@@ -47,7 +33,6 @@ def _encode_metavars(source: str) -> tuple[str, tuple[str, ...]]:
 def _decode_metavar_token(identifier: str) -> str | None: return inner if identifier.startswith(_METAVAR_PREFIX) and identifier.endswith(_METAVAR_SUFFIX) and (inner := identifier[len(_METAVAR_PREFIX):-len(_METAVAR_SUFFIX)]) else None
 
 class _AtomExprProbe(ShallowAstNodeProbe):
-    """Whether an expression renders safely as an attribute/call receiver without parentheses."""
     def __init__(self) -> None: self.is_atom = False
     def _mark(self, node: ast.AST) -> None: self.is_atom = True
     visit_Name = _mark
@@ -84,7 +69,6 @@ def _replacement_template_visitor(_root):
     return (receiver_vars, introduced)
 
 class _AstFieldValueAdapter(ForeignAdapter):
-    """Nominal adapter over AST field values (`ast.AST`, `list`, or scalar)."""
     __registry_key__ = 'adapts'
     def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool: return self.node == candidate_val
     def equals_ignoring_ctx(self, candidate_val: object) -> bool: return self.node == candidate_val
@@ -99,8 +83,7 @@ class _AstNodeFieldAdapter(_AstFieldValueAdapter):
         if type(left) is not type(right): return False
         right_fields = dict(ast.iter_fields(right))
         for field_name, left_val in ast.iter_fields(left):
-            if field_name == 'ctx': continue
-            if (adapter := _AstFieldValueAdapter.decoded(left_val)) is None or not adapter.equals_ignoring_ctx(right_fields.get(field_name)): return False
+            if field_name != 'ctx' and ((adapter := _AstFieldValueAdapter.decoded(left_val)) is None or not adapter.equals_ignoring_ctx(right_fields.get(field_name))): return False
         return True
 
 class _AstListFieldAdapter(_AstFieldValueAdapter):
@@ -126,7 +109,6 @@ class _AstScalarFieldAdapter(_AstFieldValueAdapter):
     adapts = object
 
 class _ExprNodeAdapter(ForeignAdapter):
-    """Narrows any AST node to `ast.expr` via nominal adapter lookup."""
     __registry_key__ = 'adapts'
     adapts = ast.expr
 
@@ -142,8 +124,7 @@ def _match_ast(template: ast.AST, candidate: ast.AST, bindings: dict[str, ast.ex
     if type(template) is not type(candidate): return False
     candidate_fields = dict(ast.iter_fields(candidate))
     for field_name, template_val in ast.iter_fields(template):
-        if field_name == 'ctx': continue
-        if (adapter := _AstFieldValueAdapter.decoded(template_val)) is None or not adapter.matches_candidate(candidate_fields.get(field_name), bindings): return False
+        if field_name != 'ctx' and ((adapter := _AstFieldValueAdapter.decoded(template_val)) is None or not adapter.matches_candidate(candidate_fields.get(field_name), bindings)): return False
     return True
 
 @dataclass(frozen=True)
@@ -187,13 +168,10 @@ def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
                 case ast.Assign():
                     if len(_node.targets) == 1 and (ident := ExpressionReference.decoded(_node.targets[0]).identifier) is not None and _match_ast(producer_ast, _node.value, {}): matched_names.add(ident)
                 case ast.AnnAssign():
-                    if (ident := ExpressionReference.decoded(_node.target).identifier) is not None:
-                        for val in optional_values(_node):
-                            if _match_ast(producer_ast, val, {}): matched_names.add(ident)
+                    if (ident := ExpressionReference.decoded(_node.target).identifier) is not None: matched_names.update((ident for val in optional_values(_node) if _match_ast(producer_ast, val, {})))
     return matched_names
 
 class _PatternScanner(ast.NodeVisitor):
-    """Walks an AST top-down collecting outermost non-overlapping expression matches."""
     def __init__(self, compiled: _CompiledExpressionPattern) -> None:
         self.compiled = compiled
         self.bound_locals: frozenset[str] = frozenset()
@@ -217,15 +195,11 @@ class _PatternScanner(ast.NodeVisitor):
     visit_AsyncFunctionDef = _visit_function
 
 class _ProducerScopedPatternScanner(_PatternScanner):
-    """Restricts matches so `$X` is a local assigned from `producer_ast` in the enclosing scope."""
     def __init__(self, compiled: _CompiledExpressionPattern, producer_ast: ast.expr) -> None:
         super().__init__(compiled)
         self.producer_ast = producer_ast
     def scope_for_body(self, body: list[ast.stmt]) -> frozenset[str]: return frozenset(_local_binding_visitor(body, self.producer_ast))
-    def accepts(self, bindings: dict[str, ast.expr], bound_locals: frozenset[str]) -> bool:
-        if not self.compiled.metavars: return True
-        if (primary := bindings.get(self.compiled.metavars[0])) is None: return False
-        return (ident := ExpressionReference.decoded(primary).identifier) is not None and ident in bound_locals
+    def accepts(self, bindings: dict[str, ast.expr], bound_locals: frozenset[str]) -> bool: return True if not self.compiled.metavars else False if (primary := bindings.get(self.compiled.metavars[0])) is None else (ident := ExpressionReference.decoded(primary).identifier) is not None and ident in bound_locals
 
 def _line_indentation_for_offset(source: str, offset: int) -> str:
     line_start = source.rfind('\n', 0, offset) + 1
@@ -235,9 +209,6 @@ def _line_indentation_for_offset(source: str, offset: int) -> str:
     return source[line_start:indent_end]
 
 def _expr_span(node: ast.expr) -> tuple[int, int, int, int]: return (node.lineno, node.col_offset, node.end_lineno or node.lineno, node.end_col_offset or node.col_offset)
-
-def _prune_unused_imports_for_matches(parsed: ParsedModule, matches: list[tuple[ast.expr, dict[str, ast.expr]]], introduced_names: frozenset[str], rationale: str) -> list[ModuleImportMutation]:
-    return [ModuleImportMutation.prune_for_expression_replacements(file_path=parsed.file_path, replaced_spans=tuple((_expr_span(expr) for expr, _bindings in matches)), kept_capture_spans=tuple((_expr_span(bound_node) for _expr, bindings in matches for bound_node in bindings.values())), introduced_names=introduced_names, rationale=rationale)]
 type _Match = tuple[ast.expr, dict[str, ast.expr]]
 
 def _position(node: ast.expr | ast.stmt) -> tuple[int, int]: return (node.lineno, node.col_offset)
@@ -245,14 +216,12 @@ def _position(node: ast.expr | ast.stmt) -> tuple[int, int]: return (node.lineno
 def _dead_deletes_index(parsed: ParsedModule) -> ModuleNodeIndex: return parsed.fact(ModuleNodeIndex)
 
 def _dead_deletes_reading_scope(parsed: ParsedModule, expression: ast.expr) -> ast.AST | None:
-    """The scope whose variables the replacement at `expression` reads: its own, past any comprehension that runs where it is written."""
     scope = _dead_deletes_index(parsed).scope_of(expression)
     while scope is not None and next(EagerComprehension.within((scope,)), None) is not None:
         scope = _dead_deletes_index(parsed).scope_of(scope)
     return scope
 
 def _dead_deletes_deletes_of_read_names(parsed: ParsedModule, read_names: frozenset[str]) -> Iterator[tuple[ast.Delete, str]]:
-    """Each `del name` of one name alone, the name one the replacement reads."""
     for deleted in DeleteStatement.within(ast.walk(parsed.module)):
         statement = cast(ast.Delete, deleted)
         names = [target.id for target in NameExpression.within(statement.targets)]
@@ -269,27 +238,22 @@ def _dead_deletes_removals(parsed: ParsedModule, geometry: SourceTextGeometry, m
     for statement, name in _dead_deletes_deletes_of_read_names(parsed, read_names):
         scope = _dead_deletes_index(parsed).scope_of(statement)
         after = (statement.end_lineno or statement.lineno, statement.end_col_offset or 0)
-        if not (reads := sorted((_position(matched) for matched, _bindings in matches if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after))): continue
-        original = [node for node in _dead_deletes_index(parsed).names(name) if _position(node) > after and (id(node) not in replaced or id(node) in kept) and (_dead_deletes_index(parsed).binder_of(node, name) is scope)]
-        if any((_position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx) for node in original)): continue
+        if not (reads := sorted((_position(matched) for matched, _bindings in matches if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after))) or any((_position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx) for node in [node for node in _dead_deletes_index(parsed).names(name) if _position(node) > after and (id(node) not in replaced or id(node) in kept) and (_dead_deletes_index(parsed).binder_of(node, name) is scope)])):
+            continue
         if (removal := _dead_deletes_removal(geometry, statement, blocks)) is not None: found.append(removal)
     return found
 
 def _dead_deletes_removal(geometry: SourceTextGeometry, statement: ast.stmt, blocks: StatementBlocks) -> SourceTextSpanReplacement | None:
-    """The statement's line removed, when the statement is all its line holds."""
-    line = geometry.source.splitlines()[statement.lineno - 1]
-    if statement.lineno != statement.end_lineno or line.strip() != ast.get_source_segment(geometry.source, statement): return None
+    if statement.lineno != statement.end_lineno or geometry.source.splitlines()[statement.lineno - 1].strip() != ast.get_source_segment(geometry.source, statement): return None
     start, end = geometry.line_span_offsets(statement.lineno, statement.lineno)
     return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=''.join(blocks.emptied(statement)))
 
 def _imported_binding_names(import_source: str) -> tuple[frozenset[str], bool]:
-    """Return `(bound_names, is_star)` introduced by an import statement."""
     parsed = ast.parse(import_source)
     names: set[str] = set()
     is_star = False
     for stmt in parsed.body:
-        if isinstance(stmt, ast.Import):
-            for alias in stmt.names: names.add(alias.asname or alias.name.split('.', 1)[0])
+        if isinstance(stmt, ast.Import): names.update((alias.asname or alias.name.split('.', 1)[0] for alias in stmt.names))
         elif isinstance(stmt, ast.ImportFrom):
             for alias in stmt.names:
                 if alias.name == '*': is_star = True
@@ -298,7 +262,6 @@ def _imported_binding_names(import_source: str) -> tuple[frozenset[str], bool]:
 
 @dataclass(frozen=True, kw_only=True)
 class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
-    """Structurally match a Python expression template (`$X` metavariables) across selected modules (or the whole snapshot), replace each outermost match with `replacement_source`, optionally add `add_import`, and prune imports whose last module reference was removed."""
     pattern_source: str
     replacement_source: str
     bound_from_source: str | None = None
@@ -306,7 +269,6 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
     prune_unused_imports: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=True)
     file_paths: tuple[str, ...] = ()
     drop_dead_del: bool = False
-    'Remove each `del name` the rewrite makes dead (`_DeadDeletes`) in the same edit.'
     def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
         if self.add_import is not None and (edited_paths := frozenset((edit.file_path for edit in simulation.edit_batch.physical_edits))):
             added_names, is_star = _imported_binding_names(self.add_import)
@@ -343,9 +305,9 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[parsed.file_path])
             replacements = [SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=compiled.render(geometry, bindings, line_indentation=_line_indentation_for_offset(geometry.source, start))) for expr, bindings in matches for start, end in (geometry.required_node_offsets(expr),)]
             if self.drop_dead_del: replacements.extend(_dead_deletes_removals(parsed, geometry, matches, compiled.introduced_names))
-            ordered = sorted(replacements, key=lambda item: (item.start_offset, item.end_offset))
-            edits.append(geometry.nominal_edit(file_path=parsed.file_path, replacements=tuple(ordered), rationale=rationale))
+            edits.append(geometry.nominal_edit(file_path=parsed.file_path, replacements=tuple(sorted(replacements, key=lambda item: (item.start_offset, item.end_offset))), rationale=rationale))
             if self.add_import is not None: edits.append(ModuleImportMutation.from_source(file_path=parsed.file_path, import_source=self.add_import, rationale=rationale))
-            if self.prune_unused_imports: edits.extend(_prune_unused_imports_for_matches(parsed, matches, compiled.introduced_names, rationale))
-        if total_matches == 0: raise NeedsInput(f'No expressions matched pattern `{self.pattern_source}`', NeededInput.PROOF)
+            if self.prune_unused_imports:
+                edits.extend([ModuleImportMutation.prune_for_expression_replacements(file_path=parsed.file_path, replaced_spans=tuple((_expr_span(expr) for expr, _bindings in matches)), kept_capture_spans=tuple((_expr_span(bound_node) for _expr, bindings in matches for bound_node in bindings.values())), introduced_names=compiled.introduced_names, rationale=rationale)])
+        NeedsInput.fail_if(total_matches == 0, f'No expressions matched pattern `{self.pattern_source}`', NeededInput.PROOF)
         return tuple(edits)

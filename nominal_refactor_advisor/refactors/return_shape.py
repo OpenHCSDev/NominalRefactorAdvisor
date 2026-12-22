@@ -1,12 +1,3 @@
-"""Rewrite a method's return shape across every override and every reader.
-
-A method returning zero-or-one values as a tuple—``return (value,)`` or
-``return ()``—becomes ``return value`` or ``return None``, and every reader
-that unpacks or iterates the result is rewritten to test ``None``.  The
-operation proves completeness: every override is rewritten AND every reader is
-rewritten.  A partial move (some overrides still return tuples, or some readers
-still iterate) refuses, naming the site it cannot rewrite.
-"""
 from __future__ import annotations
 import ast
 from dataclasses import dataclass
@@ -21,7 +12,6 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredUse
 
 def _tuple_return_kind(node: ast.Return) -> str | None:
-    """Classify a return statement as zero-or-one tuple, or None if other."""
     if (value := node.value) is None: return None
     if isinstance(value, ast.Tuple):
         if len(value.elts) == 0: return 'empty'
@@ -29,13 +19,11 @@ def _tuple_return_kind(node: ast.Return) -> str | None:
     return None
 
 def _find_returns(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Return]:
-    """Every return statement directly in this function (not nested functions)."""
     returns: list[ast.Return] = []
     _collect_returns(function.body, returns)
     return returns
 
 def _collect_returns(stmts: list[ast.stmt], into: list[ast.Return]) -> None:
-    """Walk statements collecting returns, stopping at nested function boundaries."""
     for stmt in stmts:
         if isinstance(stmt, ast.Return): into.append(stmt)
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)): pass
@@ -55,7 +43,6 @@ def _collect_returns(stmts: list[ast.stmt], into: list[ast.Return]) -> None:
             for case in stmt.cases: _collect_returns(case.body, into)
 
 def _classify_returns(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[ast.Return, str]]:
-    """Every return in the function classified as zero-or-one tuple. Raises ValueError if any return doesn't fit the pattern."""
     classified: list[tuple[ast.Return, str]] = []
     for ret in _find_returns(function):
         if (kind := _tuple_return_kind(ret)) is None: raise ValueError(f'return at line {ret.lineno} does not return a zero-or-one tuple')
@@ -64,14 +51,6 @@ def _classify_returns(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[
 
 @dataclass(frozen=True, kw_only=True)
 class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
-    """Rewrite ``Class.method`` from returning zero-or-one tuples to returning
-    ``value | None``, across every override in the family and every reader of
-    the result.
-
-    Every return ``(value,)`` becomes ``value``; every return ``()`` becomes
-    ``None``.  Every reader that iterates, unpacks or probes the result is
-    rewritten to test ``None``.  An override or reader this proof cannot
-    rewrite refuses, naming the site."""
     method_name: str
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
@@ -80,11 +59,7 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
         base_symbol = base.required_symbol(snapshot)
         if (function := self._find_method(base.node, self.method_name)) is None: raise ValueError(f'`{qualname}` does not declare `{self.method_name}`')
         all_symbols = [base_symbol, *snapshot.required_class_family_index.descendant_symbols(base_symbol)]
-        overrides: list[tuple[ResolvedClassTarget, ast.FunctionDef | ast.AsyncFunctionDef]] = []
-        for symbol in all_symbols:
-            if (cls := snapshot.required_class_family_index.class_for(symbol)) is None: continue
-            if (method := self._find_method((resolved := ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=cls.file_path, qualname=cls.qualname))).node, self.method_name)) is not None:
-                overrides.append((resolved, method))
+        overrides: list[tuple[ResolvedClassTarget, ast.FunctionDef | ast.AsyncFunctionDef]] = [(resolved, method) for symbol in all_symbols if (cls := snapshot.required_class_family_index.class_for(symbol)) is not None if (method := self._find_method((resolved := ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=cls.file_path, qualname=cls.qualname))).node, self.method_name)) is not None]
         replacements: dict[str, list[SourceTextSpanReplacement]] = {}
         geometries: dict[str, SourceTextGeometry] = {}
         def geometry(file_path: str) -> SourceTextGeometry: return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
@@ -97,8 +72,7 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
                     if kind == 'empty': add(resolved_class.file_path, start, end, 'None')
                     elif kind == 'value':
                         assert isinstance(optional_value, ast.Tuple) and len(optional_value.elts) == 1
-                        inner_src = ast.unparse(optional_value.elts[0])
-                        add(resolved_class.file_path, start, end, inner_src)
+                        add(resolved_class.file_path, start, end, ast.unparse(optional_value.elts[0]))
             for declared_annotation in declared_annotations(method):
                 geo = geometry(resolved_class.file_path)
                 start, end = geo.required_node_offsets(declared_annotation)
@@ -111,17 +85,10 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
     def _find_method(class_node: ast.ClassDef, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None: return next((node for node in class_node.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name), None)
     @staticmethod
     def _flatten_annotation(source: str) -> str:
-        """``tuple[T, ...]`` → ``T | None``; other annotations stay unchanged."""
         try: node = ast.parse(source, mode='eval').body
         except SyntaxError: return source
         return f'{ast.unparse(node.slice.elts[0])} | None' if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and (node.value.id == 'tuple') and isinstance(node.slice, ast.Tuple) and (len(node.slice.elts) == 2) and isinstance(node.slice.elts[1], ast.Constant) and (node.slice.elts[1].value is Ellipsis) else source
     def _rewrite_reader(self, use: AnsweredUse, snapshot: CodemodSourceSnapshot, geometry: SourceTextGeometry, replacements: dict[str, list[SourceTextSpanReplacement]]) -> None:
-        """Rewrite one reader of the result from tuple consumption to Optional.
-
-                The dominant pattern: ``for x in method():`` becomes
-                ``if (x := method()) is not None:`` and the loop body keeps its
-                indentation.  Other patterns (next(iter()), unpacking, truthiness)
-                refuse by name until they are implemented."""
         if (parent := (parents := snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents).get((call_node := use.node))) is None:
             raise ValueError(f'{use.where} calls `{self.method_name}` but the call has no parent in the AST')
         if isinstance(parent, ast.For) and parent.iter is call_node:
@@ -137,26 +104,18 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
         if isinstance(parent, ast.Starred) and parent.value is call_node: return
         raise ValueError(f"{use.where} reads `{self.method_name}` in a context this operation cannot rewrite: {type(parent).__name__} at line {getattr(parent, 'lineno', '?')}")
     def _rewrite_for_loop(self, use: AnsweredUse, for_node: ast.For, geometry: SourceTextGeometry, replacements: dict[str, list[SourceTextSpanReplacement]]) -> None:
-        """``for x in method():`` → ``if (x := method()) is not None:``"""
         if for_node.orelse: raise ValueError(f'{use.where} has an else clause on the for loop; flatten_tuple_return cannot rewrite for/else')
         target_src = ast.unparse(for_node.target)
         call_src = ast.unparse(use.node)
         start, _end = geometry.required_node_offsets(for_node)
         header_line = geometry.source[start:].split('\n', 1)[0]
         new_header = f'{header_line[:len(header_line) - len(header_line.lstrip())]}if ({target_src} := {call_src}) is not None:'
-        end_of_header = start + len(header_line)
-        replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end_of_header, replacement_source=new_header))
+        replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=start + len(header_line), replacement_source=new_header))
     def _rewrite_next_iter(self, use: AnsweredUse, next_call: ast.Call, geometry: SourceTextGeometry, replacements: dict[str, list[SourceTextSpanReplacement]]) -> None:
-        """``next(iter(method()), None)`` → ``method()``"""
         call_src = ast.unparse(use.node)
         start, end = geometry.required_node_offsets(next_call)
         replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=call_src))
     def _rewrite_return(self, use: AnsweredUse, return_node: ast.Return, geometry: SourceTextGeometry, replacements: dict[str, list[SourceTextSpanReplacement]]) -> None:
-        """``return method()`` → ``return ((_r := method()),) if _r is not None else ()``
-
-            The caller still returns a tuple; the called method now returns
-            ``T | None``.  A walrus wraps the result back into a one-element
-            tuple or an empty tuple so the caller's contract stays unchanged."""
         call_src = ast.unparse(use.node)
         assert return_node.value is not None
         start, end = geometry.required_node_offsets(return_node.value)

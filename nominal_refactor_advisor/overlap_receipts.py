@@ -1,4 +1,3 @@
-"""The evidence kinds a class-overlap verdict weighs, below the class index that cites them."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 from nominal_refactor_advisor.receipts import ReceiptKind

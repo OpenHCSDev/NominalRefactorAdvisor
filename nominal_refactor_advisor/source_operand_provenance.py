@@ -1,4 +1,3 @@
-"""Observed source operands belong to their input, not a callee-name roster."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -21,7 +20,6 @@ SnapshotSourceOperand = declare_record('SnapshotSourceOperand')
 
 @dataclass(frozen=True)
 class SourceOperandOrigin(CodemodPayloadRecord):
-    """One argument of an actual owned invocation, pinned to its source text."""
     span: ReceiverSpan
     source_sha256: str
     factory_file: str
@@ -29,26 +27,23 @@ class SourceOperandOrigin(CodemodPayloadRecord):
     factory_qualname: str
     parameter: str
     def require_literal_provenance(self, related: Callable[[str], bool]) -> None:
-        """An unscanned wrapper cannot hide an unresolved source dependency."""
         span = self.span
         document = _OriginalSourceDocument.current(Path(span.file_path))
         self._require_source_digest(document.digest)
-        if (argument := document.arguments.get((span.line, span.end_line, span.column, span.end_column))) is None: raise NeedsInput('Source operand needs its original argument expression', NeededInput.PROOF)
-        if not tuple((node for node in ast.walk(argument) if isinstance(node, ast.Constant) and isinstance(node.value, str) and related(node.value))):
-            raise NeedsInput('Source operand needs def-use provenance before rewriting related literals', NeededInput.PROOF)
+        argument = NeedsInput.require_some(document.arguments.get((span.line, span.end_line, span.column, span.end_column)), 'Source operand needs its original argument expression', NeededInput.PROOF)
+        NeedsInput.fail_if(not tuple((node for node in ast.walk(argument) if isinstance(node, ast.Constant) and isinstance(node.value, str) and related(node.value))), 'Source operand needs def-use provenance before rewriting related literals', NeededInput.PROOF)
     def _require_source_digest(self, source_digest: str) -> None:
-        if _OriginalSourceDocument.current(Path(self.factory_file)).digest != self.factory_sha256: raise NeedsInput('Source operand evidence needs the original factory source', NeededInput.PROOF)
-        if source_digest != self.source_sha256: raise NeedsInput('Original source-operand evidence needs the unchanged recipe text', NeededInput.PROOF)
+        NeedsInput.fail_if(_OriginalSourceDocument.current(Path(self.factory_file)).digest != self.factory_sha256, 'Source operand evidence needs the original factory source', NeededInput.PROOF)
+        NeedsInput.fail_if(source_digest != self.source_sha256, 'Original source-operand evidence needs the unchanged recipe text', NeededInput.PROOF)
     def retained_nodes(self, file_path: str, source: str, candidates: tuple[ast.Constant, ...]) -> frozenset[int]:
         if Path(file_path).resolve().as_posix() != self.span.file_path: return frozenset()
         self._require_source_digest(hashlib.sha256(source.encode()).hexdigest())
         nodes = frozenset((id(node) for node in candidates if self.span.contains(ReceiverSpan.of(file_path, node))))
-        if candidates and (not nodes): raise NeedsInput('Source operand needs def-use provenance before rewriting related literals', NeededInput.PROOF)
+        NeedsInput.fail_if(candidates and (not nodes), 'Source operand needs def-use provenance before rewriting related literals', NeededInput.PROOF)
         return nodes
 
 @dataclass
 class _OriginalSourceDocument:
-    """One current file version; repeated factory calls do not rescan its text."""
     path: Path
     revision: tuple[int, int, int, int]
     source: bytes
@@ -89,20 +84,14 @@ class _OriginalSourceDocument:
     def positions(self) -> dict[tuple[str, int, bytes], dict[int, dis.Positions | None]]: return {key: {item.offset: item.positions for item in dis.get_instructions(code, show_caches=True)} for key, code in self.scopes.items()}
     def require_code(self, code: CodeType) -> None:
         if self.accepted.get(id(code)) is code: return
-        if code != self.scopes.get(self.scope_key(code)): raise NeedsInput("Source operand capture needs the caller's original compilation", NeededInput.PROOF)
+        NeedsInput.fail_if(code != self.scopes.get(self.scope_key(code)), "Source operand capture needs the caller's original compilation", NeededInput.PROOF)
         self.accepted[id(code)] = code
 
 def source_operand_origins(function: object) -> tuple[SourceOperandOrigin, ...]:
-    """Capture a real factory's marked arguments without claiming static closure.
-
-    The factory invokes this at its own input boundary. Its code and globals
-    authenticate the invocation; the caller's compiled source authenticates the
-    argument spans. Aliases are immaterial. Unpacking and stale code stay open.
-    """
     if not inspect.isfunction(function): raise TypeError('Source operand capture needs an actual Python function')
     if (activation := sys._getframe(1)).f_code is not function.__code__ or activation.f_globals is not function.__globals__:
         raise NeedsInput('Source operand capture needs its actual factory activation', NeededInput.PROOF)
-    if (caller := activation.f_back) is None: raise NeedsInput('Source operand capture needs the original caller', NeededInput.PROOF)
+    caller = NeedsInput.require_some(activation.f_back, 'Source operand capture needs the original caller', NeededInput.PROOF)
     if not (path := Path(caller.f_code.co_filename)).is_file(): raise NeedsInput('Source operand capture needs the original physical caller source', NeededInput.PROOF)
     path = path.resolve()
     document = _OriginalSourceDocument.current(path)
@@ -111,10 +100,8 @@ def source_operand_origins(function: object) -> tuple[SourceOperandOrigin, ...]:
     factory_document.require_code(function.__code__)
     if (position := document.positions[document.scope_key(caller.f_code)].get(caller.f_lasti)) is None or position.lineno is None or position.col_offset is None:
         raise NeedsInput('Source operand capture needs the original call instruction', NeededInput.PROOF)
-    if (call := document.calls.get((position.lineno, position.end_lineno, position.col_offset, position.end_col_offset))) is None:
-        raise NeedsInput('Source operand capture needs one original invocation', NeededInput.PROOF)
-    if any((isinstance(node, ast.Starred) for node in call.args)) or any((keyword.arg is None for keyword in call.keywords)):
-        raise NeedsInput('Source operand capture needs unpacked-argument provenance', NeededInput.PROOF)
+    call = NeedsInput.require_some(document.calls.get((position.lineno, position.end_lineno, position.col_offset, position.end_col_offset)), 'Source operand capture needs one original invocation', NeededInput.PROOF)
+    NeedsInput.fail_if(any((isinstance(node, ast.Starred) for node in call.args)) or any((keyword.arg is None for keyword in call.keywords)), 'Source operand capture needs unpacked-argument provenance', NeededInput.PROOF)
     binding = inspect.signature(function).bind(*call.args, **{cast(str, keyword.arg): keyword.value for keyword in call.keywords})
     annotations = get_type_hints(function, include_extras=True)
     result: list[SourceOperandOrigin] = []

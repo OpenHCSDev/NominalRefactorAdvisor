@@ -1,4 +1,3 @@
-"""Leaf records, schema constants, and pure helpers for `nra query`."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import builtins
@@ -20,16 +19,12 @@ _PACKAGE_IMPORT = re.compile('^\\s*(?:from|import)\\s+(nominal_refactor_advisor(
 
 @cache
 def query_cache_revision(builder: str='nominal_refactor_advisor.query_index') -> str:
-    """What a cached index was built by: a digest of the source of `builder` and of every package
-    module it imports, followed transitively. It changes exactly when the code that builds the
-    records changes, so nobody bumps a number by hand (a forgotten bump served a stale index on
-    2026-12-09). The closure is read from source text, not from what this process happened to
-    import, so every entry point computes the same revision."""
     package = Path(__file__).parent
     sources: dict[str, bytes] = {}
     pending = [builder]
     for name in _walk(pending):
-        path = _package_module_path(package, name)
+        relative = Path(*name.split('.')[1:])
+        path = next((candidate for candidate in (package / relative / '__init__.py', (package / relative).with_suffix('.py')) if candidate.is_file()), None)
         if name in sources or path is None: continue
         sources[name] = path.read_bytes()
         pending.extend(_PACKAGE_IMPORT.findall(sources[name].decode('utf-8')))
@@ -39,13 +34,7 @@ def query_cache_revision(builder: str='nominal_refactor_advisor.query_index') ->
         digest.update(sources[name])
     return digest.hexdigest()[:16]
 
-def _package_module_path(package: Path, name: str) -> Path | None:
-    """The source file of package module `name`, or None for a name imported from a module (`from nominal_refactor_advisor.source_location import SourceLocation` names a class, not a module)."""
-    relative = Path(*name.split('.')[1:])
-    return next((candidate for candidate in (package / relative / '__init__.py', (package / relative).with_suffix('.py')) if candidate.is_file()), None)
-
 def _walk(pending: list[str]) -> Iterator[str]:
-    """Pop names off `pending` until it is empty; callers append to it as they go."""
     while pending:
         yield pending.pop()
 
@@ -69,13 +58,9 @@ _MAPPING_VALUE_MARK = '{'
 """Prefix on a mapping's element type: `dict[str, X]` records `{X`. Indexing it or reading
 `.values()`/`.items()` gives `X`; iterating it gives the keys, which carry no recorded type."""
 
-def mapping_value_type(elem: str) -> str:
-    """What indexing a container with element type `elem` gives: a mapping's value."""
-    return elem.removeprefix(_MAPPING_VALUE_MARK)
+def mapping_value_type(elem: str) -> str: return elem.removeprefix(_MAPPING_VALUE_MARK)
 
-def iterated_type(elem: str) -> str:
-    """What iterating a container with element type `elem` gives: nothing known for a mapping."""
-    return '' if elem.startswith(_MAPPING_VALUE_MARK) else elem
+def iterated_type(elem: str) -> str: return '' if elem.startswith(_MAPPING_VALUE_MARK) else elem
 
 _MAPPING_VALUE_VIEWS: frozenset[str] = frozenset({'items', 'values'})
 """Mapping methods whose iteration carries the mapping's value type (`.items()` in its second slot)."""
@@ -165,12 +150,9 @@ FamilyRosterTuple = tuple[int, str, str, tuple[str, ...]]
 FamilyKeySpecTuple = tuple[str, str, bool]
 ArgvBuilderTuple = tuple[int, str, str, tuple[str, ...], tuple[str, ...], str]
 
-def extract_cli_flags(text: str) -> tuple[str, ...]:
-    """Extract unique sorted `--<flag>` tokens from CLI command text."""
-    return tuple(sorted(set(_CLI_FLAG_RE.findall(text))))
+def extract_cli_flags(text: str) -> tuple[str, ...]: return tuple(sorted(set(_CLI_FLAG_RE.findall(text))))
 
 def extract_cli_scripts(text: str) -> tuple[str, ...]:
-    """Extract unique sorted `*.py` script paths or `-m <module>` tokens from CLI text."""
     found: list[str] = []
     seen: set[str] = set()
     for match in _CLI_SCRIPT_RE.findall(text):
@@ -179,25 +161,18 @@ def extract_cli_scripts(text: str) -> tuple[str, ...]:
             found.append(cleaned)
     return tuple(found)
 
-def has_cli_runner_token(text: str) -> bool:
-    """Whether `text` contains a common CLI runner binary name as a standalone token."""
-    return any((raw_tok.strip('\'"').rsplit('/', 1)[-1] in _CLI_RUNNER_TOKENS for raw_tok in text.replace('&&', ' ').replace(';', ' ').split()))
+def has_cli_runner_token(text: str) -> bool: return any((raw_tok.strip('\'"').rsplit('/', 1)[-1] in _CLI_RUNNER_TOKENS for raw_tok in text.replace('&&', ' ').replace(';', ' ').split()))
 
 def _is_receiver_param_name(name: str) -> bool: return name == 'self' or name == 'cls'
 
-def is_public_concrete_callable(member_name: str, *, is_abs: bool, is_callable: bool) -> bool:
-    """Whether a class member row is a public, concrete callable."""
-    return False if not is_callable or is_abs else not member_name.startswith('_')
+def is_public_concrete_callable(member_name: str, *, is_abs: bool, is_callable: bool) -> bool: return False if not is_callable or is_abs else not member_name.startswith('_')
 
-def _declared_words(stem: str) -> str:
-    """Derive `DeclaredFamily` snake_case wire name from a class stem."""
-    return _WORDS_BOUNDARY_RE.sub('\\1_\\2', _WORDS_ACRONYM_RE.sub('\\1_\\2', stem)).lower()
+def _declared_words(stem: str) -> str: return _WORDS_BOUNDARY_RE.sub('\\1_\\2', _WORDS_ACRONYM_RE.sub('\\1_\\2', stem)).lower()
 
 def _looks_like_class_identifier(name: str) -> bool: return bool((stripped := name.lstrip('_'))) and stripped[0].isupper() and (not stripped.isupper())
 def _name_tokens(text: str) -> frozenset[str]: return frozenset((tok.lower() for tok in _TOKEN_SPLIT_RE.findall(text)))
 
 def _suggest_close_names(query: str, candidates: Iterable[str], *, limit: int=8) -> tuple[str, ...]:
-    """Rank suggestions, pruning impossible fuzzy matches before edit matching."""
     if not (cleaned_query := query.strip()) or limit <= 0: return ()
     q_low = cleaned_query.lower()
     q_tail = q_low.rsplit('.', 1)[-1]
@@ -209,8 +184,7 @@ def _suggest_close_names(query: str, candidates: Iterable[str], *, limit: int=8)
         if not cand or cand in seen: continue
         seen.add(cand)
         c_low = cand.lower()
-        c_tail = c_low.rsplit('.', 1)[-1]
-        if c_low == q_low or c_tail == q_tail:
+        if c_low == q_low or (c_tail := c_low.rsplit('.', 1)[-1]) == q_tail:
             scored.append((0, -1.0, len(cand), cand))
             continue
         c_tokens = _name_tokens(cand)
@@ -244,15 +218,12 @@ QueryDeclaration = declare_record('QueryDeclaration', [('fqn', 'str'), ('owner_m
 QueryClassRecord = declare_record('QueryClassRecord', [('short_name', 'str'), ('raw_bases', 'tuple[str, ...]'), ('resolved_bases', 'tuple[str, ...]'), ('dataclass_flags', 'tuple[bool, bool, bool]'), ('is_nominal_family', 'bool'), ('is_abstract', 'bool'), ('members', 'tuple[ClassMemberTuple, ...]'), ('dataclass_fields', 'tuple[DataclassFieldTuple, ...]'), ('dataclass_init_enabled', 'bool', True), ('dataclass_init_vars', 'tuple[str, ...]', ()), ('dataclass_class_vars', 'tuple[str, ...]', ()), ('family_key_spec', 'FamilyKeySpecTuple', ('', '', False)), ('default_factories', 'tuple[DefaultFactoryTuple, ...]', ()), ('enum_member_values', 'tuple[tuple[str, str], ...]', ()), ('member_types', 'tuple[MemberTypeTuple, ...]', ()), ('subclass_hook_computes', 'bool', False), ('method_digests', 'tuple[tuple[str, str], ...]', ()), ('instance_fields', 'tuple[InstanceFieldTuple, ...]', ())], _bases=(QueryDeclaration,), slots=True, namespace={'declarations_named': lambda self, name: tuple((member for member in self.members if member[0] == name)), 'member_named': lambda self, name: None if not (declarations := self.declarations_named(name)) else next((member for member in reversed(declarations) if member[5]), declarations[0]), 'member_signatures': lambda self, name: tuple((member[3] for member in self.declarations_named(name) if member[5])), 'is_dataclass_class': property(lambda self: self.dataclass_flags[0]), 'is_frozen': property(lambda self: self.dataclass_flags[1]), 'kw_only_default': property(lambda self: self.dataclass_flags[2])})
 
 class LabelledKind(ABC):
-    """A family whose members index records carry by `label`. Each family root adds `AutoRegisterMeta` and gets its own registry; a consumer asks `admits` for the kinds it wants (a kind may be a capability) instead of comparing labels."""
     __registry__: ClassVar[dict[str, type[LabelledKind]]]
     __registry_key__ = 'label'
     __skip_if_no_key__ = True
     label: ClassVar[str]
     @classmethod
-    def admits(cls, label: str, kinds: tuple[type[LabelledKind], ...]) -> bool:
-        """Whether a record labelled `label` is one of `kinds`."""
-        return issubclass(cls.__registry__[label], kinds)
+    def admits(cls, label: str, kinds: tuple[type[LabelledKind], ...]) -> bool: return issubclass(cls.__registry__[label], kinds)
 
 class DeclKind(LabelledKind, metaclass=AutoRegisterMeta): """What a top-level declaration binds; symbol records carry the member's `label`."""
 
@@ -274,7 +245,6 @@ ReadAccess = declare_member('ReadAccess', (UseAccess,), label='read')
 
 @dataclass(frozen=True)
 class ForeignValueAdapter(ForeignTypeRegistration, ABC, metaclass=AutoRegisterMeta):
-    """Shared MRO-dispatched value adapter base; each family root declares `__registry_key__ = 'adapts'`."""
     value: object
     @classmethod
     def decode_with_fallback(cls, value: object, registry: Mapping[type, type[Self]], fallback: type[Self]) -> Self:

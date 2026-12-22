@@ -1,4 +1,3 @@
-"""Inert native C3 carriers for already loaded class declarations."""
 from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -10,7 +9,6 @@ from nominal_refactor_advisor.native_declarations import ClassNamespaceDeclarati
 
 @dataclass(frozen=True, eq=False)
 class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
-    """Project actual native storage and C3, without executing class hooks."""
     native_mro: ClassVar[Callable[[type], tuple[type, ...]]] = vars(type)['__mro__'].__get__
     native_bases: ClassVar[Callable[[type], tuple[type, ...]]] = vars(type)['__bases__'].__get__
     _native_namespace: ClassVar[Callable[[type], Mapping[object, object]]] = vars(type)['__dict__'].__get__
@@ -18,18 +16,10 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
     _native_qualname: ClassVar[Callable[[type], str]] = vars(type)['__qualname__'].__get__
     declaration: type
     def require_type_preparation(self) -> None:
-        """Require ordinary lookup selecting the actual native type prepare descriptor."""
         if type(self.declaration) is not type or not any((owner is type for owner in self.native_mro(self.declaration))): raise ValueError('Native preparation requires ordinary metaclass attribute lookup')
         name = type.__prepare__.__name__
-        expected = self.stored_namespace(type)[name]
-        if (owner := self.member_owner(name)) is None or self.stored_namespace(owner)[name] is not expected: raise ValueError('Native preparation does not select the exact type descriptor')
+        if (owner := self.member_owner(name)) is None or self.stored_namespace(owner)[name] is not self.stored_namespace(type)[name]: raise ValueError('Native preparation does not select the exact type descriptor')
     def python_constructor(self, *, start_after: type | None=None) -> FunctionType:
-        """Select current Python __new__ through actual ordinary metaclass lookup.
-
-                    A constructor's implicit class cell belongs to the selected MRO owner,
-                    not necessarily the invoked metaclass. This supplies current operand
-                    provenance, not super lookup, invocation or constructor effects.
-                    """
         if type(self.declaration) is not type: raise ValueError('Native metaclass invocation has unproved metameta hooks')
         if (owner := self.member_owner('__new__', start_after=start_after)) is None: raise ValueError('Native metaclass has no selected constructor')
         if type((descriptor := self.stored_namespace(owner)['__new__'])) is BuiltinFunctionType: raise NativeCompiledClassCreationRequired(self, NativeClassMroDeclaration(owner), NativeDeclaration(descriptor))
@@ -58,7 +48,6 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
     @property
     def member_binding_names(self) -> frozenset[str]: return frozenset(self.stored_namespace(self.declaration))
     def member_owner(self, name: str, *, start_after: type | None=None) -> type | None:
-        """Select current stored C3 members; descriptor execution remains unproved."""
         if type(name) is not str: raise ValueError('Lookup requires an exact native member name')
         mro = self.native_mro(self.declaration)
         if start_after is not None:
@@ -66,15 +55,12 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
             mro = mro[starts[0] + 1:]
         return next((owner for owner in mro if name in self.stored_namespace(owner)), None)
     def require_generic_origin(self) -> None:
-        """Require the original Generic lookup, not binding or cached results."""
         if (metaclass := NativeClassMroDeclaration(type(self.declaration))).member_owner('__getitem__') is not None: raise ValueError('Metaclass subscription has no proved generic origin')
         if (getter_owner := metaclass.member_owner((getter := type.__getattribute__).__name__)) is None or self.stored_namespace(getter_owner)[getter.__name__] is not getter or metaclass.member_owner('__class_getitem__') is not None:
             raise ValueError('Metaclass subscription lookup remains unproved')
         if self.member_owner('__class_getitem__') is not Generic: raise ValueError('Custom class subscription has no proved generic origin')
     @lru_cache(maxsize=None)
-    def _projected_mro(self, bases: tuple[type, ...]) -> type:
-        """Reuse only inert carrier creation, keyed by its actual projected bases."""
-        return DeclarationMroType.from_declaration(self, bases)
+    def _projected_mro(self, bases: tuple[type, ...]) -> type: return DeclarationMroType.from_declaration(self, bases)
     @property
     def mro_type(self) -> type:
         if not (actual_mro := self.native_mro(self.declaration)) or actual_mro[0] is not self.declaration: raise ValueError('Native class ancestry excludes its original root')
@@ -95,13 +81,6 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
 
 @dataclass(eq=False)
 class NativeCompiledClassCreationRequired(ValueError):
-    """The selected compiled constructor has no admitted creation/effect law.
-
-    These original declarations identify the missing input, not a native-slot
-    identity or an effect certificate. In particular, restoring a Python hook
-    object need not restore its native slot, and inert namespace values say
-    nothing about private module state read by a subtype callback.
-    """
     selected: NativeClassMroDeclaration
     owner: NativeClassMroDeclaration
     constructor: NativeDeclaration

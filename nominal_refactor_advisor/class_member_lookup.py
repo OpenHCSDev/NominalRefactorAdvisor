@@ -1,4 +1,3 @@
-"""Member ownership projected from native C3 and declared namespace changes."""
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
 from functools import cached_property
@@ -10,7 +9,6 @@ ClassNamespaceDelta = declare_record('ClassNamespaceDelta', [('declaration', 'Cl
 
 @dataclass(frozen=True)
 class ClassMemberLookupProof:
-    """Select a member owner without reconstructing or approximating C3 order."""
     mro_type: DeclarationMroType[QualifiedDeclaration]
     namespace_changes: tuple[ClassNamespaceDelta, ...] = ()
     @cached_property

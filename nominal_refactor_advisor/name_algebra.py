@@ -1,4 +1,3 @@
-"""Shared nominal-name algebra used by detectors and codemod synthesis."""
 from __future__ import annotations
 import re
 from dataclasses import dataclass
@@ -9,23 +8,9 @@ class ClassNameAlgebra:
     def token_set(self, name: str) -> frozenset[str]: return frozenset(self.ordered_tokens(name))
     def ordered_tokens(self, name: str) -> tuple[str, ...]: return tuple((token.lower() for token in self.declared_tokens(name) if token.lower() not in self.ignored_tokens))
     @staticmethod
-    def declared_tokens(name: str) -> tuple[str, ...]:
-        """Split a declared identifier without applying semantic token filters.
-
-            An upper-case run is a word when a capitalized word, an underscore or the
-            end follows it, so `FAST_MODE` is `FAST`, `MODE`.
-            """
-        return tuple(re.findall('[A-Z]+(?=[A-Z][a-z0-9]|_|$)|[A-Z]?[a-z0-9]+', name.lstrip('_')))
-    def names_several_words(self, name: str) -> bool:
-        """Whether the string is an identifier of two or more declared words.
-
-            `ObservationMode` can only be that declaration's name; a one-word name
-            (`Read`, `left`) is also an ordinary word, so equal text alone does not
-            say it names the declaration.
-            """
-        return name.isidentifier() and len(self.declared_tokens(name)) >= 2
+    def declared_tokens(name: str) -> tuple[str, ...]: return tuple(re.findall('[A-Z]+(?=[A-Z][a-z0-9]|_|$)|[A-Z]?[a-z0-9]+', name.lstrip('_')))
+    def names_several_words(self, name: str) -> bool: return name.isidentifier() and len(self.declared_tokens(name)) >= 2
     def shared_declared_suffix(self, values: tuple[str, ...]) -> str:
-        """Return the exact common class-name suffix used for generated names."""
         if not (sequences := tuple((self.declared_tokens(value) for value in values))) or any((not sequence for sequence in sequences)): return ''
         suffix: list[str] = []
         for offset in range(1, min((len(sequence) for sequence in sequences)) + 1):
@@ -33,9 +18,7 @@ class ClassNameAlgebra:
             suffix.insert(0, next(iter(tokens)))
         return ''.join(suffix)
     @staticmethod
-    def pascal_identifier(value: str) -> str:
-        """Project arbitrary word-separated text to a PascalCase identifier."""
-        return ''.join((part[:1].upper() + part[1:] for part in re.split('[^0-9A-Za-z]+', value) if part))
+    def pascal_identifier(value: str) -> str: return ''.join((part[:1].upper() + part[1:] for part in re.split('[^0-9A-Za-z]+', value) if part))
     def longest_common_prefix(self, values: tuple[str, ...]) -> str: return self.public_name_from_tokens(token_prefix) if (token_prefix := self.longest_common_token_prefix(values)) else self.longest_common_character_prefix(values)
     def longest_common_suffix(self, values: tuple[str, ...]) -> str: return self.public_name_from_tokens(token_suffix) if (token_suffix := self.longest_common_token_suffix(values)) else self.longest_common_character_suffix(values)
     def longest_common_token_prefix(self, values: tuple[str, ...]) -> tuple[str, ...]:

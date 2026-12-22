@@ -1,4 +1,3 @@
-"""Command argument declarations shared by codemod execution and static query hints."""
 from __future__ import annotations
 import argparse
 from abc import abstractmethod

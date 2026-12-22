@@ -1,25 +1,9 @@
-"""Kind-keyed handler dispatch tables and dead `except KeyError` family lookups (Patterns 115-116).
-
-Both detectors are 100% compact-context (`AST_RETAINING = 0`):
-
-- Pattern 115 (`KIND_KEYED_HANDLER_TABLE`): a class-body or module-level dict literal
-  with `>= 3` entries whose keys are all string literals or `*.declared_name` reads
-  and whose values are all callable handlers (functions, methods, or lambdas), looked
-  up via `.get(...)` or subscript and called in the same class or module (IMPL-1 /
-  IMPL-6 / MEMB-1; Paper1 Thm 4.6).
-- Pattern 116 (`DEAD_EXCEPT_FAMILY_LOOKUP`): a `try` block calling `*.member_named(...)`
-  with no dict-subscript / `.pop()` KeyError source whose `except` catches `KeyError`
-  without `ValueError`, `UnknownFamilyMember`, `Exception`, or `BaseException` —
-  provably dead error handling because `DeclaredFamily.member_named` raises
-  `UnknownFamilyMember(ValueError)` (never `KeyError`).
-"""
-
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Sequence
 from nominal_refactor_advisor.ast_field_decoders import exception_types, optional_values
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -38,7 +22,6 @@ from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFam
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import is_ast
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 _MIN_HANDLER_TABLE_ENTRIES = 3
 _SAFE_CATCH_NAMES = frozenset({'ValueError', 'UnknownFamilyMember', 'Exception', 'BaseException'})
 
@@ -68,9 +51,7 @@ def _kind_key_label_probe(node: ast.AST) -> str | None:
 def _handler_value_probe(expr: ast.expr, local_function_names: frozenset[str]) -> bool:
     _local_function_names = local_function_names
     is_handler = False
-    def _is_callable_identifier(name: str) -> bool:
-        if name in _local_function_names: return True
-        return bool((stripped := name.lstrip('_'))) and stripped[0].islower() and (not name.isupper())
+    def _is_callable_identifier(name: str) -> bool: return True if name in _local_function_names else bool((stripped := name.lstrip('_'))) and stripped[0].islower() and (not name.isupper())
     def _visit(_node):
         nonlocal is_handler
         match _node:
@@ -107,7 +88,6 @@ def _table_lookup_probe(expr: ast.expr, table_names: frozenset[str]) -> str | No
     return matched_table
 
 class _TableDispatchUseScanner(ast.NodeVisitor):
-    """Check whether `table_name` is looked up via `.get(...)`/`[...]` and the result is called."""
     def __init__(self, table_names: frozenset[str]) -> None:
         self._table_names = table_names
         self._bound_vars_by_table: dict[str, set[str]] = {name: set() for name in table_names}
@@ -132,8 +112,7 @@ class _TableDispatchUseScanner(ast.NodeVisitor):
         self.generic_visit(node)
     def finalize(self) -> frozenset[str]:
         matched = set(self.dispatched_tables)
-        for table_name, bound_vars in self._bound_vars_by_table.items():
-            if bound_vars & self._called_names: matched.add(table_name)
+        matched.update((table_name for table_name, bound_vars in self._bound_vars_by_table.items() if bound_vars & self._called_names))
         return frozenset(matched)
 
 _CandidateHandlerTable = declare_record('_CandidateHandlerTable', [('name', 'str'), ('lineno', 'int'), ('owner_symbol', 'str'), ('key_samples', 'tuple[str, ...]'), ('entry_count', 'int')])
@@ -165,7 +144,6 @@ def _collect_handler_tables_in_scope(body: Sequence[ast.stmt], *, owner_symbol: 
 def _function_names_in_body(body: Sequence[ast.stmt]) -> frozenset[str]: return frozenset((node.name for node in FunctionDefinition.within(body)))
 
 class _KindKeyedHandlerTableCollector(ast.NodeVisitor):
-    """Collect class-level and module-level kind-keyed handler dispatch tables."""
     def __init__(self, parsed_module: ParsedModule) -> None:
         self._module = parsed_module
         self._module_funcs = _function_names_in_body(parsed_module.module.body)
@@ -180,14 +158,11 @@ class _KindKeyedHandlerTableCollector(ast.NodeVisitor):
         for stmt in self._module.module.body: self.visit(stmt)
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._class_prefix.append(node.name)
-        qualname = '.'.join(self._class_prefix)
-        scope_funcs = self._module_funcs | _function_names_in_body(node.body)
-        self._emit_tables(_collect_handler_tables_in_scope(node.body, owner_symbol=qualname, local_function_names=scope_funcs))
+        self._emit_tables(_collect_handler_tables_in_scope(node.body, owner_symbol='.'.join(self._class_prefix), local_function_names=self._module_funcs | _function_names_in_body(node.body)))
         for stmt in node.body: self.visit(stmt)
         self._class_prefix.pop()
 
 class KindKeyedHandlerTableSiteFamily(RestatingSiteFamily):
-    """Collect kind-keyed handler dispatch tables dispatched via `.get(...)` or subscript."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or '{' not in parsed_module.source: return
@@ -196,7 +171,6 @@ class KindKeyedHandlerTableSiteFamily(RestatingSiteFamily):
         yield from collector.sites
 
 class KindKeyedHandlerTableDetector(SingleFamilyRestatedFactDetector):
-    """Flag dict tables keyed by kind strings / `*.declared_name` dispatching to handler functions."""
     module_projection_family = KindKeyedHandlerTableSiteFamily
     restated = RestatedFact(fact="A dict mapping kind strings or `*.declared_name` to handler functions and dispatched via `.get(...)` or subscript restates polymorphic family dispatch outside the family's own member classes (IMPL-1 / IMPL-6 / MEMB-1).", owner='Each declared family member owns its handler method directly on its `DeclaredFamily` subclass (decoded once at the boundary via `member_named` / `member_or_default`).', factoring='Move each handler body onto its corresponding `DeclaredFamily` member class as a method override, decode the wire kind once at the boundary, and delete the handler dispatch table.')
     finding_spec = restated.spec(PatternId.KIND_KEYED_HANDLER_TABLE, 'Kind-keyed handler dispatch table restates family polymorphism', 'declare each kind as a `DeclaredFamily` subclass owning its handler method and delete the dict table', 'dict literal with >= 3 string or `*.declared_name` keys mapping to callable handlers and dispatched via lookup', (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.BRANCH_DISPATCH, ObservationTag.METHOD_ROLE))
@@ -209,7 +183,6 @@ class KindKeyedHandlerTableDetector(SingleFamilyRestatedFactDetector):
 # ---------------------------------------------------------------------------
 
 class _CaughtExceptionNamesProbe(ShallowAstNodeProbe):
-    """Collect exception class terminal names listed on an `except` clause."""
     def __init__(self) -> None: self.names: list[str] = []
     def visit_Tuple(self, node: ast.Tuple) -> None:
         for elt in node.elts: self.visit(elt)
@@ -221,59 +194,60 @@ class _CaughtExceptionNamesProbe(ShallowAstNodeProbe):
         probe.visit(expr)
         return tuple(probe.names)
 
-class _TryBodyFamilyLookupScanner(ast.NodeVisitor):
-    """Scan a `try` body for `*.member_named(...)` calls and genuine `KeyError` sources."""
-    def __init__(self) -> None:
-        self.member_named_calls: list[str] = []
-        self.has_key_error_source = False
-    def visit_Call(self, node: ast.Call) -> None:
-        if (chain := ExpressionReference.decoded(node.func).attribute_chain) and len(chain) >= 2:
-            if chain[-1] == 'member_named': self.member_named_calls.append('.'.join(chain))
-            else:
-                attr_name = chain[-1]
-                if attr_name == 'pop' and (len(node.args) < 2 and (not node.keywords)): self.has_key_error_source = True
-        self.generic_visit(node)
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if not is_ast(node.slice, ast.Slice): self.has_key_error_source = True
-        self.generic_visit(node)
-    def visit_Try(self, node: ast.Try) -> None: del node
+def _try_body_family_lookup_scanner(_roots):
+    (member_named_calls): list[str] = []
+    has_key_error_source = False
+    def _visit(_node):
+        nonlocal has_key_error_source
+        match _node:
+            case ast.Call() as node:
+                if (chain := ExpressionReference.decoded(node.func).attribute_chain) and len(chain) >= 2:
+                    if chain[-1] == 'member_named': member_named_calls.append('.'.join(chain))
+                    elif chain[-1] == 'pop' and (len(node.args) < 2 and (not node.keywords)): has_key_error_source = True
+                visit_children(node, _visit)
+            case ast.Subscript() as node:
+                if not is_ast(node.slice, ast.Slice): has_key_error_source = True
+                visit_children(node, _visit)
+            case ast.Try(): pass
+            case _: visit_children(_node, _visit)
+    for _item in _roots: _visit(_item)
+    return (member_named_calls, has_key_error_source)
 
 def _dead_key_error_handlers(try_node: ast.Try) -> tuple[tuple[int, str], ...]:
-    body_scanner = _TryBodyFamilyLookupScanner()
-    for stmt in try_node.body: body_scanner.visit(stmt)
-    if not body_scanner.member_named_calls or body_scanner.has_key_error_source: return ()
+    _body_scanner_member_named_calls, _body_scanner_has_key_error_source = _try_body_family_lookup_scanner(try_node.body)
+    if not _body_scanner_member_named_calls or _body_scanner_has_key_error_source: return ()
     all_caught: set[str] = set()
     key_error_lines: list[int] = []
     for handler in try_node.handlers:
         if not (exc_exprs := exception_types(handler)): return ()
-        caught_here: set[str] = set()
-        for exc_expr in exc_exprs: caught_here.update(_CaughtExceptionNamesProbe.names_of(exc_expr))
+        caught_here: set[str] = {_item for exc_expr in exc_exprs for _item in _CaughtExceptionNamesProbe.names_of(exc_expr)}
         all_caught.update(caught_here)
         if 'KeyError' in caught_here: key_error_lines.append(handler.lineno)
     if not key_error_lines or all_caught & _SAFE_CATCH_NAMES: return ()
-    callee = body_scanner.member_named_calls[0]
+    callee = _body_scanner_member_named_calls[0]
     return tuple(((line, callee) for line in key_error_lines))
 
-class _DeadExceptFamilyLookupVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self) -> None: self.hits: list[tuple[int, str]] = []
-    def visit_Try(self, node: ast.Try) -> None:
-        self.hits.extend(_dead_key_error_handlers(node))
-        self.generic_visit(node)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: del node
+def _dead_except_family_lookup_visitor(_roots):
+    (hits): list[tuple[int, str]] = []
+    def _visit(_node):
+        match _node:
+            case ast.Try() as node:
+                hits.extend(_dead_key_error_handlers(node))
+                visit_children(node, _visit)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): pass
+            case _: visit_children(_node, _visit)
+    for _item in _roots: _visit(_item)
+    return hits
 
 class DeadExceptFamilyLookupSiteFamily(RestatingSiteFamily):
-    """Collect dead `except KeyError:` handlers guarding `DeclaredFamily.member_named(...)`."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'member_named' not in parsed_module.source or 'KeyError' not in parsed_module.source: return
         for definition in scoped_definitions(parsed_module):
-            visitor = _DeadExceptFamilyLookupVisitor()
-            for stmt in definition.node.body: visitor.visit(stmt)
-            for lineno, callee in visitor.hits:
+            for lineno, callee in _dead_except_family_lookup_visitor(definition.node.body):
                 yield RestatingSite(file_path=parsed_module.file_path, lineno=lineno, symbol=definition.qualname, group=f'{parsed_module.file_path}:{lineno}:{definition.qualname}', detail=(callee,))
 
 class DeadExceptFamilyLookupDetector(SingleFamilyRestatedFactDetector, PrimaryEvidenceLineActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
-    """Flag dead `except KeyError` handlers guarding `DeclaredFamily.member_named(...)`."""
     module_projection_family = DeadExceptFamilyLookupSiteFamily
     restated = RestatedFact(fact='`DeclaredFamily.member_named(...)` raises `UnknownFamilyMember` (a `ValueError` subclass), never `KeyError`; catching only `KeyError` leaves a dead fallback branch that crashes uncaught on unknown inputs.', owner='`DeclaredFamily.member_or_default(name, default)` (or `UnknownFamilyMember`) owns unknown-member boundary handling.', factoring='Catch the error `member_named` raises (`UnknownFamilyMember`) instead of `KeyError`, or replace the `try` with `Family.member_or_default(name, default)`.', operations=(CatchRaisedFamilyErrorOperation,))
     finding_spec = restated.spec(PatternId.DEAD_EXCEPT_FAMILY_LOOKUP, 'Dead `except KeyError` around `DeclaredFamily.member_named`', 'use `member_or_default(...)` or catch `UnknownFamilyMember` instead of dead `except KeyError`', '`try` block calling `*.member_named(...)` whose `except` catches `KeyError` without `ValueError`/`UnknownFamilyMember`', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.BRANCH_DISPATCH,))
@@ -281,8 +255,7 @@ class DeadExceptFamilyLookupDetector(SingleFamilyRestatedFactDetector, PrimaryEv
         site = sites[0]
         return f"`{site.symbol}` catches `KeyError` around `{(site.detail[0] if site.detail else 'member_named')}(...)`, which raises `UnknownFamilyMember(ValueError)` and never `KeyError` — this fallback branch is dead and crashes on unknown inputs; use `member_or_default(...)` or catch `UnknownFamilyMember`."
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        evidence = finding.primary_evidence
-        if context is None or evidence is None: return self.rejected_evaluation("catching the raised family error needs a source context and the handler's line", (NeededInput.PROOF,))
+        if context is None or (evidence := finding.primary_evidence) is None: return self.rejected_evaluation("catching the raised family error needs a source context and the handler's line", (NeededInput.PROOF,))
         operation = CatchRaisedFamilyErrorOperation(target=SourceRewriteTarget.for_symbol(evidence.file_path, evidence.subject_symbol), handler_line=evidence.line, rationale='')
         try: operation.source_edits(context)
         except ValueError as refusal: return self.stopped_evaluation(refusal)

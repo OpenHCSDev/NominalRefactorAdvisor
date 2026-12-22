@@ -1,17 +1,7 @@
-"""Push branches on a family's constant subtype answer onto polymorphic methods of that family.
-
-When every member of a class family answers a zero-argument question with a
-bool or str constant (`ClassVar[bool]`, class bool attribute, property, or
-zero-argument method returning a constant) and consumers branch on that answer,
-moving each consumer's branch onto the family base and overriding only on the
-members whose resolved constant answer differs eliminates the branch. When no
-other reads of the constant answer remain in the repository, the constant
-declaration itself is deleted in the same recipe.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from nominal_refactor_advisor.class_index import CompactIndexedClass
+from nominal_refactor_advisor.class_index import CompactIndexedClass, ModuleNominalBindingAuthority
 import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -21,7 +11,6 @@ from typing import Final, cast
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, ast_node_covers_line
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
-from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.codemod_payload import BooleanPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -35,10 +24,12 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.query_ast import _function_signature
 from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edits, source_rewrite_target
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
 from nominal_refactor_advisor.local_dataflow import FunctionNode, escaping_local_stores
 from nominal_refactor_advisor.refactors.type_test_dispatch import CapturedArgument, ComprehensionFlatteningRenderMixin, ConsumerBranchProofBase, DispatchKind, DispatchSite, ElifDispatchSite, FunctionEnclosure, GeneratorComprehensionRenderMixin, _GuardedNoTautologicalUnwrap, InstanceDispatchKind, OrElseGuardedStatementDispatchSite, OuterReceiverAlias, ResolvedMethodAnnotations, ParsedTypeTest, TypeTestArm, _extract_boolean_expr_site, _extract_if_site, _extract_ternary_site, TypeTestDispatchProof, _analyze_arm_bodies, _body_without_docstring, _class_append_edits, _cross_module_imports_for_body, _expr_occurs_in_nodes, _forward_unimportable_consumer_globals, require_non_trampoline_dispatch, _is_dispatchable_match_subject, _is_pure_subject, ClassDispatchKind, _outer_receiver_aliases, _render_method, _rewrite_subject_to_receiver, _statement_list_children, _strip_cyclic_local_annotations, _upgrade_dispatch_site_to_assigning
+from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
+from typing import ClassVar
 _SEQUENCE_COMPREHENSION_NODES: Final = (ast.GeneratorExp, ast.ListComp, ast.SetComp)
 from nominal_refactor_advisor.relocation_observations import ClassBodyReading, declares_abstract
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
@@ -76,11 +67,9 @@ def _subject_allowed_for_site(site: DispatchSite) -> bool:
     if _is_pure_subject((subject := site.subject)): return True
     if not _is_dispatchable_match_subject(subject): return False
     bodies = (*(arm.body for arm in site.arms), site.default_body)
-    statements = tuple((stmt for body in bodies for stmt in body))
-    return True if not _expr_occurs_in_nodes(ast.dump(subject), statements) else _is_pure_subscript(subject) and all((len(body) == 1 and isinstance(body[0], ast.Return) for body in bodies))
+    return True if not _expr_occurs_in_nodes(ast.dump(subject), tuple((stmt for body in bodies for stmt in body))) else _is_pure_subscript(subject) and all((len(body) == 1 and isinstance(body[0], ast.Return) for body in bodies))
 
 def _extract_answer_read(expr: ast.expr, member_name: str) -> ast.expr | None:
-    """Return `subject` when `expr` is `subject.<member_name>` or `subject.<member_name>()`."""
     match expr:
         case ast.Attribute(value=subject, attr=attr) if attr == member_name and _is_dispatchable_match_subject(subject): return subject
         case ast.Call(func=ast.Attribute(value=subject, attr=attr), args=[], keywords=[]) if attr == member_name and _is_dispatchable_match_subject(subject): return subject
@@ -96,11 +85,9 @@ def _parse_answer_test(expr: ast.expr, member_name: str) -> ParsedAnswerTest | N
     if (subject := _extract_answer_read(inner, member_name)) is not None: return ParsedAnswerTest(subject, True, negated, expr)
     match inner:
         case ast.Compare(left=left, ops=[ast.Is() | ast.IsNot() | ast.Eq() | ast.NotEq() as op], comparators=[ast.Constant(value=bool() | str() as constant)]):
-            if (subject := _extract_answer_read(left, member_name)) is None: return None
-            return ParsedAnswerTest(subject, constant, negated ^ isinstance(op, (ast.IsNot, ast.NotEq)), expr)
+            return None if (subject := _extract_answer_read(left, member_name)) is None else ParsedAnswerTest(subject, constant, negated ^ isinstance(op, (ast.IsNot, ast.NotEq)), expr)
         case ast.Compare(left=ast.Constant(value=bool() | str() as constant), ops=[ast.Is() | ast.IsNot() | ast.Eq() | ast.NotEq() as op], comparators=[right]):
-            if (subject := _extract_answer_read(right, member_name)) is None: return None
-            return ParsedAnswerTest(subject, constant, negated ^ isinstance(op, (ast.IsNot, ast.NotEq)), expr)
+            return None if (subject := _extract_answer_read(right, member_name)) is None else ParsedAnswerTest(subject, constant, negated ^ isinstance(op, (ast.IsNot, ast.NotEq)), expr)
     return None
 
 def _dummy_arm(body: tuple[ast.stmt, ...]) -> TypeTestArm: return TypeTestArm((), body, False)
@@ -112,7 +99,6 @@ def _make_answer_test_parser(member_name: str, kind: DispatchKind) -> Callable[[
 def _wrap_answer_dispatch_site(site: DispatchSite | None) -> AnswerBranchSite | None: return None if site is None else AnswerBranchSite(site, tuple((cast(ConstantValue, arm.arm_key) for arm in site.arms)))
 
 def _match_comp_and_filter(if_expr: ast.expr, test_line: int, member_name: str) -> tuple[ParsedAnswerTest, ast.expr | None, ast.expr | None] | None:
-    """Match `[PREFIX and] [not] subject.flag [and SUFFIX]` on `test_line`."""
     if (direct := _parse_answer_test(if_expr, member_name)) is not None and ast_node_covers_line(if_expr, test_line): return (direct, None, None)
     if isinstance(if_expr, ast.BoolOp) and isinstance(if_expr.op, ast.And) and (len(if_expr.values) >= 2):
         for idx, value in enumerate(if_expr.values):
@@ -159,7 +145,6 @@ def _extract_comprehension_filter(function: FunctionNode, comp: ComprehensionNod
     return AnswerBranchSite(ComprehensionFilterDispatchSite(subject=parsed.subject, kind=kind, arms=(_dummy_arm(absent_body if parsed.negated else present_body),), default_body=present_body if parsed.negated else absent_body, is_whole_function=False, test_nodes=(parsed.test_node,), comp=comp, remaining_last_ifs=tuple(remaining_ifs), trailing_ifs=tuple(trailing_ifs), item_name=_fresh_comp_item_name(function, comp)), (parsed.tested_value,))
 
 def find_answer_dispatch_site(function: FunctionNode, test_line: int, member_name: str, kind: DispatchKind) -> AnswerBranchSite | None:
-    """Locate the normalized constant-answer branch in `function` on `test_line`."""
     body = _body_without_docstring(function)
     children = _statement_list_children(body)
     elif_if_ids: frozenset[int] = frozenset((id(stmt.orelse[0]) for _c, _i, stmt, _l in children if isinstance(stmt, ast.If) and len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If) and (stmt.orelse[0].col_offset == stmt.col_offset)))
@@ -182,17 +167,12 @@ def find_answer_dispatch_site(function: FunctionNode, test_line: int, member_nam
     for node in ast.walk(function):
         if isinstance(node, ast.Call) and (extracted := _extract_sum_comprehension(node, test_line, member_name, kind)) is not None and _subject_allowed_for_site(extracted.dispatch): return extracted
     for node in ast.walk(function):
-        if isinstance(node, _SEQUENCE_COMPREHENSION_NODES) and (extracted := _extract_comprehension_filter(function, node, test_line, member_name, kind)) is not None and _subject_allowed_for_site(extracted.dispatch):
-            return extracted
-        if isinstance(node, ast.IfExp) and (ast_node_covers_line(node.test, test_line) or (isinstance(node.test, ast.BoolOp) and any((ast_node_covers_line(value, test_line) for value in node.test.values)))) and ((extracted := _wrap_answer_dispatch_site(_extract_ternary_site(node, False, test_line=test_line, parse_test=_make_answer_test_parser(member_name, kind)))) is not None) and _subject_allowed_for_site(extracted.dispatch):
-            return extracted
-        if isinstance(node, ast.BoolOp) and id(node) not in branch_tests and (id(node) not in comp_ifs) and any((ast_node_covers_line(value, test_line) for value in node.values)) and ((extracted := _wrap_answer_dispatch_site(_extract_boolean_expr_site(node, False, test_line=test_line, parse_test=_make_answer_test_parser(member_name, kind), allow_bare=False, allow_multi=False))) is not None) and _subject_allowed_for_site(extracted.dispatch):
+        if isinstance(node, _SEQUENCE_COMPREHENSION_NODES) and (extracted := _extract_comprehension_filter(function, node, test_line, member_name, kind)) is not None and _subject_allowed_for_site(extracted.dispatch) or (isinstance(node, ast.IfExp) and (ast_node_covers_line(node.test, test_line) or (isinstance(node.test, ast.BoolOp) and any((ast_node_covers_line(value, test_line) for value in node.test.values)))) and ((extracted := _wrap_answer_dispatch_site(_extract_ternary_site(node, False, test_line=test_line, parse_test=_make_answer_test_parser(member_name, kind)))) is not None) and _subject_allowed_for_site(extracted.dispatch)) or (isinstance(node, ast.BoolOp) and id(node) not in branch_tests and (id(node) not in comp_ifs) and any((ast_node_covers_line(value, test_line) for value in node.values)) and ((extracted := _wrap_answer_dispatch_site(_extract_boolean_expr_site(node, False, test_line=test_line, parse_test=_make_answer_test_parser(member_name, kind), allow_bare=False, allow_multi=False))) is not None) and _subject_allowed_for_site(extracted.dispatch)):
             return extracted
     return None
 
 @dataclass(frozen=True)
 class ConstantAnswerFamily:
-    """One closed scanned family and the constant value every member resolves for `member_name`."""
     base: ResolvedClassTarget
     base_symbol: str
     member_name: str
@@ -202,8 +182,7 @@ class ConstantAnswerFamily:
     is_class_level: bool
     @classmethod
     def resolve(cls, snapshot: CodemodSourceSnapshot, base_target: SourceRewriteTarget, member_name: str) -> ConstantAnswerFamily:
-        base = ResolvedClassTarget.from_rewrite_target(snapshot, base_target)
-        if (base_symbol := base.required_symbol(snapshot)) not in (classes := (index := (verdicts := snapshot.class_overlap_verdicts).class_index).classes_by_symbol):
+        if (base_symbol := (base := ResolvedClassTarget.from_rewrite_target(snapshot, base_target)).required_symbol(snapshot)) not in (classes := (index := (verdicts := snapshot.class_overlap_verdicts).class_index).classes_by_symbol):
             raise NeedsInput(f'`{base_symbol}` is not in the scanned class index', NeededInput.PROOF)
         family_symbols = (base_symbol, *sorted(index.descendant_symbols(base_symbol), key=lambda sym: (len(index.ancestor_symbols(sym)), sym)))
         declared_constants: dict[str, ConstantValue] = {}
@@ -237,25 +216,14 @@ class ConstantAnswerFamily:
         resolved_answers: dict[str, ConstantValue] = {}
         for sym in family_symbols:
             order = verdicts.linearized(sym)
-            found_value: ConstantValue | None = None
-            for ancestor in order:
-                if ancestor in declared_constants:
-                    found_value = declared_constants[ancestor]
-                    break
-            if found_value is not None:
+            if (found_value := next((declared_constants[ancestor] for ancestor in order if ancestor in declared_constants), None)) is not None:
                 resolved_answers[sym] = found_value
                 continue
             indexed = classes[sym]
-            has_abstract = bool(indexed.abstract_method_names) or any((ancestor in classes and bool(classes[ancestor].abstract_method_names) for ancestor in order))
-            is_uninitialized_base = sym in uninitialized_annotations and bool(index.descendant_symbols(sym))
-            if not has_abstract and (not is_uninitialized_base): raise NeedsInput(f'concrete class `{indexed.qualname}` inherits no constant answer for `{member_name}`', NeededInput.PROOF)
+            if not (bool(indexed.abstract_method_names) or any((ancestor in classes and bool(classes[ancestor].abstract_method_names) for ancestor in order))) and (not (sym in uninitialized_annotations and bool(index.descendant_symbols(sym)))):
+                raise NeedsInput(f'concrete class `{indexed.qualname}` inherits no constant answer for `{member_name}`', NeededInput.PROOF)
         return cls(base=base, base_symbol=base_symbol, member_name=member_name, family_symbols=family_symbols, resolved_answers=resolved_answers, declaring_statements=declaring_statements, is_class_level=class_level_markers > 0 and instance_level_markers == 0)
     def existing_dispatch_summary(self, snapshot: CodemodSourceSnapshot) -> str:
-        """Show existing override declarations before proposing another family method.
-
-                These are source-backed choices for the owner to inspect, not a proof that
-                any existing behavior replaces the selected consumer branch.
-                """
         classes = snapshot.class_overlap_verdicts.class_index.classes_by_symbol
         declarations: dict[str, list[str]] = {}
         for symbol in self.family_symbols:
@@ -267,33 +235,25 @@ class ConstantAnswerFamily:
         return '' if not (rows := tuple((row for name, owners in sorted(declarations.items()) if len(owners) > 1 for row in owners))) else '\nExisting family override declarations (source evidence, not equivalence proofs):\n' + '\n'.join(rows)
 
 def _method_header_text(function: FunctionNode, source_geometry: SourceTextGeometry) -> str:
-    """Extract the decorators + `def ...:` header of `function` verbatim from source."""
     start, _ = source_geometry.required_node_offsets(function.decorator_list[0] if function.decorator_list else function)
     line_start = source_geometry.source.rfind('\n', 0, start) + 1
     body_start, _ = source_geometry.required_node_offsets(function.body[0])
     if (colon_idx := source_geometry.source.rfind(':', start, body_start)) < 0: raise NeedsInput(f'cannot locate header colon for `{function.name}`', NeededInput.PROOF)
-    raw = source_geometry.source[line_start:colon_idx + 1]
     base_indent = function.col_offset
     dedented: list[str] = []
-    for line in raw.splitlines():
+    for line in source_geometry.source[line_start:colon_idx + 1].splitlines():
         if len(line) >= base_indent and line[:base_indent].isspace(): dedented.append(line[base_indent:])
         else: dedented.append(line.lstrip())
     return '\n'.join(dedented)
 
 def _render_in_place_override(header_text: str, body: tuple[ast.stmt, ...]) -> str:
     lines = header_text.splitlines()
-    for stmt in body:
-        for raw_line in ast.unparse(ast.fix_missing_locations(stmt)).splitlines(): lines.append(f'    {raw_line}' if raw_line else '')
+    for stmt in body: lines.extend((f'    {raw_line}' if raw_line else '' for raw_line in ast.unparse(ast.fix_missing_locations(stmt)).splitlines()))
     return '\n'.join(lines)
 
-def _contains_super_call(statements: Sequence[ast.stmt]) -> bool:
-    for stmt in statements:
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'super'): return True
-    return False
+def _contains_super_call(statements: Sequence[ast.stmt]) -> bool: return any((isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'super') for stmt in statements for node in ast.walk(stmt)))
 
 def _family_prefers_class_dispatch(snapshot: CodemodSourceSnapshot, resolved_family: ConstantAnswerFamily, function: FunctionNode, site: DispatchSite) -> bool:
-    """True when `resolved_family` is a class-token family whose pushed answer method must be `@classmethod` so calls on class objects (`status.answer_*()`) succeed."""
     if not resolved_family.is_class_level: return False
     subject_dump = ast.dump(site.subject)
     for body in (*(arm.body for arm in site.arms), site.default_body):
@@ -323,7 +283,6 @@ def _resolve_dispatch_kind(snapshot: CodemodSourceSnapshot, source_path: str, fu
     return enclosure.dispatch_kind_for_receiver(subject, positional[0].arg if (positional := (*function.args.posonlyargs, *function.args.args)) else None, function, source_path, snapshot)
 
 def _statement_full_line_span(geometry: SourceTextGeometry, statement: ast.stmt) -> tuple[int, int, str]:
-    """Return `(line_start, end_offset, indent)` covering `statement` and its decorators."""
     start, _ = geometry.required_node_offsets(statement.decorator_list[0] if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and statement.decorator_list else statement)
     _, end = geometry.required_node_offsets(statement)
     if not (indent := (raw_prefix := geometry.source[(line_start := (geometry.source.rfind('\n', 0, start) + 1)):start])[:len(raw_prefix) - len(raw_prefix.lstrip(' \t'))]) and statement.col_offset > 0:
@@ -373,11 +332,6 @@ def _infer_expr_type_name(expr: ast.expr) -> str:
     return 'object'
 
 def _infer_branch_return_annotation(bodies: Sequence[tuple[ast.stmt, ...]]) -> ast.expr:
-    """Infer a concrete builtin return annotation across all pushed branch bodies.
-
-    Never returns `None` or `Any` so downstream type checkers never widen calls
-    on emitted `answer_*` methods to `Any`.
-    """
     inferred: list[str] = []
     saw_return = False
     for body in bodies:
@@ -390,7 +344,6 @@ def _infer_branch_return_annotation(bodies: Sequence[tuple[ast.stmt, ...]]) -> a
 
 @dataclass(frozen=True, kw_only=True)
 class AnswerBranchPushProofABC(ConsumerBranchProofBase, ABC):
-    """Shared proved consumer branch state and call-site replacement for answer-family pushes."""
     branch_site: AnswerBranchSite
     in_place_base_method: bool
     method_name: str
@@ -439,7 +392,6 @@ def _receiver_attr_access_collector(_roots: Iterable[ast.AST], receiver: str):
     return attrs
 
 def _validate_pushed_receiver_attributes(classes: Mapping[str, CompactIndexedClass], target_symbol: str, receiver: str, statements: tuple[ast.stmt, ...]) -> None:
-    """Reject pushing statements that access undeclared `<receiver>.<attr>` members."""
     if not (collector := _receiver_attr_access_collector(statements, receiver)) or target_symbol not in classes: return
     declared: set[str] = set()
     visited: set[str] = set()
@@ -450,10 +402,10 @@ def _validate_pushed_receiver_attributes(classes: Mapping[str, CompactIndexedCla
         if (cls_info := classes.get(sym)) is None or not cls_info.base_references_are_complete or len([b for b in cls_info.declared_base_names if b not in _KNOWN_STDLIB_BASES]) > len(cls_info.resolved_base_symbols):
             return
         declared.update(cls_info.method_names)
-        for decl in cls_info.direct_member_declarations: declared.add(decl.name)
-        for body_decl in cls_info.body_declarations: declared.add(body_decl.name)
-        for attr_name, _ in cls_info.init_attribute_annotations: declared.add(attr_name)
-        for attr_name, _ in cls_info.init_attribute_calls: declared.add(attr_name)
+        declared.update((decl.name for decl in cls_info.direct_member_declarations))
+        declared.update((body_decl.name for body_decl in cls_info.body_declarations))
+        declared.update((attr_name for attr_name, _ in cls_info.init_attribute_annotations))
+        declared.update((attr_name for attr_name, _ in cls_info.init_attribute_calls))
         for base_sym in cls_info.resolved_base_symbols:
             if base_sym not in classes: return
             stack.append(base_sym)
@@ -462,7 +414,6 @@ def _validate_pushed_receiver_attributes(classes: Mapping[str, CompactIndexedCla
 
 @dataclass(frozen=True, kw_only=True)
 class ConstantAnswerPushProof(AnswerBranchPushProofABC):
-    """One consumer branch on a constant subtype answer proved safe to push onto its family."""
     family: ConstantAnswerFamily
     owner: ResolvedClassTarget
     base_body: tuple[ast.stmt, ...]
@@ -470,11 +421,10 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
     in_place_default_body = AliasProperty[tuple[ast.stmt, ...]]('base_body')
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, test_line: int, base_target: SourceRewriteTarget, member_name: str, method_name: str, docstring: str | None=None, family: ConstantAnswerFamily | None=None) -> ConstantAnswerPushProof:
-        if not cls.is_non_dunder_identifier(method_name): raise NeedsInput(f'`{method_name}` is not a valid non-dunder method name', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(not cls.is_non_dunder_identifier(method_name), f'`{method_name}` is not a valid non-dunder method name', NeededInput.OWNER_PICK)
         resolved_family = family if family is not None else ConstantAnswerFamily.resolve(snapshot, base_target, member_name)
         source_path, enclosure, function = TypeTestDispatchProof.locate_function(snapshot, target, test_line=test_line)
-        if (raw_site := find_answer_dispatch_site(function, test_line, member_name, InstanceDispatchKind())) is None:
-            raise NeedsInput(f'branch on `{member_name}` at {source_path}:{test_line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE)
+        raw_site = NeedsInput.require_some(find_answer_dispatch_site(function, test_line, member_name, InstanceDispatchKind()), f'branch on `{member_name}` at {source_path}:{test_line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE)
         if isinstance((kind := _resolve_dispatch_kind(snapshot, source_path, function, enclosure, raw_site.dispatch.subject)), InstanceDispatchKind) and _family_prefers_class_dispatch(snapshot, resolved_family, function, raw_site.dispatch):
             kind = ClassDispatchKind()
         branch_site = AnswerBranchSite(replace(raw_site.dispatch, kind=kind), raw_site.arm_values)
@@ -513,16 +463,14 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
         assigned: dict[str, ConstantValue] = {owner_symbol: base_value}
         override_symbols: list[tuple[str, ConstantValue]] = []
         for sym in scope_symbols[1:]:
-            if sym not in resolved_family.resolved_answers: continue
-            order = verdicts.linearized(sym)
-            if (inherited_value := next((assigned[anc] for anc in order[1:] if anc in assigned), None)) != (wanted := resolved_family.resolved_answers[sym]):
+            if sym in resolved_family.resolved_answers and (inherited_value := next((assigned[anc] for anc in verdicts.linearized(sym)[1:] if anc in assigned), None)) != (wanted := resolved_family.resolved_answers[sym]):
                 assigned[sym] = wanted
                 override_symbols.append((sym, wanted))
         if not override_symbols: raise NeedsInput(f'every member of `{owner_target.qualname}` takes the same branch for `{member_name}` at {source_path}:{test_line}', NeededInput.PROOF)
         outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
         if in_place:
-            all_raw = (raw_body_for(base_value), *(raw_body_for(v) for _, v in override_symbols))
-            if any((_contains_super_call(body) for body in all_raw)): raise NeedsInput(f'`{function.name}` calls `super()`, which cannot move onto subclasses automatically', NeededInput.SOURCE_CHANGE)
+            if any((_contains_super_call(body) for body in (raw_body_for(base_value), *(raw_body_for(v) for _, v in override_symbols)))):
+                raise NeedsInput(f'`{function.name}` calls `super()`, which cannot move onto subclasses automatically', NeededInput.SOURCE_CHANGE)
             if site.render_in_place_default((base_body := raw_body_for(base_value))) is None:
                 raise NeedsInput(f'`{function.name}` branch shape at {source_path}:{test_line} cannot render in place', NeededInput.SOURCE_CHANGE)
             overrides = tuple(((ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(classes[sym].file_path, classes[sym].qualname)), raw_body_for(val)) for sym, val in override_symbols))
@@ -560,11 +508,10 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
         site = self.branch_site.dispatch
         return ResolvedMethodAnnotations.for_push(snapshot, snapshot.parsed_module_for_source_path(self.source_path), self.test_line, self.enclosure, self.function, self.outer_receiver_aliases, self.captured_args, (self.family.base, *(target_cls for target_cls, _body in self.overrides)), propagates_function_return_type=site.propagates_function_return_type, is_void_method=site.is_void_method, constant_bool_return=site.returns_constant_bool, rationale=rationale).preserving_tuple_item(tuple((arg.param_name for arg in self.captured_args)), (self.base_body, *(body for _target_cls, body in self.overrides)))
     def appended_methods(self, snapshot: CodemodSourceSnapshot, source_geometry: SourceTextGeometry, rationale: str='') -> tuple[tuple[str, ResolvedClassTarget, str], ...]:
-        """Return `(class_symbol, target_cls, rendered_method)` entries this push adds."""
         entries: list[tuple[str, ResolvedClassTarget, str]] = []
         if self.in_place_base_method:
             header_text = _method_header_text(self.function, source_geometry)
-            for target_cls, override_body in self.overrides: entries.append((target_cls.required_symbol(snapshot), target_cls, _render_in_place_override(header_text, override_body)))
+            entries.extend(((target_cls.required_symbol(snapshot), target_cls, _render_in_place_override(header_text, override_body)) for target_cls, override_body in self.overrides))
             return tuple(entries)
         site = self.branch_site.dispatch
         param_names = tuple((arg.param_name for arg in self.captured_args))
@@ -592,20 +539,18 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
 
 def _can_delete_constant_answer(snapshot: CodemodSourceSnapshot, family: ConstantAnswerFamily, consumed_attribute_ids: frozenset[int]) -> bool:
     for parsed in snapshot.parsed_modules:
-        if family.member_name not in parsed.source: continue
-        for node in parsed.fact(ModuleNodeIndex).attributes_by_attr.get(family.member_name, ()):
-            if id(node) not in consumed_attribute_ids: return False
+        if family.member_name in parsed.source:
+            for node in parsed.fact(ModuleNodeIndex).attributes_by_attr.get(family.member_name, ()):
+                if id(node) not in consumed_attribute_ids: return False
     classes = snapshot.overlap_class_index.classes_by_symbol
     for sym in family.declaring_statements:
         try: NamespaceReaders(snapshot).require_unread(classes[sym], frozenset((family.member_name,)))
         except ValueError: return False
-        indexed = classes[sym]
-        if sym == family.base_symbol and indexed.abstract_method_names == frozenset((family.member_name,)): return False
+        if sym == family.base_symbol and classes[sym].abstract_method_names == frozenset((family.member_name,)): return False
     return True
 
 @dataclass(frozen=True, kw_only=True)
 class PushConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
-    """Push consumer branches on a family's constant subtype answer onto the family, and delete the constant answer declarations atomically when no reads remain."""
     member_name: str
     consumers: tuple[PushForeignAbsenceBranchOperation, ...]
     delete_if_unread: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=True)
@@ -660,15 +605,14 @@ class PushConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class DeleteConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
-    """Delete an unread constant subtype answer from its declaring family once consumers are pushed."""
     member_name: str
     def __post_init__(self) -> None:
         if not self.member_name.isidentifier() or keyword_module.iskeyword(self.member_name): raise ValueError('member_name must be a Python identifier')
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         family = ConstantAnswerFamily.resolve(snapshot, self.target, self.member_name)
         for parsed in snapshot.parsed_modules:
-            if self.member_name not in parsed.source: continue
-            for node in parsed.fact(ModuleNodeIndex).attributes_by_attr.get(self.member_name, ()): raise NeedsInput(f'{parsed.file_path}:{node.lineno} still reads `.{self.member_name}`', NeededInput.SOURCE_CHANGE)
+            if self.member_name in parsed.source:
+                for node in parsed.fact(ModuleNodeIndex).attributes_by_attr.get(self.member_name, ()): raise NeedsInput(f'{parsed.file_path}:{node.lineno} still reads `.{self.member_name}`', NeededInput.SOURCE_CHANGE)
         classes = snapshot.overlap_class_index.classes_by_symbol
         for sym in family.declaring_statements:
             NamespaceReaders(snapshot).require_unread(classes[sym], frozenset((self.member_name,)))
@@ -685,11 +629,10 @@ class DeleteConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
         for file_path, dropped in by_file.items(): edits.extend(obsolete_import_edits(snapshot, file_path, tuple(dropped), rationale))
         return tuple(edits)
 
-class ConstantSubtypeAnswerFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin, ClassFamilyAuthorityConcept):
-    """Push branch consumers of a constant subtype answer onto its family and delete it when unread."""
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not isinstance(finding.metrics, ConstantSubtypeAnswerMetrics):
-            return self.rejected_evaluation('pushing a constant subtype answer needs source context and family metrics', (NeededInput.PROOF,))
+class ConstantSubtypeAnswerFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, PrewarmTypeCheckerMixin, ClassFamilyAuthorityConcept):
+    missing_context_reason: ClassVar[str] = 'pushing a constant subtype answer needs source context and family metrics'
+    required_metrics_type = ConstantSubtypeAnswerMetrics
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         if not (metrics := finding.metrics).consumer_locations: return self.rejected_evaluation('finding carries no branch-read consumers', (NeededInput.PROOF,))
         if metrics.declaring_family.startswith('open ') or ', ' in metrics.declaring_family:
             return self.stopped_evaluation(NeedsInput(f'family `{metrics.declaring_family}` is open or spans multiple roots', NeededInput.PROOF))

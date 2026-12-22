@@ -28,18 +28,15 @@ from functools import cached_property, partial
 from pathlib import Path
 from metaclass_registry.mro_dispatch import MroDispatch, handles
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_object, json_report_property
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_object, json_report_property, JsonMappingKey, JsonReportValueProjection
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, NominalProof, UnprovedIdentity
 from nominal_refactor_advisor.audit.measures import Measure, WholeModule, parsed, scoped
 from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.repository import ChangedPaths, ChangedSource
-from nominal_refactor_advisor.json_reports import JsonMappingKey
-from nominal_refactor_advisor.json_reports import JsonReportValueProjection
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 class Side(Family, ABC, root=True, affix='Side'):
-    """One of the two revisions a comparison measures; its declared name names a checker's cache."""
     @staticmethod
     @abstractmethod
     def ref(base: str, head: str) -> str: """This side's revision of the compared pair."""
@@ -53,12 +50,9 @@ P = typing_extensions.TypeVar('P', bound=Project, contravariant=True, default=Pr
 """The project a measure reads. A measure of any project measures a narrower one too, so a
 project-specific measure names its project and every other measure stays one of any."""
 
-def processors() -> int:
-    """The processors the machine has, as the rest of NRA counts them. The interpreter answers none when it cannot tell, and one is then all a comparison can count on."""
-    return os.cpu_count() or 1
+def processors() -> int: return os.cpu_count() or 1
 
 class Runner(ABC, typing.Generic[P]):
-    """What a comparison runs: independent parts in the project's pool, combined into the counts at each revision. A measure runs itself unless a shared runner takes its counts."""
     @classmethod
     @abstractmethod
     def parts(cls, repo: P, base: str, head: str, changed: set[str], root: str) -> tuple[Callable[[], object], ...]: """Independent pieces of the comparison; compare() runs each in a separate process."""
@@ -68,72 +62,46 @@ class Runner(ABC, typing.Generic[P]):
     @classmethod
     def align(cls, base: Counts, head: Counts) -> tuple[Counts, Counts]: return (base, head)
     @classmethod
-    def grown_sites(cls, results: list, delta: Counts, changed: ChangedPaths) -> dict[MeasureCount, list[Site]]:
-        """The sites of each grown count that the parts' results already hold. A runner whose results hold none answers none; a LocatedSource reads its sites from the head afterwards."""
-        return {}
+    def grown_sites(cls, results: list, delta: Counts, changed: ChangedPaths) -> dict[MeasureCount, list[Site]]: return {}
 
 class Compared(Measure, Runner[P]):
-    """Capability: the gate compares this measure's counts at the two revisions of a change."""
     @classmethod
-    def owns(cls, key: MeasureCount) -> bool:
-        """Whether a count is one of this measure's."""
-        return key.measure is cls
+    def owns(cls, key: MeasureCount) -> bool: return key.measure is cls
     @classmethod
     def total(cls) -> MeasureCount: return MeasureCount(cls)
     @classmethod
     def at(cls, path: str) -> FileCount: return FileCount(cls, path)
     @classmethod
-    def grown(cls, delta: Counts) -> bool:
-        """Whether any of this measure's counts grew."""
-        return any((value > 0 for key, value in delta.items() if cls.owns(key)))
+    def grown(cls, delta: Counts) -> bool: return any((value > 0 for key, value in delta.items() if cls.owns(key)))
     @classmethod
     def blocks(cls, delta: Counts) -> bool: return cls.grown(delta)
     @classmethod
-    def missing(cls, head: Counts, introduced: dict[FileCount, list[int]]) -> list[MeasureCount]:
-        """This measure's counts the comparison has no required evidence for; a measure that needs none beyond its counts misses nothing."""
-        return []
+    def missing(cls, head: Counts, introduced: dict[FileCount, list[int]]) -> list[MeasureCount]: return []
     @classmethod
-    def grew(cls, key: MeasureCount, grown: int) -> str:
-        """The line reporting one count's growth; the count words it."""
-        return key.grew(grown)
+    def grew(cls, key: MeasureCount, grown: int) -> str: return key.grew(grown)
     @classmethod
-    def run_by(cls) -> type[Runner[P]]:
-        """What a comparison runs to take this measure's counts."""
-        return cls
+    def run_by(cls) -> type[Runner[P]]: return cls
     @staticmethod
-    def environment(root: str, tree: Path) -> dict[str, str]:
-        """The environment of a tool run in a revision extracted to the tree."""
-        return dict(os.environ)
+    def environment(root: str, tree: Path) -> dict[str, str]: return dict(os.environ)
     @classmethod
     def checker_output(cls, result: subprocess.CompletedProcess[bytes], subject: str) -> str:
-        """A checker's report, once it exits as a finding run: zero or one."""
         output = (result.stdout + result.stderr).decode()
         if result.returncode not in (0, 1): raise ValueError(f'{cls.__name__} could not check {subject}: {output}')
         return output
     @staticmethod
-    def source_paths(root: str, tree: Path) -> tuple[str, ...]:
-        """Where a revision extracted to the tree imports from: the measured root's directory, then its ``src`` (``agent-comms install`` runs tools with it), never the installed one. The audit itself is an installed package every measuring process imports."""
-        return tuple(dict.fromkeys((str(tree / directory) for directory in (Path(root).parts[0], 'src'))))
+    def source_paths(root: str, tree: Path) -> tuple[str, ...]: return tuple(dict.fromkeys((str(tree / directory) for directory in (Path(root).parts[0], 'src'))))
 
 @dataclass(frozen=True)
 class MeasureCount(JsonMappingKey, ABC):
-    """What one reported count counts: here, a measure's total over the change. Its text is only the report's key and its order; the comparison matches the record."""
     measure: type[Compared[typing.Never]]
     'Any measure: a count names its measure and never hands it a project, and a measure of\n    any project is a measure of the project no value is.'
     text = AliasProperty[str]('measure.__name__')
     def __lt__(self, other: MeasureCount) -> bool: return self.text < other.text
-    def moved(self, changed: ChangedPaths) -> MeasureCount:
-        """The count at its head path; a total belongs to no path."""
-        return self
-    def warning(self, text: str) -> str:
-        """A check annotation for this count; a total annotates no file."""
-        return f'::warning::{text}'
-    def grew(self, grown: int) -> str:
-        """The line saying this count grew."""
-        return f'grew {self.text} +{grown}'
+    def moved(self, changed: ChangedPaths) -> MeasureCount: return self
+    def warning(self, text: str) -> str: return f'::warning::{text}'
+    def grew(self, grown: int) -> str: return f'grew {self.text} +{grown}'
     @staticmethod
     def paired(counts: Counts, changed: ChangedPaths) -> Counts:
-        """Counts at their head paths; a moved file's key zero-filled at its other path adds 0."""
         result: Counts = {}
         for identity, count in counts.items():
             at = identity.moved(changed)
@@ -144,7 +112,6 @@ class MeasureCount(JsonMappingKey, ABC):
 
 @dataclass(frozen=True)
 class FileCount(MeasureCount):
-    """A measure's count in one file, so an improvement in one file cannot hide a regression in another."""
     path: str
     @property
     def text(self) -> str: return f'{super().text}:{self.path}'
@@ -154,14 +121,12 @@ class FileCount(MeasureCount):
 
 @dataclass(frozen=True)
 class MemberCount(FileCount):
-    """A measure's count for one declaration in a file, named by its dotted scope."""
     name: str
     @property
     def text(self) -> str: return f'{super().text}::{self.name}'
 
 @dataclass(frozen=True)
 class PhaseSiteCount(MeasureCount):
-    """One site where a done plan phase's evidence fails."""
     phase: type
     site: str
     @property
@@ -172,7 +137,6 @@ class PhaseSiteCount(MeasureCount):
 type Counts = dict[MeasureCount, int]
 
 class ChangeMeasure(Compared):
-    """A count of the change as a whole, taken in one piece."""
     @classmethod
     @abstractmethod
     def counted(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Counts, Counts]: """The before/after counts."""
@@ -184,11 +148,8 @@ class ChangeMeasure(Compared):
         return (before, after)
 
 class InventoryReading[Reading](Runner):
-    """A reading of every file a revision holds, not only the changed ones. A file the change did not touch reads the same at both revisions, so it is read once; the reading is split across processes."""
     @classmethod
-    def inventory(cls, repo: Project, ref: str, root: str) -> frozenset[str]:
-        """The paths measured at this revision."""
-        return repo.python_paths(ref, root)
+    def inventory(cls, repo: Project, ref: str, root: str) -> frozenset[str]: return repo.python_paths(ref, root)
     @classmethod
     @abstractmethod
     def reading(cls, repo: Project, path: str, source: bytes) -> Reading: """What the measure needs from one file, independent of the revision holding it."""
@@ -196,18 +157,14 @@ class InventoryReading[Reading](Runner):
     @abstractmethod
     def measured(cls, repo: Project, ref: str, base: str, head: str, readings: dict[str, Reading], root: str) -> Counts: """This revision's measurements from its files' readings, in path order."""
     @classmethod
-    def context(cls, repo: Project, ref: str) -> str:
-        """What a file's reading depends on besides the file itself."""
-        return ''
+    def context(cls, repo: Project, ref: str) -> str: return ''
     @classmethod
     def read(cls, repo: Project, ref: str, paths: list[str]) -> dict[str, Reading]:
-        """Each file's reading, computed once per blob and context."""
         identities = repo.blobs(ref, set(paths))
         context = cls.context(repo, ref)
         parts = {path: (cls.__name__, context, path, identities[path]) for path in paths}
         readings = {path: typing.cast(Reading, stored) for path in paths for stored in repo.stored(*parts[path])}
-        fresh = cls.read_fresh(repo, ref, sorted(set(paths) - readings.keys()))
-        return {**readings, **{path: repo.store(reading, *parts[path]) for path, reading in fresh.items()}}
+        return {**readings, **{path: repo.store(reading, *parts[path]) for path, reading in cls.read_fresh(repo, ref, sorted(set(paths) - readings.keys())).items()}}
     @classmethod
     def read_fresh(cls, repo: Project, ref: str, paths: list[str]) -> dict[str, Reading]: return {path: cls.reading(repo, path, source) for path, source in repo.sources(ref, set(paths))}
     @classmethod
@@ -225,8 +182,6 @@ class InventoryReading[Reading](Runner):
 class InventoryMeasure[Reading](InventoryReading[Reading], Compared): """A measure of every file a revision holds."""
 
 class CountedSource(Compared):
-    """A measure that is one number per source file: a pass over the tree SyntaxPasses parses
-    once for every pass. Passes read the shared tree and never write it."""
     @classmethod
     @abstractmethod
     def count(cls, repo: Project, source: bytes, filename: str) -> int: """Return this file's count in the measured project."""
@@ -249,7 +204,6 @@ class CountedSource(Compared):
 Site = declare_record('Site', [('path', 'str'), ('line', 'int')], _bases=(DataclassJsonReport,), namespace={'text': lambda self: f'{self.path}:{self.line}'})
 
 class LocatedSource(CountedSource):
-    """A pass that knows the line of every occurrence it counts; its count is how many."""
     @classmethod
     @abstractmethod
     def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]: """The line of each occurrence, once per unit counted."""
@@ -257,7 +211,6 @@ class LocatedSource(CountedSource):
     def count(cls, repo: Project, source: bytes, filename: str) -> int: return len(cls.lines(repo, source, filename))
     @classmethod
     def located(cls, repo: Project, sources: list[tuple[str, bytes]]) -> dict[MeasureCount, list[Site]]:
-        """Each count's sites. A site belongs to the count one occurrence in its file tallies to, so the count layout stays tally's alone."""
         found: dict[MeasureCount, list[Site]] = {}
         for path, source in sources:
             key, = cls.tally([(path, 1)])
@@ -265,41 +218,32 @@ class LocatedSource(CountedSource):
         return found
 
 class SourcePosition(MroDispatch):
-    """The lines a counted node spans, chosen by the node's own syntax class. The parser positions every node a pass counts except a comprehension clause."""
     @handles(ast.stmt, ast.expr, ast.arg, ast.keyword, ast.excepthandler, ast.alias, ast.pattern)
     def positioned(self, node: ast.stmt | ast.expr | ast.arg | ast.keyword | ast.excepthandler | ast.alias | ast.pattern) -> range: return range(node.lineno, typing.cast(int, node.end_lineno) + 1)
     def lines(self, node: ast.AST) -> range: return type(self).handler_for(type(node))(self, node)
 
 class RosterPosition(SourcePosition):
-    """A loop's roster is the literal it runs over, which also places a comprehension."""
     @handles(ast.For, ast.AsyncFor, ast.comprehension)
     def loop(self, node: ast.For | ast.AsyncFor | ast.comprehension) -> range: return self.lines(node.iter)
 
 class NamePosition(SourcePosition):
-    """A name occupies one line: an attribute's is where the attribute ends."""
     @handles(ast.Attribute)
     def attribute(self, node: ast.Attribute) -> range: return range((line := typing.cast(int, node.end_lineno)), line + 1)
     def lines(self, node: ast.AST) -> range: return range((line := super().lines(node).start), line + 1)
 
 class OccurrenceMeasure(LocatedSource):
-    """Shared additive counting for syntactic occurrence measures."""
     position: typing.ClassVar[SourcePosition] = SourcePosition()
     @staticmethod
     @abstractmethod
     def occurrences(node: ast.AST) -> int: """Return this node's contribution, excluding its descendants."""
     @staticmethod
-    def sites(repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
-        """The nodes this measure reads; every node unless a measure excludes some."""
-        return ast.walk(module.tree)
+    def sites(repo: Project, module: ModuleScope) -> Iterator[ast.AST]: return ast.walk(module.tree)
     @classmethod
-    def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]:
-        module = scoped(source, filename)
-        return [cls.position.lines(node).start for node in cls.sites(repo, module) for _ in range(cls.occurrences(node))]
+    def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]: return [cls.position.lines(node).start for node in cls.sites(repo, scoped(source, filename)) for _ in range(cls.occurrences(node))]
     @classmethod
     def tally(cls, counts: list[tuple[str, int]]) -> Counts: return {cls.total(): sum((count for _, count in counts))}
 
 class PerFileMeasure(CountedSource):
-    """An improvement in one file cannot hide a regression in another."""
     @classmethod
     def tally(cls, counts: list[tuple[str, int]]) -> Counts: return {cls.at(path): count for path, count in counts}
     @classmethod
@@ -312,12 +256,6 @@ OncePerSite = declare_member('OncePerSite', occurrences=staticmethod(lambda node
 PerFileOccurrenceMeasure = declare_member('PerFileOccurrenceMeasure', (PerFileMeasure, OccurrenceMeasure))
 
 class SyntaxPasses(InventoryReading[dict[type[CountedSource], int]]):
-    """The front end of every CountedSource pass, as a compiler runs its passes over one tree.
-    It is the runner its passes name, not a measure: it owns no count of its own.
-
-    Each changed file is read and parsed once per revision and every pass counts that tree;
-    the counts are stored under the file's blob, so a file an earlier run saw is not parsed
-    again. The changed files of each revision are split across the pool."""
     @staticmethod
     def passes() -> tuple[type[CountedSource], ...]: return CountedSource.members()
     @classmethod
@@ -341,49 +279,33 @@ Advisory = declare_member('Advisory', (NonBlockingCompared,), grew=classmethod(l
 
 @dataclass(frozen=True, eq=False)
 class DeclaredClass:
-    """One top-level class of one changed module at one revision, read for its fields, its methods and its direct parents."""
     module: ModuleScope
     node: ast.ClassDef
     @classmethod
-    def top(cls, module: ModuleScope) -> dict[str, DeclaredClass]:
-        """The module's classes whose module-level name is still that one declaration."""
-        return {name: cls(module, statement) for name, (_, statement) in module.declared.items() if isinstance(statement, ast.ClassDef)}
+    def top(cls, module: ModuleScope) -> dict[str, DeclaredClass]: return {name: cls(module, statement) for name, (_, statement) in module.declared.items() if isinstance(statement, ast.ClassDef)}
     @cached_property
     def declarations(self) -> dict[str, tuple[ast.AST, ast.stmt]]: return self.module.declarations(self.node)
     @cached_property
-    def fields(self) -> dict[str, ast.AnnAssign]:
-        """The class body's annotated names bound by that annotation alone."""
-        return {name: statement for name, (_, statement) in self.declarations.items() if isinstance(statement, ast.AnnAssign)}
+    def fields(self) -> dict[str, ast.AnnAssign]: return {name: statement for name, (_, statement) in self.declarations.items() if isinstance(statement, ast.AnnAssign)}
     @cached_property
-    def methods(self) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
-        """The class body's functions bound by that definition alone."""
-        return {name: statement for name, (_, statement) in self.declarations.items() if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)}
-    def binds(self, name: str) -> bool:
-        """Whether the class scope still binds ``name`` in any form."""
-        return name in self.module.bindings(self.node)
+    def methods(self) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]: return {name: statement for name, (_, statement) in self.declarations.items() if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)}
+    def binds(self, name: str) -> bool: return name in self.module.bindings(self.node)
     @cached_property
-    def identity(self) -> NominalProof:
-        """This class as its own module's declaration names it."""
-        return self.module.identity(self.node, ast.Name(id=self.node.name))
+    def identity(self) -> NominalProof: return self.module.identity(self.node, ast.Name(id=self.node.name))
     @cached_property
-    def parents(self) -> frozenset[str]:
-        """The proved identity keys of the direct bases. Bases are read from this class's scope, so a base name the class body rebinds proves nothing; a call, a subscript or a name the module binds twice resolves to no class."""
-        return frozenset((key for base in self.node.bases for key in self.module.identity(self.node, base).keys()))
+    def parents(self) -> frozenset[str]: return frozenset((key for base in self.node.bases for key in self.module.identity(self.node, base).keys()))
     @cached_property
     def annotated(self) -> DecoratorBinding: return DecoratorBinding.named('typing', 'Annotated', self.module).seen_from(self.module, self.node)
     def compared(self, field: str) -> list[ast.expr]:
-        """The field's name, its type without typing.Annotated metadata, and its default."""
         match (statement := self.fields[field]).annotation:
             case ast.Subscript(value=value, slice=ast.Tuple(elts=[declared, *_])) if self.annotated.marks(value):
                 annotation: ast.expr = declared
             case annotation: pass
         return [statement.target, annotation, *([statement.value] if statement.value else [])]
     def declared(self, field: str) -> NominalProof:
-        """The field's type and default, each reference resolved to its owner in this class's scope; the name is the field's own and needs no owner."""
         _, *written = self.compared(field)
         return self.module.identity(self.node, ast.Tuple(elts=written))
     def holding(self, held: DeclaredClass, base: DeclaredClass) -> tuple[str, ...]:
-        """The fields this class newly declares whose type is the module-level binding of ``held``."""
         binding = DecoratorBinding.named('.'.join(held.module.module), held.node.name, self.module).seen_from(self.module, self.node)
         return tuple((name for name, statement in self.fields.items() if name not in base.fields and binding.marks(statement.annotation)))
 
@@ -391,12 +313,10 @@ Move = declare_record('Move', [('left', 'DeclaredClass | DeclaredDefinition'), (
 
 @dataclass(frozen=True)
 class DeclaredDefinition:
-    """One function definition of one changed module at one revision, read for the parts an occurrence can stand in: decorators, parameters, return annotation and top-level body statements."""
     module: ModuleScope
     node: ast.FunctionDef | ast.AsyncFunctionDef
     @classmethod
     def every(cls, module: ModuleScope) -> dict[str, DeclaredDefinition]:
-        """The module's definitions by the scope each opens; a scope two definitions open names neither."""
         found = [node for node in FunctionDefinition.within(ast.walk(module.tree))]
         opened = Counter((module.scope(node) for node in found))
         return {module.scope(node): cls(module, node) for node in found if opened[module.scope(node)] == 1}
@@ -405,22 +325,18 @@ class DeclaredDefinition:
         arguments = self.node.args
         return tuple((part for part in (*self.node.decorator_list, *arguments.posonlyargs, *arguments.args, arguments.vararg, *arguments.kwonlyargs, arguments.kwarg, self.node.returns, *self.statements) if part is not None))
     @property
-    def statements(self) -> Iterator[ast.stmt]:
-        """Every statement of the body at every depth: a `finally` left unchanged under an edited `try` is still the same statement, and `transfer` pays each occurrence once however many enclosing statements also match."""
-        return (node for statement in self.node.body for node in ast.walk(statement) if isinstance(node, ast.stmt))
+    def statements(self) -> Iterator[ast.stmt]: return (node for statement in self.node.body for node in ast.walk(statement) if isinstance(node, ast.stmt))
     @cached_property
     def shapes(self) -> Counter[str]: return Counter((ast.dump(part) for part in self.parts))
 
 ChangedModules = declare_record('ChangedModules', [('sources', 'tuple[ChangedSource, ...]'), ('left', 'tuple[ChangedSource, ...]')], eq=False, namespace={'heads': cached_property(lambda self: {source.path: DeclaredClass.top(source.head) for source in self.sources}), 'bases': cached_property(lambda self: {source.path: DeclaredClass.top(source.base) for source in (*self.left, *self.sources)}), 'kept': cached_property(lambda self: tuple(((self.bases[path][name], classes[name]) for path, classes in self.heads.items() for name in sorted(self.bases[path].keys() & classes.keys())))), 'moves': cached_property(lambda self: tuple((move for member in ProvedMove.members() for move in member.moves(self))))})
 
 class ProvedMove(Family, ABC, root=True, affix='Move'):
-    """A way the base and head declarations prove occurrences moved rather than written. Each member finds its moves; the family pays each moved occurrence from one departure of the occurrence it was, once, so a retained copy, an extra occurrence or a second copy is still written."""
     @classmethod
     @abstractmethod
     def moves(cls, changed: ChangedModules) -> Iterator[Move]: """This member's proved moves across the changed modules."""
     @staticmethod
     def credit(repo: Project, measure: type[CleanChangedLines], changed: ChangedModules, departed: Counter[tuple[str, str]]) -> Counter[ast.AST]:
-        """Each proved destination occurrence's credit for one measure; ``departed`` spends what it pays."""
         credited: Counter[ast.AST] = Counter()
         counted: dict[ModuleScope, set[int]] = {}
         for move in changed.moves:
@@ -429,11 +345,6 @@ class ProvedMove(Family, ABC, root=True, affix='Move'):
         return credited
     @staticmethod
     def transfer(measure: type[CleanChangedLines], move: Move, gone: set[int], came: set[int], departed: Counter[tuple[str, str]], credited: Counter[ast.AST]) -> None:
-        """One move's occurrences, paid one for one by those that left the old declaration.
-            The parts are proved the same, so they pair node for node in walk order; parts whose
-            raw shapes differ pair nothing. A head node reached by two matching parts, such as a
-            statement and the unchanged block that holds it, takes only what it is still owed, so
-            it cannot spend the departure its twin elsewhere needs."""
         scope = move.left.module.scope(move.left.node)
         scopes = move.left.module.names.found
         for gave, took in zip(move.gave, move.took, strict=True):
@@ -446,14 +357,6 @@ class ProvedMove(Family, ABC, root=True, affix='Move'):
                     credited[new] += paid
 
 class FieldExtraction(ProvedMove):
-    """Fields a class gave up to the one new class it now holds in a typed field.
-
-    The held field's annotation is the provenance edge: an old class present at both
-    revisions newly declares one field typed as one class absent from the base, and no other
-    old class holds that class. Each field the old class lost, declared once in the new class
-    under the same name with the same type (typing.Annotated metadata aside) and the same
-    default, carries its occurrences there.
-    """
     @classmethod
     def moves(cls, changed: ChangedModules) -> Iterator[Move]:
         existing = {name for classes in changed.bases.values() for name in classes}
@@ -467,18 +370,6 @@ class FieldExtraction(ProvedMove):
                     if not owner.binds(field) and field in held.fields and base.declared(field).same(held.declared(field)): yield Move(base, tuple(base.compared(field)), held, tuple(held.compared(field)))
 
 class DefinitionRename(ProvedMove):
-    """A definition renamed in place: the parts it shares, unchanged, with the one new
-    definition that replaced it in the same scope.
-
-    The pairing is the provenance edge. In one changed module and one enclosing scope (the
-    module, a class or a function), a definition gone at the head and a definition new at the
-    head replace each other when each is the other's one best match by unchanged parts
-    (decorators, parameters, return annotation, top-level statements). The scope is the
-    same, so every name, ``self``, ``super`` and a mangled name mean what they meant; a body
-    moved into another class means something else and is written, as MemberRelocation
-    decides. Only the shared unchanged parts carry their occurrences: a part added or edited
-    is written, and a deletion elsewhere, or one that is nobody's unique match, pays nothing.
-    """
     @classmethod
     def moves(cls, changed: ChangedModules) -> Iterator[Move]:
         for source in changed.sources:
@@ -490,18 +381,15 @@ class DefinitionRename(ProvedMove):
             for scope in sorted(gone.keys() & new.keys()): yield from cls.renamed(gone[scope], new[scope])
     @classmethod
     def renamed(cls, gone: list[DeclaredDefinition], new: list[DeclaredDefinition]) -> Iterator[Move]:
-        """The moves of each definition renamed inside one enclosing scope."""
         for old, replacement in cls.replacements(gone, new):
             pending = {shape: [part for part in old.parts if ast.dump(part) == shape] for shape in old.shapes}
             for part in replacement.parts:
                 if pending.get((shape := ast.dump(part))): yield Move(old, (pending[shape].pop(0),), replacement, (part,))
     @staticmethod
     def replacements(gone: list[DeclaredDefinition], new: list[DeclaredDefinition]) -> Iterator[tuple[DeclaredDefinition, DeclaredDefinition]]:
-        """Each gone definition paired with the new one that is its unique best match, and whose unique best match it is in turn."""
         shared = {(old, replacement): sum((old.shapes & replacement.shapes).values()) for old in gone for replacement in new}
         type Pair = tuple[DeclaredDefinition, DeclaredDefinition]
         def best(candidates: list[Pair]) -> tuple[Pair, ...]:
-            """The one candidate sharing the most parts, or none on a tie or nothing shared."""
             match (ranked := sorted(candidates, key=shared.__getitem__, reverse=True)):
                 case [top, second, *_] if shared[top] == shared[second]: return ()
                 case [top, *_] if shared[top]: return (top,)
@@ -511,16 +399,6 @@ class DefinitionRename(ProvedMove):
                 if best([(other, pair[1]) for other in gone]) == (pair,): yield pair
 
 class MemberRelocation(ProvedMove):
-    """A method a class gave up to its direct parent, unchanged.
-
-    The parent is the provenance edge: at both revisions one direct base of the class resolves
-    to the parent's own declaration, the class no longer binds the method at the head, the
-    parent binds it once at the head and not at all at the base, and the definition is the
-    same, decorators, signature and body. Every name the definition reads from outside itself
-    resolves to the same owner from the parent's scope as it did from the class's. A method
-    that calls super, reads __class__ or spells a private name the compiler mangles with its
-    class's name means something else in another class and moves nothing.
-    """
     @classmethod
     def moves(cls, changed: ChangedModules) -> Iterator[Move]:
         by_base = {key: pair for pair in changed.kept for key in pair[0].identity.keys()}
@@ -533,7 +411,6 @@ class MemberRelocation(ProvedMove):
                             yield Move(child, (old,), parent, (new,))
     @staticmethod
     def portable(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-        """Whether the definition means the same in any class: no super, no __class__, no private name the compiler would mangle with the enclosing class's name."""
         for node in ast.walk(function):
             match node:
                 case ast.Name(id='super' | '__class__'): return False
@@ -543,10 +420,6 @@ class MemberRelocation(ProvedMove):
         return True
     @staticmethod
     def owners(declared: DeclaredClass, function: ast.FunctionDef | ast.AsyncFunctionDef) -> NominalProof:
-        """What the definition's outside names refer to, read from its class's scope: the names
-        its decorators, defaults and annotations read, and every global its body reads, each
-        resolved to its owning module and name. A global declaration, a name the class body
-        binds or one the module's declarations cannot resolve proves nothing."""
         table = symtable.symtable(ast.unparse(function), declared.module.path, 'exec')
         names = {symbol.get_name() for symbol in table.get_symbols() if symbol.get_name() != function.name}
         for child in MemberRelocation.nested(table):
@@ -556,23 +429,13 @@ class MemberRelocation(ProvedMove):
         return declared.module.identity(declared.node, ast.Tuple(elts=[ast.Name(id=name) for name in sorted(names)]))
     @staticmethod
     def nested(table: symtable.SymbolTable) -> Iterator[symtable.SymbolTable]:
-        """Every scope inside the table, the definition's own first."""
         for child in table.get_children():
             yield child
             yield from MemberRelocation.nested(child)
 
 class CleanChangedLines(NonBlockingCompared, OccurrenceMeasure):
-    """No occurrence may be written, even when another occurrence is deleted.
-
-    An occurrence is identified by its enclosing scope and its source text, so rewriting
-    the rest of a line around an unchanged occurrence writes nothing new, while a different
-    occurrence elsewhere never pays for a new one. Scopes are class and function names, not
-    modules, so an occurrence that leaves one changed module and arrives in another, as a
-    class moved between files, is the same occurrence moved, not a new one written.
-    """
     @classmethod
     def introduced(cls, repo: Project, base: str, head: str, paths: tuple[str, ...], departed_from: tuple[str, ...]) -> dict[FileCount, list[int]]:
-        """Each strict measure's sites on each path's changed lines. Occurrences that left the changed modules in ``departed_from`` (those present at the base) pay for the same occurrences arriving elsewhere, and for those a proved move carried."""
         sources = [ChangedSource.read(repo, base, head, path) for path in paths]
         left = [ChangedSource.departed(repo, base, head, path) for path in departed_from]
         changed = ChangedModules(tuple(sources), tuple(left))
@@ -588,30 +451,17 @@ class CleanChangedLines(NonBlockingCompared, OccurrenceMeasure):
         return found
     @classmethod
     def identities(cls, repo: Project, module: ModuleScope) -> Counter[tuple[str, str]]:
-        """Every occurrence in the module, keyed by its scope and source text."""
         scopes = module.names.found
         found: Counter[tuple[str, str]] = Counter()
         for node in cls.sites(repo, module):
             if (count := cls.occurrences(node)): found[scopes[node], cls.occurrence_text(node)] += count
         return found
     @classmethod
-    def occurrence_text(cls, node: ast.AST) -> str:
-        """What makes an occurrence the same one at both revisions: its whole source text, unless the measure counts something narrower inside the node."""
-        return ast.unparse(node)
+    def occurrence_text(cls, node: ast.AST) -> str: return ast.unparse(node)
     @classmethod
-    def missing(cls, head: Counts, introduced: dict[FileCount, list[int]]) -> list[MeasureCount]:
-        """A file with occurrences at the head but no introduced-site report is unproved: only an explicit report, even an empty one, says no occurrence there is new."""
-        return [key for key, value in head.items() if cls.owns(key) and value > 0 and (key not in introduced)]
+    def missing(cls, head: Counts, introduced: dict[FileCount, list[int]]) -> list[MeasureCount]: return [key for key, value in head.items() if cls.owns(key) and value > 0 and (key not in introduced)]
     @classmethod
     def changed_sites(cls, repo: Project, source: ChangedSource, departed: Counter[tuple[str, str]], extracted: Counter[ast.AST]) -> list[int]:
-        """The line of each occurrence written there that the base lacks and no changed module
-            gave up; a moved occurrence spends the departure it came from, and an occurrence a
-            proved move carried spends its credit.
-
-            An occurrence is its scope and text, not its lines: one whose identity is new is
-            written even where the patch kept its lines, as when Git aligns a method's unchanged
-            text across the class header that moved around it. Occurrences on changed lines are
-            paid first, so a site points at the line that changed when one did."""
         scopes = source.head.names.found
         unwritten = cls.identities(repo, source.head)
         unwritten.subtract(cls.identities(repo, source.base))
@@ -645,11 +495,9 @@ def compare(repo: Project, base: str, head: str, root: str, workers: int, measur
     with repo.pool(workers) as pool:
         parts = {measure: [pool.submit(part) for part in measure.parts(repo, base, head, paths, root)] for measure in measures}
         sites = [pool.submit(CleanChangedLines.introduced, repo, base, head, tuple(sorted(paths & repo.python_paths(head, root))), tuple(sorted(paths & repo.python_paths(base, root))))]
-        combined = {}
         results: dict[type[Runner], list] = {measure: [] for measure in measures}
         owners = {future: measure for measure, futures in parts.items() for future in futures}
-        for measure in measures:
-            if not parts[measure]: combined[measure] = measure.combine([], repo, base, head, paths, root)
+        combined = {measure: measure.combine([], repo, base, head, paths, root) for measure in measures if not parts[measure]}
         for future in as_completed(owners):
             if (measure := owners[future]) not in combined and all((part.done() for part in parts[measure])):
                 results[measure] = [part.result() for part in parts[measure]]
@@ -665,8 +513,6 @@ def compare(repo: Project, base: str, head: str, root: str, workers: int, measur
     return dataclasses.replace(comparison, found=found)
 
 def gate(repo: Project, base: str, head: str, root: str, workers: int) -> int:
-    """Compare every declared measure, print the JSON report on stdout and what grew on
-    stderr, and answer the exit status: 1 when the change grows a blocking measure."""
     repo.prune()
     result = compare(repo, base, head, root, workers, Compared.members())
     # Flushed first: stdout is block-buffered into a pipe, and the growth lines must end the log.
@@ -682,7 +528,6 @@ def gate(repo: Project, base: str, head: str, root: str, workers: int) -> int:
     return int(result.failed)
 
 def main(project: Project, arguments: list[str] | None=None) -> int:
-    """The gate's command line, over the project an entry declares."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True, help='Repository-relative production source directory')
     parser.add_argument('--base', required=True)

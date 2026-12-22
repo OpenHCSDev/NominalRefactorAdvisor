@@ -1,10 +1,3 @@
-"""The pattern catalog's index, derived from the rung files' own headings.
-
-Each rung file declares its title (`# Title: question`) and its entries (`## ID Title`).
-README.md's file list and index are this module's output, never a hand edit:
-`python -m nominal_refactor_advisor.audit.catalog` rewrites them.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import re
@@ -17,7 +10,6 @@ Entry = declare_record('Entry', [('pattern', 'str'), ('title', 'str')], namespac
 
 @dataclass(frozen=True)
 class Rung:
-    """One rung file; its reading position is its place in `Catalog.rungs`."""
     path: Path
     TITLE: ClassVar[re.Pattern[str]] = re.compile('\\A# ([^:\\n]+)')
     ENTRY: ClassVar[re.Pattern[str]] = re.compile('^## ([A-Z]+-\\d+) (.+)$', re.M)
@@ -45,9 +37,7 @@ class Catalog:
     def members(self) -> tuple[Rung, ...]: return tuple((Rung(self.root / name) for name in self.rungs))
     def files_line(self) -> str: return '- Files: ' + ' · '.join((rung.link for rung in self.members()))
     def index(self) -> str: return self.INDEX + '\n' + '\n\n'.join((rung.section() for rung in self.members())) + '\n'
-    def rendered(self) -> str:
-        head = self.readme.read_text(encoding='utf-8').partition(self.INDEX)[0]
-        return self.FILES.sub(self.files_line(), head) + self.index()
+    def rendered(self) -> str: return self.FILES.sub(self.files_line(), self.readme.read_text(encoding='utf-8').partition(self.INDEX)[0]) + self.index()
     def write(self) -> None: self.readme.write_text(self.rendered(), encoding='utf-8')
 
 if __name__ == '__main__': Catalog().write()

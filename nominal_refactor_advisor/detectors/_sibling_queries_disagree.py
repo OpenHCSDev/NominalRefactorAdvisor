@@ -1,9 +1,3 @@
-"""Detector for one function reading a query and that query's filtered sibling.
-
-`CheckpointingMode.native_candidates_for_vram` is `candidates_for_vram` with the offloading
-members filtered out. `from_live_vram` takes its batch ceiling from the native query and its
-modes from `modes_for_vram`, which reads the unfiltered one: two answers to "which modes may
-this envelope run", combined as if they agreed."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -25,7 +19,6 @@ _OWN_RECEIVERS = frozenset((kind.receiver for kind in DispatchKind.__subclasses_
 MethodCall = declare_record('MethodCall', [('receiver', 'str'), ('method', 'str'), ('lineno', 'int'), ('arguments', 'tuple[str, ...]')], namespace={'token': property(lambda self: f'{self.receiver}.{self.method}@{self.lineno}')})
 
 def _reads_tuple(node: ast.AST) -> tuple[str, ...]:
-    """Sorted unique local names and call tokens read inside `node`."""
     found: set[str] = set()
     stack: list[ast.AST] = [node]
     while stack:
@@ -44,7 +37,6 @@ def _target_names(target: ast.AST) -> Iterator[str]:
 _LEAF_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.arg, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom))
 
 def _extract_function_facts(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[MethodCall, ...], tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], tuple[str, ...]]:
-    """Single-BFS extraction of calls, flows, iterated filters, and subset returns."""
     calls: list[MethodCall] = []
     flows: list[tuple[str, tuple[str, ...]]] = []
     bound: dict[str, ast.expr] = {}
@@ -59,8 +51,7 @@ def _extract_function_facts(function: ast.FunctionDef | ast.AsyncFunctionDef) ->
         if node_type is ast.Call:
             match node:
                 case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)):
-                    arg_names: set[str] = set()
-                    for argument in node.args: arg_names.update(_reads_tuple(argument))
+                    arg_names: set[str] = {_item for argument in node.args for _item in _reads_tuple(argument)}
                     for keyword in node.keywords: arg_names.update(_reads_tuple(keyword.value))
                     calls.append(MethodCall(receiver, method, node.lineno, tuple(sorted(arg_names))))
         elif node_type is ast.Assign:
@@ -70,8 +61,7 @@ def _extract_function_facts(function: ast.FunctionDef | ast.AsyncFunctionDef) ->
                 if type(target) is ast.Name:
                     bound[target.id] = node.value
                     flows.append((target.id, sources))
-                else:
-                    for target_name in _target_names(target): flows.append((target_name, sources))
+                else: flows.extend(((target_name, sources) for target_name in _target_names(target)))
         elif node_type is ast.AnnAssign or node_type is ast.AugAssign:
             match node:
                 case ast.AnnAssign(target=ast.Name(id=name), value=value) | ast.AugAssign(target=ast.Name(id=name), value=value) if value is not None: flows.append((name, _reads_tuple(value)))
@@ -90,17 +80,11 @@ def _extract_function_facts(function: ast.FunctionDef | ast.AsyncFunctionDef) ->
             for generator in node.generators:
                 match generator.iter:
                     case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS: filters.add(method)
-    subset: set[str] = set()
-    for ret_value in returns: subset.update(_subset(ret_value, bound))
+    subset: set[str] = {_item for ret_value in returns for _item in _subset(ret_value, bound)}
     return (tuple(calls), tuple(flows), tuple(sorted(filters)), tuple(sorted(subset)))
 
 @dataclass(frozen=True)
 class FunctionCallsSite(DetailNamedSite, RestatingSite):
-    """One function, the class that declares it, its calls, and the queries it filters.
-
-    `filters` names every method whose result this function iterates itself, so it already
-    splits that result's members; `subset_of` names those whose `if`-filtered elements,
-    unmapped, are what it returns: the function is that method's filtered sibling."""
     class_symbol: str
     parameters: tuple[str, ...]
     calls: tuple[MethodCall, ...]
@@ -108,7 +92,6 @@ class FunctionCallsSite(DetailNamedSite, RestatingSite):
     filters: tuple[str, ...]
     subset_of: tuple[str, ...]
     def derived_from(self, call: MethodCall) -> frozenset[str]:
-        """The local names whose value is computed, at any distance, from `call`'s result."""
         derived = {call.token}
         changed = True
         while changed:
@@ -127,12 +110,11 @@ def _parameters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, 
 def _filtered_methods(node: ast.AST) -> Iterator[str]:
     if isinstance(node, COMPREHENSION_NODES):
         for generator in node.generators:
-            if not generator.ifs: continue
-            match generator.iter:
-                case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS: yield method
+            if generator.ifs:
+                match generator.iter:
+                    case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS: yield method
 
 def _subset(node: ast.expr | None, bound: dict[str, ast.expr], seen: frozenset[str]=frozenset()) -> Iterator[str]:
-    """The query a returned expression is a pure subset of: a comprehension yielding its own loop target, directly, through a local name, or as the left side of `or fallback`. `seen` stops at a name bound from itself (`x = x or y`)."""
     match node:
         case ast.Name(id=name) if name in bound and name not in seen: yield from _subset(bound[name], bound, seen | {name})
         case ast.BoolOp(op=ast.Or(), values=[first, *_]): yield from _subset(first, bound, seen)
@@ -141,7 +123,6 @@ def _subset(node: ast.expr | None, bound: dict[str, ast.expr], seen: frozenset[s
             yield from _filtered_methods(node)
 
 class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
-    """Per-module projection of every function's method calls and filtered siblings."""
     item_type = FunctionCallsModule
     cache_payload_max_bytes = 2000000
     focused_report_local_only = False
@@ -162,13 +143,11 @@ SiblingQueryRead = declare_record('SiblingQueryRead', [('reader', 'FunctionCalls
 
 @dataclass(frozen=True)
 class WrappedSiblingQueryRead(SiblingQueryRead):
-    """The unfiltered query reached through `wrapper`, a method that reads it and not the filtered sibling."""
     wrapper: FunctionCallsSite
     def through(self) -> str: return f' through `{self.wrapper.symbol}`'
     def sites(self) -> tuple[FunctionCallsSite, ...]: return (*super().sites(), self.wrapper)
 
 class _MethodResolver:
-    """Resolves `receiver.method` to the declaring method through the declared MRO."""
     def __init__(self, class_index: CompactClassFamilyIndex, sites: Sequence[FunctionCallsSite]) -> None:
         self.authority = class_index.declared_mro_authority
         self.known = class_index.classes_by_symbol
@@ -228,22 +207,19 @@ def _sibling_reads(class_index: CompactClassFamilyIndex, modules: Sequence[Funct
             query_key = _site_key(query)
             if reader_key == filtered_key or reader_key == query_key or query.name in reader.filters: continue
             candidates: list[SiblingQueryRead] = [SiblingQueryRead(reader, filtered, query, filtered_call, call) for call in calls_by_key.get(query_key, ())]
-            for call, wrapper, wrapper_key in resolved:
-                if wrapper_key == filtered_key or wrapper_key == query_key: continue
-                if query_key in (inner_keys := _inner_keys(wrapper)) and filtered_key not in inner_keys: candidates.append(WrappedSiblingQueryRead(reader, filtered, query, filtered_call, call, wrapper))
+            candidates.extend((WrappedSiblingQueryRead(reader, filtered, query, filtered_call, call, wrapper) for call, wrapper, wrapper_key in resolved if not (wrapper_key == filtered_key or wrapper_key == query_key) if query_key in (inner_keys := _inner_keys(wrapper)) and filtered_key not in inner_keys))
             for read in candidates:
                 if bool(reader.derived_from(read.filtered_call).intersection(read.query_call.arguments) or reader.derived_from(read.query_call).intersection(read.filtered_call.arguments)):
                     yield read
                     break
 
 class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
-    """Detect a function reading a query and the filtered sibling of that query."""
     detector_id = 'sibling_queries_disagree_in_one_function'
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_projected = tuple((item for item in scope_context.target_items_by_family.get(FunctionCallsProjectionFamily, ()) if isinstance(item, FunctionCallsModule)))
-        if not (target_sites := tuple((site for mod in target_projected for site in mod.sites))): return {}
+        if not (target_sites := tuple((site for mod in tuple((item for item in scope_context.target_items_by_family.get(FunctionCallsProjectionFamily, ()) if isinstance(item, FunctionCallsModule))) for site in mod.sites))):
+            return {}
         class_index = scope_context.class_index
         authority = class_index.declared_mro_authority
         known = class_index.classes_by_symbol
@@ -257,22 +233,22 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
         own_recv_group = '|'.join((re.escape(recv) for recv in sorted(_OWN_RECEIVERS)))
         for site in target_sites:
             for call in site.calls:
-                if (receiver := (site.class_symbol if call.receiver in _OWN_RECEIVERS else single_by_leaf.get(call.receiver, ''))) not in known: continue
-                for owner in authority.lookup_prefix(receiver):
-                    if (owner_cls := known.get(owner.symbol)) is None or (call.method not in owner_cls.method_names and call.method not in owner_cls.abstract_method_names): continue
-                    hop1_mods.add(owner_cls.module_name)
-                    if site.class_symbol and owner_cls.module_name not in target_mods and (site.name not in watch_reader_names) and ('for ' in (owner_src := sources_by_mod.get(owner_cls.module_name, ''))) and ('if ' in owner_src) and (re.search(f'\\b(?:{own_recv_group})\\s*\\.\\s*{re.escape(call.method)}\\s*\\(', owner_src) is not None):
-                        watch_reader_names.add(site.name)
-                    break
+                if (receiver := (site.class_symbol if call.receiver in _OWN_RECEIVERS else single_by_leaf.get(call.receiver, ''))) in known:
+                    for owner in authority.lookup_prefix(receiver):
+                        if (owner_cls := known.get(owner.symbol)) is None or (call.method not in owner_cls.method_names and call.method not in owner_cls.abstract_method_names): continue
+                        hop1_mods.add(owner_cls.module_name)
+                        if site.class_symbol and owner_cls.module_name not in target_mods and (site.name not in watch_reader_names) and ('for ' in (owner_src := sources_by_mod.get(owner_cls.module_name, ''))) and ('if ' in owner_src) and (re.search(f'\\b(?:{own_recv_group})\\s*\\.\\s*{re.escape(call.method)}\\s*\\(', owner_src) is not None):
+                            watch_reader_names.add(site.name)
+                        break
         target_methods_map = {(site.class_symbol, site.name): site for site in target_sites if site.class_symbol}
         has_target_pair = False
         for site in target_sites:
-            if not site.subset_of or not site.class_symbol: continue
-            for query_name in site.subset_of:
-                if (query := target_methods_map.get((site.class_symbol, query_name))) is None or query.parameters != site.parameters: continue
-                has_target_pair = True
-                watch_reader_names.add(site.name)
-                watch_reader_names.add(query.name)
+            if not (not site.subset_of or not site.class_symbol):
+                for query_name in site.subset_of:
+                    if (query := target_methods_map.get((site.class_symbol, query_name))) is None or query.parameters != site.parameters: continue
+                    has_target_pair = True
+                    watch_reader_names.add(site.name)
+                    watch_reader_names.add(query.name)
         if not has_target_pair and (not hop1_mods): return {}
         req_mods = set(target_mods | hop1_mods)
         if watch_reader_names:

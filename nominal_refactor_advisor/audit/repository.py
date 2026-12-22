@@ -1,9 +1,3 @@
-"""The git boundary: everything read from git is decoded here, once, into typed values.
-
-Git's command lines and output formats are spelled only in Repository; every caller asks a
-typed question. A path a revision lacks has one answer, owned here: its contents are empty
-and its identity is the empty string."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import io
@@ -28,7 +22,6 @@ class Repository:
     def virtual_source_root(cls, repository_path: Path, revision: str) -> Path: return repository_path / GIT_SOURCE_VIRTUAL_DIR / revision
     @classmethod
     def virtual_source_text(cls, path: Path) -> str | None:
-        """Read immutable Git blob text for a `.nra-git-source/<rev>/<rel>` virtual path."""
         if GIT_SOURCE_VIRTUAL_DIR not in (parts := path.parts) or (marker_index := parts.index(GIT_SOURCE_VIRTUAL_DIR)) + 2 >= len(parts): return None
         repo_path = Path(*parts[:marker_index])
         revision = parts[marker_index + 1]
@@ -36,52 +29,30 @@ class Repository:
         try: return None if relative not in (repository := cls(repo_path)).python_paths(revision, '.') else repository.source(revision, relative)
         except (OSError, RuntimeError, ValueError): return None
     def _run(self, *args: str, input: bytes=b'') -> bytes:
-        """Git's output for one command, as bytes; a failing command fails loud."""
         if (result := subprocess.run(['git', '-C', str(self.path), *args], input=input, capture_output=True, timeout=20)).returncode != 0: raise RuntimeError(f"git {' '.join(args)}: {result.stderr.decode().strip()}")
         return result.stdout
     @staticmethod
-    def python(path: str) -> bool:
-        """Whether a path is a Python module."""
-        return path.endswith(".py")
-    def blob(self, ref: str, path: str) -> bytes:
-        """The file at the revision; a revision without it fails loud."""
-        return self._run("show", f"{ref}:{path}")
-    def identity(self, ref: str, path: str) -> str:
-        """The object a path names at the revision, a file's blob or a directory's tree; empty where the revision lacks the path."""
-        return entry.split(b'\t', 1)[0].split()[2].decode() if (entry := self._run('--literal-pathspecs', 'ls-tree', ref, '--', path)) else ''
-    def tracks(self, ref: str, path: str) -> bool:
-        """Whether the revision holds the path."""
-        return bool(self.identity(ref, path))
-    def has(self, commit: str) -> bool:
-        """Whether the clone holds the commit."""
-        return self._run('cat-file', '--batch-check=%(objecttype)', input=f'{commit}\n'.encode()).split() == [b'commit']
-    def contents(self, ref: str, path: str) -> bytes:
-        """The file at the revision, empty where the revision lacks it."""
-        return self.blob(ref, path) if self.tracks(ref, path) else b""
+    def python(path: str) -> bool: return path.endswith(".py")
+    def blob(self, ref: str, path: str) -> bytes: return self._run("show", f"{ref}:{path}")
+    def identity(self, ref: str, path: str) -> str: return entry.split(b'\t', 1)[0].split()[2].decode() if (entry := self._run('--literal-pathspecs', 'ls-tree', ref, '--', path)) else ''
+    def tracks(self, ref: str, path: str) -> bool: return bool(self.identity(ref, path))
+    def has(self, commit: str) -> bool: return self._run('cat-file', '--batch-check=%(objecttype)', input=f'{commit}\n'.encode()).split() == [b'commit']
+    def contents(self, ref: str, path: str) -> bytes: return self.blob(ref, path) if self.tracks(ref, path) else b""
     def source(self, ref: str, path: str) -> str: return self.blob(ref, path).decode()
-    def tree(self, ref: str) -> str:
-        """The revision's whole tree, by identity."""
-        return self._run("rev-parse", f"{ref}^{{tree}}").decode().strip()
-    def revision(self, ref: str) -> str:
-        """The commit a ref names."""
-        return self._run('rev-parse', '--verify', '--end-of-options', f'{ref}^{{commit}}').decode().strip()
+    def tree(self, ref: str) -> str: return self._run("rev-parse", f"{ref}^{{tree}}").decode().strip()
+    def revision(self, ref: str) -> str: return self._run('rev-parse', '--verify', '--end-of-options', f'{ref}^{{commit}}').decode().strip()
     def extract(self, ref: str, into: Path, *paths: str) -> None:
-        """Write the revision's tree, or only the paths under it, into a directory."""
         archive = self._run("archive", ref, *(("--", *paths) if paths else ()))
         subprocess.run(["tar", "-x", "-C", str(into)], input=archive, check=True, timeout=60)
     # Listings are read once per process: the measures pass commit identities, whose trees
     # never change.
     @cache
-    def python_paths(self, ref: str, root: str) -> frozenset[str]:
-        listing = self._run("ls-tree", "-rz", "--name-only", ref, "--", root)
-        return frozenset(path for path in listing.decode().split("\0") if self.python(path))
+    def python_paths(self, ref: str, root: str) -> frozenset[str]: return frozenset((path for path in self._run('ls-tree', '-rz', '--name-only', ref, '--', root).decode().split('\x00') if self.python(path)))
     @cache
     def production_paths(self, ref: str) -> frozenset[str]:
-        """Every Python path the revision tracks outside its declared test tree."""
         tests = at(self, ref)
         return frozenset((path for path in self.python_paths(ref, '.') if not any((Path(path).is_relative_to(tree) for tree in tests))))
     def blobs(self, ref: str, selected: set[str]) -> dict[str, str]:
-        """Each selected path's blob identity at the revision."""
         if not selected: return {}
         tree = self._run("--literal-pathspecs", "ls-tree", "-rz", ref, "--", *sorted(selected))
         identities = {}
@@ -94,7 +65,6 @@ class Repository:
         if identities.keys() != selected: raise ValueError("Git omitted a selected path")
         return identities
     def sources(self, ref: str, selected: set[str]) -> list[tuple[str, bytes]]:
-        """Read the selected Git blobs with one batch command."""
         if not selected: return []
         identities = {path: identity.encode() for path, identity in self.blobs(ref, selected).items()}
         objects = dict.fromkeys(identities.values())
@@ -108,18 +78,11 @@ class Repository:
         if stream.read(1): raise ValueError('Git returned unrequested objects')
         return [(path, blobs[identities[path]]) for path in sorted(selected)]
     def merge_base(self, a: str, b: str) -> str: return self._run("merge-base", a, b).decode().strip()
-    def merges(self, since: str, rev: str) -> tuple[Commit, ...]:
-        """The first-parent merges after one revision up to another, oldest first."""
-        return Commit.listed(self._run('log', '--first-parent', '--merges', '--reverse', Commit.format, f'{since}..{rev}'))
-    def added_at(self, rev: str, path: str) -> Commit:
-        """The first-parent commit that first added the path: when it became visible on the main line."""
-        return Commit.listed(self._run('log', '--first-parent', '--diff-filter=A', Commit.format, rev, '--', path))[-1]
-    def changes(self, base: str, head: str, root: str='.') -> tuple[Change, ...]:
-        """Each path the change touches under the root, with the moves Git detects."""
-        return tuple(Change.listed(iter(self._run('diff', '--find-renames', '--name-status', '-z', base, head, '--', root).split(b'\x00')[:-1])))
+    def merges(self, since: str, rev: str) -> tuple[Commit, ...]: return Commit.listed(self._run('log', '--first-parent', '--merges', '--reverse', Commit.format, f'{since}..{rev}'))
+    def added_at(self, rev: str, path: str) -> Commit: return Commit.listed(self._run('log', '--first-parent', '--diff-filter=A', Commit.format, rev, '--', path))[-1]
+    def changes(self, base: str, head: str, root: str='.') -> tuple[Change, ...]: return tuple(Change.listed(iter(self._run('diff', '--find-renames', '--name-status', '-z', base, head, '--', root).split(b'\x00')[:-1])))
     def python_changes(self, base: str, head: str, root: str) -> tuple[Change, ...]: return tuple(change for change in self.changes(base, head, root) if self.python(change.path))
     def changed_lines(self, base: str, head: str, path: str) -> frozenset[int]:
-        """The head's lines that the patch of one path changes."""
         patch = self._run('diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--inter-hunk-context=0', base, head, '--', path)
         lines: set[int] = set()
         for header in patch.decode().splitlines():
@@ -130,13 +93,11 @@ class Repository:
         return frozenset(lines)
 
 class Change(Family, ABC, root=True):
-    """One file's change between two revisions. Names are git's status letters."""
     path: str
     # How many paths git lists for this status: a move or a copy names its source too.
     arity: ClassVar[int] = 1
     @staticmethod
     def listed(fields: Iterator[bytes]) -> Iterator[Change]:
-        """The changes in git's ``--name-status -z`` fields: a status, then its paths."""
         for status in fields:
             member = Change.decode(status[:1].decode())
             yield member.from_paths([next(fields).decode() for _ in range(member.arity)])
@@ -145,17 +106,10 @@ class Change(Family, ABC, root=True):
     def from_paths(cls, paths: list[str]) -> Change: ...
     def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome: return census.measure(base, self.path)
     def after(self, census: MeasuredRevisions, rev: str) -> ParseOutcome: return census.measure(rev, self.path)
-    def touched(self) -> tuple[str, ...]:
-        """The paths whose content the change alters."""
-        return (self.path,)
-    def moved(self) -> tuple[tuple[str, str], ...]:
-        """The move from one path to another this change is, if it is one."""
-        return ()
-    def added(self) -> tuple[str, ...]:
-        """The path this change brings into the tree, if it brings one."""
-        return ()
+    def touched(self) -> tuple[str, ...]: return (self.path,)
+    def moved(self) -> tuple[tuple[str, str], ...]: return ()
+    def added(self) -> tuple[str, ...]: return ()
     def delta(self, census: MeasuredRevisions, base: str, rev: str) -> ParseOutcome:
-        """What this change added: after minus before. Deleting code counts as negative."""
         before, after = self.before(census, base), self.after(census, rev)
         match before, after:
             case Measured(tally=old), Measured(tally=new): return Measured(self.path, after.code_lines, new - old)
@@ -166,7 +120,6 @@ def _absent(path: str) -> ParseOutcome: return Measured(path, 0, Tally())
 
 @dataclass(frozen=True)
 class SinglePathChange(Change, abstract=True):
-    """A change identified by a single path."""
     path: str
     @classmethod
     def from_paths(cls, paths: list[str]) -> Self: return cls(paths[-1])
@@ -209,27 +162,17 @@ table = ('tool', 'pytest', 'ini_options')
 key = 'testpaths'
 
 def at(repo: Repository, ref: str) -> tuple[str, ...]:
-    """A revision without the configuration file declares no test tree."""
     declared = tomllib.loads(repo.contents(ref, file).decode())
     for section in table: declared = declared.get(section, {})
     return tuple(declared.get(key, ()))
 
 @dataclass(frozen=True)
 class ChangedPaths:
-    """The paths a change touches, and the moves Git pairs among them.
-
-    Both sides of a move are touched, including moves into or out of the declared production
-    source boundary, so each revision measures the path it has. A moved path's per-file counts
-    then compare at its head path, so moving a file adds nothing it did not already hold."""
     touched: frozenset[str]
     moved: tuple[tuple[str, str], ...]
     @cached_property
-    def destinations(self) -> dict[str, str]:
-        """Each moved path's head path."""
-        return dict(self.moved)
-    def at_head(self, path: str) -> str:
-        """Where a path is at the head: its move's destination, or itself."""
-        return self.destinations.get(path, path)
+    def destinations(self) -> dict[str, str]: return dict(self.moved)
+    def at_head(self, path: str) -> str: return self.destinations.get(path, path)
     @staticmethod
     @cache
     def of(repo: Repository, base: str, head: str) -> ChangedPaths:

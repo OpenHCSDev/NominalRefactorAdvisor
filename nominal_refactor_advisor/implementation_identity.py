@@ -1,4 +1,3 @@
-"""Declaration-derived implementation dependencies for persistent cache keys."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -25,7 +24,6 @@ _LEAF_NON_DEPENDENCY_TYPES: frozenset[type] = frozenset({str, int, float, bool, 
 
 @dataclass(frozen=True)
 class ImplementationSource:
-    """Content identity of one module reached from executable declarations."""
     module_name: str
     source_signature: str
     path: str = field(compare=False, repr=False)
@@ -38,18 +36,13 @@ class ImplementationSource:
         except OSError: return cls(module_name, _text_signature(str(path)), str(path))
         return cls(module_name, _source_signature((path_text := _resolved_source_path(source_path)), path_stat.st_mtime_ns, path_stat.st_size), path_text)
 
-def implementation_module_names(values: Iterable[object]) -> tuple[str, ...]:
-    """Return transitive module owners reachable from declared runtime values."""
-    return _ImplementationDependencyTraversal.for_values((declared_values := tuple(values))).collect(declared_values)
+def implementation_module_names(values: Iterable[object]) -> tuple[str, ...]: return _ImplementationDependencyTraversal.for_values((declared_values := tuple(values))).collect(declared_values)
 
-def declaration_implementation_module_names(declarations: Iterable[type[object]]) -> tuple[str, ...]:
-    """Derive implementation owners from nominal declarations and their MROs."""
-    return _declaration_implementation_module_names(tuple(declarations))
+def declaration_implementation_module_names(declarations: Iterable[type[object]]) -> tuple[str, ...]: return _declaration_implementation_module_names(tuple(declarations))
 _PACKAGE_ROOT = Path(__file__).resolve().parent
 _PACKAGE_PREFIX = __package__ or 'nominal_refactor_advisor'
 
 def _package_tree_fingerprint(package_root: Path) -> str:
-    """Derive a root-agnostic content fingerprint of every .py source under package_root."""
     resolved_root = package_root.resolve()
     rel_paths: list[str] = []
     for dirpath, dirnames, filenames in os.walk(resolved_root):
@@ -65,12 +58,10 @@ def _package_tree_fingerprint(package_root: Path) -> str:
         full_path = os.path.join(resolved_root, rel)
         try: payload = Path(full_path).read_bytes()
         except OSError: continue
-        file_digest = hashlib.blake2s(payload, digest_size=12).hexdigest()
-        hasher.update(f'{rel}\x00{file_digest}\n'.encode())
+        hasher.update(f'{rel}\x00{hashlib.blake2s(payload, digest_size=12).hexdigest()}\n'.encode())
     return hasher.hexdigest()
 
 def _declaration_cache_key(declaration_tuple: tuple[type[object], ...], package_root: Path, package_prefix: str) -> str | None:
-    """Return a stable cache key iff every declaration lives in a static module under package_root."""
     if not declaration_tuple: return None
     resolved_root = package_root.resolve()
     parts: list[str] = []
@@ -84,7 +75,6 @@ def _declaration_cache_key(declaration_tuple: tuple[type[object], ...], package_
     return ';'.join(parts)
 
 class _DeclarationIdentityDiskCache:
-    """Persistent declaration -> implementation module-names cache validated per reached module."""
     def __init__(self, *, package_root: Path, package_prefix: str, cache_dir: Path) -> None:
         self._package_root = package_root.resolve()
         self._package_prefix = package_prefix
@@ -175,7 +165,6 @@ def _default_declaration_disk_cache() -> _DeclarationIdentityDiskCache:
 
 @cache
 def _declaration_implementation_module_names(declaration_tuple: tuple[type[object], ...]) -> tuple[str, ...]:
-    """Kept for the process and persisted per package-tree fingerprint: the walk reads only imported declarations, which cannot change under a live process, and the package-tree stat fingerprint invalidates on any source edit under nominal_refactor_advisor."""
     if (cached := (disk_cache := _default_declaration_disk_cache()).get(declaration_tuple)) is not None: return cached
     computed = implementation_module_names(declaration_tuple)
     disk_cache.put(declaration_tuple, computed)
@@ -183,7 +172,6 @@ def _declaration_implementation_module_names(declaration_tuple: tuple[type[objec
 
 @dataclass(frozen=True)
 class _ImplementationDependencyTraversal:
-    """Walk executable declarations within their nominal package roots."""
     expansion_roots: frozenset[str]
     @classmethod
     def for_values(cls, values: tuple[object, ...]) -> _ImplementationDependencyTraversal: return cls(frozenset((module_name.partition('.')[0] for value in values if (module_name := _module_name(value)) is not None)))
@@ -193,26 +181,18 @@ class _ImplementationDependencyTraversal:
         for value in values: reached |= graph.reached_modules(value)
         return graph.module_names(reached)
 
-class AnswerDeclaration: """A declaration whose members compute the answers a cache holds (a detector)."""
+class AnswerDeclaration: pass
 AnswerFreeDeclaration = declare_member('AnswerFreeDeclaration', contributes_to=staticmethod(lambda owner: not issubclass(owner, AnswerFreeDeclaration) or issubclass(owner, AnswerDeclaration)))
 _DependencyNode = declare_record('_DependencyNode', [('value', 'object'), ('module_names', 'tuple[str, ...]'), ('dependencies', 'tuple[object, ...]')], slots=True)
 
 @dataclass
 class _DependencyGraph:
-    """Each value's node, derived once per scan for one set of expansion roots.
-
-    Every family's traversal walks the same declarations; deriving a node reads
-    the value's MRO, globals, annotations and closure, so it is done once and
-    shared. A node holds its value, so an identity is not reused while it lives.
-    """
     expansion_roots: frozenset[str]
     _nodes: dict[int, _DependencyNode] = field(default_factory=dict, init=False)
     _reached: dict[int, int] = field(default_factory=dict, init=False)
     _module_bits: dict[str, int] = field(default_factory=dict, init=False)
     _module_order: list[str] = field(default_factory=list, init=False)
-    def module_names(self, reached: int) -> tuple[str, ...]:
-        """The sorted module names a reach mask holds."""
-        return tuple(sorted((name for bit, name in enumerate(self._module_order) if reached >> bit & 1)))
+    def module_names(self, reached: int) -> tuple[str, ...]: return tuple(sorted((name for bit, name in enumerate(self._module_order) if reached >> bit & 1)))
     def _owner_mask(self, node: _DependencyNode) -> int:
         mask = 0
         for name in node.module_names:
@@ -222,13 +202,6 @@ class _DependencyGraph:
             mask |= bit
         return mask
     def reached_modules(self, root: object) -> int:
-        """Every owner module reachable from the value, as a mask over module names.
-
-            Each value's reach is derived once per graph, so the roots of every family
-            and detector share it instead of each walking the whole graph again. The
-            graph has cycles, so reach is assigned per strongly connected component
-            (Tarjan, iteratively): every member of a cycle reaches the same modules.
-            """
         if type(root) in _LEAF_NON_DEPENDENCY_TYPES: return 0
         if (known := self._reached.get(id(root))) is not None: return known
         order: dict[int, int] = {}
@@ -249,8 +222,7 @@ class _DependencyGraph:
             value, dependencies = frames[-1]
             value_id = id(value)
             for dependency in dependencies:
-                dependency_id = id(dependency)
-                if (finished := self._reached.get(dependency_id)) is not None: mask[value_id] |= finished
+                if (finished := self._reached.get((dependency_id := id(dependency)))) is not None: mask[value_id] |= finished
                 elif dependency_id not in order:
                     frames.append(enter(dependency))
                     break
@@ -293,10 +265,7 @@ class _DependencyGraph:
             return _DependencyNode(value, tuple(module_names), filtered)
         if isinstance(value, type) and expands_dependencies:
             for owner in value.__mro__:
-                if owner is object: continue
-                if AnswerFreeDeclaration.contributes_to(owner):
-                    for attr in vars(owner).values():
-                        if type(attr) not in _LEAF_NON_DEPENDENCY_TYPES: dependencies.append(attr)
+                if owner is not object and AnswerFreeDeclaration.contributes_to(owner): dependencies.extend((attr for attr in vars(owner).values() if type(attr) not in _LEAF_NON_DEPENDENCY_TYPES))
         elif is_dataclass(value) and (not isinstance(value, type)):
             module_names.append(value_type.__module__)
             dependencies.append(value_type)
@@ -309,9 +278,7 @@ class _DependencyGraph:
         return _DependencyNode(value, tuple(module_names), filtered)
 
 @sheddable_lru_cache(maxsize=16)
-def _dependency_graph(expansion_roots: frozenset[str]) -> _DependencyGraph:
-    """Process-cached dependency graph: reads only imported declarations, which cannot change during a live Python process."""
-    return _DependencyGraph(expansion_roots)
+def _dependency_graph(expansion_roots: frozenset[str]) -> _DependencyGraph: return _DependencyGraph(expansion_roots)
 
 def _module_name(value: object) -> str | None: return module_name if isinstance((module_name := (value.__name__ if isinstance(value, ModuleType) else getattr(value, '__module__', None))), str) else None
 
@@ -327,13 +294,11 @@ def _annotation_dependencies(function: object, function_globals: Mapping[str, ob
         if not isinstance(annotation, str):
             dependencies.append(annotation)
             continue
-        for name in _annotation_reference_names(annotation):
-            if (dependency := function_globals.get(name)) is not None: dependencies.append(dependency)
+        dependencies.extend((dependency for name in _annotation_reference_names(annotation) if (dependency := function_globals.get(name)) is not None))
     return tuple(dependencies)
 
 @sheddable_lru_cache(maxsize=4096)
 def _annotation_reference_names(annotation: str) -> tuple[str, ...]:
-    """Reuse syntax across scans; resolve each name in its own live globals."""
     if '.' not in annotation and "'" not in annotation and ('"' not in annotation): return tuple((tok for tok in _ANNOTATION_IDENT_RE.findall(annotation) if not keyword.iskeyword(tok)))
     try: annotation_tree = ast.parse(annotation, mode='eval')
     except SyntaxError: return ()

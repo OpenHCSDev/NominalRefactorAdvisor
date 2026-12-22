@@ -1,4 +1,3 @@
-"""Selected annotated-field metadata edits, retaining original source and bindings."""
 from __future__ import annotations
 import ast
 from dataclasses import dataclass
@@ -16,11 +15,6 @@ from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
 
 @dataclass(frozen=True)
 class FieldMetadataKeywordRemoval(SourceTextGeometry):
-    """Remove authored literal keywords from one declaration-selected metadata call.
-
-    Nominal binding and inert discarded expressions are checked. Whether the
-    removed metadata constraint is redundant belongs to the authored migration.
-    """
     snapshot: CodemodSourceSnapshot
     owner: ResolvedClassTarget
     callee: AstTargetDigest
@@ -32,18 +26,10 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
     @cached_property
     def bindings(self) -> ModuleNominalBindingAuthority: return ModuleNominalBindingAuthority(self.snapshot.parsed_module_for_source_path(self.owner.file_path))
     def stable_name(self, reference: ast.expr) -> str | None:
-        if (root := nominal_reference_root_name(reference)) is None or root in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.owner.node.body): return None
-        return before if (before := self.bindings.qualified_name_at(reference, line=self.owner.node.lineno)) == self.bindings.qualified_name_at(reference, line=None) else None
+        return None if (root := nominal_reference_root_name(reference)) is None or root in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.owner.node.body) else before if (before := self.bindings.qualified_name_at(reference, line=self.owner.node.lineno)) == self.bindings.qualified_name_at(reference, line=None) else None
     def candidates(self) -> tuple[ast.Call, ...]:
-        """Direct field declaration calls, including generated-column initializers.
-
-            Nested executable scopes are deliberately outside this binding proof.
-            """
         syntax = self.snapshot.parsed_module_for_source_path(self.owner.file_path).syntax_index
-        calls = []
-        for index, call in syntax.indexed_nodes_of_type(ast.Call):
-            if self.field not in (ancestors := syntax.ancestor_nodes(index)) or any((isinstance(ancestor, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for ancestor in ancestors)): continue
-            calls.append(call)
+        calls = [call for index, call in syntax.indexed_nodes_of_type(ast.Call) if not (self.field not in (ancestors := syntax.ancestor_nodes(index)) or any((isinstance(ancestor, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for ancestor in ancestors)))]
         return tuple(calls)
     @cached_property
     def call(self) -> ast.Call:
@@ -59,21 +45,16 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
             raise ValueError('Requested metadata keywords must occur exactly once')
         for keyword in selected: LiteralExpressionEffects(keyword.value).require_closed()
         return selected
-    def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
-        discarded = self.discarded
-        return self.empty_call_replacements() if not self.call.args and len(discarded) == len(self.call.keywords) else self.keyword_replacements()
+    def replacements(self) -> tuple[SourceTextSpanReplacement, ...]: return self.empty_call_replacements() if not self.call.args and len(self.discarded) == len(self.call.keywords) else self.keyword_replacements()
     def keyword_replacements(self) -> tuple[SourceTextSpanReplacement, ...]: return self.remove_separated_elements((*self.call.args, *self.call.keywords), self.discarded, self.call_argument_span(self.call))
-    def empty_call_replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
-        """An empty constructor remains meaningful unless elision was explicitly selected."""
-        return self.keyword_replacements()
+    def empty_call_replacements(self) -> tuple[SourceTextSpanReplacement, ...]: return self.keyword_replacements()
 
 class PrunedFieldMetadataKeywordRemoval(FieldMetadataKeywordRemoval):
-    """The authored contract also permits eliding this constructor when emptied."""
     @cached_property
     def annotation(self) -> ast.Subscript:
         annotation = self.field.annotation
-        name = f'{Annotated.__module__}.{Annotated.__qualname__}'
-        if not isinstance(annotation, ast.Subscript) or self.stable_name(annotation.value) != name: raise ValueError('Selected field must directly use the original typing.Annotated')
+        if not isinstance(annotation, ast.Subscript) or self.stable_name(annotation.value) != f'{Annotated.__module__}.{Annotated.__qualname__}':
+            raise ValueError('Selected field must directly use the original typing.Annotated')
         if not isinstance(annotation.slice, ast.Tuple) or len(annotation.slice.elts) < 2: raise ValueError('Selected annotation has no metadata entries')
         return annotation
     @property

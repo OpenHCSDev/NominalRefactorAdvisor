@@ -1,6 +1,5 @@
-"""Detect and repair omitted optional capability kwargs on class/static helpers."""
 from __future__ import annotations
-from typing import ClassVar
+from typing import ClassVar, TypeAlias
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
@@ -8,7 +7,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeAlias
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver
@@ -22,9 +20,7 @@ FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 _OptionalKwargMethod = declare_record('_OptionalKwargMethod', [('owner_symbol', 'str'), ('owner_file_path', 'str'), ('owner_line', 'int'), ('method_name', 'str'), ('optional_kwonly_names', 'tuple[str, ...]')])
 OmittedOptionalArgSite = declare_record('OmittedOptionalArgSite', [('caller_file_path', 'str'), ('caller_symbol', 'str'), ('caller_function', 'FunctionNode'), ('call', 'ast.Call'), ('call_line', 'int'), ('callee', '_OptionalKwargMethod'), ('omitted_param', 'str'), ('binding_source', 'str')])
 
-def _is_test_path(file_path: str) -> bool:
-    if 'tests' in (parts := set((path := Path(file_path)).parts)) or 'test' in parts: return True
-    return (name := path.name).startswith('test_') or name.endswith('_test.py')
+def _is_test_path(file_path: str) -> bool: return True if 'tests' in (parts := set((path := Path(file_path)).parts)) or 'test' in parts else (name := path.name).startswith('test_') or name.endswith('_test.py')
 
 def _decorator_terminal_name(decorator: ast.expr) -> str:
     match decorator:
@@ -41,9 +37,7 @@ _IDENT_TOKEN_RE = re.compile('[A-Za-z_][A-Za-z0-9_]*')
 
 def _annotation_is_builtin_scalar(annotation: ast.expr) -> bool: return bool((tokens := _IDENT_TOKEN_RE.findall(_STRING_LITERAL_RE.sub('', ast.unparse(annotation))))) and all((token in _SCALAR_ANNOTATION_TOKENS for token in tokens))
 
-def _is_eligible_kwarg(kwarg: ast.arg) -> bool:
-    if (name := kwarg.arg).startswith('_') or len(name) < 4: return False
-    return not _annotation_is_builtin_scalar(annotations[0]) if (annotations := declared_annotations(kwarg)) else name not in _GENERIC_SCALAR_PARAM_NAMES
+def _is_eligible_kwarg(kwarg: ast.arg) -> bool: return False if (name := kwarg.arg).startswith('_') or len(name) < 4 else not _annotation_is_builtin_scalar(annotations[0]) if (annotations := declared_annotations(kwarg)) else name not in _GENERIC_SCALAR_PARAM_NAMES
 
 def _optional_none_kwonly_names(function: FunctionNode) -> tuple[str, ...]:
     names: list[str] = []
@@ -69,7 +63,6 @@ def _collect_class_self_attrs(class_node: ast.ClassDef) -> frozenset[str]:
 
 @dataclass(frozen=True)
 class OptionalKwargMethodCatalog:
-    """Index of class/static methods with `*, param=None` and class `self.<attr>` ownership."""
     methods: dict[tuple[str, str], _OptionalKwargMethod]
     direct_self_attrs: dict[str, frozenset[str]]
     @classmethod
@@ -86,9 +79,9 @@ class OptionalKwargMethodCatalog:
                         if (kw_names := _optional_none_kwonly_names(stmt)):
                             methods[class_symbol, stmt.name] = _OptionalKwargMethod(owner_symbol=class_symbol, owner_file_path=module.file_path, owner_line=stmt.lineno, method_name=stmt.name, optional_kwonly_names=kw_names)
         for module in parsed_modules:
-            if _is_test_path(module.file_path): continue
-            for stmt in module.module.body:
-                if isinstance(stmt, ast.ClassDef): visit_class_body(module, stmt, (stmt.name,))
+            if not _is_test_path(module.file_path):
+                for stmt in module.module.body:
+                    if isinstance(stmt, ast.ClassDef): visit_class_body(module, stmt, (stmt.name,))
         return cls(methods=methods, direct_self_attrs=direct_self_attrs)
     def resolve_method(self, class_index: CompactClassFamilyIndex, receiver_symbol: str, method_name: str) -> _OptionalKwargMethod | None:
         if (direct := self.methods.get((receiver_symbol, method_name))) is not None: return direct
@@ -101,7 +94,6 @@ class OptionalKwargMethodCatalog:
         return frozenset(owned)
 
 class _EnclosingClass(ABC):
-    """Nominal representation of whether a scanned function sits inside a class."""
     @abstractmethod
     def has_first_param(self, function: FunctionNode, param_name: str) -> bool: raise NotImplementedError
     @abstractmethod
@@ -112,7 +104,6 @@ _NoEnclosingClass = declare_record('_NoEnclosingClass', _bases=(_EnclosingClass,
 
 @dataclass(frozen=True)
 class _NamedEnclosingClass(_EnclosingClass):
-    """Method enclosed by one scanned class declaration."""
     symbol: str
     def has_first_param(self, function: FunctionNode, param_name: str) -> bool: return bool((all_pos := (*function.args.posonlyargs, *function.args.args))) and all_pos[0].arg == param_name
     def owned_self_attrs(self, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex) -> frozenset[str]: return catalog.owned_self_attrs(class_index, self.symbol)
@@ -131,7 +122,6 @@ def _extract_target_names(target: ast.expr) -> tuple[str, ...]:
         case _: return ()
 
 def _statement_assigned_targets(stmt: ast.stmt) -> tuple[frozenset[str], frozenset[str]]:
-    """Return `(local_names, self_attr_names)` written by a top-level statement."""
     local_names: set[str] = set()
     self_attrs: set[str] = set()
     match stmt:
@@ -170,12 +160,9 @@ def _calls_in_statement_without_nested_defs(stmt: ast.stmt) -> list[ast.Call]:
 def _function_parameter_names(function: FunctionNode) -> frozenset[str]: return frozenset((arg.arg for arg in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs)))
 
 def _resolve_receiver_class(receiver: ast.expr, module_name: str, enclosing_class: _EnclosingClass, has_self: bool, has_cls: bool, class_index: CompactClassFamilyIndex, class_resolver: CompactClassReferenceResolver) -> str | None:
-    if (self_or_cls := enclosing_class.resolve_self_or_cls_symbol(receiver, has_self=has_self, has_cls=has_cls)) is not None: return self_or_cls
-    if (parts := _reference_parts(receiver)) is None: return None
-    return None if (resolved := class_resolver.symbol_for(module_name=module_name, reference_parts=parts)) is None or resolved not in class_index.classes_by_symbol else resolved
+    return self_or_cls if (self_or_cls := enclosing_class.resolve_self_or_cls_symbol(receiver, has_self=has_self, has_cls=has_cls)) is not None else None if (parts := _reference_parts(receiver)) is None else None if (resolved := class_resolver.symbol_for(module_name=module_name, reference_parts=parts)) is None or resolved not in class_index.classes_by_symbol else resolved
 
 def _none_narrowed_binding(test: ast.expr, *, on_true: bool) -> tuple[str | None, str | None]:
-    """Return `(local_name, self_attr)` proved `None` when `test` evaluates to `on_true`."""
     match test:
         case ast.Compare(left=subject, ops=[op], comparators=[ast.Constant(value=None)]):
             match op:
@@ -202,7 +189,6 @@ def _header_calls(stmt: ast.stmt) -> list[ast.Call]:
         case _: return []
 
 def _walk_statements_for_omitted_args(statements: Sequence[ast.stmt], *, module: ParsedModule, function: FunctionNode, caller_symbol: str, enclosing_class: _EnclosingClass, has_self: bool, has_cls: bool, bound_locals: frozenset[str], bound_self_attrs: frozenset[str], in_init: bool, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex, class_resolver: CompactClassReferenceResolver, out: list[OmittedOptionalArgSite]) -> frozenset[str]:
-    """Walk statements sequentially so only definitely-bound-before locals qualify."""
     current_locals = set(bound_locals)
     current_self_attrs = set(bound_self_attrs)
     for stmt in statements:
@@ -237,7 +223,7 @@ def _walk_statements_for_omitted_args(statements: Sequence[ast.stmt], *, module:
                     case ast.With(body=b) | ast.AsyncWith(body=b): sub_blocks.append(b)
                     case ast.Try(body=b, handlers=hs, orelse=o, finalbody=f):
                         sub_blocks.append(b)
-                        for h in hs: sub_blocks.append(h.body)
+                        sub_blocks.extend((h.body for h in hs))
                         sub_blocks.extend((o, f))
                 for block in sub_blocks:
                     if block:
@@ -251,7 +237,6 @@ def _walk_statements_for_omitted_args(statements: Sequence[ast.stmt], *, module:
     return frozenset(current_locals)
 
 def _explicit_keyword_names(call: ast.Call) -> frozenset[str] | None:
-    """Return explicit keyword argument names, or `None` if `**kwargs` unpacking is present."""
     names: set[str] = set()
     for kw in call.keywords:
         match kw:
@@ -261,17 +246,15 @@ def _explicit_keyword_names(call: ast.Call) -> frozenset[str] | None:
 
 def _inspect_calls(calls: Sequence[ast.Call], *, module: ParsedModule, function: FunctionNode, caller_symbol: str, enclosing_class: _EnclosingClass, has_self: bool, has_cls: bool, bound_locals: frozenset[str], bound_self_attrs: frozenset[str], assigned_locals: frozenset[str], assigned_self_attrs: frozenset[str], catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex, class_resolver: CompactClassReferenceResolver, out: list[OmittedOptionalArgSite]) -> None:
     for call in calls:
-        if not isinstance(call.func, ast.Attribute) or (method_name := call.func.attr).startswith('_') or method_name == function.name or ((passed_keywords := _explicit_keyword_names(call)) is None) or ((receiver_symbol := _resolve_receiver_class(call.func.value, module.module_name, enclosing_class, has_self, has_cls, class_index, class_resolver)) is None) or ((method_info := catalog.resolve_method(class_index, receiver_symbol, method_name)) is None):
-            continue
-        for param_name in method_info.optional_kwonly_names:
-            if param_name in passed_keywords or param_name in assigned_locals or param_name in assigned_self_attrs: continue
-            if param_name in bound_locals: binding_source = param_name
-            elif has_self and param_name in bound_self_attrs: binding_source = f'self.{param_name}'
-            else: continue
-            out.append(OmittedOptionalArgSite(caller_file_path=module.file_path, caller_symbol=caller_symbol, caller_function=function, call=call, call_line=call.lineno, callee=method_info, omitted_param=param_name, binding_source=binding_source))
+        if not (not isinstance(call.func, ast.Attribute) or (method_name := call.func.attr).startswith('_') or method_name == function.name or ((passed_keywords := _explicit_keyword_names(call)) is None) or ((receiver_symbol := _resolve_receiver_class(call.func.value, module.module_name, enclosing_class, has_self, has_cls, class_index, class_resolver)) is None) or ((method_info := catalog.resolve_method(class_index, receiver_symbol, method_name)) is None)):
+            for param_name in method_info.optional_kwonly_names:
+                if param_name in passed_keywords or param_name in assigned_locals or param_name in assigned_self_attrs: continue
+                if param_name in bound_locals: binding_source = param_name
+                elif has_self and param_name in bound_self_attrs: binding_source = f'self.{param_name}'
+                else: continue
+                out.append(OmittedOptionalArgSite(caller_file_path=module.file_path, caller_symbol=caller_symbol, caller_function=function, call=call, call_line=call.lineno, callee=method_info, omitted_param=param_name, binding_source=binding_source))
 
 def find_omitted_optional_args_in_module(module: ParsedModule, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex, class_resolver: CompactClassReferenceResolver) -> list[OmittedOptionalArgSite]:
-    """Find calls in `module` omitting an optional capability kwarg already bound at caller."""
     if _is_test_path(module.file_path): return []
     sites: list[OmittedOptionalArgSite] = []
     def visit_block(statements: Sequence[ast.stmt], class_stack: tuple[str, ...], prefix: str) -> None:
@@ -291,10 +274,8 @@ def find_omitted_optional_args_in_module(module: ParsedModule, catalog: Optional
     return sites
 
 def insert_keyword_argument(geometry: SourceTextGeometry, call: ast.Call, param_name: str, binding_source: str) -> SourceTextSpanReplacement:
-    """`param_name=binding_source` appended to the call's arguments, laid out as they are: inline, or on its own line when the closing parenthesis stands on its own."""
     call_start, call_end = geometry.required_node_offsets(call)
-    source = geometry.source
-    if call_end <= call_start or source[call_end - 1] != ')': raise NeedsInput(f'call at line {call.lineno} does not terminate at closing paren', NeededInput.PROOF)
+    if call_end <= call_start or (source := geometry.source)[call_end - 1] != ')': raise NeedsInput(f'call at line {call.lineno} does not terminate at closing paren', NeededInput.PROOF)
     close_offset = call_end - 1
     kw_text = f'{param_name}={binding_source}'
     def inserted(offset: int, text: str) -> SourceTextSpanReplacement: return SourceTextSpanReplacement.from_offsets(start_offset=offset, end_offset=offset, replacement_source=text)
@@ -309,7 +290,6 @@ def insert_keyword_argument(geometry: SourceTextGeometry, call: ast.Call, param_
 
 @dataclass(frozen=True)
 class PassAvailableOptionalArgProof:
-    """Source-reproved insertion of an omitted capability kwarg already bound at caller."""
     site: OmittedOptionalArgSite
     replacement: SourceTextSpanReplacement
     @classmethod
@@ -319,8 +299,7 @@ class PassAvailableOptionalArgProof:
         parsed = snapshot.parsed_module_for_source_path(file_path)
         class_index = snapshot.compact_class_index
         class_resolver = CompactClassReferenceResolver.from_index(snapshot.compact_class_projections, class_index)
-        catalog = OptionalKwargMethodCatalog.from_modules(snapshot.parsed_modules)
-        if len((matches := [site for site in find_omitted_optional_args_in_module(parsed, catalog, class_index, class_resolver) if site.call_line == call_line and site.omitted_param == param_name and (not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) or site.caller_function.lineno == target_node.lineno)])) != 1:
+        if len((matches := [site for site in find_omitted_optional_args_in_module(parsed, OptionalKwargMethodCatalog.from_modules(snapshot.parsed_modules), class_index, class_resolver) if site.call_line == call_line and site.omitted_param == param_name and (not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) or site.caller_function.lineno == target_node.lineno)])) != 1:
             raise NeedsInput(f'expected one omitted optional arg `{param_name}` at {file_path}:{call_line}, found {len(matches)}', NeededInput.PROOF)
         return cls(site=(site := matches[0]), replacement=insert_keyword_argument(SourceTextGeometry(snapshot.sources_by_file_path[file_path]), site.call, site.omitted_param, site.binding_source))
     def render_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]: return (SourceTextGeometry(snapshot.sources_by_file_path[self.site.caller_file_path]).nominal_edit(file_path=self.site.caller_file_path, replacements=(self.replacement,), rationale=rationale),)

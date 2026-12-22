@@ -1,6 +1,4 @@
-"""Syntactic measures: each counts one written pattern in a file's syntax, never by running it."""
 from __future__ import annotations
-import types
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 import collections
@@ -31,11 +29,6 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 MetadataKeys = declare_member('MetadataKeys', (ast.NodeVisitor,), generic_visit=lambda self, node: 1, visit_Dict=lambda self, node: sum((typing.cast(int, self.visit(key)) if key else 1 for key in node.keys)), visit_Constant=lambda self, node: int(isinstance(node.value, str)))
 
 class StringFieldMetadata(PerFileOccurrenceMeasure):
-    """Dataclass instructions belong to typed annotations, not metadata dictionaries.
-
-    Imported aliases are resolved at this Python boundary. Dynamic rebinding is
-    outside this syntactic guard's proof scope, as with the existing import guards.
-    """
     @staticmethod
     def sites(repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
         binding = DecoratorBinding.of(dataclasses.field, module)
@@ -47,7 +40,6 @@ class StringFieldMetadata(PerFileOccurrenceMeasure):
         return sum((typing.cast(int, MetadataKeys().visit(keyword.value)) for keyword in typing.cast(ast.Call, node).keywords if keyword.arg == metadata))
 
 class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
-    """ID-shaped fields and parameters retain their nominal kind instead of plain str."""
     @staticmethod
     def sites(repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
         for node in ast.walk(module.tree):
@@ -65,7 +57,6 @@ class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
                     case _: break
 
 class OwnInstanceWrites(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """A method body's object.__setattr__ calls on its own instance; nested scopes own theirs."""
     def __init__(self, instance: str) -> None:
         self.instance = instance
         self.found: list[ast.Call] = []
@@ -73,12 +64,10 @@ class OwnInstanceWrites(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Lambda(self, node: ast.Lambda) -> None: """A nested scope's writes are its own."""
     def visit_ClassDef(self, node: ast.ClassDef) -> None: """A nested scope's writes are its own."""
     def visit_Call(self, node: ast.Call) -> None:
-        written = [*map(ast.unparse, node.args[:1])]
-        if FrozenFieldWrite.occurrences(node) and written == [self.instance]: self.found.append(node)
+        if FrozenFieldWrite.occurrences(node) and [*map(ast.unparse, node.args[:1])] == [self.instance]: self.found.append(node)
         self.generic_visit(node)
 
 class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
-    """object.__setattr__ writes past a frozen class; only the class's own __post_init__ may write its own instance, because there the instance is still being constructed."""
     construction: typing.ClassVar[str] = '__post_init__'
     @classmethod
     def sites(cls, repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
@@ -104,16 +93,13 @@ class BannedVocabulary(CleanChangedLines, PerFileOccurrenceMeasure):
     words: typing.ClassVar[tuple[str, ...]] = ('admission', 'admit', 'custody', 'receipt')
     @staticmethod
     def spelled(node: ast.AST) -> str:
-        """The name a node declares or reads; a node that names nothing spells nothing."""
         match node:
             case ast.Name(id=name) | ast.Attribute(attr=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name) | ast.arg(arg=name) | ast.keyword(arg=str(name)): return name
         return ''
     @classmethod
     def occurrences(cls, node: ast.AST) -> int: return int(any((word in cls.spelled(node).casefold() for word in cls.words)))
     @classmethod
-    def occurrence_text(cls, node: ast.AST) -> str:
-        """A banned name is the same occurrence while its name stands, whatever the code around it does: rewriting a function's body or an attribute's receiver writes none."""
-        return cls.spelled(node)
+    def occurrence_text(cls, node: ast.AST) -> str: return cls.spelled(node)
     position = NamePosition()
     @classmethod
     def prose_lines(cls, source: ChangedSource) -> frozenset[int]:
@@ -124,16 +110,11 @@ class BannedVocabulary(CleanChangedLines, PerFileOccurrenceMeasure):
                     case [ast.Expr(value=ast.Constant(value=str(), lineno=first, end_lineno=int() as last)), *_]: docstrings.update(range(first, last + 1))
         return frozenset((line for token in source.tokens if token.type == tokenize.COMMENT or (token.type == tokenize.STRING and token.start[0] in docstrings) for line, text in enumerate(token.string.splitlines(), token.start[0]) if any((word in text.casefold() for word in cls.words))))
     @classmethod
-    def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]:
-        module = ChangedSource(filename, source, frozenset(), b'')
-        return sorted([*super().lines(repo, source, filename), *cls.prose_lines(module)])
+    def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]: return sorted([*super().lines(repo, source, filename), *cls.prose_lines(ChangedSource(filename, source, frozenset(), b''))])
     @classmethod
-    def changed_sites(cls, repo: Project, source: ChangedSource, departed: Counter[tuple[str, str]], extracted: Counter[ast.AST]) -> list[int]:
-        prose = cls.prose_lines(source) & source.lines
-        return [*super().changed_sites(repo, source, departed, extracted), *prose]
+    def changed_sites(cls, repo: Project, source: ChangedSource, departed: Counter[tuple[str, str]], extracted: Counter[ast.AST]) -> list[int]: return [*super().changed_sites(repo, source, departed, extracted), *cls.prose_lines(source) & source.lines]
 
 class NoneSpelling(MroDispatch):
-    """One node's spellings of absence as None, never evaluated code."""
     def __init__(self) -> None: self.found = 0
     @staticmethod
     def absent(node: ast.AST) -> bool:
@@ -162,15 +143,6 @@ class NoneSpelling(MroDispatch):
             case ast.keyword(arg='default', value=value): self.found += self.absent(value)
 
 class OutsideAbsenceBoundaries(OccurrenceMeasure):
-    """Capability: an absence measure reads nothing inside a boundary that meets None from
-    outside, a decoder reading it or an encoder writing it, declared with one of the project's
-    absence boundary decorators.
-
-    A decorator is read in the scope that evaluates it: a class body sees its own bindings and
-    every enclosing function's, a function body only the functions', so a name rebound by a
-    class, a parameter or a local marks nothing. The decorated def's own name is bound only
-    after its decorators run, so that binding never hides its own marker.
-    """
     @classmethod
     def sites(cls, repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
         top = BoundaryView.of(repo, module)
@@ -186,7 +158,6 @@ class OutsideAbsenceBoundaries(OccurrenceMeasure):
 
 @dataclass(frozen=True)
 class BoundaryView:
-    """The project's absence boundaries as one decorator-evaluating scope reads them: the scopes a decorator there is evaluated through, and the markers still binding through them, narrowed once per scope as the walk enters it."""
     module: ModuleScope
     boundaries: tuple[typing.Callable[..., object], ...]
     scopes: tuple[Scope, ...]
@@ -194,14 +165,8 @@ class BoundaryView:
     @classmethod
     def of(cls, repo: Project, module: ModuleScope) -> BoundaryView: return cls(module, (boundaries := repo.absence_boundaries()), (), tuple((DecoratorBinding.of(boundary, module) for boundary in boundaries)))
     def entering(self, scope: Scope) -> BoundaryView: return dataclasses.replace(self, scopes=(*self.scopes, scope), markers=tuple((marker.seen_from(self.module, scope) for marker in self.markers)))
-    def marks(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-        """Whether one of the def's decorators is a declared absence boundary. The carried
-            markers answer unless a decorator is spelled from the def's own name, as in
-            ``@decode def decode``: only that spelling can have been hidden by the def's own
-            binding, so only then are the markers read again without it."""
-        return self.unshadowed(node) if any((ast.unparse(decorator).split('.')[0] == node.name for decorator in node.decorator_list)) else any((marker.marks(decorator) for marker in self.markers for decorator in node.decorator_list))
+    def marks(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return self.unshadowed(node) if any((ast.unparse(decorator).split('.')[0] == node.name for decorator in node.decorator_list)) else any((marker.marks(decorator) for marker in self.markers for decorator in node.decorator_list))
     def unshadowed(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-        """The markers read through these scopes before the def binds its own name."""
         itself = frozenset({node})
         for boundary in self.boundaries:
             marker = DecoratorBinding.of(boundary, self.module, itself)
@@ -210,11 +175,6 @@ class BoundaryView:
         return False
 
 class NoneAbsence(CleanChangedLines, OutsideAbsenceBoundaries, PerFileOccurrenceMeasure):
-    """Absence spelled as None: ``is None`` tests, annotations that allow None, ``default=None``.
-
-    Absence belongs to a declared null member that answers for itself; an absence boundary's
-    body is not counted.
-    """
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         spelling = NoneSpelling()
@@ -222,7 +182,6 @@ class NoneAbsence(CleanChangedLines, OutsideAbsenceBoundaries, PerFileOccurrence
         return spelling.found
 
 class NoneIdentity(NodeCount):
-    """``is None`` and ``is not None`` tests, read by NoneSpelling's own comparison arm."""
     weight = 1
     node_types = (ast.Compare,)
     @classmethod
@@ -233,7 +192,6 @@ class NoneIdentity(NodeCount):
         return spelling.found
 
 class RawRecordShapes(PerFileMeasure):
-    """Reuse the overlay's raw-shape detector for every production file."""
     @classmethod
     def count(cls, repo: Project, source: bytes, filename: str) -> int:
         text = source.decode()
@@ -241,7 +199,6 @@ class RawRecordShapes(PerFileMeasure):
         return sum((1 for facts in package.functions[filename] for _finding in RawShape.from_facts(facts, package)))
 
 class FunctionLocalImport(PerFileMeasure, LocatedSource):
-    """Imports executed inside a function, including nested local classes."""
     class Collector(ast.NodeVisitor):
         def __init__(self) -> None:
             self.depth = 0
@@ -259,7 +216,6 @@ class FunctionLocalImport(PerFileMeasure, LocatedSource):
         return collector.found
 
 class EnumDeclaration(PerFileOccurrenceMeasure, NodeCount):
-    """Classes built on the standard enum types: a family whose members cannot own their behaviour, so every case is decided by a switch outside it. A subclass of a project's own enum is counted where that enum is declared."""
     node_types = ClassDefinition.members
     bases: typing.ClassVar[frozenset[str]] = frozenset((name for name, value in vars(enum).items() if isinstance(value, type) and issubclass(value, enum.Enum)))
     @staticmethod
@@ -269,7 +225,6 @@ class EnumDeclaration(PerFileOccurrenceMeasure, NodeCount):
         return 0
 
 class ForeignFieldSpellings(PerFileOccurrenceMeasure):
-    """Literal identifier-spelling rosters used as loop inputs."""
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
@@ -304,7 +259,6 @@ class BroadExceptDefault(PerFileOccurrenceMeasure):
     def occurrences(cls, node: ast.AST) -> int: return int(isinstance(node, ast.ExceptHandler) and cls.broad(node.type) and any((cls.returns_default(statement) for statement in node.body)))
 
 class BroadExcept(PatternMeasure):
-    """A handler that catches every error: no type, or one of BroadExceptDefault's names."""
     weight = 2
     node_types = (ast.ExceptHandler,)
     @classmethod
@@ -314,7 +268,6 @@ class BroadExcept(PatternMeasure):
         return False
 
 class BroadSwallow(CleanChangedLines, BroadExceptDefault):
-    """A broad handler without a raise hides the failure, whatever it returns."""
     broad_names = frozenset({'Exception', 'BaseException', 'ValueError', 'RuntimeError', 'OSError', 'TypeError', 'KeyError', 'AttributeError', 'LookupError'})
     suppressed_names = broad_names | {'ConnectionError', 'TimeoutError'}
     @classmethod
@@ -324,11 +277,6 @@ class BroadSwallow(CleanChangedLines, BroadExceptDefault):
         return False
     @staticmethod
     def carries(handler: ast.ExceptHandler) -> bool:
-        """Keep a typed outcome or hand the original failure to a reporting owner.
-
-        A reporting method must run unconditionally and cannot turn the error into
-        a returned default. Formatting the exception for a log is not this transfer.
-        """
         match handler:
             case ast.ExceptHandler(name=str(bound)):
                 constructed = any((isinstance(name, ast.Name) and name.id == bound for child in ast.walk(handler) for argument in BroadSwallow.constructor_arguments(child) for name in ast.walk(argument)))
@@ -338,14 +286,12 @@ class BroadSwallow(CleanChangedLines, BroadExceptDefault):
         return False
     @staticmethod
     def returns_replacement(node: ast.AST) -> bool:
-        """A bare return ends a notification; a returned value replaces the failure."""
         match node:
             case ast.Return(value=None | ast.Constant(value=None)): return False
             case ast.Return(): return True
         return False
     @staticmethod
     def constructor_arguments(node: ast.AST) -> list[ast.expr]:
-        """The arguments of a call to a capitalized name: a class constructor."""
         match node:
             case ast.Call(func=ast.Name(id=callee) | ast.Attribute(attr=callee), args=args, keywords=keywords) if callee[:1].isupper(): return [*args, *(keyword.value for keyword in keywords)]
         return []
@@ -357,15 +303,6 @@ class BroadSwallow(CleanChangedLines, BroadExceptDefault):
         return 0
 
 class FamilyFlattened(PerFileModuleMeasure):
-    """Screen name transport and string redispatch, not declaration-owned identity.
-
-    A pure property projecting its receiver's declaration name supplies identity,
-    not behavior. Consumers comparing strings to choose behavior are still sites.
-    Module context distinguishes those roles and admits unique literal bindings;
-    dynamic/imported values remain outside this syntactic collector's proof scope.
-    The census and the gate take one count: the module as FlatteningProjection reads it,
-    plus its codec detours, in every module but the project's mechanism modules.
-    """
     weight = 3
     names: ClassVar[frozenset[str]] = frozenset({"declared_name", "family_name"})
     # Standard-library read-only descriptors whose getter result is the attribute's value.
@@ -430,9 +367,6 @@ class FamilyFlattened(PerFileModuleMeasure):
         return len(cls.flattened(projection.visit(copy.deepcopy(module)))) + projection.round_trips
 
 class FlatteningProjection(ast.NodeTransformer):
-    """A module as FamilyFlattened reads it. A declaration's own identity name read on itself
-    is identity, not transport; the interpreter's entry guard names no family; and a codec's
-    decode of its own encode is a detour, counted once and removed."""
     def __init__(self) -> None:
         self.owners: list[str] = []
         self.round_trips = 0
@@ -457,7 +391,6 @@ class FlatteningProjection(ast.NodeTransformer):
         return self.generic_visit(node)
 
 class TypeIdentity(OccurrenceMeasure, Headline):
-    """Each ``type(x) is`` or ``is not`` comparison: an identity test of a type (IMPL-2)."""
     weight = 3
     node_types = (ast.Compare,)
     @staticmethod
@@ -469,7 +402,6 @@ class TypeIdentity(OccurrenceMeasure, Headline):
     def occurrences(node: ast.AST) -> int: return 0 if not isinstance(node, ast.Compare) else sum((isinstance(operator, (ast.Is, ast.IsNot)) and (TypeIdentity.is_type_call(left) or TypeIdentity.is_type_call(right)) for left, operator, right in zip([node.left, *node.comparators[:-1]], node.ops, node.comparators, strict=True)))
 
 class LongBooleanChain(OccurrenceMeasure, Headline):
-    """A chain of four or more terms joined by one boolean operator."""
     weight = 5
     node_types = BooleanOperation.members
     minimum_terms: typing.ClassVar[int] = 4
@@ -480,7 +412,6 @@ class LongBooleanChain(OccurrenceMeasure, Headline):
         return 0
 
 class BooleanChainTerms(PerFileOccurrenceMeasure, NodeCount):
-    """Terms in chains of four or more: an eleven-term chain weighs eleven, not one (IMPL-14)."""
     weight = 1
     node_types = BooleanOperation.members
     @staticmethod
@@ -490,7 +421,6 @@ class BooleanChainTerms(PerFileOccurrenceMeasure, NodeCount):
         return 0
 
 class ForeignAbsenceProbe(ForeignAttributeProbe, OutsideAbsenceBoundaries, PerFileOccurrenceMeasure):
-    """Explicit foreign None comparisons (IDEN-3), not boolean negation; an absence boundary's body is not counted."""
     weight = 1
     node_types = (ast.Compare,)
     @staticmethod
@@ -500,7 +430,6 @@ class ForeignAbsenceProbe(ForeignAttributeProbe, OutsideAbsenceBoundaries, PerFi
         return None
 
 class CodecSubclass(PerFileOccurrenceMeasure, NodeCount):
-    """Classes adapting a codec for one type (TIME-9); such a type should declare its own wire form. A sealed codec's own guard also resolves aliases."""
     weight = 3
     node_types = ClassDefinition.members
     @staticmethod
@@ -515,11 +444,9 @@ class CodecSubclass(PerFileOccurrenceMeasure, NodeCount):
         return 0
 
 class StoreLockCalls(OncePerSite, PerFileOccurrenceMeasure):
-    """Lock calls outside the store modules that own locking. A store's guard is declared on its family (plans/STORE-GUARDS-PLAN.md), so every lock a call site takes by hand restates which lock guards which write; the count only falls, file by file, to zero."""
     qualified: typing.ClassVar[frozenset[tuple[str, str]]] = frozenset({(fcntl.__name__, fcntl.flock.__name__)})
     @classmethod
     def sites(cls, repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
-        """The lock calls, none inside a module that owns locking."""
         if module.path.endswith(repo.lock_owners()): return
         functions = repo.lock_functions()
         for node in ast.walk(module.tree):
@@ -528,7 +455,6 @@ class StoreLockCalls(OncePerSite, PerFileOccurrenceMeasure):
                 case ast.Call(func=ast.Attribute(attr=name)) | ast.Call(func=ast.Name(id=name)) if name in functions: yield node
 
 class UnannotatedParameter(PerFileOccurrenceMeasure):
-    """Every function parameter declares its type; self and cls name their owner."""
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): return 0

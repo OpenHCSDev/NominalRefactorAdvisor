@@ -1,4 +1,3 @@
-"""Codemod phases reported through the shared CLI run scope."""
 from nominal_refactor_advisor.class_families.declarative import declare_member
 from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.codemod_arguments import CodemodArguments

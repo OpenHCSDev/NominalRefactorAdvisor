@@ -1,4 +1,3 @@
-"""Measures read through the module's own typing bindings: raw string subscripts, written ``typing.Any`` and names imported only for the type checker."""
 from __future__ import annotations
 from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
@@ -15,11 +14,6 @@ from nominal_refactor_advisor.audit.gate import LocatedSource, OccurrenceMeasure
 class Untyped: """What a name stands for when it is bound to no typing declaration; TypingImports.declares answers no for it, as for every other value the typing modules do not declare."""
 
 class TypingImports(MroDispatch):
-    """Resolve unshadowed module imports from the actual stdlib declarations.
-
-    This bounded syntactic measure never executes inspected source. Nested
-    bindings conservatively disqualify a name rather than inferring its flow.
-    """
     typing_modules: typing.ClassVar[dict[str, types.ModuleType]] = {module.__name__: module for module in (typing, typing_extensions)}
     def __init__(self, declarations: set[ast.AST]) -> None:
         self.declarations = declarations
@@ -42,9 +36,7 @@ class TypingImports(MroDispatch):
         if isinstance(node.ctx, (ast.Store, ast.Del)): self.shadowed.add(node.id)
     @handles(ast.Attribute)
     def mutation(self, node: ast.Attribute) -> None:
-        if isinstance(node.ctx, (ast.Store, ast.Del)):
-            for descendant in ast.walk(node.value):
-                if isinstance(descendant, ast.Name): self.shadowed.add(descendant.id)
+        if isinstance(node.ctx, (ast.Store, ast.Del)): self.shadowed.update((descendant.id for descendant in ast.walk(node.value) if isinstance(descendant, ast.Name)))
     @handles(ast.arg)
     def parameter(self, node: ast.arg) -> None: self.shadowed.add(node.arg)
     @handles(ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -56,9 +48,7 @@ class TypingImports(MroDispatch):
     @handles(ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple)
     def type_parameter(self, node: ast.TypeVar | ast.ParamSpec | ast.TypeVarTuple) -> None: self.shadowed.add(node.name)
     @classmethod
-    def declares(cls, value: object) -> bool:
-        """Whether a bound value is one of the typing modules or a member they declare."""
-        return any((value is module or any((value is member for member in vars(module).values())) for module in cls.typing_modules.values()))
+    def declares(cls, value: object) -> bool: return any((value is module or any((value is member for member in vars(module).values())) for module in cls.typing_modules.values()))
     @classmethod
     def of(cls, tree: ast.Module) -> dict[str, object]:
         imports = cls(set(tree.body))
@@ -66,24 +56,16 @@ class TypingImports(MroDispatch):
         return {} if '*' in imports.values else {name: value for name, value in imports.values.items() if name not in imports.shadowed}
     @classmethod
     def at_any_depth(cls, tree: ast.Module) -> dict[str, object]:
-        """Every name an import binds to ``typing``, wherever the import is written.
-
-        For a measure that counts uses of a typing name: skipping an import inside
-        ``if TYPE_CHECKING:`` or a function body would hide the uses it enables.
-        """
         imports = cls(set(ast.walk(tree)))
         for node in ast.walk(tree): imports.dispatch_sync(node)
         return {name: value for name, value in imports.values.items() if cls.declares(value)}
 
 class TypingReference(MroDispatch):
-    """One AST expression's resolved imported declaration, never evaluated code."""
     def __init__(self, imports: dict[str, object]) -> None:
         self.imports = imports
         self.value: object = Untyped
     @property
-    def is_type_checking(self) -> bool:
-        """``typing.TYPE_CHECKING`` is the one typing declaration whose value is False."""
-        return self.value is typing.TYPE_CHECKING
+    def is_type_checking(self) -> bool: return self.value is typing.TYPE_CHECKING
     @handles(ast.Name)
     def name(self, node: ast.Name) -> None: self.value = self.imports.get(node.id, Untyped)
     @handles(ast.Attribute)
@@ -92,14 +74,11 @@ class TypingReference(MroDispatch):
         parent.dispatch_sync(node.value)
         for module in TypingImports.typing_modules.values():
             if parent.value is module: self.value = vars(module).get(node.attr, Untyped)
-    def raw_access_count(self) -> int:
-        """Typing declarations contribute no raw-record operation; unknowns do."""
-        return int(not TypingImports.declares(self.value))
+    def raw_access_count(self) -> int: return int(not TypingImports.declares(self.value))
 
 type Enclosing = tuple[ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, ...]
 
 class StringSubscript(WholeModule, OccurrenceMeasure, Headline):
-    """A container read by a literal string key, ``x["key"]``. A subscript of a typing form, such as ``Literal["a"]``, is a type, not a read: the module's typing bindings decide which, so the census reads the whole module too."""
     weight = 1
     @classmethod
     def module_lines(cls, tree: ast.Module) -> list[int]:
@@ -120,12 +99,6 @@ class StringSubscript(WholeModule, OccurrenceMeasure, Headline):
 AnyReference = declare_member('AnyReference', (TypingReference,), is_any=property(lambda self: self.value is typing.Any))
 
 class AnyInTypeExpression(MroDispatch):
-    """Count ``typing.Any`` in one type expression without evaluating it.
-
-    Only type-forming syntax is followed: a subscript, a union, a member list
-    and, in an annotation, a quoted forward reference. A call or a comparison
-    is a runtime value, so ``annotation is Any`` in introspection code is not a use.
-    """
     def __init__(self, imports: dict[str, object], quoted: bool) -> None:
         self.imports = imports
         self.quoted = quoted
@@ -166,7 +139,6 @@ class AnyInTypeExpression(MroDispatch):
 AnyUse = declare_record('AnyUse', [('line', 'int'), ('site', 'str'), ('owner', 'str')])
 
 class DeclaredTypeSites(MroDispatch):
-    """Written Any references, with declaration-owned quoted type parsing."""
     def __init__(self, imports: dict[str, object]) -> None:
         self.imports = imports
         self.uses: list[AnyUse] = []
@@ -196,14 +168,11 @@ class DeclaredTypeSites(MroDispatch):
             self.uses.append(AnyUse(node.lineno, "reference", owner))
     @staticmethod
     def record_class(owner: ast.ClassDef) -> bool:
-        """Whether the class's annotations are its fields."""
         def last_name(expression: ast.AST) -> str:
             match expression:
                 case ast.Call(func=called): expression = called
-            return ast.unparse(expression).rpartition(".")[2]
-        decorators = {last_name(decorator) for decorator in owner.decorator_list}
-        bases = {last_name(base) for base in owner.bases}
-        return "dataclass" in decorators or bool(bases & {"NamedTuple", "TypedDict"})
+            return ast.unparse(expression).rpartition('.')[2]
+        return 'dataclass' in {last_name(decorator) for decorator in owner.decorator_list} or bool({last_name(base) for base in owner.bases} & {'NamedTuple', 'TypedDict'})
     def assignment_site(self, scope: Enclosing) -> str:
         match scope:
             case (*_, ast.ClassDef() as owner): return "dataclass field" if self.record_class(owner) else "class attribute"
@@ -226,7 +195,6 @@ class DeclaredTypeSites(MroDispatch):
     def alias_statement(self, node: ast.TypeAlias, scope: Enclosing) -> None: self.declare("alias", node.value, scope)
 
 class AnyName(PerFileMeasure, LocatedSource):
-    """Every written Any, including quoted declarations and loaded runtime references."""
     @classmethod
     def uses(cls, source: bytes, filename: str) -> tuple[AnyUse, ...]:
         tree = cls.tree(source, filename)
@@ -237,18 +205,6 @@ class AnyName(PerFileMeasure, LocatedSource):
     def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]: return [use.line for use in cls.uses(source, filename)]
 
 class TypeCheckingImport(PerFileMeasure, LocatedSource):
-    """Names imported only while a type checker reads the module: under ``if TYPE_CHECKING:``,
-    or in the ``else`` of ``if not TYPE_CHECKING:``. Such a name exists for the checker and not
-    at runtime, so the module's real dependency is hidden from every reader that runs it; the
-    usual cause is an import cycle the module structure should remove.
-
-    The guard is resolved through the module's own typing bindings (``TYPE_CHECKING``,
-    ``typing.TYPE_CHECKING`` and any alias of either), never by spelling. Every guarded name
-    counts, a stub-only module such as typeshed's ``_typeshed`` included: the count is the
-    source's alone, never the installed packages', and a name that needs the guard is still a
-    dependency hidden from the running module. Each guarded name counts once at its import's
-    line; growth is refused per file, and the existing guarded imports are measured, not
-    remediated."""
     @classmethod
     def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]:
         tree = cls.tree(source, filename)
@@ -261,7 +217,6 @@ class TypeCheckingImport(PerFileMeasure, LocatedSource):
         return sorted((statement.lineno for statement in guarded.values() for _ in statement.names))
     @classmethod
     def checker_branch(cls, test: ast.expr, body: list[ast.stmt], orelse: list[ast.stmt], imports: dict[str, object]) -> list[ast.stmt]:
-        """The statements of an ``if`` that only a type checker reads."""
         match test:
             case ast.UnaryOp(op=ast.Not(), operand=operand) if cls.type_checking(operand, imports): return orelse
         return body if cls.type_checking(test, imports) else []

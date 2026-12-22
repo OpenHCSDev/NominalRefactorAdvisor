@@ -16,12 +16,10 @@ SourceDerivedAuthorityProjectionOperation = declare_record('SourceDerivedAuthori
 
 @dataclass(frozen=True, kw_only=True)
 class AuthoritySourceOperation(SourceReprovedOperation):
-    """Codemod operation carrying source for a declared authority boundary."""
     authority_kind: SemanticAuthorityKind
     authority_source: str
     @cached_property
     def authority_declaration(self) -> ast.ClassDef:
-        """Return the single top-level class owned by the supplied source."""
         try: authority_module = ast.parse(self.authority_source, filename=f'<{self.operation_key()}-authority>')
         except SyntaxError as error: raise ValueError(f'Authority source is not valid Python: {error}') from error
         if len((declarations := tuple((statement for statement in authority_module.body if isinstance(statement, ast.ClassDef))))) != 1: raise ValueError('Authority source must declare exactly one top-level class')
@@ -35,7 +33,6 @@ class AuthoritySourceOperation(SourceReprovedOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class ExtractAuthorityOperation(AuthoritySourceOperation):
-    """Replace a helper target with a nominal authority and route call sites."""
     call_replacements: tuple[RecipeCallReplacement, ...] = ()
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         target_identifier = self.target.required_target_id(context.source_index)
@@ -46,7 +43,6 @@ class ExtractAuthorityOperation(AuthoritySourceOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class DeclareAuthorityOperation(AuthoritySourceOperation):
-    """Insert a declared authority boundary and derive its authority claim."""
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         authority_claim = self.required_authority_claim(context)
         source_path = authority_claim.file_path

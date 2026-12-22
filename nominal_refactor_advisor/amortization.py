@@ -1,12 +1,3 @@
-"""What inheritance derives: the (class, method) pairs nobody wrote.
-
-A class that inherits a method instead of defining it gets that implementation
-from its parent's one declaration. Remove the parent's method and each such
-pair has to be written by hand: the ablation counts them. A pair counts only
-when a call whose receiver the type checker resolves to a scanned class reaches
-it, so a fat root nobody calls through earns nothing. The report names how
-many calls have no such receiver, the coverage this leaves out.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -36,15 +27,12 @@ InheritanceAmortization = declare_record('InheritanceAmortization', [('scanned_l
 
 @ScanCache.cached
 def _amortization_implementation_digest() -> str:
-    """Digest of amortization + type-checker implementation modules and mypy version."""
     try: mypy_version = importlib.metadata.version('mypy')
     except importlib.metadata.PackageNotFoundError: mypy_version = 'unavailable'
-    sources = tuple((ImplementationSource.from_module_name(module_name) for module_name in declaration_implementation_module_names((InheritanceAmortization, TypeCheckerSession))))
-    return hashlib.blake2s(repr(('inheritance-amortization-cache-v1', sys.version_info[:3], sys.executable, mypy_version, sources)).encode('utf-8'), digest_size=16).hexdigest()
+    return hashlib.blake2s(repr(('inheritance-amortization-cache-v1', sys.version_info[:3], sys.executable, mypy_version, tuple((ImplementationSource.from_module_name(module_name) for module_name in declaration_implementation_module_names((InheritanceAmortization, TypeCheckerSession)))))).encode('utf-8'), digest_size=16).hexdigest()
 
 @dataclass(frozen=True)
 class InheritanceAmortizationCache:
-    """Disk cache for whole-corpus ``InheritanceAmortization`` keyed by exact source text."""
     cache_dir: Path
     def key_for(self, modules: tuple[ParsedModule, ...]) -> str:
         digest = hashlib.blake2s(digest_size=20)
@@ -79,19 +67,14 @@ class InheritanceAmortizationCache:
 
 @dataclass(frozen=True)
 class InheritedMethods:
-    """Which declaring class answers a method a class does not define itself."""
     index: CompactClassFamilyIndex
     _owner_cache: dict[tuple[str, str], str | None] = field(default_factory=dict, init=False, repr=False, compare=False)
     _reached_cache: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
     _ancestors_cache: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
     @cached_property
-    def own_by_symbol(self) -> dict[str, frozenset[str]]:
-        """Each class's own non-dunder methods."""
-        return {symbol: frozenset((name for name in declared.method_names if not (name.startswith('__') and name.endswith('__')))) for symbol, declared in self.index.classes_by_symbol.items()}
+    def own_by_symbol(self) -> dict[str, frozenset[str]]: return {symbol: frozenset((name for name in declared.method_names if not (name.startswith('__') and name.endswith('__')))) for symbol, declared in self.index.classes_by_symbol.items()}
     @cached_property
-    def all_declared_methods(self) -> frozenset[str]:
-        """Every non-dunder method name declared by any scanned class."""
-        return frozenset() if not self.own_by_symbol else frozenset().union(*self.own_by_symbol.values())
+    def all_declared_methods(self) -> frozenset[str]: return frozenset() if not self.own_by_symbol else frozenset().union(*self.own_by_symbol.values())
     def own(self, symbol: str) -> frozenset[str]: return self.own_by_symbol.get(symbol, frozenset())
     def owner_of(self, symbol: str, method: str) -> str | None:
         if method not in self.all_declared_methods: return None
@@ -114,7 +97,6 @@ class InheritedMethods:
 
 @dataclass(frozen=True)
 class _ModuleMethodCallsFact(ParsedModuleFact):
-    """Cached ``MethodCall`` extraction per ``ParsedModule``."""
     calls: tuple[MethodCall, ...]
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> _ModuleMethodCallsFact:
@@ -128,14 +110,10 @@ class _ModuleMethodCallsFact(ParsedModuleFact):
         return cls(tuple(calls))
 MethodCall = declare_record('MethodCall', [('span', 'ReceiverSpan'), ('method', 'str'), ('consumer', 'str')], namespace={'in_module': classmethod(lambda cls, module: iter(module.fact(_ModuleMethodCallsFact).calls)), 'in_modules': classmethod(lambda cls, modules: tuple(chain.from_iterable((module.fact(_ModuleMethodCallsFact).calls for module in modules))))})
 
-def inheritance_amortization(modules: Iterable[ParsedModule], index: CompactClassFamilyIndex, session: TypeCheckerSession) -> InheritanceAmortization:
-    """Count the inherited pairs that calls with resolved receivers reach across ``modules``."""
-    return inheritance_amortization_for_calls((resolved_modules := tuple(modules)), MethodCall.in_modules(resolved_modules), index, session)
+def inheritance_amortization(modules: Iterable[ParsedModule], index: CompactClassFamilyIndex, session: TypeCheckerSession) -> InheritanceAmortization: return inheritance_amortization_for_calls((resolved_modules := tuple(modules)), MethodCall.in_modules(resolved_modules), index, session)
 
 @ScanCache.cached
-def _amortization_file_cache() -> dict[tuple[int, str], tuple[int, int, int, int, tuple[tuple[ReceiverType, str, int, frozenset[str]], ...]]]:
-    """Per-file aggregated (ReceiverType, method) -> (count, consumers) cache."""
-    return {}
+def _amortization_file_cache() -> dict[tuple[int, str], tuple[int, int, int, int, tuple[tuple[ReceiverType, str, int, frozenset[str]], ...]]]: return {}
 _AmortizationFileAggregate = declare_record('_AmortizationFileAggregate', [('module_id', 'int'), ('version', 'int'), ('line_count', 'int'), ('call_count', 'int'), ('typed', 'int'), ('reaching', 'int'), ('pairs_by_owner', 'Mapping[str, frozenset[tuple[str, str]]]'), ('consumers_by_owner', 'Mapping[str, frozenset[str]]'), ('candidate_symbols', 'frozenset[str]'), ('summary', 'tuple[tuple[ReceiverType, str, int, frozenset[str]], ...]', ())])
 _AmortizationBaseline = declare_record('_AmortizationBaseline', [('session_id', 'int'), ('index', 'CompactClassFamilyIndex'), ('own_by_symbol', 'dict[str, frozenset[str]]'), ('symbols', 'frozenset[str]'), ('per_file', 'dict[str, _AmortizationFileAggregate]'), ('owner_cache', 'Mapping[tuple[str, str], str | None]', field(default_factory=dict)), ('total_lines', 'int', 0), ('total_calls', 'int', 0), ('typed', 'int', 0), ('reaching', 'int', 0), ('owners_by_name', 'Mapping[str, InheritedMethodOwner]', field(default_factory=dict)), ('call_key_cache', 'Mapping[tuple[tuple[str, ...], str], tuple[tuple[str, ...], tuple[tuple[str, frozenset[tuple[str, str]]], ...]]]', field(default_factory=dict)), ('pair_counts_by_owner', 'Mapping[str, Mapping[tuple[str, str], int]]', field(default_factory=dict)), ('consumer_counts_by_owner', 'Mapping[str, Mapping[str, int]]', field(default_factory=dict)), ('member_pair_counts_by_owner', 'Mapping[str, Mapping[str, int]]', field(default_factory=dict))])
 
@@ -407,7 +385,6 @@ def _inheritance_amortization_incremental(modules: tuple[ParsedModule, ...], ind
     return InheritanceAmortization(scanned_line_count=total_lines, type_checker=session.status, attribute_calls=total_calls, receiver_typed_calls=typed, calls_reaching_inherited=reaching, owners=owners_tuple)
 
 def inheritance_amortization_for_calls(modules: tuple[ParsedModule, ...], calls: tuple[MethodCall, ...], index: CompactClassFamilyIndex, session: TypeCheckerSession) -> InheritanceAmortization:
-    """Count inherited pairs reached by already-collected method calls."""
     if ScanCache.active() is not None and modules and (session.file_version(modules[0].file_path) is not None) and (len(calls) == sum((len(module.fact(_ModuleMethodCallsFact).calls) for module in modules))):
         return _inheritance_amortization_incremental(modules, index, session)
     answers = session.receiver_types((call.span for call in calls))
@@ -442,12 +419,10 @@ GenericIntrospector = declare_record('GenericIntrospector', [('consumer', 'str')
 IntrospectionAmortization = declare_record('IntrospectionAmortization', [('trace', 'str'), ('consumers', 'int'), ('classes', 'int'), ('generic', 'tuple[GenericIntrospector, ...]')], _bases=(SemanticRecord,), namespace={'derived_field_uses': json_report_property()(lambda self: sum((item.fields for item in self.generic)))})
 
 class IntrospectionSource(ABC):
-    """Where the run-time introspection term comes from."""
     @abstractmethod
     def amortization(self) -> IntrospectionAmortization: raise NotImplementedError
     @staticmethod
     def from_argument(path: Path | None) -> IntrospectionSource:
-        """The CLI option decoded once: a recorded trace, or none given."""
         match path:
             case Path(): return RecordedTrace(path)
         return NoTrace()
@@ -455,7 +430,6 @@ NoTrace = declare_record('NoTrace', _bases=(IntrospectionSource,), namespace={'a
 
 @dataclass(frozen=True)
 class RecordedTrace(IntrospectionSource):
-    """A trace file written by the nra_introspection_trace pytest plugin."""
     path: Path
     def amortization(self) -> IntrospectionAmortization:
         trace = IntrospectionTrace.read(self.path)

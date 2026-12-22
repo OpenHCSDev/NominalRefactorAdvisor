@@ -1,7 +1,6 @@
-"""Reusable closed-loop workflows for executable codemod DSL plans."""
 from __future__ import annotations
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClassPlan
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClassPlan, FindingRecipeClassPlanReport, FindingRecipeSynthesizer
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import ABC, abstractmethod
 from collections import Counter, deque
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
@@ -21,15 +20,12 @@ import time
 import traceback
 from typing import ClassVar, Generic, Self, TextIO, TypeVar, cast
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, CollectedFamily, ParsedModule, ParsedModuleSourceProjection, parse_python_module_roots
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
-from nominal_refactor_advisor.worker_plan import fork_run_tasks
+from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan, fork_run_tasks
 from nominal_refactor_advisor.cache_paths import default_parse_cache_dir
 from nominal_refactor_advisor.analysis import EvidenceLocalFindingReuseAuthority, EvidenceLocalPartialDetectorSelection, SemanticDescentGraphAnalysisSource, _prewarm_compact_families, analyze_detector_types, analyze_modules, analyze_modules_with_cache, default_detector_types_for_analysis, prewarm_compact_families_and_analyze_per_module, sort
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSourceProjection, parse_python_module_roots
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily, register_base_modules_for_class_digests
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClassPlanReport, FindingRecipeSynthesizer
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardReport, ArchitectureGuardSuite
 from nominal_refactor_advisor.codemod_semantics import FindingRecipeSynthesisStatus
 from nominal_refactor_advisor.codemod_source_edits import FileText, TextFileRewrite
@@ -48,7 +44,6 @@ from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 IdentityT = TypeVar('IdentityT', bound=Hashable)
 
 class CodemodWorkflowStopReason(AttributedStrEnum):
-    """Terminal state for staged codemod workflows."""
     _completed: bool
     ACHIEVED = ('achieved', True)
     PARTIALLY_ACHIEVED = ('partially_achieved', True)
@@ -56,11 +51,9 @@ class CodemodWorkflowStopReason(AttributedStrEnum):
     ARCHITECTURE_GUARD_FAILED = ('architecture_guard_failed', False)
     UNPROVED_TRAJECTORY = ('unproved_trajectory', False)
     NO_PROVED_TRAJECTORY = ('no_proved_trajectory', False)
-    @property
-    def completed(self) -> bool: return self._completed
+    completed = AliasProperty('_completed')
 
 class CodemodRefactorTrajectoryStatus(AttributedStrEnum):
-    """Proof status for exhaustive reachable-state exploration."""
     PROVED = ('proved', CodemodWorkflowStopReason.ACHIEVED, True, lambda proof: not proof.obstacles and len(proof.terminals) == 1)
     PARTIALLY_PROVED = ('partially_proved', CodemodWorkflowStopReason.PARTIALLY_ACHIEVED, True, lambda proof: not proof.obstacles and (not proof.terminals) and (len(proof.best_partial_terminals) == 1))
     NO_TERMINAL_STATE = ('no_terminal_state', CodemodWorkflowStopReason.NO_PROVED_TRAJECTORY, False, lambda proof: not proof.obstacles and (not proof.terminals) and (not proof.partial_terminals))
@@ -70,10 +63,8 @@ class CodemodRefactorTrajectoryStatus(AttributedStrEnum):
     _stop_reason: CodemodWorkflowStopReason
     _proved: bool
     _matcher: Callable[[CodemodRefactorTrajectoryProof], bool]
-    @property
-    def stop_reason(self) -> CodemodWorkflowStopReason: return self._stop_reason
-    @property
-    def proved(self) -> bool: return self._proved
+    stop_reason = AliasProperty('_stop_reason')
+    proved = AliasProperty('_proved')
     def matches(self, proof: CodemodRefactorTrajectoryProof) -> bool: return self._matcher(proof)
     @classmethod
     def from_proof(cls, proof: CodemodRefactorTrajectoryProof) -> CodemodRefactorTrajectoryStatus:
@@ -85,7 +76,6 @@ CodemodRefactorTrajectoryObstacleKind = StrEnum('CodemodRefactorTrajectoryObstac
 
 @dataclass(frozen=True)
 class CodemodRefactorTrajectoryBudget(DataclassJsonReport):
-    """Single proof-search budget shared by frontier and graph exploration."""
     max_depth: int = 8
     max_states: int = 512
     recipe_frontier: FindingRecipeFrontierBudget = field(default_factory=FindingRecipeFrontierBudget)
@@ -94,16 +84,13 @@ class CodemodRefactorTrajectoryBudget(DataclassJsonReport):
         if self.max_states < 1: raise ValueError('trajectory state budget must be at least 1')
 
 class CodemodProjectedScanMode(AttributedStrEnum):
-    """Completeness contract for a projected post-codemod scan."""
     EXACT = ('exact', True)
     EVIDENCE_LOCAL_PARTIAL = ('evidence_local_partial', False)
     TARGET_DETECTOR_PARTIAL = ('target_detector_partial', False)
     _exact: bool
-    @property
-    def exact(self) -> bool: return self._exact
+    exact = AliasProperty('_exact')
 
 class CodemodFindingClassStatus(AttributedStrEnum):
-    """Projected status for one semantic class of advisor findings."""
     _matcher: Callable[[CodemodFindingClassChange], bool] | None
     ELIMINATED = ('eliminated', lambda change: bool(change.before_ids) and (not change.after_ids))
     MOVED = ('moved', lambda change: bool(change.moved_ids) and (not change.removed_ids) and (not change.added_ids) and (not change.expected_removed_finding_ids))
@@ -128,12 +115,9 @@ class CodemodFindingClassStatus(AttributedStrEnum):
 
 @dataclass(frozen=True)
 class CodemodIdentityTransition(Generic[IdentityT]):
-    """Before/after transition algebra shared by nominal identity roles."""
     before_ids: tuple[IdentityT, ...]
     after_ids: tuple[IdentityT, ...]
-    def with_after_ids(self, after_ids: Iterable[IdentityT]) -> Self:
-        """Project the same before-state onto one newly observed after-state."""
-        return replace(self, after_ids=tuple(after_ids))
+    def with_after_ids(self, after_ids: Iterable[IdentityT]) -> Self: return replace(self, after_ids=tuple(after_ids))
     @property
     def removed_ids(self) -> tuple[IdentityT, ...]:
         after_ids = frozenset(self.after_ids)
@@ -160,7 +144,6 @@ CodemodDetectorIdTransition = declare_record('CodemodDetectorIdTransition', [('b
 
 @dataclass(frozen=True)
 class CodemodFindingDelta(CodemodFindingIdTransition, DataclassJsonReport):
-    """Before/after finding transition for one codemod batch."""
     before_ids: tuple[str, ...] = json_report_field(included=False)
     after_ids: tuple[str, ...] = json_report_field(included=False)
     expected_removed_finding_ids: tuple[str, ...] = field(default=(), kw_only=True)
@@ -198,7 +181,6 @@ class CodemodFindingDelta(CodemodFindingIdTransition, DataclassJsonReport):
 
 @dataclass(frozen=True)
 class CodemodFindingClassChange(CodemodFindingDelta):
-    """Before/after membership for one semantic finding class."""
     obligation_class: FindingObligationClass
     detector_ids: CodemodDetectorIdTransition = json_report_field(field_name='detector_transition')
     moved_ids: tuple[str, ...] = field(default=(), kw_only=True)
@@ -211,18 +193,10 @@ class CodemodFindingClassChange(CodemodFindingDelta):
     @json_report_property()
     def status(self) -> CodemodFindingClassStatus: return CodemodFindingClassStatus.from_change(self)
     @json_report_property()
-    def finding_count_increase(self) -> int:
-        """Return newly introduced obligations in this semantic class."""
-        return max(self.after_count - self.before_count, 0)
+    def finding_count_increase(self) -> int: return max(self.after_count - self.before_count, 0)
 
 @dataclass(frozen=True)
 class CodemodFindingClassDelta(DataclassJsonReport):
-    """The before/after diff of finding stable ids, counted per obligation class.
-
-    The stable id is the one finding identity: an id in both scans is the same
-    obligation, moved when its evidence changed. The obligation class only
-    groups ids so the no-increase gate counts per class.
-    """
     changes: tuple[CodemodFindingClassChange, ...]
     @classmethod
     def from_findings(cls, before_findings: tuple[RefactorFinding, ...], after_findings: tuple[RefactorFinding, ...], *, expected_removed_finding_ids: tuple[str, ...]=()) -> CodemodFindingClassDelta:
@@ -237,9 +211,7 @@ class CodemodFindingClassDelta(DataclassJsonReport):
     @staticmethod
     def group_findings(findings: tuple[RefactorFinding, ...]) -> dict[FindingObligationClass, tuple[RefactorFinding, ...]]:
         grouped_findings: dict[FindingObligationClass, list[RefactorFinding]] = {}
-        for finding in findings:
-            obligation_class = IssueDetector.required_relation_for_finding(finding)
-            grouped_findings.setdefault(obligation_class, []).append(finding)
+        for finding in findings: grouped_findings.setdefault(IssueDetector.required_relation_for_finding(finding), []).append(finding)
         return {obligation_class: tuple(class_findings) for obligation_class, class_findings in grouped_findings.items()}
     @json_report_property(field_name='class_change_count')
     def change_count(self) -> int: return len(self.changes)
@@ -248,15 +220,11 @@ class CodemodFindingClassDelta(DataclassJsonReport):
     @json_report_property()
     def replaced_class_count(self) -> int: return self.count_status(CodemodFindingClassStatus.REPLACED)
     @json_report_property()
-    def moved_finding_ids(self) -> tuple[str, ...]:
-        """Obligations that kept their stable id while their evidence moved."""
-        return tuple((finding_id for change in self.changes for finding_id in change.moved_ids))
+    def moved_finding_ids(self) -> tuple[str, ...]: return tuple((finding_id for change in self.changes for finding_id in change.moved_ids))
     @json_report_property()
     def eliminated_class_count(self) -> int: return self.count_status(CodemodFindingClassStatus.ELIMINATED)
     @property
-    def increased_changes(self) -> tuple[CodemodFindingClassChange, ...]:
-        """Return semantic classes whose finding obligations increased."""
-        return tuple((change for change in self.changes if change.finding_count_increase > 0))
+    def increased_changes(self) -> tuple[CodemodFindingClassChange, ...]: return tuple((change for change in self.changes if change.finding_count_increase > 0))
     @json_report_property()
     def finding_count_increase(self) -> int: return sum((change.finding_count_increase for change in self.increased_changes))
     def count_status(self, status: CodemodFindingClassStatus) -> int: return sum((1 for change in self.changes if change.status is status))
@@ -273,14 +241,12 @@ CodemodRefactorGoalProgress = declare_record('CodemodRefactorGoalProgress', [('b
 CodemodRefactorGoalStage = declare_record('CodemodRefactorGoalStage', [('class_plan_report', 'FindingRecipeClassPlanReport'), ('simulation', 'CodemodPlanDocumentSimulation'), ('progress', 'CodemodRefactorGoalProgress'), ('applied', 'bool', False)], _bases=(DataclassJsonReport,), namespace={'finding_delta': json_report_property()(lambda self: CodemodFindingDelta(before_ids=self.progress.before_ids, after_ids=self.progress.after_ids, expected_removed_finding_ids=self.expected_removed_finding_ids)), 'expected_removed_finding_ids': AliasProperty[tuple[str, ...]]('class_plan_report.finding_plan.expected_removed_finding_ids'), 'rewrite_count': AliasProperty[int]('simulation.simulation.applied_rewrite_count'), 'with_applied_target_findings': lambda self, findings: replace(self, progress=self.progress.with_after_ids(tuple((finding.stable_id for finding in findings))), applied=True)})
 
 class StopCause(ABC):
-    """A record that explains why a run stopped short of a proof."""
     @property
     @abstractmethod
     def causes(self) -> tuple[str, ...]: """What a reader of the stop needs to act on."""
 
 @dataclass(frozen=True)
 class CodemodRefactorTrajectoryObstacle(DataclassJsonReport, StopCause):
-    """Nominal proof obstacle for one unexhausted exact source state."""
     kind: ClassVar[CodemodRefactorTrajectoryObstacleKind]
     source_state_id: str
     depth: int
@@ -290,21 +256,16 @@ class CodemodRefactorTrajectoryObstacle(DataclassJsonReport, StopCause):
     @json_report_property(field_name='kind')
     def report_kind(self) -> CodemodRefactorTrajectoryObstacleKind: return self.kind
     @property
-    def causes(self) -> tuple[str, ...]:
-        """What a reader of the stop needs to act on: the obstacle's own reason."""
-        return (self.reason,)
+    def causes(self) -> tuple[str, ...]: return (self.reason,)
     def markdown_lines(self) -> tuple[str, ...]: return (f'   - Trajectory obstacle: {self.kind.value} at depth {self.depth}: {self.reason}',)
 
 @dataclass(frozen=True)
 class CodemodRefactorRecipeFrontierObstacle(CodemodRefactorTrajectoryObstacle):
-    """Preserve typed current-state frontier evidence that failed closed."""
     kind = CodemodRefactorTrajectoryObstacleKind.RECIPE_FRONTIER
     recipe_obstacles: tuple[FindingRecipeTrajectoryObstacle, ...]
     reason = ConstantProperty[str]('the current-state recipe frontier is incomplete')
     @property
-    def causes(self) -> tuple[str, ...]:
-        """"Incomplete" names no cause: the stopped recipes' reasons and needs do."""
-        return tuple(dict.fromkeys((obstacle.reason for obstacle in self.recipe_obstacles))) or (self.reason,)
+    def causes(self) -> tuple[str, ...]: return tuple(dict.fromkeys((obstacle.reason for obstacle in self.recipe_obstacles))) or (self.reason,)
     def markdown_lines(self) -> tuple[str, ...]: return (*super().markdown_lines(), *(f"     - {obstacle.kind.value} [{', '.join(obstacle.finding_ids)}]: {obstacle.reason}" for obstacle in self.recipe_obstacles))
 
 CodemodRefactorDepthBudgetObstacle = declare_record('CodemodRefactorDepthBudgetObstacle', [('max_depth', 'int')], _bases=(CodemodRefactorTrajectoryObstacle,), namespace={'kind': CodemodRefactorTrajectoryObstacleKind.DEPTH_BUDGET, 'reason': property(lambda self: f'reachable transitions exceed the declared depth limit of {self.max_depth}')})
@@ -313,13 +274,10 @@ CodemodRefactorTrajectoryState = declare_record('CodemodRefactorTrajectoryState'
 
 @dataclass(frozen=True)
 class CodemodRefactorGuardEvaluatedTerminal(DataclassJsonReport):
-    """Shared state projection for terminals evaluated by architecture guards."""
     state: CodemodRefactorTrajectoryState = json_report_field(included=False, compare=False, repr=False)
     guard_report: ArchitectureGuardReport
     @abstractmethod
-    def __post_init__(self) -> None:
-        """Validate the leaf's nominal guard outcome."""
-        raise NotImplementedError
+    def __post_init__(self) -> None: raise NotImplementedError
     @json_report_property()
     def source_state_id(self) -> str: return self.state.source_state_id
     stages = AliasProperty[tuple[CodemodRefactorGoalStage, ...]]('state.stages')
@@ -329,18 +287,12 @@ class CodemodRefactorGuardEvaluatedTerminal(DataclassJsonReport):
 
 @dataclass(frozen=True)
 class CodemodRefactorTrajectoryTerminal(CodemodRefactorGuardEvaluatedTerminal):
-    """One exact goal state reached by a completely explored trajectory graph."""
     stop_reason: ClassVar[CodemodWorkflowStopReason] = CodemodWorkflowStopReason.ACHIEVED
     def __post_init__(self) -> None:
         if not self.guard_report.is_clean: raise ValueError('proved trajectory terminal requires clean guard evidence')
 
 @dataclass(frozen=True)
 class CodemodRefactorBudgetPrefix(CodemodRefactorGuardEvaluatedTerminal):
-    """A state at the depth budget that still has moves left, settled clean.
-
-    Its stages are proved and the exact scan, guards and finding classes
-    agree, so they land as a plan; the targets it leaves are the next run's.
-    """
     stop_reason: ClassVar[CodemodWorkflowStopReason] = CodemodWorkflowStopReason.PROVED_PREFIX
     remaining_target_ids: tuple[str, ...]
     def __post_init__(self) -> None:
@@ -354,7 +306,6 @@ CodemodExactSettlement = declare_record('CodemodExactSettlement', [('scan', 'Cod
 
 @dataclass(frozen=True)
 class CodemodRefactorRemainingTargets(DataclassJsonReport):
-    """Target findings a partial terminal leaves, for one synthesis outcome and reason."""
     status: FindingRecipeSynthesisStatus
     reason: str
     needs: tuple[NeededInput, ...]
@@ -363,11 +314,6 @@ class CodemodRefactorRemainingTargets(DataclassJsonReport):
     def finding_count(self) -> int: return len(self.finding_ids)
     @classmethod
     def grouped(cls, target_findings: Iterable[RefactorFinding], records: Iterable[FindingRecipeSynthesisRecord]) -> tuple[CodemodRefactorRemainingTargets, ...]:
-        """Every remaining target under why no recipe removes it, largest group first.
-
-            A target with no synthesis record, or one still executable, stops the
-            grouping: a partial terminal reports every target it leaves and why.
-            """
         records_by_id = {record.finding_id: record for record in records}
         target_records = []
         for finding in target_findings:
@@ -377,20 +323,12 @@ class CodemodRefactorRemainingTargets(DataclassJsonReport):
         return cls.of_records(target_records)
     @classmethod
     def of_records(cls, records: Iterable[FindingRecipeSynthesisRecord]) -> tuple[CodemodRefactorRemainingTargets, ...]:
-        """The records' targets under each synthesis outcome and reason, largest group first."""
         groups: dict[tuple[FindingRecipeSynthesisStatus, str, tuple[NeededInput, ...]], list[str]] = {}
         for record in records: groups.setdefault((record.status, record.reason, record.needs), []).append(record.finding_id)
         return tuple((cls(status, reason, needs, tuple(sorted(finding_ids))) for (status, reason, needs), finding_ids in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0][1]))))
 
 @dataclass(frozen=True)
 class CodemodRefactorPartialTerminal(CodemodRefactorGuardEvaluatedTerminal):
-    """A completely explored state the goal's recipes reached and cannot leave.
-
-    Some stages ran, the exact scan confirms the remaining targets, the
-    guards pass, no finding class grew, and every remaining target is
-    rejected for a stated reason. A full terminal, when one is reachable,
-    is always preferred.
-    """
     stop_reason: ClassVar[CodemodWorkflowStopReason] = CodemodWorkflowStopReason.PARTIALLY_ACHIEVED
     remaining_targets: tuple[CodemodRefactorRemainingTargets, ...]
     def __post_init__(self) -> None:
@@ -407,7 +345,6 @@ class CodemodRefactorPartialTerminal(CodemodRefactorGuardEvaluatedTerminal):
 
 @dataclass(frozen=True)
 class CodemodRefactorGuardRejectedTerminal(CodemodRefactorGuardEvaluatedTerminal):
-    """One target-free source state rejected by terminal architecture guards."""
     def __post_init__(self) -> None:
         if self.guard_report.is_clean: raise ValueError('guard-rejected terminal requires guard violations')
 
@@ -417,7 +354,6 @@ CodemodRefactorTrajectoryDeadEnd = declare_record('CodemodRefactorTrajectoryDead
 
 @dataclass(frozen=True)
 class CodemodRefactorTrajectoryProof(DataclassJsonReport):
-    """Complete reachable-state evidence with no local branch preference."""
     initial_source_state_id: str
     budget: CodemodRefactorTrajectoryBudget
     visited_state_count: int
@@ -430,9 +366,7 @@ class CodemodRefactorTrajectoryProof(DataclassJsonReport):
     partial_terminals: tuple[CodemodRefactorPartialTerminal, ...] = ()
     budget_prefixes: tuple[CodemodRefactorBudgetPrefix, ...] = ()
     @property
-    def landable_prefix(self) -> bool:
-        """Only the depth budget stopped exploration, along one clean path."""
-        return bool(self.obstacles) and all((obstacle.kind is CodemodRefactorTrajectoryObstacleKind.DEPTH_BUDGET for obstacle in self.obstacles)) and (not self.terminals) and (not self.partial_terminals) and (len(self.budget_prefixes) == 1)
+    def landable_prefix(self) -> bool: return bool(self.obstacles) and all((obstacle.kind is CodemodRefactorTrajectoryObstacleKind.DEPTH_BUDGET for obstacle in self.obstacles)) and (not self.terminals) and (not self.partial_terminals) and (len(self.budget_prefixes) == 1)
     @json_report_property()
     def status(self) -> CodemodRefactorTrajectoryStatus: return CodemodRefactorTrajectoryStatus.from_proof(self)
     @json_report_property()
@@ -447,7 +381,6 @@ class CodemodRefactorTrajectoryProof(DataclassJsonReport):
     def partial_terminal_count(self) -> int: return len(self.partial_terminals)
     @property
     def best_partial_terminals(self) -> tuple[CodemodRefactorPartialTerminal, ...]:
-        """The partial terminals tied for leaving the fewest targets."""
         fewest = min((terminal.remaining_target_count for terminal in self.partial_terminals), default=0)
         return tuple((terminal for terminal in self.partial_terminals if terminal.remaining_target_count == fewest))
     @property
@@ -460,7 +393,6 @@ class CodemodRefactorTrajectoryProof(DataclassJsonReport):
 
 @dataclass(frozen=True)
 class CodemodRefactorGoalReport(DataclassJsonReport):
-    """Machine-readable result of a goal-directed staged codemod run."""
     stop_reason: CodemodWorkflowStopReason
     final_finding_count: int
     final_target_finding_ids: tuple[str, ...]
@@ -477,21 +409,16 @@ class CodemodRefactorGoalReport(DataclassJsonReport):
     @json_report_property()
     def replay_sequence(self) -> CodemodPlanSequence: return CodemodPlanSequence(documents=tuple((stage.simulation.document for stage in self.stages if stage.simulation.document.has_recipes)))
     @property
-    def proved_simulation(self) -> CodemodSimulationReport:
-        """The plan's whole write set, composed from the stages' own proved simulations; the composition refuses a stage whose base revisions are not the previous stage's result."""
-        return CodemodSimulationReport.from_sequential_reports((stage.simulation.simulation for stage in self.stages if stage.simulation.document.has_recipes))
+    def proved_simulation(self) -> CodemodSimulationReport: return CodemodSimulationReport.from_sequential_reports((stage.simulation.simulation for stage in self.stages if stage.simulation.document.has_recipes))
     @json_report_property()
     def migration(self) -> str: return self.migration_type.concept_key()
     @json_report_property()
     def stop_causes(self) -> tuple[str, ...]:
-        """Why the run stopped without a proof, named in the stop itself: each dead end's and obstacle's causes, once. A proved run has none."""
         if (proof := self.trajectory_proof).status.proved: return ()
-        stops: tuple[StopCause, ...] = (*proof.dead_ends, *proof.obstacles)
-        return tuple(dict.fromkeys((cause for stop in stops for cause in stop.causes)))
+        return tuple(dict.fromkeys((cause for stop in (*proof.dead_ends, *proof.obstacles) for cause in stop.causes)))
     def to_markdown(self) -> str:
         lines = ['Codemod refactor goal report:', f'   - Migration: {self.migration_type.concept_key()}', '   - Stop reason: ' + '; '.join((self.stop_reason.value, *self.stop_causes)), f'   - Stages: {self.stage_count}', f'   - Rewrites: {self.total_rewrite_count}', '   - Final findings: ' + self.final_finding_coverage.counted(self.final_finding_count), f'   - Remaining target findings: {len(self.final_target_finding_ids)}', f'   - Trajectory proof: {self.trajectory_proof.status.value}', f'   - Reachable graph: states={self.trajectory_proof.visited_state_count}, transitions={self.trajectory_proof.transition_count}, terminals={len(self.trajectory_proof.terminals)}, guard_rejected_terminals={len(self.trajectory_proof.guard_rejected_terminals)}, unjustified_debt_terminals={len(self.trajectory_proof.unjustified_debt_terminals)}, partial_terminals={len(self.trajectory_proof.partial_terminals)}, budget_prefixes={len(self.trajectory_proof.budget_prefixes)}, dead_ends={len(self.trajectory_proof.dead_ends)}, obstacles={len(self.trajectory_proof.obstacles)}']
-        for stage_number, stage in enumerate(self.stages, start=1):
-            lines.append(f'   - Stage {stage_number}: rewrites={stage.rewrite_count}, removed_targets={stage.progress.removed_count}, surviving_targets={len(stage.progress.surviving_ids)}, applied={stage.applied}')
+        lines.extend((f'   - Stage {stage_number}: rewrites={stage.rewrite_count}, removed_targets={stage.progress.removed_count}, surviving_targets={len(stage.progress.surviving_ids)}, applied={stage.applied}' for stage_number, stage in enumerate(self.stages, start=1)))
         if self.trajectory_proof.status.proved: lines.extend(self.trajectory_proof.proved_terminal.markdown_lines())
         else:
             for dead_end in self.trajectory_proof.dead_ends: lines.extend(dead_end.markdown_lines())
@@ -500,7 +427,6 @@ class CodemodRefactorGoalReport(DataclassJsonReport):
 
 @dataclass(frozen=True)
 class CodemodProjectedFindingReport(DataclassJsonReport):
-    """Before/after advisor findings for one simulated codemod source state."""
     before_findings: tuple[RefactorFinding, ...] = json_report_field(included=False)
     after_scan: CodemodWorkflowScan = json_report_field(included=False)
     source_sequence: CodemodPlanSequence | None = json_report_field(included=False, default=None)
@@ -537,31 +463,21 @@ CodemodClassPlanSiteProjectedDelta = declare_record('CodemodClassPlanSiteProject
 CodemodClassPlanProjectedDeltaReport = declare_record('CodemodClassPlanProjectedDeltaReport', [('class_plan_report', 'FindingRecipeClassPlanReport', json_report_field(included=False)), ('projected_finding_report', 'CodemodProjectedFindingReport', json_report_field(included=False))], _bases=(DataclassJsonReport,), namespace={'finding_class_delta': AliasProperty[CodemodFindingClassDelta]('projected_finding_report.finding_class_delta'), 'class_deltas': json_report_property(field_name='classes')(lambda self: tuple((CodemodClassPlanProjectedDelta.from_class_plan(class_plan, self.finding_class_delta) for class_plan in self.class_plan_report.classes)))})
 
 class FindingCoverage(DataclassJsonReport):
-    """Which detectors' findings a scan holds over the whole tree, and so the completeness contract it was made under."""
     mode: ClassVar[CodemodProjectedScanMode]
     @abstractmethod
     def covers(self, finding: RefactorFinding) -> bool: raise NotImplementedError
     @abstractmethod
-    def counted(self, count: int) -> str:
-        """A finding count of this coverage, said with what it counts."""
-        raise NotImplementedError
+    def counted(self, count: int) -> str: raise NotImplementedError
     @property
-    def stale_file_paths(self) -> frozenset[str]:
-        """Files whose findings this coverage still owes; none by default."""
-        return frozenset()
+    def stale_file_paths(self) -> frozenset[str]: return frozenset()
     @property
-    def exact_detector_ids(self) -> frozenset[str]:
-        """Detectors whose findings in this scan are already exact over the whole tree."""
-        return frozenset()
-    def settled(self, scans: CodemodRefactorGoalRunner, scan: CodemodWorkflowScan) -> CodemodWorkflowScan:
-        """The scan with every finding this coverage owes paid; already so here."""
-        return scan
+    def exact_detector_ids(self) -> frozenset[str]: return frozenset()
+    def settled(self, scans: CodemodRefactorGoalRunner, scan: CodemodWorkflowScan) -> CodemodWorkflowScan: return scan
 
 EveryDetectorCoverage = declare_record('EveryDetectorCoverage', _bases=(FindingCoverage,), namespace={'mode': CodemodProjectedScanMode.EXACT, 'covers': lambda self, finding: True, 'counted': lambda self, count: str(count)})
 
 @dataclass(frozen=True)
 class NamedDetectorCoverage(FindingCoverage):
-    """Only these detectors' findings are current over the whole tree."""
     detector_ids: tuple[str, ...]
     source: ClassVar[str]
     def covers(self, finding: RefactorFinding) -> bool: return finding.detector_id in self.detector_ids
@@ -571,11 +487,6 @@ StageProofCoverage = declare_record('StageProofCoverage', _bases=(NamedDetectorC
 
 @dataclass(frozen=True)
 class DeferredStageProofCoverage(StageProofCoverage):
-    """A stage proof's detectors, with the per-module ones not yet re-proved on
-    the files the stages so far rewrote. No stage plans from a per-module
-    finding (its targets are the concept's), so each rewritten file is
-    re-proved once, when the trajectory settles, not at every stage that
-    rewrites it again."""
     deferred_detector_ids: tuple[str, ...] = ()
     deferred_file_paths: tuple[str, ...] = ()
     @property
@@ -589,7 +500,6 @@ EvidenceLocalCoverage = declare_record('EvidenceLocalCoverage', _bases=(NamedDet
 
 @dataclass(frozen=True)
 class CodemodWorkflowScan:
-    """Parsed modules and findings for one migration state. A later scan of the same parses carries the same module set, so the set's facts are shared."""
     modules: ParsedModuleSet
     findings: list[RefactorFinding]
     text_files: Mapping[str, FileText] = field(default_factory=dict, repr=False)
@@ -597,9 +507,7 @@ class CodemodWorkflowScan:
     coverage: FindingCoverage = EveryDetectorCoverage()
     "What this scan's findings are current for; a scan of every detector by default."
     scan_mode = AliasProperty[CodemodProjectedScanMode]('coverage.mode')
-    def covered_findings(self, findings: Iterable[RefactorFinding]) -> tuple[RefactorFinding, ...]:
-        """Another scan's findings, restricted to the detectors this one covers."""
-        return tuple((finding for finding in findings if self.coverage.covers(finding)))
+    def covered_findings(self, findings: Iterable[RefactorFinding]) -> tuple[RefactorFinding, ...]: return tuple((finding for finding in findings if self.coverage.covers(finding)))
     source_index = AliasProperty[SourceIndex]('source_snapshot.source_index')
     @property
     def sources_by_file_path(self) -> dict[str, str]: return dict(self.source_snapshot.sources_by_file_path)
@@ -610,34 +518,24 @@ class CodemodWorkflowScan:
     @cached_property
     def _findings_by_concept(self) -> dict[type[RefactorConcept], tuple[RefactorFinding, ...]]: return {}
     def populate_concept_findings(self, concept_types: Iterable[type[RefactorConcept]]) -> None:
-        """Bucket this scan's findings across all `concept_types` in one pass."""
         by_concept = self._findings_by_concept
         if not (missing := tuple((concept for concept in concept_types if concept not in by_concept))): return
         by_concept.update(FindingRecipeSynthesizer.findings_by_concepts(self.findings, missing, self.source_snapshot))
     def concept_findings(self, concept_type: type[RefactorConcept]) -> tuple[RefactorFinding, ...]:
-        """This state's findings whose executable declarations inherit the concept. Deciding it can evaluate every finding's recipe, so a state answers once per concept, however many stages ask."""
         if concept_type not in (by_concept := self._findings_by_concept): by_concept[concept_type] = FindingRecipeSynthesizer.findings_for_concept(self.findings, concept_type, self.source_snapshot)
         return by_concept[concept_type]
     @classmethod
     def parsed(cls, roots: tuple[Path, ...], config: DetectorConfig, *, cache_dir: Path | None, use_parse_cache: bool, analysis_workers: int=1) -> CodemodWorkflowScan:
-        """Parse ``roots`` and run every detector over them."""
         modules = parse_python_module_roots(roots, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
         analysis_cache_dir = cache_dir or default_parse_cache_dir() if use_parse_cache else None
         return cls(modules=modules, findings=analyze_modules_with_cache(roots, modules, config, analysis_cache_dir=analysis_cache_dir, analysis_workers=analysis_workers).findings if analysis_cache_dir is not None else analyze_modules(modules, config, analysis_workers=analysis_workers))
 
 @dataclass(frozen=True)
 class ProvedWorkflowScanABC(CodemodWorkflowScan):
-    """Shared proved-snapshot scan state and warm class-index forwarding.
-
-    ``proved`` is declared here as a field every member has; each member supplies it its
-    own way, a constructor argument or a lazily built projection. An abstract property in
-    its place shadowed the member's dataclass field, whose class attribute ``@dataclass``
-    deletes, so the frozen ``__init__`` assigned through a setter-less property."""
     proved: CodemodSourceSnapshot = field(init=False, repr=False, compare=False)
     modules: ParsedModuleSet = field(init=False, repr=False)
     text_files: Mapping[str, FileText] = field(init=False, repr=False)
     def __getattr__(self, name: str) -> object:
-        """Parses and text files are the proved snapshot's, taken on first read."""
         if name == 'modules':
             value: object = self.proved.module_set
         elif name == 'text_files': value = self.proved.text_files
@@ -658,7 +556,6 @@ ProvedWorkflowScan = declare_record('ProvedWorkflowScan', [('proved', 'CodemodSo
 
 @dataclass(frozen=True)
 class LazyProvedWorkflowScan(ProvedWorkflowScanABC):
-    """A proved branch scan whose ``CodemodAfterSnapshotProjection`` is materialized only if its parsed modules or snapshot are actually read."""
     projection: CodemodAfterSnapshotProjection = field(kw_only=True, repr=False)
     changed_projections: Mapping[str, tuple[tuple[object, ...], str]] = field(default_factory=dict, kw_only=True, repr=False)
     def __getattr__(self, name: str) -> object:
@@ -676,7 +573,6 @@ class LazyProvedWorkflowScan(ProvedWorkflowScanABC):
 
 @dataclass(frozen=True)
 class CodemodSimulationFindingProjection:
-    """Analyze advisor findings after applying a simulation in memory."""
     modules: tuple[ParsedModule, ...]
     findings: tuple[RefactorFinding, ...]
     simulation: CodemodSimulationReport
@@ -695,8 +591,7 @@ class CodemodSimulationFindingProjection:
     def text_files_after(self) -> Mapping[str, FileText]: return TextFileRewrite.carried(self.text_files, self.simulation.text_file_rewrites)
     def scan(self) -> CodemodWorkflowScan:
         projected_modules = projected_scan_module_set_modules_after_projection(self.modules, self.simulation, self.roots)
-        if self.report_roots: return self.evidence_local_projected_scan(projected_modules)
-        return CodemodWorkflowScan(modules=(module_set := ParsedModuleSet.of(projected_modules)), findings=analyze_modules(module_set, self.config, analysis_workers=self.analysis_workers), text_files=self.text_files_after)
+        return self.evidence_local_projected_scan(projected_modules) if self.report_roots else CodemodWorkflowScan(modules=(module_set := ParsedModuleSet.of(projected_modules)), findings=analyze_modules(module_set, self.config, analysis_workers=self.analysis_workers), text_files=self.text_files_after)
     def evidence_local_projected_scan(self, projected_modules: tuple[ParsedModule, ...]) -> CodemodWorkflowScan:
         if not (changed_paths := self.changed_paths):
             return CodemodWorkflowScan(modules=ParsedModuleSet.of(projected_modules), findings=list(self.findings), coverage=EvidenceLocalCoverage(()), text_files=self.text_files_after)
@@ -720,12 +615,10 @@ class CodemodSimulationFindingProjection:
 
 @dataclass
 class CodemodGoalProgress:
-    """One line per goal phase on a stream, so a long run says where it is."""
     stream: TextIO = field(default_factory=lambda: sys.stderr)
     started: float = field(default_factory=time.perf_counter)
     @contextmanager
     def phase(self, label: str) -> Iterator[list[str]]:
-        """Time one phase; the caller may append details to the yielded list."""
         start = time.perf_counter()
         details: list[str] = []
         yield details
@@ -733,8 +626,6 @@ class CodemodGoalProgress:
 
 @dataclass
 class _Stage0Prewarm:
-    """Background worker that prewarms compact families and per-module findings
-    for stage-0 edited modules while multi-stage planning continues."""
     done_r: int
     mem_fd: int
     pid: int
@@ -969,22 +860,7 @@ def _enlarge_pipe(fd: int, size: int = 1 << 20) -> None:
             fcntl.fcntl(fd, 1031, size)  # F_SETPIPE_SZ
         except OSError: pass
 
-class _PendingTrajectoryEntry(ABC):
-    """One BFS queue entry: either an already-proved trajectory state or a forked sibling branch whose reproof (and optional preplan) finishes in parallel while earlier branches advance."""
-    @property
-    @abstractmethod
-    def depth(self) -> int: ...
-    @property
-    @abstractmethod
-    def source_state_id(self) -> str: ...
-    @abstractmethod
-    def open_fds(self) -> tuple[int, ...]: ...
-    @abstractmethod
-    def ready_state_for_preplan(self) -> CodemodRefactorTrajectoryState | None: ...
-    @abstractmethod
-    def materialize(self, runner: CodemodRefactorGoalRunner, preplanned: dict[str, tuple[int, int]]) -> CodemodRefactorTrajectoryState: ...
-    @abstractmethod
-    def cleanup(self) -> None: ...
+_PendingTrajectoryEntry = declare_member('_PendingTrajectoryEntry', (ABC,), depth=property(abstractmethod(lambda self: None)), source_state_id=property(abstractmethod(lambda self: None)), open_fds=abstractmethod(lambda self: None), ready_state_for_preplan=abstractmethod(lambda self: None), materialize=abstractmethod(lambda self, runner, preplanned: None), cleanup=abstractmethod(lambda self: None))
 
 _ReadyTrajectoryEntry = declare_record('_ReadyTrajectoryEntry', [('state', 'CodemodRefactorTrajectoryState')], _bases=(_PendingTrajectoryEntry,), namespace={'depth': AliasProperty[int]('state.depth'), 'source_state_id': AliasProperty[str]('state.source_state_id'), 'open_fds': lambda self: (), 'ready_state_for_preplan': lambda self: self.state, 'materialize': lambda self, runner, preplanned: self.state, 'cleanup': lambda self: None})
 
@@ -1036,7 +912,6 @@ class _DeferredBranchEntry(_PendingTrajectoryEntry):
 
 @dataclass(frozen=True, kw_only=True)
 class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
-    """Prove virtual stages, then commit one revision-checked migration batch."""
     resolved_dir: Path | None = None
     enabled: bool = False
     roots: tuple[Path, ...]
@@ -1054,17 +929,12 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
     progress: CodemodGoalProgress = field(default_factory=CodemodGoalProgress)
     """A picker's owner choices, applied to every scan's extract-mixin findings."""
     def starting_scan(self) -> CodemodWorkflowScan: return self.fresh_scan() if self.initial_scan is None else self.initial_scan if not self.report_roots else replace(self.initial_scan, findings=self.report_scoped_findings(self.initial_scan.findings))
-    def effective_analysis_workers(self) -> int:
-        """Worker count for the next scan this goal runs."""
-        return DetectorAnalysisWorkerPlan(requested_worker_count=0, work_item_count=16).effective_worker_count if self.analysis_workers == 0 else self.analysis_workers
-    def _pooled_exact_reproof_workers(self, effective_workers: int) -> int:
-        """Worker count for pooled cross-module reproofs overlapped with mypy."""
-        return max(1, min(6, effective_workers - 1))
+    def effective_analysis_workers(self) -> int: return DetectorAnalysisWorkerPlan(requested_worker_count=0, work_item_count=16).effective_worker_count if self.analysis_workers == 0 else self.analysis_workers
+    def _pooled_exact_reproof_workers(self, effective_workers: int) -> int: return max(1, min(6, effective_workers - 1))
     def fresh_scan(self) -> CodemodWorkflowScan: return replace((scan := CodemodWorkflowScan.parsed(self.roots, self.config, cache_dir=self.resolved_dir, use_parse_cache=self.enabled, analysis_workers=self.effective_analysis_workers())), findings=self.report_scoped_findings(scan.findings))
     def projected_scan(self, scan: CodemodWorkflowScan, simulation: CodemodSimulationReport) -> CodemodWorkflowScan:
         return CodemodSimulationFindingProjection(modules=tuple(scan.modules), findings=tuple(scan.findings), simulation=simulation, config=self.config, roots=self.roots, report_roots=self.report_roots, analysis_workers=self.effective_analysis_workers(), text_files=scan.text_files).scan()
     def projected_target_scan(self, scan: CodemodWorkflowScan, stage: CodemodPlanDocumentSimulation, target_findings: tuple[RefactorFinding, ...]) -> CodemodWorkflowScan:
-        """Rerun only active goal detector declarations between stages, over the state the stage's simulation already projected."""
         simulation = stage.simulation
         detector_ids = frozenset((*(finding.detector_id for finding in target_findings), *FindingRecipeSynthesizer.detector_ids_for_concept(self.migration_type)))
         registered = IssueDetector.registered_detector_types()
@@ -1077,11 +947,9 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         carried = [finding for finding in scan.findings if finding.detector_id in carried_ids and (not any((evidence.file_path in stale or evidence.file_path not in present for evidence in finding.evidence)))]
         return ProvedWorkflowScan(proved=after, findings=self.report_scoped_findings((*analyze_detector_types(module_set, self.config, detector_types=detector_types, analysis_workers=1 if len(detector_types) <= 8 else self.effective_analysis_workers()), *carried)), coverage=DeferredStageProofCoverage(tuple(sorted(detector_ids | carried_ids)), deferred_detector_ids=tuple(sorted(carried_ids)), deferred_file_paths=tuple(sorted(stale))))
     def reproved_files(self, scan: CodemodWorkflowScan, *, detector_ids: frozenset[str], file_paths: frozenset[str], coverage: FindingCoverage) -> CodemodWorkflowScan:
-        """`scan` with `detector_ids` rerun once over `file_paths`, the files the stages rewrote since those detectors last ran there."""
         return replace(scan, findings=self.report_scoped_findings((*scan.findings, *analyze_detector_types(ParsedModuleSet.of((module for module in scan.modules if module.file_path in file_paths)), self.config, detector_types=IssueDetector.registered_detector_types_with_ids(detector_ids), analysis_workers=self.effective_analysis_workers()))), coverage=coverage)
     def settled(self, scan: CodemodWorkflowScan) -> CodemodWorkflowScan: return scan.coverage.settled(self, scan)
     def exact_scan(self, scan: CodemodWorkflowScan) -> CodemodWorkflowScan:
-        """Certify every detector over an in-memory migration state once."""
         if scan.scan_mode.exact: return scan
         effective_workers = self.effective_analysis_workers()
         if (baseline := self.initial_scan) is not None and baseline.scan_mode.exact:
@@ -1091,8 +959,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
             removed_paths = frozenset(before_by_path) - frozenset(after_by_path)
             invalidated = frozenset((module.file_path for module in changed_or_created)) | removed_paths
             already_exact_ids = scan.coverage.exact_detector_ids
-            all_detectors = default_detector_types_for_analysis()
-            remaining_detectors = tuple((detector_type for detector_type in all_detectors if detector_type.effective_detector_id() not in already_exact_ids))
+            remaining_detectors = tuple((detector_type for detector_type in default_detector_types_for_analysis() if detector_type.effective_detector_id() not in already_exact_ids))
             per_module_types = DetectorCacheGranularity.PER_MODULE.select_detector_types(remaining_detectors)
             per_module_ids = frozenset((detector_type.effective_detector_id() for detector_type in per_module_types))
             cross_module_types = tuple((detector_type for detector_type in remaining_detectors if detector_type not in per_module_types))
@@ -1112,7 +979,6 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         return replace(scan, findings=self.report_scoped_findings(analyze_modules(scan.modules, self.config, analysis_workers=effective_workers)), coverage=EveryDetectorCoverage())
     @staticmethod
     def _partition_unchanged_cross_detectors(*, before_by_path: Mapping[str, ParsedModule], removed_paths: frozenset[str], changed_or_created: tuple[ParsedModule, ...], cross_detectors: tuple[type[IssueDetector], ...], analysis_workers: int) -> tuple[tuple[type[IssueDetector], ...], frozenset[str]]:
-        """Separate pure compact cross-module detectors whose input families are bit-for-bit identical to the exact baseline scan so their baseline findings carry forward without re-running them."""
         if not (pure_detectors := tuple((dt for dt in cross_detectors if issubclass(dt, CompactModuleProjectionDetectorMixin) and dt.pure_compact_projection_function))): return (cross_detectors, frozenset())
         families: tuple[type[CollectedFamily], ...] = tuple(dict.fromkeys((family for dt in pure_detectors for family in dt.compact_projection_families())))
         if changed_or_created: _prewarm_compact_families(ParsedModuleSet.of(changed_or_created), families, analysis_workers)
@@ -1144,7 +1010,6 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         return (tuple(dirty_detectors), frozenset(skipped_ids))
     @staticmethod
     def _partition_dirty_pooled_groups(dirty_pooled: tuple[type[IssueDetector], ...], *, three_way: bool) -> tuple[tuple[type[IssueDetector], ...], ...]:
-        """Partition `dirty_pooled` cross-module detectors into 2 or 3 balanced groups while keeping shared-group-context detectors atomic."""
         class_only_dirty = tuple((dt for dt in dirty_pooled if issubclass(dt, CompactModuleProjectionDetectorMixin) and (not issubclass(dt, CompactMultiModuleProjectionDetectorMixin)) and (dt.module_projection_family is CompactModuleClassProjectionFamily)))
         other_dirty = tuple((dt for dt in dirty_pooled if dt not in class_only_dirty))
         if not class_only_dirty or not other_dirty: return (dirty_pooled,)
@@ -1179,9 +1044,6 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         pooled_cross: tuple[type[IssueDetector], ...],
         effective_workers: int,
     ) -> tuple[list[RefactorFinding], list[RefactorFinding], frozenset[str]]:
-        """Run non-type-checker local + cross-module reproofs (including their
-        compact-family prewarms) in forked children concurrently with stateful
-        in-process detectors (e.g. incremental mypy) in the parent."""
         gc_was_enabled = gc.isenabled()
         if gc_was_enabled: gc.disable()
         stage0_prewarm = _ACTIVE_STAGE0_PREWARM.get()
@@ -1521,9 +1383,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                 module = modules_by_path.get(file_path)
                 if module is not None: module.install_family_batch(CompactModuleClassProjectionFamily, items, sig)
         return local_findings, [*in_process_findings, *pooled_findings], skipped_ids
-    def certified(self, scan: CodemodWorkflowScan) -> CodemodWorkflowScan:
-        """The scan a terminal state and its report are judged on, as the concept's stage proof declares it."""
-        return self.migration_type.stage_proof.certified(self, scan)
+    def certified(self, scan: CodemodWorkflowScan) -> CodemodWorkflowScan: return self.migration_type.stage_proof.certified(self, scan)
     def report_scoped_findings(self, findings: Iterable[RefactorFinding]) -> list[RefactorFinding]:
         scoped = AnalysisPathScope(analysis_roots=self.roots, report_roots=self.report_roots).filter_findings(list(findings))
         return scoped if self.owner_picks is None else self.owner_picks.applied(scoped)[0]
@@ -1544,7 +1404,6 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         self,
         starting_scan: CodemodWorkflowScan,
     ) -> CodemodRefactorTrajectoryProof:
-        """Exhaust exact reachable source states without ranking local moves."""
         budget = replace(
             self.trajectory_budget,
             max_depth=self.migration_type.trajectory_depth(
@@ -2058,14 +1917,6 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         complete_branch_flags: Sequence[bool] = (),
         close_fds: Sequence[int] = (),
     ) -> list[_PendingTrajectoryEntry]:
-        """Re-prove frontier branches, overlapping sibling branches across forked
-        workers when the runner has multiple workers available.
-
-        Branches ``1..N-1`` run in forked children and return deferred queue
-        entries immediately once branch ``0`` finishes in the parent, so the
-        parent advances branch ``0``'s next depth without waiting for slower
-        siblings while those siblings complete both their reproof and next-depth
-        preplan in the background."""
         if not branches: return []
         if (
             len(branches) < 2
@@ -2273,13 +2124,6 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
             if gc_was_enabled: gc.enable()
     def terminal_guard_report(self, scan: CodemodWorkflowScan) -> ArchitectureGuardReport: return self.guard_suite.clean_report() if self.guard_suite.is_empty else self.guard_suite.evaluate(scan.source_index, scan.sources_by_file_path)
     def partial_terminal_or_dead_end(self, starting_scan: CodemodWorkflowScan, state: CodemodRefactorTrajectoryState, class_plan_report: FindingRecipeClassPlanReport) -> CodemodRefactorPartialTerminal | CodemodRefactorTrajectoryDeadEnd:
-        """A state with no executable transition: a partial terminal when it earns one.
-
-            It earns one when stages ran, the exact scan confirms the projected
-            remaining targets, every one of them has a non-executable synthesis
-            record, no finding class grew and the guards pass. Otherwise it stays
-            a dead end that says which of those failed.
-            """
         def dead_end(reason: str='') -> CodemodRefactorTrajectoryDeadEnd: return CodemodRefactorTrajectoryDeadEnd(state=state, class_plan_report=class_plan_report, partial_rejection=reason)
         if not state.stages: return dead_end()
         if (settlement := self.exact_settlement(starting_scan, state)).rejection: return dead_end(settlement.rejection)
@@ -2287,7 +2131,6 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         except ValueError as error: return dead_end(str(error))
         return CodemodRefactorPartialTerminal(state=replace(state, scan=settlement.scan), guard_report=settlement.guard_report, remaining_targets=remaining)
     def exact_settlement(self, starting_scan: CodemodWorkflowScan, state: CodemodRefactorTrajectoryState) -> CodemodExactSettlement:
-        """Rescan a projected state exactly: its targets must match the projection, no finding class may grow, and the guards must pass."""
         exact_scan = self.exact_scan(state.scan)
         guard_report = self.terminal_guard_report(exact_scan)
         exact_ids = sorted((f.stable_id for f in self.target_findings(exact_scan)))
@@ -2300,20 +2143,16 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         elif not guard_report.is_clean: rejection = 'its architecture guards fail'
         return CodemodExactSettlement(exact_scan, guard_report, rejection)
     def stages_with_terminal_guards(self, stages: tuple[CodemodRefactorGoalStage, ...], terminal_guard_report: ArchitectureGuardReport) -> tuple[CodemodRefactorGoalStage, ...]:
-        """Attach the proved caller guards only to the final stage."""
         return stages if not terminal_guard_report.rules else (*stages[:-1], replace(stages[-1], simulation=stages[-1].simulation.with_additional_clean_guard_report(terminal_guard_report)))
     def achieved_report(self, *, terminal: CodemodRefactorTrajectoryTerminal | CodemodRefactorPartialTerminal | CodemodRefactorBudgetPrefix, trajectory_proof: CodemodRefactorTrajectoryProof) -> CodemodRefactorGoalReport:
-        """Commit a proved migration sequence once, or return its dry run."""
         guarded_stages = self.stages_with_terminal_guards(terminal.stages, terminal.guard_report)
         projected_report = self.report(guarded_stages, terminal.state.scan, terminal.stop_reason, trajectory_proof)
         if self.dry_run: return projected_report
         if not (committed_scan := terminal.state.scan).source_snapshot.evaluate_guard_suite(projected_report.replay_sequence.guard_suite).is_clean:
             return replace(projected_report, stop_reason=CodemodWorkflowStopReason.ARCHITECTURE_GUARD_FAILED)
         apply_codemod_simulation(projected_report.proved_simulation)
-        committed_target_findings = self.target_findings(committed_scan)
-        return self.report((*(replace(stage, applied=True) for stage in guarded_stages[:-1]), guarded_stages[-1].with_applied_target_findings(committed_target_findings)), committed_scan, terminal.stop_reason, trajectory_proof)
+        return self.report((*(replace(stage, applied=True) for stage in guarded_stages[:-1]), guarded_stages[-1].with_applied_target_findings(self.target_findings(committed_scan))), committed_scan, terminal.stop_reason, trajectory_proof)
     def target_findings(self, scan: CodemodWorkflowScan) -> tuple[RefactorFinding, ...]:
-        """The concept's findings; with a picks file, only the picked ones, so no stage serves a finding nobody reviewed."""
         findings = scan.concept_findings(self.migration_type)
         if self.owner_picks is None or not self.owner_picks.restrict_to_picked: return findings
         picked = self.owner_picks.picked_finding_ids

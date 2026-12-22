@@ -1,13 +1,3 @@
-"""Single-threaded resident analysis worker for fast read-only `--diff-base` runs.
-
-Each resident worker runs single-threaded on its main thread so Linux copy-on-write
-`os.fork()` pools (`Prewarming compact projections`, global detector batches) run at full
-multi-core speed on cold scans while warm edits stay zero-fork in-process. `HeavyRunServer`
-manages a pool of these workers (`_ResidentPool`) with repo-affinity routing, explicit
-`ResidentQueuedProgress` reporting, `SIGUSR1` cooperative cancellation, and `SIGUSR2`
-pressure-driven cache shedding.
-"""
-
 from __future__ import annotations
 from collections.abc import Callable
 import gc
@@ -26,7 +16,6 @@ from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.worker_plan import NraHostProcesses
 
 class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
-    """Single-threaded shared resident worker serving one `ResidentDiffLane` job at a time."""
     _POST_JOB_TRIM_RSS_KIB = 512 * 1024
     _SHED_RSS_KIB = 900 * 1024
     _RECYCLE_RSS_KIB = 1_150 * 1024
@@ -50,13 +39,11 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
         if not self._shed_requested: return
         self._shed_requested = False
         self._shed_caches(recycle_if_fragmented=recycle_if_fragmented)
-    def _trim_post_job_caches(self) -> None:
+    def _enforce_rss_ceiling(self) -> None:
+        if (rss_kib := NraHostProcesses.current_rss_kib()) <= self._POST_JOB_TRIM_RSS_KIB: return
         if ResidentRepoStore.trim_post_job() > 0:
             gc.collect()
             release_process_heap_pages()
-    def _enforce_rss_ceiling(self) -> None:
-        if (rss_kib := NraHostProcesses.current_rss_kib()) <= self._POST_JOB_TRIM_RSS_KIB: return
-        self._trim_post_job_caches()
         if (rss_kib := NraHostProcesses.current_rss_kib()) <= self._SHED_RSS_KIB: return
         self._shed_caches()
         if NraHostProcesses.current_rss_kib() > self._RECYCLE_RSS_KIB: self._recycle_requested = True
@@ -120,7 +107,6 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
             except OSError: pass
 
 def run_resident_analyzer[Request, Answer](worker_end: Connection, run: Callable[[Request], Answer], failed: Callable[[str], Answer], warm: Callable[[], None]) -> None:
-    """Install signal handlers before warming, then serve resident diff-base jobs until exit."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     analyzer = ResidentAnalyzer(worker_end, run, failed)
     signal.signal(signal.SIGUSR1, analyzer.handle_cancel_signal)

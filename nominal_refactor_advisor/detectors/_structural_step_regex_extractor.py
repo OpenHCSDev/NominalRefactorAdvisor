@@ -1,4 +1,3 @@
-"""Step/regex/extractor structural detector cohort."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -25,19 +24,15 @@ def class_method_groups_shape_projector_project(method_parser: Callable[[ast.Fun
     for class_node in (node for node in module.syntax_index.breadth_first_nodes if isinstance(node, ast.ClassDef)):
         grouped: dict[_ShapeKey, list[_ParsedFamilyMethod]] = defaultdict(list)
         for statement in class_node.body:
-            if not isinstance(statement, ast.FunctionDef): continue
-            if (method := method_parser(statement)) is not None: grouped[shape_key(method)].append(method)
-        for methods in grouped.values():
-            if len(methods) < 2: continue
-            groups.append((class_node, sorted_tuple(methods, key=lambda item: (item.line, item.method_name))))
+            if isinstance(statement, ast.FunctionDef) and (method := method_parser(statement)) is not None: grouped[shape_key(method)].append(method)
+        groups.extend(((class_node, sorted_tuple(methods, key=lambda item: (item.line, item.method_name))) for methods in grouped.values() if not len(methods) < 2))
     return tuple(groups)
 
 def _accumulator_fold_method(method: ast.FunctionDef) -> _AccumulatorFoldMethod | None:
     if (fold_shape := _accumulator_fold_shape(statements_without_docstring(method.body))) is None: return None
     accumulator_name, accumulator_type_name, loop, step_call, result_call = fold_shape
     args = method.args.args
-    offset = 1 if args and args[0].arg in {'self', 'cls'} else 0
-    if len(args) <= offset: return None
+    if len(args) <= (offset := (1 if args and args[0].arg in {'self', 'cls'} else 0)): return None
     source_parameter = args[offset].arg
     return None if not (isinstance(loop.iter, ast.Name) and loop.iter.id == source_parameter) else _AccumulatorFoldMethod(method_name=method.name, line=method.lineno, source_parameter_name=source_parameter, accumulator_type_name=accumulator_type_name, step_method_name=step_call.func.attr, result_method_name=result_call.func.attr)
 

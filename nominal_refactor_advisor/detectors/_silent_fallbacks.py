@@ -1,23 +1,3 @@
-"""Detectors for silent input/exception swallowers, embedded foreign code literals,
-and cross-module cloned `DeclaredFamily` roots.
-
-Every detector here flags a concrete, high-precision structural defect that lets
-missing inputs, programming bugs, inline non-Python applications, or parallel
-registries pass static checks silently:
-
-- `EmbeddedCodeLiteralDetector` (`BOUND-5`): non-docstring multiline string literals
-  embedding substantial HTML/CSS/JS, JavaScript, shell, or SQL DDL source code.
-- `SilentMissingPathFallbackDetector`: positive `.is_file()` / `.exists()` / `.is_dir()`
-  guards that drop entries from a declared path collection or silently substitute an
-  empty container or `Default*` / `Fallback*` family member.
-- `SilentExceptionFallbackDetector` (`BOUND-7` EAFP bypass + broad silent swallow):
-  `except AttributeError` (with optional `TypeError`/`IndexError`/`KeyError`/`ValueError`)
-  or broad `except Exception`/`BaseException`/bare `except` whose handler body silently
-  swallows the error into a constant, empty container, `None`, `pass`, or `continue`.
-- `ClonedDeclaredFamilyDetector` (`MEMB-1` / `TIME-1`): two or more unrelated modules
-  declaring distinct `DeclaredFamily` root classes with the same name.
-"""
-
 from __future__ import annotations
 from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
@@ -33,22 +13,16 @@ from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, Compac
 from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, PerModuleIssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding, SilentExceptionFallbackMetrics
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
-from nominal_refactor_advisor.refactors.manual_wire_codec import _PureFromPayloadRepair, _PureFromWireRepair, _PureToWireRepair, _RedundantCoerceWireFieldRepair
+from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer, FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.manual_wire_codec import _PureFromPayloadRepair, _PureFromWireRepair, _PureToWireRepair, _RedundantCoerceWireFieldRepair, DeriveWireRecordOperation, _SUMMARY_SYMBOL_RE, _prove_manual_wire_codec
 from nominal_refactor_advisor.refactors.silent_exception_fallback import SilentExceptionFallbackFindingRecipeSynthesizer, caught_exception_names
 from nominal_refactor_advisor.refactors.subclass_lookup_family import SubclassLookupFamilyFindingRecipeSynthesizer
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.manual_wire_codec import DeriveWireRecordOperation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.refactors.manual_wire_codec import _SUMMARY_SYMBOL_RE
-from nominal_refactor_advisor.refactors.manual_wire_codec import _prove_manual_wire_codec
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 ForeignCodeLanguage = declare_record('ForeignCodeLanguage', [('label', 'str'), ('markers', 'tuple[str, ...]'), ('strong_markers', 'tuple[str, ...]', ())], namespace={'matches': lambda self, lowered: True if any((marker in lowered for marker in self.strong_markers)) else sum((1 for marker in self.markers if marker in lowered)) >= 2})
@@ -62,12 +36,7 @@ _DEFAULT_CONSTRUCTOR_PREFIXES = ('Default', 'Fallback')
 _BROAD_EXCEPTION_NAMES = frozenset({'Exception', 'BaseException'})
 _EAFP_ATTRIBUTE_COMPANIONS = frozenset({'AttributeError', 'TypeError', 'IndexError', 'KeyError', 'ValueError'})
 
-def _docstring_node_ids(tree: ast.Module) -> frozenset[int]: return frozenset((id(first.value) for node in ast.walk(tree) for first in (statement for block in StatementBlock.within((node,)) for statement in block.body[:1]) if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)))
-
-def _string_literal_text(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
-    if isinstance(node, ast.JoinedStr): return ''.join(parts) if (parts := [part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)]) else None
-    return None
+def _string_literal_text(node: ast.AST) -> str | None: return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else (''.join(parts) if (parts := [part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)]) else None) if isinstance(node, ast.JoinedStr) else None
 
 def _embedded_code_language(text: str) -> tuple[str, int, int] | None:
     line_count = text.count('\n') + 1
@@ -75,11 +44,9 @@ def _embedded_code_language(text: str) -> tuple[str, int, int] | None:
     if line_count < _EMBEDDED_CODE_MIN_LINES and char_count < _EMBEDDED_CODE_MIN_CHARS: return None
     lowered = text.lower()
     return next(((language.label, line_count, char_count) for language in _FOREIGN_CODE_LANGUAGES if language.matches(lowered)), None)
-
 _OPTIONAL_PATH_READ_METHODS = frozenset({'read_text', 'read_bytes'})
 
 def _positive_existence_call_node(node: ast.AST) -> ast.Call | None:
-    """Return a positive (non-negated) `.is_file()` / `.exists()` / `.is_dir()` call inside a boolean guard expression, ignoring negated checks (`if not p.exists()`)."""
     match node:
         case ast.UnaryOp(op=ast.Not()): return None
         case ast.Call(func=ast.Attribute(attr=attr), args=[], keywords=[]) if attr in _EXISTENCE_METHODS: return node
@@ -88,16 +55,13 @@ def _positive_existence_call_node(node: ast.AST) -> ast.Call | None:
                 if (hit := _positive_existence_call_node(value)) is not None: return hit
             return None
         case _: return None
-
 _DerivedChildPathExprVisitor = declare_member('_DerivedChildPathExprVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: False, visit_Div=lambda self, node: True, visit_BinOp=lambda self, node: bool(self.visit(node.op)), visit_NamedExpr=lambda self, node: bool(self.visit(node.value)), visit_Call=lambda self, node: False if not node.args else _JoinCallableVisitor(len(node.args)).matches(node.func))
 
 class _JoinCallableVisitor(ast.NodeVisitor):
-    """Match `.joinpath(child, ...)` and `*.path.join(root, child, ...)` callables."""
     def __init__(self, arg_count: int) -> None: self._arg_count = arg_count
     def matches(self, func: ast.AST) -> bool: return bool(self.visit(func))
     def generic_visit(self, node: ast.AST) -> bool: return False
     def visit_Attribute(self, node: ast.Attribute) -> bool: return (handler := PathJoinMethod.__registry__.get(node.attr)) is not None and handler.matches(node, self._arg_count)
-
 _NameIdVisitor = declare_member('_NameIdVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: None, visit_Name=lambda self, node: node.id)
 _visit_derived_iterable_seq = lambda self, node: bool(node.elts) and all((_DERIVED_CHILD_PATH_EXPR.visit(elt) for elt in node.elts))
 _DerivedIterableVisitor = declare_member('_DerivedIterableVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: False, visit_Tuple=_visit_derived_iterable_seq, visit_List=_visit_derived_iterable_seq)
@@ -107,18 +71,11 @@ _NAME_ID_VISITOR = _NameIdVisitor()
 _DERIVED_ITERABLE_VISITOR = _DerivedIterableVisitor()
 _ATTR_RECEIVER_VISITOR = _AttrReceiverVisitor()
 
-def _is_derived_child_path_probe(call: ast.Call, derived_path_names: frozenset[str]=frozenset()) -> bool:
-    """Whether an existence check probes a derived `/` child marker/receipt path (inline or bound via a comprehension generator such as `for candidate in (Path(root) / path,)`)."""
-    if (receiver := _ATTR_RECEIVER_VISITOR.visit(call.func)) is None: return False
-    if _DERIVED_CHILD_PATH_EXPR.visit(receiver): return True
-    return (bound := _NAME_ID_VISITOR.visit(receiver)) is not None and bound in derived_path_names
+def _is_derived_child_path_probe(call: ast.Call, derived_path_names: frozenset[str]=frozenset()) -> bool: return False if (receiver := _ATTR_RECEIVER_VISITOR.visit(call.func)) is None else True if _DERIVED_CHILD_PATH_EXPR.visit(receiver) else (bound := _NAME_ID_VISITOR.visit(receiver)) is not None and bound in derived_path_names
 
-def _comprehension_derived_path_binding(generator: ast.comprehension) -> tuple[str | None, bool]:
-    """Return `(target_name, is_derived_path)` for a simple comprehension generator binding."""
-    return (None, False) if (name := _NAME_ID_VISITOR.visit(generator.target)) is None else (name, bool(_DERIVED_ITERABLE_VISITOR.visit(generator.iter)))
+def _comprehension_derived_path_binding(generator: ast.comprehension) -> tuple[str | None, bool]: return (None, False) if (name := _NAME_ID_VISITOR.visit(generator.target)) is None else (name, bool(_DERIVED_ITERABLE_VISITOR.visit(generator.iter)))
 
 def _is_explicit_optional_path_read(existence_call: ast.Call, ifexp: ast.IfExp) -> bool:
-    """Whether `ifexp` is `path.read_text(...)[.strip()] if path.is_file() else None`."""
     match ifexp.orelse:
         case ast.Constant(value=None): pass
         case _: return False
@@ -138,7 +95,6 @@ def _is_empty_or_sentinel_fallback(expr: ast.expr) -> bool:
     return True if isinstance(expr, ast.Constant) and expr.value in (None, '', False, 0) else len(expr.elts) == 0 if isinstance(expr, (ast.Tuple, ast.List, ast.Set)) else len(expr.keys) == 0 if isinstance(expr, ast.Dict) else bool(isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and (expr.func.id in _EMPTY_CONTAINER_CALLS) and (not expr.args) and (not expr.keywords))
 
 def _default_fallback_constructor_name(expr: ast.expr) -> str | None:
-    """Match `DefaultFoo(...)` or `DefaultFoo(...).method(...)`."""
     current: ast.expr = expr
     while isinstance(current, ast.Call):
         if isinstance((func := current.func), ast.Name) and func.id.startswith(_DEFAULT_CONSTRUCTOR_PREFIXES): return func.id
@@ -150,18 +106,13 @@ def _default_fallback_constructor_name(expr: ast.expr) -> str | None:
     return None
 
 def _is_silent_fallback_statement(statement: ast.stmt, caught_name: str | None) -> bool:
-    if isinstance(statement, (ast.Pass, ast.Continue)): return True
-    if isinstance(statement, ast.Return):
-        return True if (value := statement.value) is None else value.id != caught_name if isinstance(value, ast.Name) else isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)
-    if isinstance(statement, ast.Assign): return value.id != caught_name if isinstance((value := statement.value), ast.Name) else isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)
-    return False
+    return True if isinstance(statement, (ast.Pass, ast.Continue)) else (True if (value := statement.value) is None else value.id != caught_name if isinstance(value, ast.Name) else isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)) if isinstance(statement, ast.Return) else (value.id != caught_name if isinstance((value := statement.value), ast.Name) else isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)) if isinstance(statement, ast.Assign) else False
 
 def _always_raises(statements: list[ast.stmt]) -> bool:
-    """Whether every path through `statements` unconditionally raises."""
     return any((isinstance(stmt, ast.Raise) or (isinstance(stmt, ast.If) and stmt.orelse and _always_raises(stmt.body) and _always_raises(stmt.orelse)) or (isinstance(stmt, ast.Try) and (_always_raises(stmt.finalbody) or (_always_raises(stmt.body) and all((_always_raises(handler.body) for handler in stmt.handlers))))) for stmt in statements))
-
 _TRACEBACK_CAPTURE_ATTRS = frozenset({'format_exc', 'format_exception', 'exc_info'})
 _DECLARED_FAMILY_CLASS_NAME = 'DeclaredFamily'
+
 def _expr_references_any_name(expr: ast.expr, names: frozenset[str]) -> bool: return any((isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in names) for node in ast.walk(expr)))
 _LOGGING_CALL_METHODS = frozenset({'debug', 'info', 'warning', 'warn', 'error', 'critical', 'exception', 'log'})
 _LOGGING_RECEIVER_NAMES = frozenset({'logger', 'logging', 'log', '_logger', '_log', 'warnings'})
@@ -201,7 +152,6 @@ def _exception_boundary_visitor(_roots, caught_name: str):
     return (carried, calls)
 
 class _CallFuncKindVisitor(ast.NodeVisitor):
-    """Classify a call target as logging/print or `.exception(...)` without type switches."""
     def generic_visit(self, node: ast.AST) -> tuple[bool, bool]: return (False, False)
     def visit_Name(self, node: ast.Name) -> tuple[bool, bool]: return (node.id == 'print', False)
     def visit_Attribute(self, node: ast.Attribute) -> tuple[bool, bool]:
@@ -209,24 +159,15 @@ class _CallFuncKindVisitor(ast.NodeVisitor):
         if node.attr not in _LOGGING_CALL_METHODS: return (False, is_exception_log)
         direct_recv = _NAME_ID_VISITOR.visit(node.value)
         return (True, is_exception_log) if direct_recv is not None and direct_recv in _LOGGING_RECEIVER_NAMES else (True, is_exception_log) if ast.unparse(node.value).startswith('logging.getLogger(') else (True, is_exception_log) if _ATTR_RECEIVER_VISITOR.visit(node.value) is not None and ast.unparse(node.value).rsplit('.', 1)[-1] in _LOGGING_RECEIVER_NAMES else (False, is_exception_log)
-
 _ReturnExprVisitor = declare_member('_ReturnExprVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: (False, None), visit_Return=lambda self, node: (True, node.value))
 _CALL_FUNC_KIND_VISITOR = _CallFuncKindVisitor()
 _RETURN_EXPR_VISITOR = _ReturnExprVisitor()
+
 def _call_passes_any_name(call: ast.Call, names: frozenset[str]) -> bool: return any((_expr_references_any_name(arg, names) for arg in call.args)) or any((_expr_references_any_name(kw.value, names) for kw in call.keywords))
+
 def _is_nonzero_int_exit_code(expr: ast.expr) -> bool: return (rendered := ast.unparse(expr)).isdigit() and int(rendered) > 0
 
 def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
-    """Whether `handler` explicitly reports/forwards the caught exception at a boundary.
-
-    Covers three explicit error boundaries when `handler` binds `except ... as err:`:
-    1. Returning a non-empty value carrying `err` (e.g. an error payload/result).
-    2. Process/CLI failure exit: reporting `err` (or logging `.exception`) and
-       returning a non-zero integer exit code (e.g. `return 1`).
-    3. Error sink: forwarding `err` to a non-logging call (an error holder, failure
-       callback, UI presenter, `errors.append`) before the handler returns, continues
-       or passes; the error reached its owner, whatever the handler does next.
-    """
     if not (caught_name := handler.name) or not handler.body: return False
     is_return, returned = _RETURN_EXPR_VISITOR.visit(handler.body[-1])
     prefix = handler.body[:-1]
@@ -235,10 +176,7 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
     return True if any((not _CALL_FUNC_KIND_VISITOR.visit(call.func)[0] and _call_passes_any_name(call, carried) for call in _collector_calls)) else False if not is_return or returned is None else bool(prefix) and any((_call_passes_any_name(call, carried) or _CALL_FUNC_KIND_VISITOR.visit(call.func)[1] for call in _collector_calls)) if _is_nonzero_int_exit_code(returned) else False if _is_empty_or_sentinel_fallback(returned) else _expr_references_any_name(returned, carried)
 
 def _is_broad_swallow_body(handler: ast.ExceptHandler) -> bool:
-    """Whether a broad `except` handler swallows errors into a fallback or degraded return."""
-    if not handler.body or _always_raises(handler.body) or any((isinstance(node, ast.Attribute) and node.attr in _TRACEBACK_CAPTURE_ATTRS for node in ast.walk(handler))) or _is_exception_boundary(handler): return False
-    if len(handler.body) == 1: return True if _is_silent_fallback_statement((stmt := handler.body[0]), handler.name) else isinstance(stmt, ast.Return)
-    return isinstance(handler.body[-1], (ast.Return, ast.Continue, ast.Pass))
+    return False if not handler.body or _always_raises(handler.body) or any((isinstance(node, ast.Attribute) and node.attr in _TRACEBACK_CAPTURE_ATTRS for node in ast.walk(handler))) or _is_exception_boundary(handler) else (True if _is_silent_fallback_statement((stmt := handler.body[0]), handler.name) else isinstance(stmt, ast.Return)) if len(handler.body) == 1 else isinstance(handler.body[-1], (ast.Return, ast.Continue, ast.Pass))
 
 def _silent_exception_description(handler: ast.ExceptHandler) -> str | None:
     if not (names := caught_exception_names(handler)): return None
@@ -253,12 +191,11 @@ def _silent_exception_description(handler: ast.ExceptHandler) -> str | None:
     return None
 
 class EmbeddedCodeLiteralDetector(PerModuleIssueDetector, SourceDesignLeadRecipeSynthesizer):
-    """Detect substantial foreign code (HTML/CSS/JS, JS, shell, SQL) embedded in strings."""
     source_change_reason = 'extract this embedded foreign code literal into an owned source asset file and loader'
     finding_spec = finding_spec_template(PatternId.EMBEDDED_CODE_LITERAL, 'Embedded foreign code literal belongs in an owned source file (BOUND-5)', 'Non-Python code inside a large Python string literal is invisible to linters, syntax checkers, and static analysis, and duplicates Python domain labels/contracts by hand.', 'a checked asset file (`.html`, `.mjs`, `.sh`, `.sql`) loaded from package data', 'non-docstring multiline string literal with >= 20 lines or >= 1500 characters containing foreign code markers', (CapabilityTag.PROVENANCE,), (ObservationTag.SEMANTIC_STRING_LITERAL,))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         index = module.syntax_index
-        docstrings = _docstring_node_ids(module.module)
+        docstrings = frozenset((id(first.value) for node in ast.walk(module.module) for first in (statement for block in StatementBlock.within((node,)) for statement in block.body[:1]) if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)))
         joined_child_ids = {id(part) for _node_index, joined in index.indexed_nodes_of_type(ast.JoinedStr) for part in joined.values}
         findings: list[RefactorFinding] = []
         for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Constant), *index.indexed_nodes_of_type(ast.JoinedStr))):
@@ -269,7 +206,6 @@ class EmbeddedCodeLiteralDetector(PerModuleIssueDetector, SourceDesignLeadRecipe
         return findings
 
 class SilentMissingPathFallbackDetector(PerModuleIssueDetector, SourceDesignLeadRecipeSynthesizer):
-    """Detect existence guards that silently drop missing paths or substitute defaults."""
     source_change_reason = 'choose the missing-path contract in source (fail loud or declare an explicit optional boundary)'
     finding_spec = finding_spec_template(PatternId.SILENT_MISSING_PATH_FALLBACK, 'Path existence guard silently drops missing inputs or falls back to a default', 'Filtering a declared path list by `.is_file()`/`.exists()`/`.is_dir()`, or returning an empty container / `Default*` fallback when a path is absent, hides missing artifacts and typos behind exit code 0.', 'fail-loud path validation at the boundary, raising `FileNotFoundError` when a declared input is absent', 'comprehension filtering a non-discovery iterable by a positive existence check, or ternary/`or` falling back to empty/`Default*`', (CapabilityTag.FAIL_LOUD_CONTRACTS,), (ObservationTag.BRANCH_DISPATCH,))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
@@ -300,14 +236,12 @@ class SilentMissingPathFallbackDetector(PerModuleIssueDetector, SourceDesignLead
             elif isinstance(ifexp.body, ast.Call) and _is_empty_or_sentinel_fallback(ifexp.orelse) and (not _is_explicit_optional_path_read(existence_call, ifexp)):
                 findings.append(self.build_finding(f'`{symbol}` wraps a call in `if {existence} else {ast.unparse(ifexp.orelse)}`, silently swallowing missing input.', (SourceLocation(module.file_path, ifexp.lineno, symbol),)))
         for node_index, boolop in index.indexed_nodes_of_type(ast.BoolOp):
-            if not isinstance(boolop.op, ast.Or) or len(boolop.values) < 2: continue
-            if (default_ctor := _default_fallback_constructor_name(boolop.values[-1])) is not None:
+            if not (not isinstance(boolop.op, ast.Or) or len(boolop.values) < 2) and (default_ctor := _default_fallback_constructor_name(boolop.values[-1])) is not None:
                 symbol = index.lexical_symbol(node_index)
                 findings.append(self.build_finding(f'`{symbol}` falls back via `or` to `{default_ctor}`, silently substituting default data when the requested input is empty.', (SourceLocation(module.file_path, boolop.lineno, symbol),)))
         return findings
 
 class SilentExceptionFallbackDetector(SilentExceptionFallbackFindingRecipeSynthesizer, PerModuleIssueDetector):
-    """Detect EAFP `AttributeError` (`BOUND-7` bypass) and broad silent `except` swallowers."""
     finding_spec = finding_spec_template(PatternId.SILENT_EXCEPTION_FALLBACK, 'Exception handler silently swallows attribute or runtime errors into a default', 'Catching `AttributeError` to return/assign a default is `getattr(..., default)` (BOUND-7) in an EAFP disguise, and broad `except Exception` silent returns mask real bugs behind degraded defaults.', 'a declared nominal contract on the receiver or fail-loud error propagation', 'single-statement silent `except` handler catching `AttributeError` (non-I/O) or broad `Exception`/`BaseException`/bare `except`', (CapabilityTag.FAIL_LOUD_CONTRACTS,), (ObservationTag.ATTRIBUTE_PROBE,))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if 'except' not in module.source: return []
@@ -318,11 +252,9 @@ class SilentExceptionFallbackDetector(SilentExceptionFallbackFindingRecipeSynthe
             symbol = index.lexical_symbol(node_index)
             findings.append(self.build_finding(f'`{symbol}` silently swallows failures via {description}; declare the capability or let the error fail loud.', (SourceLocation(module.file_path, handler.lineno, symbol),), metrics=SilentExceptionFallbackMetrics(handler_signature=description)))
         return findings
-
 ClonedDeclaredFamilyCandidate = declare_record('ClonedDeclaredFamilyCandidate', [('family_name', 'str'), ('roots', 'tuple[CompactIndexedClass, ...]')], namespace={'evidence': property(lambda self: tuple((SourceLocation(root.file_path, root.line, root.qualname) for root in self.roots)))})
 
 class ClonedDeclaredFamilyDetector(CompactClassRepositoryCandidateDetector[ClonedDeclaredFamilyCandidate], SourceDesignLeadRecipeSynthesizer):
-    """Detect parallel `DeclaredFamily` roots with the same name across modules."""
     source_change_reason = 'consolidate the parallel `DeclaredFamily` roots onto one authoritative declaration and import it from every consumer module'
     finding_spec = finding_spec_template(PatternId.CLONED_DECLARED_FAMILY, 'Parallel DeclaredFamily roots with the same name split one family across modules', 'Declaring a second `DeclaredFamily` root with the same name in another module creates a drifting copy of its members and metadata (MEMB-1 / TIME-1). Import the owning family instead.', 'one `DeclaredFamily` root imported by every consumer module', 'two or more unrelated classes directly inheriting `DeclaredFamily` with the same class name', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION), (ObservationTag.CLASS_FAMILY,))
     supports_focused_report_scope = True
@@ -332,18 +264,14 @@ class ClonedDeclaredFamilyDetector(CompactClassRepositoryCandidateDetector[Clone
             if any((base.rsplit('.', 1)[-1] == _DECLARED_FAMILY_CLASS_NAME for base in indexed.declared_base_names)): roots_by_name[indexed.simple_name].append(indexed)
         return tuple((ClonedDeclaredFamilyCandidate(family_name=family_name, roots=independent) for family_name, group in sorted(roots_by_name.items()) if not len(group) < 2 if not (in_scope_paths is not None and (not any((root.file_path in in_scope_paths for root in group)))) if len((independent := tuple(sorted((root for root in group if not any((other.symbol in index.ancestor_symbols(root.symbol) for other in group if other.symbol != root.symbol))), key=lambda root: (root.file_path, root.line))))) >= 2))
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        if not (in_scope_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))): return []
-        index = CompactClassFamilyIndex.from_modules(modules.modules)
-        return [self._finding_for_candidate(candidate) for candidate in self._candidates_for_class_index(index, in_scope_paths=in_scope_paths)]
+        return [] if not (in_scope_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))) else [self._finding_for_candidate(candidate) for candidate in self._candidates_for_class_index(CompactClassFamilyIndex.from_modules(modules.modules), in_scope_paths=in_scope_paths)]
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ClonedDeclaredFamilyCandidate, ...]: return self._candidates_for_class_index(context.class_index)
     def _finding_for_candidate(self, candidate: ClonedDeclaredFamilyCandidate) -> RefactorFinding:
-        locations = ', '.join((f'`{root.symbol}` ({root.file_path}:{root.line})' for root in candidate.roots))
-        return self.build_finding(f'`{candidate.family_name}` is declared as {len(candidate.roots)} independent `DeclaredFamily` roots ({locations}): consolidate onto one owning declaration.', candidate.evidence)
+        return self.build_finding(f"`{candidate.family_name}` is declared as {len(candidate.roots)} independent `DeclaredFamily` roots ({', '.join((f'`{root.symbol}` ({root.file_path}:{root.line})' for root in candidate.roots))}): consolidate onto one owning declaration.", candidate.evidence)
 
 def _has_classmethod_decorator(func: ast.FunctionDef) -> bool: return any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in func.decorator_list))
 
 def _method_scans_subclasses_by_key(func: ast.FunctionDef) -> str | None:
-    """Return the matched key attribute when a `@classmethod` scans `cls.__subclasses__()` by key."""
     if not _has_classmethod_decorator(func) or len(func.args.args) < 2: return None
     param_names = {arg.arg for arg in (*func.args.args[1:], *func.args.kwonlyargs)}
     if not any((isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (node.func.attr == '__subclasses__') and (not node.args) for node in ast.walk(func))): return None
@@ -356,27 +284,24 @@ def _method_scans_subclasses_by_key(func: ast.FunctionDef) -> str | None:
     return None
 
 class SubclassLookupFamilyDetector(SubclassLookupFamilyFindingRecipeSynthesizer, PerModuleIssueDetector):
-    """Detect non-`DeclaredFamily` bases that scan `cls.__subclasses__()` by a key attribute."""
     finding_spec = finding_spec_template(PatternId.SUBCLASS_LOOKUP_FAMILY, 'Class scans __subclasses__() by key instead of inheriting DeclaredFamily (MEMB-1 / MEMB-4)', 'Iterating `cls.__subclasses__()` to match a key attribute reinvents `DeclaredFamily` by hand, misses transitive subclasses, and skips collision checks.', 'a `DeclaredFamily` base using `member_named(...)`', 'non-`DeclaredFamily` class with a `@classmethod` calling `__subclasses__()` and comparing a subclass attribute against a lookup parameter', (CapabilityTag.CLASS_LEVEL_REGISTRATION, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.MANUAL_REGISTRATION,))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         source = module.source
         if any((token not in source for token in ('class ', '__subclasses__', 'classmethod'))): return []
         findings: list[RefactorFinding] = []
         for _node_index, class_node in module.syntax_index.indexed_nodes_of_type(ast.ClassDef):
-            if class_node.name == _DECLARED_FAMILY_CLASS_NAME or _DECLARED_FAMILY_CLASS_NAME in {ast.unparse(base).rsplit('.', 1)[-1] for base in class_node.bases}: continue
-            for item in class_node.body:
-                if not isinstance(item, ast.FunctionDef) or (key_attr := _method_scans_subclasses_by_key(item)) is None: continue
-                symbol = f'{class_node.name}.{item.name}'
-                findings.append(self.build_finding(f'`{symbol}` scans `cls.__subclasses__()` comparing `.{key_attr}` by hand instead of inheriting `DeclaredFamily` (MEMB-1 / MEMB-4).', (SourceLocation(module.file_path, class_node.lineno, class_node.name), SourceLocation(module.file_path, item.lineno, symbol))))
+            if not (class_node.name == _DECLARED_FAMILY_CLASS_NAME or _DECLARED_FAMILY_CLASS_NAME in {ast.unparse(base).rsplit('.', 1)[-1] for base in class_node.bases}):
+                for item in class_node.body:
+                    if not isinstance(item, ast.FunctionDef) or (key_attr := _method_scans_subclasses_by_key(item)) is None: continue
+                    symbol = f'{class_node.name}.{item.name}'
+                    findings.append(self.build_finding(f'`{symbol}` scans `cls.__subclasses__()` comparing `.{key_attr}` by hand instead of inheriting `DeclaredFamily` (MEMB-1 / MEMB-4).', (SourceLocation(module.file_path, class_node.lineno, class_node.name), SourceLocation(module.file_path, item.lineno, symbol))))
         return findings
-
 _WIRE_CODEC_OWNER_NAMES = frozenset({'FieldCodec', 'WireRecord', 'StrictWireRecord', 'CoercedWireRecord'})
 
 def _describe_manual_to_wire(item: ast.FunctionDef, symbol: str, declared_fields: frozenset[str]) -> str | None:
     if item.name != _PureToWireRepair.method_name: return None
     calls_fields = any((isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) and node.func.id == 'fields' or (isinstance(node.func, ast.Attribute) and node.func.attr == 'fields')) for node in ast.walk(item)))
-    has_isinstance = any((isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'isinstance') for node in ast.walk(item)))
-    return None if not (calls_fields and has_isinstance) else f'`{symbol}` loops `dataclasses.fields(self)` with `isinstance` chains to serialize wire fields by hand (IMPL-3 / BOUND-2); derive from `WireRecord` / `FieldCodec`.'
+    return None if not (calls_fields and any((isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'isinstance') for node in ast.walk(item)))) else f'`{symbol}` loops `dataclasses.fields(self)` with `isinstance` chains to serialize wire fields by hand (IMPL-3 / BOUND-2); derive from `WireRecord` / `FieldCodec`.'
 
 def _switched_wire_string_values(expr: ast.expr) -> tuple[str, ...]:
     match expr:
@@ -398,11 +323,9 @@ def _describe_manual_from_wire(item: ast.FunctionDef, symbol: str, declared_fiel
             case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str() as key), *_]): read_keys.add(key)
     matched = sorted(read_keys & declared_fields)
     return None if len(matched) < 3 else f"`{symbol}` manually unpacks {len(matched)} declared dataclass fields ({', '.join((repr(k) for k in matched[:6]))}) from a raw mapping (BOUND-2 / MEMB-5); derive decoding via `FieldCodec` / `WireRecord`."
-
 _WIRE_CODEC_METHOD_CHECKERS: tuple[Callable[[ast.FunctionDef, str, frozenset[str]], str | None], ...] = (_describe_manual_to_wire, _describe_manual_coerce_wire_field, _describe_manual_from_wire)
 
-class ManualWireCodecDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept, PerModuleIssueDetector):
-    """Detect dataclasses hand-rolling `to_wire`, `_coerce_wire_field`, or `from_payload`/`from_wire`."""
+class ManualWireCodecDetector(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept, PerModuleIssueDetector):
     finding_spec = finding_spec_template(PatternId.MANUAL_WIRE_CODEC, 'Dataclass hand-rolls wire codec instead of deriving from WireRecord / FieldCodec (BOUND-2 / IMPL-3)', 'Looping `dataclasses.fields(self)` with `isinstance` chains in `to_wire`, switching on field names in `_coerce_wire_field`, or manually unpacking >=3 declared field keys in `from_payload`/`from_wire` restates the dataclass schema by hand.', 'a `WireRecord` / `FieldCodec` dataclass whose fields derive wire encoding and decoding once', 'dataclass defining manual `to_wire` (`fields` + `isinstance`), field-name switch in `_coerce_wire_field`, or `from_payload`/`from_wire` unpacking >=3 declared fields', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.BRANCH_DISPATCH,))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         source = module.source
@@ -419,17 +342,13 @@ class ManualWireCodecDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynth
                         findings.append(self.build_finding(message, (SourceLocation(module.file_path, item.lineno, symbol),)))
                         break
         return findings
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence: return self.rejected_evaluation('manual wire codec derivation needs source context and method evidence', (NeededInput.PROOF,))
+    requires_evidence = True
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         if (match := _SUMMARY_SYMBOL_RE.match(finding.summary)) is None: return self.rejected_evaluation('could not extract class and method name from manual_wire_codec summary', (NeededInput.PROOF,))
         _class_name, method_name = (match.group(1), match.group(2))
         snapshot = context.execution_snapshot()
         target = SourceRewriteTarget.from_evidence(snapshot.source_index, finding.evidence[0])
-        try:
-            proof = _prove_manual_wire_codec(snapshot, target, method_name)
-            operation = DeriveWireRecordOperation(target=target, method_name=method_name)
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error: return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
-
+        proof = _prove_manual_wire_codec(snapshot, target, method_name)
+        operation = DeriveWireRecordOperation(target=target, method_name=method_name)
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
 __all__ = ('ClonedDeclaredFamilyCandidate', 'ClonedDeclaredFamilyDetector', 'EmbeddedCodeLiteralDetector', 'ManualWireCodecDetector', 'SilentExceptionFallbackDetector', 'SilentMissingPathFallbackDetector', 'SubclassLookupFamilyDetector')

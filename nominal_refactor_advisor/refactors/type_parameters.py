@@ -1,14 +1,3 @@
-"""Drop type parameters a class family no longer reads.
-
-Serving a declaration moves its members down, and a type parameter that only those members read
-moves with them: after serving, a wire declaration generic over its server's context names that
-context in every subclass header (``RuntimeRequest[AttachedRuntimeRequestContext]``) while
-nothing it declares reads it. Dropping the parameter is one family-wide move: the parameter
-leaves each named class, and every subscript of that class in the repository loses the argument
-at its position. A class whose own parameter was only passed on to a dropped position becomes
-droppable in the same operation, so a chain (``ResultRuntimeRequest[Ctx](RuntimeRequest[Ctx])``)
-leaves together."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -27,7 +16,6 @@ DroppedTypeParameter = declare_record('DroppedTypeParameter', [('target', 'Sourc
 
 @dataclass(frozen=True)
 class GenericDeclaration:
-    """A class losing type parameters: its arity before the drop and the positions that go."""
     source_class: ResolvedClassTarget
     symbol: str
     dropped: frozenset[str]
@@ -44,7 +32,6 @@ class GenericDeclaration:
     @property
     def kept_positions(self) -> tuple[int, ...]: return tuple((position for position, parameter in enumerate(self.source_class.node.type_params) if parameter.name not in self.dropped))
     def prefix_replacement(self, geometry: SourceTextGeometry) -> SourceTextSpanReplacement:
-        """The bracketed parameter list after the class name, without the dropped names."""
         node = self.source_class.node
         first = geometry.required_node_offsets(node.type_params[0])[0]
         last = geometry.required_node_offsets(node.type_params[-1])[1]
@@ -56,7 +43,6 @@ class GenericDeclaration:
 
 @dataclass(frozen=True)
 class DroppedArgument:
-    """A subscript of a class losing parameters, rewritten without the dropped arguments."""
     subscript: ast.Subscript
     declaration: GenericDeclaration
     @property
@@ -74,7 +60,6 @@ class DroppedArgument:
 
 @dataclass(frozen=True)
 class ModuleTypeArguments:
-    """One module's subscripts of the classes losing parameters."""
     snapshot: CodemodSourceSnapshot
     file_path: str
     declarations: Mapping[str, GenericDeclaration]
@@ -88,30 +73,21 @@ class ModuleTypeArguments:
             raise ValueError(f"{self.file_path} subscripts a class losing parameters inside another one's arguments; drop them in separate operations")
         return found
     @property
-    def removed_reads(self) -> frozenset[int]:
-        """Names the rewrite deletes: those inside a dropped argument."""
-        return frozenset((id(name) for argument in self.arguments for removed in argument.removed for name in ast.walk(removed) if isinstance(name, ast.Name)))
+    def removed_reads(self) -> frozenset[int]: return frozenset((id(name) for argument in self.arguments for removed in argument.removed for name in ast.walk(removed) if isinstance(name, ast.Name)))
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]: return tuple((argument.replacement(self.geometry, f'{self.file_path}:{argument.subscript.lineno}') for argument in self.arguments))
     def string_spellings(self) -> tuple[str, ...]:
-        """String annotations that subscript a class losing parameters: no resolver reads them."""
         pattern = re.compile(f"\\b(?:{'|'.join((re.escape(declaration.source_class.name) for declaration in self.declarations.values()))})\\s*\\[")
         return tuple((f'{self.file_path}:{node.lineno}' for node in ast.walk(self.snapshot.module_nodes_by_file_path[self.file_path]) if isinstance(node, ast.Constant) and isinstance(node.value, str) and pattern.search(node.value)))
 
 @dataclass(frozen=True, kw_only=True)
 class DropTypeParametersOperation(RepositorySourceReprovedOperation):
-    """Drop type parameters: each named class stops declaring them, and every subscript of
-    those classes in the repository loses the argument at the dropped position. Refused when a
-    class still reads a dropped parameter outside an argument this operation deletes, when a
-    subscript's argument count does not match the class's parameters, or when a string
-    annotation spells a subscript no resolver can read."""
     parameters: tuple[DroppedTypeParameter, ...]
     def __post_init__(self) -> None:
         if not self.parameters: raise ValueError('Dropping type parameters requires at least one parameter')
     def declarations(self, snapshot: CodemodSourceSnapshot) -> dict[str, GenericDeclaration]:
         by_target: dict[SourceRewriteTarget, set[str]] = {}
         for dropped in self.parameters: by_target.setdefault(dropped.target, set()).add(dropped.parameter)
-        resolved = tuple((GenericDeclaration.require(snapshot, target, frozenset(names)) for target, names in by_target.items()))
-        return {declaration.symbol: declaration for declaration in resolved}
+        return {declaration.symbol: declaration for declaration in tuple((GenericDeclaration.require(snapshot, target, frozenset(names)) for target, names in by_target.items()))}
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         declarations = self.declarations(snapshot)
         names = tuple((declaration.source_class.name for declaration in declarations.values()))

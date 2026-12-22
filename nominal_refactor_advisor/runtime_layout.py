@@ -1,9 +1,3 @@
-"""NRA's independent runtime paths and immutable build identity.
-
-This module uses only the standard library so launchers and helper selection can
-read the same identity without importing the analysis engine.
-"""
-
 from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,7 +16,6 @@ from typing import BinaryIO, ClassVar, overload
 
 @dataclass(frozen=True)
 class RuntimeManifest:
-    """The source and installed environment of one built runtime."""
     revision: str
     repository: str
     package: str
@@ -43,7 +36,6 @@ class RuntimeManifest:
 
 @dataclass(frozen=True)
 class RuntimeRef:
-    """A pinned runtime directory, never the moving current symlink."""
     root: Path
     manifest_filename: ClassVar[str] = "nra-runtime.json"
     environment_filename: ClassVar[str] = "environment.json"
@@ -76,9 +68,7 @@ class RuntimeRef:
             raise
     @cached_property
     def distribution(self) -> Distribution:
-        """Read this runtime's installed metadata, not the caller's environment."""
-        sites = tuple((self.root / 'lib').glob('python*/site-packages'))
-        if len((candidates := tuple((item for item in distributions(path=[str(site) for site in sites]) if item.metadata['Name'] == self.manifest.package)))) != 1:
+        if len((candidates := tuple((item for item in distributions(path=[str(site) for site in tuple((self.root / 'lib').glob('python*/site-packages'))]) if item.metadata['Name'] == self.manifest.package)))) != 1:
             raise ValueError(f'{self.root}: expected one {self.manifest.package} distribution')
         return candidates[0]
     @property
@@ -91,7 +81,6 @@ class RuntimeRef:
     def command_names(self) -> tuple[str, ...]: return tuple((entry.name for entry in self.distribution.entry_points if entry.group == 'console_scripts'))
 
 class _HomePath:
-    """An instance path whose suffix is its declaration name."""
     name: str
     def __set_name__(self, owner: type[RuntimeLayout], name: str) -> None: self.name = name
     @overload
@@ -102,20 +91,15 @@ class _HomePath:
 
 @dataclass(frozen=True)
 class RuntimeLayout:
-    """One current pointer and its immutable builds; no runtime retirement."""
     home: Path
     launcher_dir: Path
     application_name: ClassVar[str] = 'nominal-refactor-advisor'
     @staticmethod
-    def actual_user_home() -> Path:
-        """The OS account home, independent of a caller's HOME override."""
-        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    def actual_user_home() -> Path: return Path(pwd.getpwuid(os.getuid()).pw_dir)
     @classmethod
     def from_home(cls, home: Path) -> RuntimeLayout: return cls((local := (home / '.local')) / 'share' / cls.application_name, local / 'bin')
     @classmethod
-    def host_default(cls) -> RuntimeLayout:
-        """One shared host-admission namespace for every runtime and shell home."""
-        return cls.from_home(cls.actual_user_home())
+    def host_default(cls) -> RuntimeLayout: return cls.from_home(cls.actual_user_home())
     @classmethod
     def default(cls) -> RuntimeLayout: return cls.from_home(Path.home())
     runtimes: ClassVar[_HomePath] = _HomePath()
@@ -127,7 +111,6 @@ class RuntimeLayout:
     ghost_telemetry: ClassVar[_HomePath] = _HomePath()
     @contextmanager
     def writing(self) -> Iterator[RuntimeWrite]:
-        """One host writer owns build, validation and activation together."""
         self.home.mkdir(parents=True, exist_ok=True)
         with self.writer_lock.open('a+b') as stream:
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
@@ -140,15 +123,6 @@ class RuntimeLayout:
         ref.manifest
         return ref
     def prune_unreferenced_runtimes(self, writer: RuntimeWrite, *, keep_newest: int=2, journal_retention_seconds: float=3600.0) -> tuple[Path, ...]:
-        """Remove retired runtime directories with zero live /proc or journal readers.
-
-                    Preserves `current`, the `keep_newest` newest runtimes, the running
-                    interpreter's own prefix, any runtime referenced by any process in
-                    `/proc` (`exe`, `cwd`, `maps`, `fd`), any runtime referenced by
-                    operation journal entries within `journal_retention_seconds` (pass
-                    `math.inf` to retain all), and any directory containing a nested
-                    mountpoint. Fails closed (deletes nothing) if `/proc` is absent.
-                    """
         writer.require(self)
         if not self.runtimes.is_dir() or not (proc_root := Path('/proc')).is_dir(): return ()
         runtimes_root = self.runtimes.resolve(strict=True)
@@ -168,7 +142,7 @@ class RuntimeLayout:
             except OSError: continue
             candidates.append((mtime_ns, entry))
         candidates.sort(key=lambda item: item[0], reverse=True)
-        for _mtime, entry in candidates[:max(keep_newest, 0)]: protected.add(entry.name)
+        protected.update((entry.name for _mtime, entry in candidates[:max(keep_newest, 0)]))
         removed: list[Path] = []
         for _mtime, entry in candidates:
             if entry.name in protected or not (resolved_entry := entry.resolve()).is_relative_to(runtimes_root) or resolved_entry == runtimes_root or any((mp == resolved_entry or mp.is_relative_to(resolved_entry) for mp in mountpoints)):
@@ -188,18 +162,17 @@ def _operation_newest_mtime(operation_dir: Path) -> float | None:
     return newest
 
 def _journal_referenced_runtime_names(operations_root: Path, runtimes_root: Path, *, max_age_seconds: float) -> set[str]:
-    """Return runtime directory names still referenced by retained operation journals."""
     if not operations_root.is_dir(): return set()
     now = time.time()
     names: set[str] = set()
     try: entries = list(operations_root.iterdir())
     except OSError: return names
     for entry in entries:
-        if not entry.is_dir() or (newest := _operation_newest_mtime(entry)) is None or now - newest > max_age_seconds: continue
-        for link_name in ('runtime', 'source'):
-            try: resolved = (entry / link_name).resolve(strict=True)
-            except OSError: continue
-            if resolved.is_relative_to(runtimes_root) and (rel_parts := resolved.relative_to(runtimes_root).parts): names.add(rel_parts[0])
+        if not (not entry.is_dir() or (newest := _operation_newest_mtime(entry)) is None or now - newest > max_age_seconds):
+            for link_name in ('runtime', 'source'):
+                try: resolved = (entry / link_name).resolve(strict=True)
+                except OSError: continue
+                if resolved.is_relative_to(runtimes_root) and (rel_parts := resolved.relative_to(runtimes_root).parts): names.add(rel_parts[0])
     return names
 
 def _referenced_runtime_names(proc_root: Path, runtimes_root: Path) -> set[str]:
@@ -216,9 +189,7 @@ def _referenced_runtime_names(proc_root: Path, runtimes_root: Path) -> set[str]:
             if target.startswith(prefix): referenced.add(target[len(prefix):].split('/', 1)[0])
         try: maps_text = (pid_dir / 'maps').read_text(encoding='utf-8', errors='ignore')
         except OSError: maps_text = ''
-        if prefix in maps_text:
-            for line in maps_text.splitlines():
-                if (idx := line.find(prefix)) != -1: referenced.add(line[idx + len(prefix):].split('/', 1)[0])
+        if prefix in maps_text: referenced.update((line[idx + len(prefix):].split('/', 1)[0] for line in maps_text.splitlines() if (idx := line.find(prefix)) != -1))
         try: fd_names = os.listdir(pid_dir / 'fd')
         except OSError: fd_names = []
         for fd_name in fd_names:
@@ -235,7 +206,6 @@ def _active_mountpoints(proc_root: Path) -> tuple[Path, ...]:
 
 @dataclass(frozen=True)
 class RuntimeWrite:
-    """A live publication transaction, invalid after its lock scope closes."""
     layout: RuntimeLayout
     stream: BinaryIO
     def require(self, layout: RuntimeLayout) -> None:

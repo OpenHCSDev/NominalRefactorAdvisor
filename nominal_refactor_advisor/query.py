@@ -1,7 +1,3 @@
-"""CLI and programmatic entry point for `nra query`.
-
-Dispatches every `QueryVerb` the `query_verbs` package registers over `RepositoryQueryIndex`.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import argparse
@@ -34,20 +30,15 @@ _VERB_NAME_PATTERN = re.compile('^\\s*verb_name(?:\\s*:[^=]+)?\\s*=\\s*["\\\']([
 
 @lru_cache(maxsize=1)
 def _query_verb_module_index() -> dict[str, str]:
-    """Map each `QueryVerb.verb_name` to its module path without importing verb modules."""
-    if not (package_name := QueryVerb.__registry_config__.discovery_package): return {}
-    verbs_dir = Path(__file__).resolve().parent / 'query_verbs'
-    return {match.group(1): f'{package_name}.{module_path.stem}' for module_path in sorted(verbs_dir.glob('*.py')) for match in _VERB_NAME_PATTERN.finditer(module_path.read_text(encoding='utf-8'))}
+    return {} if not (package_name := QueryVerb.__registry_config__.discovery_package) else {match.group(1): f'{package_name}.{module_path.stem}' for module_path in sorted((Path(__file__).resolve().parent / 'query_verbs').glob('*.py')) for match in _VERB_NAME_PATTERN.finditer(module_path.read_text(encoding='utf-8'))}
 
 def resolve_query_verb(verb_name: str) -> type[QueryVerb] | None:
-    """Load only the module declaring `verb_name`, avoiding full query-verb discovery."""
     if (loaded := dict.get(QueryVerb.__registry__, verb_name)) is not None: return loaded
     if (module_name := _query_verb_module_index().get(verb_name)) is None: return None
     importlib.import_module(module_name)
     return dict.get(QueryVerb.__registry__, verb_name)
 
 def _extract_requested_verb(argv: Sequence[str]) -> str | None:
-    """Return the first positional verb token in `argv`, or None when top-level help is requested."""
     idx = 0
     while idx < len(argv):
         if (token := argv[idx]) in ('-h', '--help'): return None
@@ -66,7 +57,6 @@ def registered_query_verbs() -> dict[str, type[QueryVerb]]: return dict(sorted(Q
 QueryProgress = declare_member('QueryProgress', (CliProgress,), command_prefix=QueryVerb.command_prefix)
 
 class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser variant that raises `ValueError` instead of calling `sys.exit`."""
     def error(self, message: str) -> Never: raise ValueError(message)
     def exit(self, status: int=0, message: str | None=None) -> Never: raise ValueError((message or f'Query argument error (exit {status})').strip())
 _QUERY_HELP_DESCRIPTION = "Answer questions about Python code from a cached static index without importing\nthe target code. Cold loads build the index; warm queries reuse it. Use --timing\nfor actual load/cache measurements. Progress goes to stderr; JSON stays on stdout.\nAsk here before opening files or grepping.\nUse each verb's --help for its target and scope options.\n\n" + render_sections((UNDERSTAND,)) + '\n\nEvery verb, with its own --help:'
@@ -85,7 +75,6 @@ def _build_query_parser(verbs: Mapping[str, type[QueryVerb]], *, parser_cls: typ
     return parser
 
 def parse_query_argv(argv: Sequence[str]) -> tuple[type[QueryVerb], argparse.Namespace]:
-    """Parse `nra query` argv without exiting and resolve its `QueryVerb` class."""
     if (verb_cls := (verbs := _verbs_for_argv(argv)).get((args := _build_query_parser(verbs, parser_cls=_ProgrammaticQueryArgumentParser).parse_args(list(argv))).verb or '')) is None:
         raise ValueError(f'Unknown query verb: {args.verb!r}')
     normalize(args)
@@ -93,11 +82,6 @@ def parse_query_argv(argv: Sequence[str]) -> tuple[type[QueryVerb], argparse.Nam
     return (verb_cls, args)
 
 def _scope_matching_nothing(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> QueryResult | None:
-    """`--in PREFIX` that names no indexed file, said instead of an empty answer.
-
-    `--in` filters by path from the repository root, so `--in toad` in a `src/` layout matches no
-    file and every verb answered "0 sites" as if nothing called the target (agy-toad-ui, #nra
-    31261). A prefix matching nothing says so, with the prefixes that end in the same path."""
     paths = [index.relpath(module.source_path) for module in index.modules]
     for prefix in normalize_subtree_prefixes(subtrees):
         if any((matches_subtrees(path, (prefix,)) for path in paths)): continue
@@ -106,7 +90,6 @@ def _scope_matching_nothing(index: RepositoryQueryIndex, subtrees: Sequence[str]
     return None
 
 def execute_query_with_index(index: RepositoryQueryIndex, verb_cls: type[QueryVerb], args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]=()) -> QueryResult:
-    """Execute one parsed `QueryVerb` against a preloaded `RepositoryQueryIndex`, then report the named declarations' uses inside each sibling index."""
     if (empty_scope := _scope_matching_nothing(index, verb_cls.scoped_subtrees(args))) is not None: return empty_scope
     record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
     with InstalledModule.in_repo(index.root.resolve()):
@@ -126,7 +109,6 @@ def _run_query_through_heavy_server(argv: tuple[str, ...], root_path: Path, with
     return _dispatch(invocation)
 
 def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
-    """Execute `nra query ...` from CLI argv and print result to stdout."""
     if not argv:
         _build_query_parser(registered_query_verbs()).print_help()
         return 0
@@ -167,7 +149,6 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
     return _run_query_through_heavy_server(tuple(argv), root_path, resolved_with_roots, _run_local) if use_heavy_run else _run_local()
 
 def process_main() -> int:
-    """Entry point for the standalone `nra-query` console script."""
     code = run_query_argv(tuple(sys.argv[1:]), use_heavy_run=True)
     sys.stdout.flush()
     sys.stderr.flush()

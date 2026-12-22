@@ -1,11 +1,3 @@
-"""Thread-safe shared resident caches and per-request ContextVar isolation.
-
-Used by the shared resident analysis daemon (`ResidentAnalyzer`) so concurrent
-read-only `--diff-base` requests share immutable, content-addressed `ParsedModule`
-projections, `QueryModuleRecord` summaries, and horizontal-unification frontier
-results inside ONE process without `os.chdir`, `sys.argv`, or `sys.stdout` races.
-"""
-
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import OrderedDict
@@ -22,7 +14,6 @@ import threading
 from typing import ClassVar, Self, TextIO, TypeVar
 
 class ExecutionCancelled(Exception):
-    """Raised cooperatively inside a worker when a client cancels or exits."""
     _caller_liveness: ClassVar[ContextVar[Callable[[], bool | None] | None]] = ContextVar('nra_active_caller_liveness', default=None)
     @classmethod
     @contextmanager
@@ -35,7 +26,6 @@ class ExecutionCancelled(Exception):
         if (probe := cls._caller_liveness.get()) is not None and probe() is False: raise cls(f'submitting client exited before {action}')
 
 class ExecutionWorkingDirectory:
-    """ContextVar-backed working directory replacing process-global `os.chdir`."""
     _current: ClassVar[ContextVar[Path | None]] = ContextVar('nra_execution_cwd', default=None)
     @classmethod
     def current(cls) -> Path: return active if (active := cls._current.get()) is not None else Path.cwd()
@@ -49,7 +39,6 @@ class ExecutionWorkingDirectory:
         finally: cls._current.reset(token)
 
 class ExecutionArgv:
-    """ContextVar-backed argument vector replacing process-global `sys.argv` mutation."""
     _current: ClassVar[ContextVar[tuple[str, ...] | None]] = ContextVar('nra_execution_argv', default=None)
     @classmethod
     def current(cls) -> tuple[str, ...]: return active if (active := cls._current.get()) is not None else tuple(sys.argv[1:])
@@ -63,7 +52,6 @@ class ExecutionArgv:
         finally: cls._current.reset(token)
 
 class ExecutionCancelToken:
-    """Per-request cooperative cancellation signal checked across long phases."""
     _current: ClassVar[ContextVar[threading.Event | None]] = ContextVar('nra_execution_cancel_event', default=None)
     @classmethod
     def check(cls, stage: str='') -> None:
@@ -78,7 +66,6 @@ class ExecutionCancelToken:
         finally: cls._current.reset(token)
 
 class _ContextTextStream(io.TextIOBase):
-    """Thread-safe stdout/stderr proxy routing writes to the active ContextVar buffer."""
     def __init__(self, fallback: TextIO, target: ContextVar[io.StringIO | None]) -> None:
         self._fallback = fallback
         self._target = target
@@ -92,7 +79,6 @@ class _ContextTextStream(io.TextIOBase):
     encoding: str = "utf-8"
 
 class ContextStreamCapture:
-    """Install once in a multi-threaded resident process to capture per-thread stdio."""
     _stdout_var: ClassVar[ContextVar[io.StringIO | None]] = ContextVar('nra_context_stdout', default=None)
     _stderr_var: ClassVar[ContextVar[io.StringIO | None]] = ContextVar('nra_context_stderr', default=None)
     _installed: ClassVar[bool] = False
@@ -119,13 +105,11 @@ class ContextStreamCapture:
             cls._stderr_var.reset(err_token)
 
 class ResidentWeightedValue(ABC):
-    """Immutable value cached in `ResidentRepoStore` declaring its serialized byte weight."""
     __slots__ = ()
     @abstractmethod
     def resident_weight_bytes(self) -> int: """Estimated serialized byte weight used to bound resident RAM retention."""
 
 class _BoundedLRU[K, V]:
-    """Thread-safe bounded LRU cache."""
     _fork_readonly: ClassVar[bool] = False
     def __init__(self, capacity: int) -> None:
         self._capacity = capacity
@@ -179,7 +163,6 @@ class _BoundedLRU[K, V]:
         with self._lock: return len(self._entries)
 
 class _WeightedBoundedLRU[K, WeightedV: ResidentWeightedValue](_BoundedLRU[K, WeightedV]):
-    """Thread-safe LRU bounded by both entry count and cumulative serialized byte weight."""
     def __init__(self, capacity: int, *, max_weight: int, max_entry_weight: int) -> None:
         super().__init__(capacity)
         self._max_weight = max_weight
@@ -225,11 +208,6 @@ class _WeightedBoundedLRU[K, WeightedV: ResidentWeightedValue](_BoundedLRU[K, We
             return count
 
 class ResidentRepoStore:
-    """Process-resident immutable content-addressed cache shared across concurrent requests.
-
-    Disabled by default for one-shot CLI processes (`_enabled = False`) so one-shot
-    commands pay zero extra retention; enabled once by `ResidentAnalyzer` at startup.
-    """
     _DEFAULT_FAMILY_BATCH_CAPACITY: ClassVar[int] = 32_768
     _DEFAULT_FAMILY_BATCH_MAX_BYTES: ClassVar[int] = 48 * 1024 * 1024
     _DEFAULT_FAMILY_BATCH_MAX_ENTRY_BYTES: ClassVar[int] = 512 * 1024
@@ -250,9 +228,7 @@ class ResidentRepoStore:
     _type_comparisons: ClassVar[_BoundedLRU[tuple[object, str, str, object], tuple[object, object]]] = _BoundedLRU(32)
     _clearable_caches: ClassVar[list[Callable[[], int]]] = []
     @classmethod
-    def register_clearable(cls, clear_fn: Callable[[], int]) -> None:
-        """Register a process-global cache clearer invoked on `ResidentRepoStore.shed()`."""
-        cls._clearable_caches.append(clear_fn)
+    def register_clearable(cls, clear_fn: Callable[[], int]) -> None: cls._clearable_caches.append(clear_fn)
     @classmethod
     def enable(cls, *, semantic_hash_capacity: int=8192, query_record_capacity: int=8192, unification_capacity: int=32, family_batch_capacity: int=32768, family_batch_max_bytes: int=48 * 1024 * 1024, family_batch_max_entry_bytes: int=512 * 1024, family_signature_capacity: int=200000) -> None:
         cls._semantic_hashes = _BoundedLRU(semantic_hash_capacity)
@@ -274,7 +250,6 @@ class ResidentRepoStore:
     def can_write(cls) -> bool: return cls._enabled and cls._writable
     @classmethod
     def freeze_for_forked_child(cls) -> None:
-        """Keep inherited parent cache entries readable in forked children while dropping writes and LRU mutations that would dirty parent COW pages."""
         cls._writable = False
         _BoundedLRU._fork_readonly = True
     @classmethod
@@ -440,18 +415,15 @@ class ResidentRepoStore:
     def _clear_heavy_caches(cls) -> int: return cls._clear_side_specific_heavy_caches() + cls._family_batches.clear() + cls._family_signatures.clear() + cls._family_tokens.clear() + cls._module_family_sigs.clear()
     @classmethod
     def trim_between_sides(cls) -> int:
-        """Release side-specific heavy caches between head and base analysis while preserving content-addressed compact projection caches shared across unchanged modules."""
         if (evicted := cls._clear_side_specific_heavy_caches()) > 0: gc.collect(1)
         return evicted
     @classmethod
     def trim_post_job(cls, *, run_gc: bool=True) -> int:
-        """Release heavy disk-backed and per-run caches between jobs while preserving compact cross-job identity, shard-digest, and type-comparison caches."""
         evicted = cls._clear_heavy_caches()
         if run_gc and evicted > 0: gc.collect()
         return evicted
     @classmethod
     def shed(cls) -> int:
-        """Drop all resident cached entries under host memory pressure."""
         if (evicted := (cls._clear_heavy_caches() + cls._semantic_hashes.clear() + cls._unification.clear() + cls._external_members.clear() + cls._query_shard_digests.clear() + cls._type_comparisons.clear())) > 0:
             gc.collect()
         return evicted
@@ -459,7 +431,6 @@ class ResidentRepoStore:
 _CachedReturnT = TypeVar('_CachedReturnT')
 
 def sheddable_lru_cache(maxsize: int | None=128) -> Callable[[Callable[..., _CachedReturnT]], _lru_cache_wrapper[_CachedReturnT]]:
-    """Bounded `lru_cache` registered with `ResidentRepoStore.shed()` so it never pins arenas."""
     def _decorate(fn: Callable[..., _CachedReturnT]) -> _lru_cache_wrapper[_CachedReturnT]:
         wrapped = lru_cache(maxsize=maxsize)(fn)
         def _clear() -> int:
@@ -472,7 +443,6 @@ def sheddable_lru_cache(maxsize: int | None=128) -> Callable[[Callable[..., _Cac
 def _restore_singleton_value[SingletonT: SingletonValue](singleton_type: type[SingletonT]) -> SingletonT: return singleton_type()
 
 class SingletonValue:
-    """Zero-field immutable value with one canonical instance per concrete class (pickle-safe)."""
     __slots__ = ()
     _singleton_instance: ClassVar[Self | None] = None
     def __init_subclass__(cls, **kwargs: object) -> None:

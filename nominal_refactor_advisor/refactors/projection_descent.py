@@ -35,13 +35,11 @@ from nominal_refactor_advisor.type_keyed_behavior import TypeKeyedBehaviorProjec
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
 class _TypeKeyedBehaviorSubjectRenamer(ast.NodeTransformer):
-    """Rename one projected subject after it becomes the target method receiver."""
     def __init__(self, subject_name: str) -> None: self.subject_name = subject_name
     def visit_Name(self, node: ast.Name) -> ast.Name: return node if node.id != self.subject_name else ast.copy_location(ast.Name(id='self', ctx=node.ctx), node)
 
 @dataclass(frozen=True)
 class _TypeKeyedBehaviorMethodDescent:
-    """One source-proven projection method moved onto its mapped target type."""
     projection_method: ast.FunctionDef
     target_class: IndexedClass
     source_module: ParsedModule
@@ -75,8 +73,7 @@ class _TypeKeyedBehaviorMethodDescent:
             return
         method.args.args.pop(0)
     def _body_without_redundant_type_guard(self, body: list[ast.stmt], *, subject_name: str) -> tuple[list[ast.stmt], ast.If | None]:
-        if not body or not isinstance(body[0], ast.If): return (body, None)
-        if (guarded_type := self._negative_isinstance_type((guard := body[0]).test, subject_name=subject_name)) is None: return (body, None)
+        if not body or not isinstance(body[0], ast.If) or (guarded_type := self._negative_isinstance_type((guard := body[0]).test, subject_name=subject_name)) is None: return (body, None)
         if not BuiltinCallName.ISINSTANCE.is_unshadowed(ModuleNominalBindingAuthority(self.source_module).snapshot_before(self.projection_method.lineno).resolves_unshadowed_builtin):
             raise ValueError(f'projected method {self.projection_method.name!r} uses a shadowed isinstance guard')
         if ModuleClassReferenceResolver(self.source_module, self.class_family_index).symbol_for_reference(guarded_type) != self.target_class.symbol:
@@ -85,8 +82,7 @@ class _TypeKeyedBehaviorMethodDescent:
         return (body[1:], guard)
     @staticmethod
     def _negative_isinstance_type(test: ast.expr, *, subject_name: str) -> ast.expr | None:
-        if not isinstance(test, ast.UnaryOp) or not isinstance(test.op, ast.Not): return None
-        return None if not (BuiltinCallName.isinstance_arguments((call := test.operand)) is not None and BuiltinCallName.is_isinstance_callee(call.func) and isinstance(call.args[0], ast.Name) and (call.args[0].id == subject_name)) else call.args[1]
+        return None if not isinstance(test, ast.UnaryOp) or not isinstance(test.op, ast.Not) else None if not (BuiltinCallName.isinstance_arguments((call := test.operand)) is not None and BuiltinCallName.is_isinstance_callee(call.func) and isinstance(call.args[0], ast.Name) and (call.args[0].id == subject_name)) else call.args[1]
     def _rewritten_method_source(self, transformed_method: ast.FunctionDef, *, subject_name: str, removed_guard: ast.If | None) -> str:
         source = self.source_module.source
         geometry = SourceTextGeometry(source)
@@ -109,7 +105,6 @@ class _TypeKeyedBehaviorMethodDescent:
 
 @dataclass(frozen=True)
 class _ProjectionLookupSequence:
-    """One lookup, absence guard, and projected behavior call relation."""
     subject: ast.expr
     behavior_method_name: str
     statements: tuple[ast.stmt, ast.stmt, ast.stmt]
@@ -137,7 +132,6 @@ _TypeKeyedBehaviorFacade = declare_record('_TypeKeyedBehaviorFacade', [('facade_
 
 @dataclass(frozen=True)
 class _TypeKeyedBehaviorSourceDerivation:
-    """Full-source proof and rewrite for one external type-keyed behavior family."""
     snapshot: CodemodSourceSnapshot
     component: TypeKeyedBehaviorProjectionComponent
     projection_root: IndexedClass
@@ -152,11 +146,9 @@ class _TypeKeyedBehaviorSourceDerivation:
     def native_use_resolutions(self) -> tuple[NativeUseResolution, ...]: return self.operation.supported_execution.resolve(self.native_use_requirements)
     @cached_property
     def native_use_requirements(self) -> tuple[NativeUseRequirement, ...]:
-        """Bind the selected syntax's distinct native uses to their actual producer."""
         module = self.snapshot.parsed_module_for_source_path(self.projection_root.file_path)
         environment = self.snapshot.module_binding_proof.native_reference_environment(module)
-        assignment = cast(ast.Assign, statements_without_docstring(self.lookup_method.body)[0])
-        lookup = cast(ast.Call, assignment.value)
+        lookup = cast(ast.Call, cast(ast.Assign, statements_without_docstring(self.lookup_method.body)[0]).value)
         subject_type = cast(ast.Call, lookup.args[1])
         return tuple((requirement_type(type(self.operation), node, (NativeDeclaration(declaration),), environment, source_state=self.snapshot.product_flow_repository) for requirement_type, node, declaration in ((NativeDefinitionUseRequirement, self.lookup_method.decorator_list[0], classmethod), (NativeInvocationUseRequirement, lookup.func, mro_registry_value), (NativeInvocationUseRequirement, subject_type.func, type))))
     @classmethod
@@ -186,7 +178,6 @@ class _TypeKeyedBehaviorSourceDerivation:
         return candidates[0]
     @staticmethod
     def _has_mro_lookup_shape(method: ast.FunctionDef) -> bool:
-        """Select syntax only; native identity and behavior are separate obligations."""
         if len((parameters := (*method.args.posonlyargs, *method.args.args))) < 2 or len(method.decorator_list) != 1: return False
         cls_name, subject_name = (parameters[0].arg, parameters[1].arg)
         if not (len((body := statements_without_docstring(method.body))) == 2 and isinstance(body[0], ast.Assign) and (len(body[0].targets) == 1) and isinstance(body[0].targets[0], ast.Name) and isinstance(body[0].value, ast.Call) and isinstance(body[1], ast.Return)):
@@ -241,15 +232,12 @@ class _TypeKeyedBehaviorSourceDerivation:
                 elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in family_names) and (not self._offsets_within_any((offsets := geometry.required_node_offsets(node)), allowed_spans)):
                     raise ValueError(f'string reference to projection family remains at {module.file_path}:{node.lineno}')
         family_symbols = frozenset((indexed_class.symbol for indexed_class in self._family_classes()))
-        compact_projections = CompactModuleClassProjectionFamily.collect_modules(self.snapshot.parsed_modules)
-        compact_projection_by_path = {projection.file_path: projection for projection in compact_projections}
+        compact_projection_by_path = {projection.file_path: projection for projection in CompactModuleClassProjectionFamily.collect_modules(self.snapshot.parsed_modules)}
         for module in self.snapshot.parsed_modules:
             geometry = SourceTextGeometry(module.source)
             if not (candidate_names := (frozenset((node.id for node in ast.walk(module.module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) if self._offsets_within_any(geometry.required_node_offsets(node), deleted_spans_by_path.get(module.file_path, ())))) | frozenset((local_name for local_name, target_symbol in compact_projection_by_path[module.file_path].import_aliases if target_symbol in family_symbols)))):
                 continue
-            primary_replacements = tuple(replacements_by_path.get(module.file_path, ()))
-            intermediate_module = ast.parse(geometry.source_with_replacements_in_span(0, geometry.end_offset, primary_replacements), filename=module.file_path)
-            removable_names = candidate_names - frozenset((node.id for node in ast.walk(intermediate_module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
+            removable_names = candidate_names - frozenset((node.id for node in ast.walk(ast.parse(geometry.source_with_replacements_in_span(0, geometry.end_offset, tuple(replacements_by_path.get(module.file_path, ()))), filename=module.file_path)) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
             for statement in module.module.body:
                 if not isinstance(statement, ast.ImportFrom) or len((remaining_aliases := tuple((alias for alias in statement.names if ImportBoundNameProjection(statement).alias_bound_name(alias) not in removable_names)))) == len(statement.names):
                     continue
@@ -260,8 +248,8 @@ class _TypeKeyedBehaviorSourceDerivation:
     def _family_classes(self) -> tuple[IndexedClass, ...]:
         family_index = self.snapshot.required_class_family_index
         descendant_symbols = family_index.descendant_symbols(self.component.projection_root.symbol)
-        expected_symbols = frozenset((binding.projection_class.symbol for binding in self.component.bindings))
-        if frozenset(descendant_symbols) != expected_symbols: raise ValueError('projection family contains declarations outside the proved type bindings')
+        if frozenset(descendant_symbols) != frozenset((binding.projection_class.symbol for binding in self.component.bindings)):
+            raise ValueError('projection family contains declarations outside the proved type bindings')
         family = (self.projection_root, *(family_index.class_for(symbol) for symbol in descendant_symbols))
         if any((indexed_class is None for indexed_class in family)): raise ValueError('projection family declaration is incomplete')
         return cast(tuple[IndexedClass, ...], family)
@@ -312,15 +300,12 @@ class _TypeKeyedBehaviorSourceDerivation:
 
 @dataclass(frozen=True, kw_only=True)
 class Typed(Descent):
-    """Input: behavior in a projection keyed by the family's own classes."""
     supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(PayloadRecordValueCodec(DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         try: resolutions = self.required_reproof(lambda: self.source_derivation(context.execution_snapshot()).native_use_resolutions)
         except CodemodOperationPreflightError as error: return (error.report,)
         return tuple((resolution.preflight_report() for resolution in resolutions))
-    def native_use_requirements(self, snapshot: CodemodSourceSnapshot) -> tuple[NativeUseRequirement, ...]:
-        """Expose exact unmet requirements without authoring their acceptance."""
-        return self.source_derivation(snapshot).native_use_requirements
+    def native_use_requirements(self, snapshot: CodemodSourceSnapshot) -> tuple[NativeUseRequirement, ...]: return self.source_derivation(snapshot).native_use_requirements
     def required_derivation(self, snapshot: CodemodSourceSnapshot) -> _TypeKeyedBehaviorSourceDerivation:
         derivation = self.source_derivation(snapshot)
         derivation.require_native_uses()

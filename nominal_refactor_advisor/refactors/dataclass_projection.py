@@ -11,7 +11,7 @@ from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndVa
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ROOT_NAME_PROJECTION, walk_function_body_nodes
 from nominal_refactor_advisor.class_families.parsed_index import ModuleClassReferenceResolver
-from nominal_refactor_advisor.refactors.semantic_mirror import FindingRecipeParts, MappingSemanticMirrorRecipeStrategy, RecipePartsT, SemanticMirrorImportBoundary, SemanticMirrorRecipeSeedLocations
+from nominal_refactor_advisor.refactors.semantic_mirror import FindingRecipeParts, MappingSemanticMirrorRecipeStrategy, RecipePartsT, SemanticMirrorImportBoundary, SemanticMirrorRecipeSeedLocations, MappingSemanticMirrorRecipeBuilder
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.refactors.authority_extraction import SourceDerivedAuthorityProjectionOperation
 from nominal_refactor_advisor.codemod import PatchTargetOperation
@@ -29,27 +29,15 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_match import Maybe
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
-from nominal_refactor_advisor.refactors.semantic_mirror import MappingSemanticMirrorRecipeBuilder
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True)
 class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
-    """Dataclass authority that owns projected payload field names.
-
-    Its schema is the dataclass fields its C3 MRO declares, bases first, each with
-    its latest annotation: what `dataclasses.fields` reads. A record built by
-    multiple inheritance of dataclass capabilities owns the fields its bases
-    declare, so long as every base is in the scan; one outside it leaves the MRO
-    open and the schema unread, a named refusal.
-    """
     field_annotations: tuple[tuple[str, str], ...] = field(kw_only=True)
     @classmethod
-    def from_digest_in(cls, context: CodemodSelectorContext, resolved: ResolvedClassTarget) -> Self:
-        """This class with the schema its MRO declares in `context`."""
-        return cls(**{item.name: getattr(resolved, item.name) for item in fields(ResolvedClassTarget)}, field_annotations=cls.mro_schema(context, resolved))
+    def from_digest_in(cls, context: CodemodSelectorContext, resolved: ResolvedClassTarget) -> Self: return cls(**{item.name: getattr(resolved, item.name) for item in fields(ResolvedClassTarget)}, field_annotations=cls.mro_schema(context, resolved))
     @classmethod
     def mro_schema(cls, context: CodemodSelectorContext, resolved: ResolvedClassTarget) -> tuple[tuple[str, str], ...]:
-        """Each dataclass field and the annotation its latest declaration gives it, in `dataclasses` order."""
         if (fields := (class_index := context.required_class_family_index).standard_dataclass_fields(resolved.required_symbol(context))) is None:
             raise NeedsInput(f"`{resolved.qualname}` has a base outside the scanned roots that may be a dataclass, so its fields are unread; add that base's source with --root", NeededInput.SOURCE_CHANGE)
         return tuple(((name, ast.unparse(cls.field_annotation(class_index.classes_by_symbol[symbol].node, field.line))) for name, symbol, field in fields))
@@ -58,7 +46,7 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
     @classmethod
     def from_rewrite_target(cls, context: CodemodSelectorContext, target_reference: SourceRewriteTarget) -> Self:
         if '.' in (resolved := ResolvedClassTarget.from_rewrite_target(context, target_reference)).qualname: raise NeedsInput('Dataclass projection authority must be top level', NeededInput.SOURCE_CHANGE)
-        if not cls.node_is_dataclass(resolved.node): raise NeedsInput('Dataclass projection authority must be a dataclass', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not cls.node_is_dataclass(resolved.node), 'Dataclass projection authority must be a dataclass', NeededInput.SOURCE_CHANGE)
         if not (authority := cls.from_digest_in(context, resolved)).field_names: raise NeedsInput('Dataclass projection authority has no fields', NeededInput.SOURCE_CHANGE)
         return authority
     @property
@@ -70,12 +58,10 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
     @classmethod
     def decorator_name(cls, node: ast.expr) -> str | None: return cls.decorator_name(node.func) if isinstance(node, ast.Call) else ExpressionReference.decoded(node).terminal_name
     def family_defines_method(self, context: CodemodSelectorContext, method_name: str) -> bool:
-        """Return whether this authority or an ancestor owns a method name."""
         if (authority_symbol := self.symbol_in(context)) is None: return True
         class_index = context.required_class_family_index
         return any((indexed_class is not None and any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == method_name for statement in indexed_class.node.body)) for symbol in (authority_symbol, *class_index.ancestor_symbols(authority_symbol)) for indexed_class in (class_index.class_for(symbol),)))
     def require_transparent_direct_construction(self) -> None:
-        """Require construction whose only behavior assigns declared fields."""
         if self.node.bases or self.node.keywords or len(self.node.decorator_list) != 1 or (not self.has_generated_initializer()):
             raise ValueError('Dataclass constructor projection requires a generated direct initializer')
         behavior_changing_methods = {'__getattr__', '__getattribute__', '__init__', '__post_init__', '__setattr__'}
@@ -84,17 +70,13 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
         if any((isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.target.id in self.field_names) and isinstance(statement.value, ast.Call) and (ExpressionReference.decoded(statement.value.func).terminal_name == 'field') and (self.call_keyword_bool(statement.value, 'init', default=True) is not True) for statement in self.node.body)):
             raise ValueError('Dataclass constructor projection requires every authority field in the generated initializer')
     def has_generated_initializer(self) -> bool:
-        if len((dataclass_decorators := tuple((decorator for decorator in self.node.decorator_list if self.decorator_name(decorator) == 'dataclass')))) != 1: return False
-        return not isinstance((decorator := dataclass_decorators[0]), ast.Call) or self.call_keyword_bool(decorator, 'init', default=True) is True
+        return False if len((dataclass_decorators := tuple((decorator for decorator in self.node.decorator_list if self.decorator_name(decorator) == 'dataclass')))) != 1 else not isinstance((decorator := dataclass_decorators[0]), ast.Call) or self.call_keyword_bool(decorator, 'init', default=True) is True
     @staticmethod
     def call_keyword_bool(call: ast.Call, keyword_name: str, *, default: bool) -> bool | None:
-        if not (matches := tuple((keyword for keyword in call.keywords if keyword.arg == keyword_name))): return default
-        if len(matches) != 1 or not isinstance(matches[0].value, ast.Constant): return None
-        return value if isinstance((value := matches[0].value.value), bool) else None
+        return default if not (matches := tuple((keyword for keyword in call.keywords if keyword.arg == keyword_name))) else None if len(matches) != 1 or not isinstance(matches[0].value, ast.Constant) else value if isinstance((value := matches[0].value.value), bool) else None
 
 @dataclass(frozen=True)
 class DataclassAuthorityReferenceProof:
-    """Resolved dataclass authority identity at one source boundary."""
     reference: ClassAuthorityReferenceProof
     generated_import_source: str | None
     top_level_target_binding_is_nominal: bool
@@ -122,7 +104,6 @@ class DataclassAuthorityReferenceProof:
 
 @dataclass(frozen=True)
 class DataclassInstanceFieldProjection:
-    """Exhaustive declaration-ordered field reads from one stable instance."""
     owner_node: ast.expr
     @classmethod
     def from_field_values(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ReturnFieldValue, ...]) -> DataclassInstanceFieldProjection | None:
@@ -151,10 +132,7 @@ class DataclassInstanceFieldProjection:
     def name_has_nominal_authority_type(self, name: str, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: ResolvedFunctionProjectionTarget, proof: DataclassAuthorityReferenceProof) -> bool:
         if name == 'self': return self.enclosing_class_is_authority(context, authority, projection)
         arguments = projection.node.args
-        if any((argument.arg == name and proof.annotation_resolves(argument.annotation) for argument in ParameterAnnotations.of((*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)).annotated)): return True
-        if len((assignments := tuple((statement for statement in ast.walk(projection.node) if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.target.id == name) or (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) and (statement.targets[0].id == name)))))) != 1:
-            return False
-        return proof.annotation_resolves(assignment.annotation) if isinstance((assignment := assignments[0]), ast.AnnAssign) else self.call_constructs_authority(assignment.value, context, authority, projection, proof)
+        return True if any((argument.arg == name and proof.annotation_resolves(argument.annotation) for argument in ParameterAnnotations.of((*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)).annotated)) else False if len((assignments := tuple((statement for statement in ast.walk(projection.node) if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.target.id == name) or (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) and (statement.targets[0].id == name)))))) != 1 else proof.annotation_resolves(assignment.annotation) if isinstance((assignment := assignments[0]), ast.AnnAssign) else self.call_constructs_authority(assignment.value, context, authority, projection, proof)
     @classmethod
     def call_constructs_authority(cls, value: ast.expr, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: ResolvedFunctionProjectionTarget, proof: DataclassAuthorityReferenceProof) -> bool:
         return False if not isinstance(value, ast.Call) else True if cls.unshadowed_reference_resolves(value.func, projection, proof) else False if not isinstance(value.func, ast.Attribute) else cls.unshadowed_reference_resolves(value.func.value, projection, proof) and value.func.attr in cls.authority_factory_method_names(context, authority)
@@ -172,13 +150,10 @@ class DataclassInstanceFieldProjection:
         return class_symbol is not None and authority_symbol is not None and (class_symbol == authority_symbol or authority_symbol in context.required_class_family_index.ancestor_symbols(class_symbol))
     @staticmethod
     def enclosing_class_node(context: CodemodSelectorContext, projection: ResolvedFunctionProjectionTarget) -> ast.ClassDef | None:
-        if projection.owner_qualname is None or len((target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(projection.source_path,), qualnames=(projection.owner_qualname,)).target_ids(context))) != 1:
-            return None
-        return node if isinstance((node := context.ast_target_nodes_by_id.get(target_ids[0])), ast.ClassDef) else None
+        return None if projection.owner_qualname is None or len((target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(projection.source_path,), qualnames=(projection.owner_qualname,)).target_ids(context))) != 1 else node if isinstance((node := context.ast_target_nodes_by_id.get(target_ids[0])), ast.ClassDef) else None
 
 @dataclass(frozen=True)
 class DataclassInstanceFieldRunProjection:
-    """One contiguous exhaustive dict run read from a nominal instance."""
     instance: DataclassInstanceFieldProjection
     first_key_node: ast.expr
     last_value_node: ast.expr
@@ -196,10 +171,9 @@ class DataclassInstanceFieldRunProjection:
         instance, override_values = resolved
         selected_value_ids = frozenset((id(field.value_node) for field in projection.field_values))
         override_value_ids = frozenset((id(field.value_node) for field in override_values))
-        if not (matched_indices := tuple((index for index, value_node in enumerate(projection.dict_node.values) if id(value_node) in selected_value_ids))): return None
-        is_contiguous = matched_indices == tuple(range(matched_indices[0], matched_indices[-1] + 1))
-        if not isinstance((first_key_node := projection.dict_node.keys[matched_indices[0]]), ast.expr): return None
-        if not is_contiguous:
+        if not (matched_indices := tuple((index for index, value_node in enumerate(projection.dict_node.values) if id(value_node) in selected_value_ids))) or not isinstance((first_key_node := projection.dict_node.keys[matched_indices[0]]), ast.expr):
+            return None
+        if not matched_indices == tuple(range(matched_indices[0], matched_indices[-1] + 1)):
             matched_index_set = frozenset(matched_indices)
             leading_entries: list[tuple[ast.expr | None, ast.expr]] = []
             trailing_entries: list[tuple[ast.expr | None, ast.expr]] = []
@@ -249,19 +223,16 @@ WholeDataclassPayloadProjection = declare_record('WholeDataclassPayloadProjectio
 
 @dataclass(frozen=True)
 class ReorderedDataclassPayloadProjection(WholeDataclassPayloadProjection):
-    """Non-contiguous exhaustive dict projection rebuilt as one whole dict literal."""
     comprehension_prefix: ClassVar[str] = '**'
     def render_replacement_source(self, geometry: SourceTextGeometry, authority: DataclassPayloadAuthorityTarget, dataclasses_reference: DataclassesModuleReference, owner_source: str) -> str | None:
         if (offsets := geometry.node_offsets(self.dict_node)) is None: return None
-        line_start = geometry.source.rfind('\n', 0, offsets[0]) + 1
-        line_prefix = geometry.source[line_start:offsets[0]]
+        line_prefix = geometry.source[geometry.source.rfind('\n', 0, offsets[0]) + 1:offsets[0]]
         outer_indent = ' ' * (len(line_prefix) - len(line_prefix.lstrip(' ')))
         entry_indent = f'{outer_indent}    '
         return None if (body := self._render_entries(geometry, authority, dataclasses_reference, owner_source, entry_indent)) is None else f'{{\n{entry_indent}{body},\n{outer_indent}}}'
 
 @dataclass(frozen=True)
 class DataclassKeyValueElementRunProjection:
-    """One contiguous exhaustive pair run read from a nominal instance."""
     instance: DataclassInstanceFieldProjection
     first_element_node: ast.Tuple | ast.List
     last_element_node: ast.Tuple | ast.List
@@ -277,7 +248,6 @@ class DataclassKeyValueElementRunProjection:
 
 @dataclass(frozen=True)
 class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTarget):
-    """One local collection that exhaustively names dataclass fields."""
     collection_node: ast.Tuple | ast.List
     @classmethod
     def candidates_from_function(cls, function: ResolvedFunctionProjectionTarget, authority: DataclassPayloadAuthorityTarget, *, context: CodemodSelectorContext | None=None, authority_import_source: str | None=None) -> tuple[DataclassFieldNameCollectionProjectionTarget, ...]:
@@ -291,9 +261,7 @@ class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTar
                 candidates.append(pair_candidate)
         return tuple(candidates)
     @staticmethod
-    def statement_collection(statement: ast.AST) -> ast.Tuple | ast.List | None:
-        if isinstance(statement, ast.For) and isinstance(statement.iter, ast.Tuple | ast.List): return statement.iter
-        return pair[1] if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is not None and isinstance(pair[1], ast.Tuple | ast.List) else None
+    def statement_collection(statement: ast.AST) -> ast.Tuple | ast.List | None: return statement.iter if isinstance(statement, ast.For) and isinstance(statement.iter, ast.Tuple | ast.List) else pair[1] if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is not None and isinstance(pair[1], ast.Tuple | ast.List) else None
     @classmethod
     def from_binding_location(cls, context: CodemodSelectorContext, *, source_path: str, binding_name: str, line: int, field_names: frozenset[str]) -> DataclassFieldNameCollectionProjectionTarget | None:
         if (function := ResolvedFunctionProjectionTarget.from_source_line(context, source_path=source_path, line=line)) is None: return None
@@ -308,9 +276,7 @@ class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTar
         return None if len(targets) != 1 else targets[0]
     @staticmethod
     def bound_collection(statement: ast.AST, binding_name: str, line: int) -> tuple[ast.Tuple | ast.List, ...]:
-        if not isinstance(statement, ast.stmt) or statement.lineno != line: return ()
-        if isinstance(statement, ast.For) and isinstance(statement.iter, ast.Tuple | ast.List): return (statement.iter,)
-        return () if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is None or pair[0] != binding_name or (not isinstance(pair[1], ast.Tuple | ast.List)) else (pair[1],)
+        return () if not isinstance(statement, ast.stmt) or statement.lineno != line else (statement.iter,) if isinstance(statement, ast.For) and isinstance(statement.iter, ast.Tuple | ast.List) else () if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is None or pair[0] != binding_name or (not isinstance(pair[1], ast.Tuple | ast.List)) else (pair[1],)
     @staticmethod
     def string_elements(collection: ast.Tuple | ast.List) -> tuple[str, ...]: return () if not all((isinstance(element, ast.Constant) and isinstance(element.value, str) for element in collection.elts)) else tuple((cast(str, cast(ast.Constant, element).value) for element in collection.elts))
     def derived_source(self, dataclasses_reference: DataclassesModuleReference, authority: DataclassPayloadAuthorityTarget) -> str:
@@ -321,7 +287,6 @@ class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTar
 
 @dataclass(frozen=True)
 class DataclassFieldNameValuePairsProjectionTarget(DataclassFieldNameCollectionProjectionTarget):
-    """One local sequence of `(field_name, owner.<field_name>)` pairs over every dataclass field."""
     owner_source: str
     @staticmethod
     def pair_elements(collection: ast.Tuple | ast.List) -> tuple[tuple[str, ast.expr], ...] | None:
@@ -350,7 +315,6 @@ class DataclassFieldNameValuePairsProjectionTarget(DataclassFieldNameCollectionP
 
 @dataclass(frozen=True)
 class DataclassesModuleReference:
-    """Collision-checked module reference for public dataclass reflection."""
     expression: str
     import_source: str | None
     @classmethod
@@ -359,15 +323,13 @@ class DataclassesModuleReference:
         source = context.sources_by_file_path.get(projection.source_path)
         if module is None or source is None or len((imported_aliases := tuple((ImportBoundNameProjection(statement).alias_bound_name(alias) for statement in module.body if isinstance(statement, ast.Import) for alias in statement.names if alias.name == 'dataclasses')))) > 1 or ((expression := (imported_aliases[0] if imported_aliases else 'dataclasses')) in FunctionBindingProjection.from_function(projection.node).local_names):
             return None
-        symbol_table = ModuleSymbolTable(file_path=projection.source_path, source=source, module=module)
-        return cls(expression=expression, import_source=None) if imported_aliases else None if expression in symbol_table.available_names else cls(expression=expression, import_source='import dataclasses')
+        return cls(expression=expression, import_source=None) if imported_aliases else None if expression in ModuleSymbolTable(file_path=projection.source_path, source=source, module=module).available_names else cls(expression=expression, import_source='import dataclasses')
 
 class DataclassAuthorityMappingRecipeBuilder(
     MappingSemanticMirrorRecipeBuilder,
     ABC,
     Generic[ProjectionTargetT, RecipePartsT],
 ):
-    """Shared seed-to-authority workflow for dataclass projection recipes."""
     @classmethod
     def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None:
         if not isinstance(finding.metrics, MappingMetrics) or (seed := SemanticMirrorRecipeSeedLocations.from_finding(finding)) is None or (builder := super().for_finding(finding, context)) is None or ((resolved_target := builder.resolved_authority_target(seed)) is None) or (not builder.is_dataclass_authority(resolved_target.node)):
@@ -386,9 +348,7 @@ class DataclassAuthorityMappingRecipeBuilder(
         return authority if authority.field_names and frozenset(authority.field_names) == frozenset(self.finding.metrics.plan_field_names) else None
     def resolved_authority_target(self, seed: SemanticMirrorRecipeSeedLocations) -> ResolvedClassTarget | None: return None if (authority_name := self.finding.metrics.plan_source_name) is None else MappingSemanticMirrorRecipeStrategy.authority_class_target(self, seed.authority, authority_name)
     @abstractmethod
-    def projection_shape_is_applicable(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> bool:
-        """Return whether this leaf owns the projection syntax in the finding."""
-        raise NotImplementedError
+    def projection_shape_is_applicable(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> bool: raise NotImplementedError
     @abstractmethod
     def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> ProjectionTargetT | None: raise NotImplementedError
     projection_label: ClassVar[str] = "dataclass projection"
@@ -418,7 +378,6 @@ class DataclassAuthorityMappingRecipeBuilder(
 
 @dataclass(frozen=True)
 class DataclassProjectionBoundary:
-    """Exact dataclass authority and projection-function source boundary."""
     authority: DataclassPayloadAuthorityTarget
     function: ResolvedFunctionProjectionTarget
     authority_import_source: str | None
@@ -428,7 +387,6 @@ class DataclassProjectionBoundary:
         function = ResolvedFunctionProjectionTarget.from_rewrite_target(context, projection_reference)
         return cls(authority=authority, function=function, authority_import_source=ClassAuthorityReferenceProof.from_context(context, authority, function.source_path).required_import_source(context))
     def require_existing_runtime_authority(self, context, cls):
-        """Raise when this boundary would need a new authority import."""
         if self.authority_import_source is not None: raise ValueError('Dataclass field-name projection requires an existing runtime authority reference')
         if len((candidates := DataclassFieldNameCollectionProjectionTarget.candidates_from_function(self.function, self.authority, context=context, authority_import_source=self.authority_import_source))) != 1:
             raise ValueError(f'Dataclass authority and projection function must expose exactly one exhaustive field-name collection; found {len(candidates)}')
@@ -439,7 +397,6 @@ class DataclassProjectionBoundary:
 
 @dataclass(frozen=True)
 class SourceDerivedDataclassProjection(Generic[ProjectionTargetT], ABC):
-    """Current-source proof and edits derived for one dataclass projection."""
     authority: DataclassPayloadAuthorityTarget
     projection: ProjectionTargetT
     source_replacement: SourceTextReplacement
@@ -450,7 +407,6 @@ class SourceDerivedDataclassProjection(Generic[ProjectionTargetT], ABC):
 
 @dataclass(frozen=True, kw_only=True)
 class SourceDerivedDataclassProjectionOperation(SourceDerivedAuthorityProjectionOperation, Generic[ProjectionTargetT], ABC):
-    """Replay one exact dataclass projection from its current declarations."""
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         derivation = self.required_derivation(snapshot)
         return (*tuple((edit for import_source in derivation.import_sources for edit in self.required_import_mutations(derivation.projection.source_path, import_source=import_source, default_rationale='Import a declaration required by the dataclass-derived projection.'))), *PatchTargetOperation(target=SourceRewriteTarget(target_id=derivation.projection.target.target_id), replacements=(derivation.source_replacement,), rationale='Replace mirrored fields with an authority-owned projection.').source_edits(snapshot))
@@ -459,7 +415,6 @@ class SourceDerivedDataclassProjectionOperation(SourceDerivedAuthorityProjection
 
 @dataclass(frozen=True)
 class SourceDerivedDataclassProjectionRecipeParts(FindingRecipeParts, Generic[ProjectionTargetT]):
-    """Exact authority and proof-bearing operation for a dataclass projection."""
     authority: DataclassPayloadAuthorityTarget
     operation: SourceDerivedDataclassProjectionOperation[ProjectionTargetT]
     @classmethod

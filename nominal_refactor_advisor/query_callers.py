@@ -1,10 +1,3 @@
-"""Static callers of every scope in a `RepositoryQueryIndex`: who calls what, by which kind of edge.
-
-One owner for the repository's reverse call graph. `parallel-paths` reads the direct-call,
-typed-receiver and super edges of its clustered scopes; `reachers` walks every edge kind backwards
-from a target to the scopes, and the entry points, that reach it.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import abstractmethod
@@ -17,21 +10,19 @@ from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import CallableDecl, LabelledKind, UseAccess
 EdgeSite = tuple[str, str, str, int, str]
-"""(callee scope, caller scope, source path, line, expression) of one edge an edge kind finds."""
+'(callee scope, caller scope, source path, line, expression) of one edge an edge kind finds.'
 ReportedKind = declare_member('ReportedKind', (LabelledKind,), _annotations={'meaning': 'ClassVar[str]'}, members=classmethod(lambda cls: cast(tuple[type[Self], ...], tuple(cls.__registry__.values()))))
 CallerEdge = declare_record('CallerEdge', [('callee', 'str'), ('caller', 'str'), ('src_path', 'str'), ('line', 'int'), ('expr', 'str'), ('kind', 'type[CallerEdgeKind]')], namespace={'location': lambda self, index: f'{index.relpath(self.src_path)}:{self.line}', 'report_line': lambda self, index: f'{self.location(index)}  {self.caller} -> {self.callee}  [{self.kind.label}] :: {self.expr}', 'report_payload': lambda self, index: {'caller': self.caller, 'callee': self.callee, 'location': self.location(index), 'edge': self.kind.label, 'expr': self.expr}})
 
 class CallerEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
-    """Nominal family of the static facts that make one scope a caller of another."""
     @classmethod
     def edges(cls, index: RepositoryQueryIndex) -> Iterator[CallerEdge]:
         for callee, caller, src_path, line, expr in cls.edge_sites(index): yield CallerEdge(callee, caller, src_path, line, expr, cls)
     @classmethod
     @abstractmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]: """Every edge of this kind the index's facts record."""
+    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]: pass
     @classmethod
     def edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
-        """Edge sites whose callee is in `target_scopes`."""
         for site in cls.edge_sites(index):
             if site[0] in target_scopes: yield site
 
@@ -47,8 +38,7 @@ class DirectCallEdge(CallerEdgeKind):
     def edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
         for src_path, refs in index.references_by_path.items():
             for target_sym, line, caller_scope, role, expr in refs:
-                if role != 'call': continue
-                if target_sym in target_scopes and caller_scope != target_sym: yield (target_sym, caller_scope, src_path, line, expr)
+                if role == 'call' and target_sym in target_scopes and (caller_scope != target_sym): yield (target_sym, caller_scope, src_path, line, expr)
 
 class TypedReceiverEdge(CallerEdgeKind):
     label = 'typed-receiver'
@@ -119,17 +109,13 @@ class SuperCallEdge(CallerEdgeKind):
         if not (target_names := frozenset((scope.rsplit('.', 1)[-1] for scope in target_scopes))): return
         for mod in index.modules:
             for scope, line, owner, member in mod.super_calls:
-                if member not in target_names: continue
-                for declaring in cls.next_declarations(index, owner, member)[:1]:
-                    if (callee := f'{declaring}.{member}') in target_scopes: yield (callee, scope, mod.source_path, line, f'super().{member}')
+                if member in target_names:
+                    for declaring in cls.next_declarations(index, owner, member)[:1]:
+                        if (callee := f'{declaring}.{member}') in target_scopes: yield (callee, scope, mod.source_path, line, f'super().{member}')
     @staticmethod
-    def next_declarations(index: RepositoryQueryIndex, owner: str, member: str) -> tuple[str, ...]:
-        """The indexed classes after `owner` in its MRO that declare `member`, in MRO order."""
-        return tuple((anc_fqn for anc_fqn in index.c3_mro(owner)[1:] if anc_fqn in index.classes_by_fqn and any((row[0] == member for row in index.classes_by_fqn[anc_fqn].members))))
+    def next_declarations(index: RepositoryQueryIndex, owner: str, member: str) -> tuple[str, ...]: return tuple((anc_fqn for anc_fqn in index.c3_mro(owner)[1:] if anc_fqn in index.classes_by_fqn and any((row[0] == member for row in index.classes_by_fqn[anc_fqn].members))))
     @staticmethod
-    def super_sites(index: RepositoryQueryIndex) -> frozenset[tuple[str, int, str]]:
-        """`(src_path, line, member)` of every `super().member(...)` call."""
-        return frozenset(((mod.source_path, line, member) for mod in index.modules for _scope, line, _owner, member in mod.super_calls))
+    def super_sites(index: RepositoryQueryIndex) -> frozenset[tuple[str, int, str]]: return frozenset(((mod.source_path, line, member) for mod in index.modules for _scope, line, _owner, member in mod.super_calls))
 
 class DefaultFactoryEdge(CallerEdgeKind):
     label = 'default-factory'
@@ -161,8 +147,7 @@ class OverrideDispatchEdge(CallerEdgeKind):
             src_path = index.module_source_path(cls_rec.owner_module)
             ancestors = index.c3_mro(cls_rec.fqn)[1:]
             for member in cls_rec.members:
-                if not member[5]: continue
-                if (base_owner := next((anc_fqn for anc_fqn in ancestors if member[0] in declared.get(anc_fqn, frozenset())), '')):
+                if member[5] and (base_owner := next((anc_fqn for anc_fqn in ancestors if member[0] in declared.get(anc_fqn, frozenset())), '')):
                     yield (f'{cls_rec.fqn}.{member[0]}', f'{base_owner}.{member[0]}', src_path, member[2], f"override of {base_owner.rsplit('.', 1)[-1]}.{member[0]}")
 
 class EnclosingDefEdge(CallerEdgeKind):
@@ -179,15 +164,12 @@ class EnclosingDefEdge(CallerEdgeKind):
 
 @dataclass(frozen=True)
 class StaticCallers:
-    """Every static caller edge of `kinds` in one index, keyed by callee scope and by kind."""
     index: RepositoryQueryIndex
     edges_by_kind: Mapping[type[CallerEdgeKind], tuple[CallerEdge, ...]]
     edges_by_callee: Mapping[str, tuple[CallerEdge, ...]]
     @classmethod
     def build(cls, index: RepositoryQueryIndex, kinds: Sequence[type[CallerEdgeKind]]=()) -> StaticCallers:
-        """Every edge kind unless `kinds` names a subset."""
-        chosen = tuple(kinds) or CallerEdgeKind.members()
-        by_kind = {kind: tuple(kind.edges(index)) for kind in chosen}
+        by_kind = {kind: tuple(kind.edges(index)) for kind in tuple(kinds) or CallerEdgeKind.members()}
         grouped: dict[str, list[CallerEdge]] = defaultdict(list)
         for edges in by_kind.values():
             for edge in edges: grouped[edge.callee].append(edge)
@@ -195,15 +177,10 @@ class StaticCallers:
     @property
     def kinds(self) -> tuple[type[CallerEdgeKind], ...]: return tuple(self.edges_by_kind)
     @staticmethod
-    def callable_scopes(index: RepositoryQueryIndex) -> frozenset[str]:
-        """Every module-level function and class method scope the index declares."""
-        return frozenset((*(sym.fqn for mod in index.modules for sym in mod.symbols if sym.declares(CallableDecl)), *(f'{cls_rec.fqn}.{member[0]}' for cls_rec in index.classes_by_fqn.values() for member in cls_rec.members if member[5])))
-    def callers_by_scope(self, scopes: frozenset[str]) -> dict[str, set[str]]:
-        """`scopes` -> the scopes that call each one (those with callers only)."""
-        return {scope: {edge.caller for edge in self.edges_by_callee[scope]} for scope in scopes if scope in self.edges_by_callee}
+    def callable_scopes(index: RepositoryQueryIndex) -> frozenset[str]: return frozenset((*(sym.fqn for mod in index.modules for sym in mod.symbols if sym.declares(CallableDecl)), *(f'{cls_rec.fqn}.{member[0]}' for cls_rec in index.classes_by_fqn.values() for member in cls_rec.members if member[5])))
+    def callers_by_scope(self, scopes: frozenset[str]) -> dict[str, set[str]]: return {scope: {edge.caller for edge in self.edges_by_callee[scope]} for scope in scopes if scope in self.edges_by_callee}
     @classmethod
     def callers_for_scopes(cls, index: RepositoryQueryIndex, scopes: frozenset[str], kinds: Sequence[type[CallerEdgeKind]]=()) -> dict[str, set[str]]:
-        """`scopes` -> callers without resolving edges for unrelated callees."""
         if not scopes: return {}
         chosen = tuple(kinds) or CallerEdgeKind.members()
         grouped: dict[str, set[str]] = defaultdict(set)
@@ -218,13 +195,11 @@ class StaticCallers:
         return {caller: tuple(edges) for caller, edges in grouped.items()}
     @cached_property
     def edges_by_site(self) -> Mapping[tuple[str, int], tuple[CallerEdge, ...]]:
-        """`(src_path, line)` -> every edge recorded at that line."""
         grouped: dict[tuple[str, int], list[CallerEdge]] = defaultdict(list)
         for edges in self.edges_by_callee.values():
             for edge in edges: grouped[edge.src_path, edge.line].append(edge)
         return {site: tuple(edges) for site, edges in grouped.items()}
     def shortest_from(self, start: str) -> dict[str, CallerEdge]:
-        """Forward BFS from `start`: each scope it reaches -> the edge that first reached it."""
         reached_by: dict[str, CallerEdge] = {}
         frontier = [start]
         reached = {start}
@@ -239,7 +214,6 @@ class StaticCallers:
             frontier = following
         return reached_by
     def shortest_to(self, targets: Sequence[str]) -> dict[str, CallerEdge]:
-        """Reverse BFS from `targets`: each scope that reaches one -> the first edge of a shortest chain from that scope toward it."""
         next_hop: dict[str, CallerEdge] = {}
         frontier = list(targets)
         reached = set(targets)
@@ -255,7 +229,6 @@ class StaticCallers:
         return next_hop
     @staticmethod
     def chain(next_hop: Mapping[str, CallerEdge], start: str) -> tuple[CallerEdge, ...]:
-        """The shortest chain of edges from `start` that `shortest_to` recorded."""
         hops: list[CallerEdge] = []
         scope = start
         while scope in next_hop:

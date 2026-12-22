@@ -1,9 +1,3 @@
-"""`nra query parallel-facts`: one field of one object fed from two unconnected stores.
-
-The rule and its limits are in `parallel_facts`; this verb runs it over the whole indexed
-repository and lists each slot with the facts every site feeds it.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -23,7 +17,6 @@ SlotFeed = declare_record('SlotFeed', [('line', 'int'), ('facts', 'frozenset[str
 ParallelFacts = declare_record('ParallelFacts', [('file', 'str'), ('function', 'str'), ('slot', 'Slot'), ('feeds', 'tuple[SlotFeed, ...]')], namespace={'line': property(lambda self: self.feeds[0].line), 'summary': property(lambda self: f'{self.function}: {self.slot} fed by ' + ' | '.join(map(str, self.feeds)))})
 
 def parallel_facts(file: str, tree: ast.Module) -> Iterator[ParallelFacts]:
-    """Every slot in `tree` fed at two sites by disjoint facts."""
     for function in FunctionDefinition.within(ast.walk(tree)):
         feeds: dict[Slot, list[SlotFeed]] = defaultdict(list)
         for call in _calls(_own_nodes(cast(ast.AST, function))):
@@ -35,18 +28,14 @@ def parallel_facts(file: str, tree: ast.Module) -> Iterator[ParallelFacts]:
             if any((not first.facts & second.facts for first, second in combinations(sites, 2))): yield ParallelFacts(file, function.name, slot, tuple(sites))
 
 def _facts(value: ast.expr) -> frozenset[str]:
-    """The zero-argument method calls and `bool(...)` truth tests `value` reads."""
     calls = tuple(_calls(ast.walk(value)))
     return frozenset({f'{access.attr}()' for call in calls if not (call.args or call.keywords) for access in AttributeAccess.within((call.func,)) if access.attr[:1].islower()} | {f'bool({held})' for call in calls if len(call.args) == 1 for function in NameExpression.within((call.func,)) if function.id == bool.__name__ for held in _spelled(call.args[0])})
 
 def _calls(nodes: Iterable[object]) -> Iterator[ast.Call]: return (cast(ast.Call, call) for call in CallExpression.within(nodes))
 
-def _spelled(expression: ast.expr) -> Iterator[str]:
-    """The last name a name or dotted attribute spells; nothing for any other expression."""
-    return (reference.terminal_name for reference in filter(None, (LexicalValueReference.from_expression(expression),)))
+def _spelled(expression: ast.expr) -> Iterator[str]: return (reference.terminal_name for reference in filter(None, (LexicalValueReference.from_expression(expression),)))
 
 def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
-    """The nodes of `node`'s own scope: nested functions, classes and lambdas are their own."""
     for child in ast.iter_child_nodes(node):
         yield child
         if not any(NestedScope.within((child,))): yield from _own_nodes(child)

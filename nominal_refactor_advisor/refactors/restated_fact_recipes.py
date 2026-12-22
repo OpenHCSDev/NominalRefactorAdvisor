@@ -1,4 +1,3 @@
-"""Executable recipes for restated-fact findings whose factoring an operation performs."""
 from __future__ import annotations
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -10,17 +9,15 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceAc
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.sibling_overrides import SiblingOverrideFindingRecipeSynthesizer, sibling_override_candidates
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
+from typing import ClassVar
 
-class ForwarderInlineFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
-    """Inline every forward of a facade that proves, one operation each.
-
-    The finding's evidence after the facade's own line names each forwarding
-    member. A forward the operation refuses stays, and its refusal is the
-    recipe's rejection only when no forward proves.
-    """
+class ForwarderInlineFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
     search_nice = 5
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2: return self.rejected_evaluation('inlining forwarders requires source context and the forwarding members', (NeededInput.PROOF,))
+    missing_context_reason: ClassVar[str] = 'inlining forwarders requires source context and the forwarding members'
+    min_evidence_count = 2
+    missing_evidence_reason = 'inlining forwarders requires source context and the forwarding members'
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         proved: list[InlineForwarderOperation] = []
         refused: list[str] = []
         refused_needs: list[NeededInput] = []
@@ -38,7 +35,6 @@ class ForwarderInlineFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, FindingEv
         return self.executable_evaluation(recipe)
 
 class AttributeAliasMethodFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
-    """Inline a lone attribute-alias method/property at every consumer, or lift a repeated alias onto the shared base its declaring classes inherit."""
     search_nice = 5
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         return self.rejected_evaluation('factoring an attribute-alias method requires source context and member evidence', (NeededInput.PROOF,)) if context is None or not finding.evidence else self._evaluate_lone_alias(finding, context) if len(finding.evidence) == 1 else self._evaluate_repeated_alias(finding, context)

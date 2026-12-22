@@ -1,18 +1,3 @@
-"""Reuse an existing declared module constant in place of repeated composite module expressions.
-
-When `RepeatedModuleExpressionLeadDetector` finds a composite pure expression over
-imported modules and constants (such as `(torch.float32, torch.bfloat16)`) written
-out at three or more sites across the scanned modules:
-1. If a unique top-level immutable constant assignment in one of the scanned modules
-   already owns that exact expression (e.g. `CPU_KERNEL_DTYPES = (torch.float32, torch.bfloat16)`),
-   import it at every other site (checking for import cycles and shadowing) and
-   replace the repeated expression with the constant name.
-2. If multiple top-level constants declare the same expression, report
-   `NeedsInput(..., NeededInput.OWNER_PICK)` naming them.
-3. If no top-level constant owns the expression yet, report
-   `NeedsInput(..., NeededInput.SOURCE_CHANGE)` so zero
-   `repeated_module_expression_lead` findings stall in `needs_operation`.
-"""
 from __future__ import annotations
 from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
@@ -27,12 +12,11 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import _reads_only_modules
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.repeated_literal_roster import _enclosing_scope_bound_names, _enclosing_top_level_stmt, _parent_map, _top_level_binding_count, _top_level_binding_counts
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 def _top_level_imported_module_names(module_node: ast.Module) -> frozenset[str]:
-    """Return local names bound by top-level `import ...` statements and never rebound."""
     if not (bound := {alias.asname or alias.name.split('.')[0] for stmt in module_node.body if isinstance(stmt, ast.Import) for alias in stmt.names}): return frozenset()
     binding_counts = _top_level_binding_counts(module_node)
     return frozenset((name for name in bound if binding_counts.get(name, 0) == 1))
@@ -41,7 +25,6 @@ def _expression_root_names(node: ast.AST) -> frozenset[str]: return frozenset((c
 _COMPOSITE_MODULE_EXPR_NODES = (ast.Tuple, ast.Subscript, ast.Compare)
 
 def _matching_composite_expressions_in_module(module_node: ast.Module, expression_key: str, required_root_names: frozenset[str]=frozenset()) -> list[ast.expr]:
-    """Find every maximal composite module-attribute expression matching `expression_key`."""
     if not (module_names := _top_level_imported_module_names(module_node)) or not required_root_names.issubset(module_names) or (not (raw_matches := [node for node in ast.walk(module_node) if not (not isinstance(node, _COMPOSITE_MODULE_EXPR_NODES) or not _reads_only_modules(node, module_names) or ast.dump(node, include_attributes=False) != expression_key)])):
         return []
     parents = _parent_map(module_node)
@@ -56,7 +39,6 @@ def _matching_composite_expressions_in_module(module_node: ast.Module, expressio
     return matches
 
 def _top_level_constant_declarations_for_expression(module_node: ast.Module, file_path: str, expression_key: str) -> list[tuple[str, str, ast.stmt, ast.expr]]:
-    """Return `(file_path, constant_name, stmt, value_node)` for immutable top-level constants owning `expression_key`."""
     if not (module_names := _top_level_imported_module_names(module_node)): return []
     found: list[tuple[str, str, ast.stmt, ast.expr]] = []
     for stmt in module_node.body:
@@ -70,18 +52,11 @@ def _top_level_constant_declarations_for_expression(module_node: ast.Module, fil
         found.append((file_path, name, stmt, value))
     return found
 
-def _module_already_imports_symbol(module_node: ast.Module, owner_module_name: str, symbol_name: str) -> bool:
-    for stmt in module_node.body:
-        if isinstance(stmt, ast.ImportFrom) and stmt.module == owner_module_name:
-            for alias in stmt.names:
-                if alias.name == symbol_name and alias.asname is None: return True
-    return False
+def _module_already_imports_symbol(module_node: ast.Module, owner_module_name: str, symbol_name: str) -> bool: return any((alias.name == symbol_name and alias.asname is None for stmt in module_node.body if isinstance(stmt, ast.ImportFrom) and stmt.module == owner_module_name for alias in stmt.names))
 
 def _resolve_expression_key_from_finding(finding: RefactorFinding, snapshot: CodemodSourceSnapshot) -> tuple[str, str] | None:
-    """Return `(expression_key, expression_text)` from the finding's first evidence site."""
-    if not finding.evidence: return None
-    first = finding.evidence[0]
-    if (module_node := snapshot.module_nodes_by_file_path.get(first.file_path)) is None or not (module_names := _top_level_imported_module_names(module_node)): return None
+    if not finding.evidence or (module_node := snapshot.module_nodes_by_file_path.get((first := finding.evidence[0]).file_path)) is None or (not (module_names := _top_level_imported_module_names(module_node))):
+        return None
     parents = _parent_map(module_node)
     candidates: list[tuple[str, str]] = []
     for node in ast.walk(module_node):
@@ -98,7 +73,6 @@ def _resolve_expression_key_from_finding(finding: RefactorFinding, snapshot: Cod
 
 @dataclass(frozen=True)
 class ReuseModuleExpressionConstantProof:
-    """Source-reproved replacement of repeated composite module expressions with their owning constant."""
     owner_file_path: str
     owner_module_name: str
     constant_name: str
@@ -114,7 +88,7 @@ class ReuseModuleExpressionConstantProof:
         _fp, _name, owner_stmt, owner_value_node = owner_decls[0]
         owner_stmt_index = owner_module.body.index(owner_stmt)
         expression_text = ast.unparse(owner_value_node)
-        if (owner_module_name := snapshot.module_import_graph.module_name_for_file_path(owner_file_path)) is None: raise NeedsInput(f'module name for `{owner_file_path}` could not be resolved', NeededInput.PROOF)
+        owner_module_name = NeedsInput.require_some(snapshot.module_import_graph.module_name_for_file_path(owner_file_path), f'module name for `{owner_file_path}` could not be resolved', NeededInput.PROOF)
         owner_root_names = _expression_root_names(owner_value_node)
         nodes_by_file: dict[str, list[ast.expr]] = defaultdict(list)
         import_edits: list[NominalSourceEdit] = []
@@ -139,14 +113,13 @@ class ReuseModuleExpressionConstantProof:
                 consumer_nodes.append(occ)
             if not consumer_nodes: continue
             if file_path != owner_file_path:
-                if constant_name.startswith('_'): raise NeedsInput(f'constant `{constant_name}` in {owner_file_path} is private; export a public name to reuse across modules', NeededInput.SOURCE_CHANGE)
-                if snapshot.module_import_graph.import_would_create_cycle(importing_file_path=file_path, imported_file_path=owner_file_path):
-                    raise NeedsInput(f'importing `{constant_name}` from `{owner_module_name}` into `{file_path}` would create a module cycle', NeededInput.SOURCE_CHANGE)
+                NeedsInput.fail_if(constant_name.startswith('_'), f'constant `{constant_name}` in {owner_file_path} is private; export a public name to reuse across modules', NeededInput.SOURCE_CHANGE)
+                NeedsInput.fail_if(snapshot.module_import_graph.import_would_create_cycle(importing_file_path=file_path, imported_file_path=owner_file_path), f'importing `{constant_name}` from `{owner_module_name}` into `{file_path}` would create a module cycle', NeededInput.SOURCE_CHANGE)
                 if not _module_already_imports_symbol(module_node, owner_module_name, constant_name):
-                    if _top_level_binding_count(module_node, constant_name) > 0: raise NeedsInput(f'module `{file_path}` already binds `{constant_name}` to another target', NeededInput.SOURCE_CHANGE)
+                    NeedsInput.fail_if(_top_level_binding_count(module_node, constant_name) > 0, f'module `{file_path}` already binds `{constant_name}` to another target', NeededInput.SOURCE_CHANGE)
                     import_edits.append(ModuleImportMutation.from_source(file_path=file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=file_path, imported_file_path=owner_file_path, imported_name=constant_name, bound_name=constant_name), rationale=f'Import `{constant_name}` from `{owner_module_name}` to replace repeated `{expression_text}`.'))
             nodes_by_file[file_path].extend(consumer_nodes)
-        if not nodes_by_file: raise NeedsInput(f'no consumer sites of `{expression_text}` remain outside `{owner_module_name}.{constant_name}`', NeededInput.PROOF)
+        NeedsInput.fail_if(not nodes_by_file, f'no consumer sites of `{expression_text}` remain outside `{owner_module_name}.{constant_name}`', NeededInput.PROOF)
         return cls(owner_file_path=owner_file_path, owner_module_name=owner_module_name, constant_name=constant_name, expression_text=expression_text, consumer_nodes_by_file=tuple(((fp, tuple(nodes)) for fp, nodes in sorted(nodes_by_file.items()))), import_edits=tuple(import_edits))
     def rationale(self) -> str: return f'Reuse `{self.owner_module_name}.{self.constant_name}` in place of repeated module expression `{self.expression_text}`.'
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
@@ -158,10 +131,9 @@ class ReuseModuleExpressionConstantProof:
         return tuple(edits)
 ReuseModuleExpressionConstantOperation = declare_record('ReuseModuleExpressionConstantOperation', [('operation_key_value', 'ClassVar[str]', 'reuse_module_expression_constant'), ('owner_file_path', 'str'), ('constant_name', 'str'), ('expression_key', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := ReuseModuleExpressionConstantProof.proved(snapshot, self.owner_file_path, self.constant_name, self.expression_key)).edits(snapshot, self.rationale_text(proof.rationale()))})
 
-class RepeatedModuleExpressionFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
-    """Synthesize `reuse_module_expression_constant` when a unique top-level constant owns a repeated module expression."""
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence: return self.rejected_evaluation('resolving a repeated module expression needs source context and evidence locations', (NeededInput.PROOF,))
+class RepeatedModuleExpressionFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
+    requires_evidence = True
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         if (resolved := _resolve_expression_key_from_finding(finding, (snapshot := context.execution_snapshot()))) is None:
             return self.rejected_evaluation('repeated module expression could not be matched uniquely in source AST', (NeededInput.SOURCE_CHANGE,))
         expression_key, expression_text = resolved
@@ -170,10 +142,7 @@ class RepeatedModuleExpressionFindingRecipeSynthesizer(FindingEvidenceActionKeys
             return self.rejected_evaluation(f"multiple top-level constants declare `{expression_text}` ({', '.join((f'`{name}` ({fp})' for fp, name in declarations[:4]))}); pick the owning declaration", (NeededInput.OWNER_PICK,))
         if not declarations: return self.rejected_evaluation(f'no top-level module constant owns `{expression_text}` yet; declare one constant owner for this expression', (NeededInput.SOURCE_CHANGE,))
         owner_file_path, constant_name = declarations[0]
-        try:
-            proof = ReuseModuleExpressionConstantProof.proved(snapshot, owner_file_path, constant_name, expression_key)
-            operation = ReuseModuleExpressionConstantOperation(owner_file_path=owner_file_path, constant_name=constant_name, expression_key=expression_key)
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error: return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        proof = ReuseModuleExpressionConstantProof.proved(snapshot, owner_file_path, constant_name, expression_key)
+        operation = ReuseModuleExpressionConstantOperation(owner_file_path=owner_file_path, constant_name=constant_name, expression_key=expression_key)
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
 __all__ = ('RepeatedModuleExpressionFindingRecipeSynthesizer', 'ReuseModuleExpressionConstantOperation', 'ReuseModuleExpressionConstantProof')

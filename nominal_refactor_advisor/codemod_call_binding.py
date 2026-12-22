@@ -1,5 +1,5 @@
-"""Reprove changed callable interfaces against the final native invocation family."""
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children, ShallowAstNodeProbe, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
@@ -18,7 +18,6 @@ from nominal_refactor_advisor.native_compilation import NativeFunctionExecution
 from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.product_flow_authority import PLAIN_CALLABLE_SIGNATURE_AUTHORITY, CallableSignatureAuthority, CompactFunctionCallIdentity, CompactFunctionCallResolution, ProductFlowRepository, SourceProductFlowRepository
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 @dataclass(frozen=True)
 class ChangedSourceSignature:
@@ -32,7 +31,6 @@ class ChangedSourceSignature:
 
 @dataclass(frozen=True)
 class PreservedAnnotationSignatures(CallableSignatureAuthority):
-    """Required annotation names licensed by paired original native headers."""
     changes: tuple[ChangedSourceSignature, ...]
     before_modules: tuple[ParsedModule, ...]
     after_modules: tuple[ParsedModule, ...]
@@ -66,23 +64,26 @@ def _write_ctx_visitor_fn(_target: ast.AST):
 def _import_targets_visitor_fn(_target: ast.AST, current_module: str) -> set[str]:
     targets: set[str] = set()
     match _target:
-        case ast.Import() as node:
-            for alias in node.names: targets.add(alias.name)
+        case ast.Import() as node: targets.update((alias.name for alias in node.names))
         case ast.ImportFrom() as node:
             if (base := _resolve_relative_import(current_module, node.module, node.level)): targets.add(base)
-            for alias in node.names:
-                if base and alias.name != '*': targets.add(f'{base}.{alias.name}')
+            targets.update((f'{base}.{alias.name}' for alias in node.names if base and alias.name != '*'))
     return targets
 
-class _MentionedNamesVisitor(ast.NodeVisitor):
-    def __init__(self, target_names: frozenset[str]) -> None:
-        self._target_names = target_names
-        self.found = False
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._target_names: self.found = True
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in self._target_names: self.found = True
-        if not self.found: self.generic_visit(node)
+def _mentioned_names_visitor(_root, target_names: frozenset[str]):
+    _target_names = target_names
+    found = False
+    def _visit(_node):
+        nonlocal found
+        match _node:
+            case ast.Name() as node:
+                if node.id in _target_names: found = True
+            case ast.Attribute() as node:
+                if node.attr in _target_names: found = True
+                if not found: visit_children(node, _visit)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return found
 
 class _ModuleBoundNamesAndCallsVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     def __init__(self) -> None:
@@ -95,10 +96,8 @@ class _ModuleBoundNamesAndCallsVisitor(FunctionDefVisitorMixin, ast.NodeVisitor)
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.bound.add(node.name)
         self.generic_visit(node)
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names: self.bound.add(alias.asname or alias.name.split('.', 1)[0])
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        for alias in node.names: self.bound.add(alias.asname or alias.name)
+    def visit_Import(self, node: ast.Import) -> None: self.bound.update((alias.asname or alias.name.split('.', 1)[0] for alias in node.names))
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self.bound.update((alias.asname or alias.name for alias in node.names))
     def visit_Call(self, node: ast.Call) -> None:
         self.calls_by_line.setdefault(node.lineno, []).append(node)
         self.generic_visit(node)
@@ -144,11 +143,7 @@ def _resolve_relative_import(module_name: str, imported_module: str | None, leve
 
 def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]: return frozenset(_import_targets_visitor_fn(tree, current_module))
 
-def _module_mentions_any_name(tree: ast.AST, names: frozenset[str]) -> bool:
-    if not names: return False
-    visitor = _MentionedNamesVisitor(names)
-    visitor.visit(tree)
-    return visitor.found
+def _module_mentions_any_name(tree: ast.AST, names: frozenset[str]) -> bool: return False if not names else _mentioned_names_visitor(tree, names)
 
 def _module_bound_names(tree: ast.AST) -> frozenset[str]:
     visitor = _ModuleBoundNamesAndCallsVisitor()
@@ -167,7 +162,6 @@ _NestedFunctionLocation = declare_record('_NestedFunctionLocation', [('symbol', 
 _NestedEscapeSummary = declare_record('_NestedEscapeSummary', [('enclosing_symbols', 'frozenset[str]'), ('escaped_attr_names', 'frozenset[str]'), ('escaped_target_names', 'frozenset[str]'), ('leaf_names', 'frozenset[str]'), ('unbounded_escape', 'bool')])
 
 class _NestedFunctionScopeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Collect nested functions together with their immediate enclosing function AST."""
     def __init__(self, module_name: str) -> None:
         self._scope: list[str] = [module_name]
         self._enclosing_funcs: list[tuple[str, ast.AST]] = []
@@ -188,8 +182,7 @@ class _NestedFunctionScopeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._scope.pop()
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_func(node)
 
-class _NestedSyntaxProbe(ast.NodeVisitor):
-    """Single-dispatch AST probe for Name, Target.attr, and super().<method>."""
+class _NestedSyntaxProbe(ShallowAstNodeProbe):
     def __init__(self) -> None:
         self._name: str | None = None
         self._attr_pair: tuple[str, str] | None = None
@@ -233,10 +226,8 @@ class _NestedSyntaxProbe(ast.NodeVisitor):
         if sub.is_super_call(node.value): self._super_method = node.attr
     def visit_Call(self, node: ast.Call) -> None:
         if _NestedSyntaxProbe().name_id(node.func) == 'super': self._is_super = True
-    def generic_visit(self, node: ast.AST) -> None: return
 
 class _NestedEscapeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Classify all references to `leaf_name` inside its enclosing function."""
     def __init__(self, leaf_name: str, nested_symbol_node: ast.AST) -> None:
         self._leaf_name = leaf_name
         self._nested_node = nested_symbol_node
@@ -266,7 +257,6 @@ class _NestedEscapeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
         if node.id == self._leaf_name: self.unbounded = True
 
 class _CallArgsMentionVisitor(ast.NodeVisitor):
-    """Check whether a call's arguments mention any name or attribute in `targets`."""
     def __init__(self, targets: frozenset[str]) -> None:
         self._targets = targets
         self.found = False
@@ -277,12 +267,10 @@ class _CallArgsMentionVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 def _is_unrelated_super_call_on_line(module: ParsedModule, owner_symbol: str, line: int, summary: _NestedEscapeSummary, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
-    """Return True when every call on `line` is `super().<m>(...)` outside escape scope."""
     if (call_map := call_nodes_cache.get(module.file_path)) is None:
         call_map = _module_calls_by_line(module.module)
         call_nodes_cache[module.file_path] = call_map
-    if not (calls_on_line := call_map.get(line)): return False
-    if (owner_parts[-2] if len((owner_parts := owner_symbol.split('.'))) >= 2 else '') in summary.escaped_target_names: return False
+    if not (calls_on_line := call_map.get(line)) or (owner_parts[-2] if len((owner_parts := owner_symbol.split('.'))) >= 2 else '') in summary.escaped_target_names: return False
     forbidden_callees = summary.leaf_names | summary.escaped_attr_names | frozenset({'__call__', 'eval', 'exec'})
     forbidden_args = summary.leaf_names | summary.escaped_attr_names
     probe = _NestedSyntaxProbe()
@@ -366,15 +354,7 @@ def _callable_header_visitor(_root, module_name: str, lines: tuple[str, ...]):
             case _: _generic_visit(_node)
     _visit(_root)
     return headers
-
-@dataclass(frozen=True)
-class _ModuleCallableHeaders(ParsedModuleFact):
-    """Per-parse cached map from qualified callable symbol to its lightweight header entries."""
-    headers: Mapping[str, tuple[_CallableHeaderEntry, ...]]
-    @classmethod
-    def derive(cls, module: ParsedModule) -> _ModuleCallableHeaders:
-        _visitor_headers = _callable_header_visitor(module.module, module.module_name, tuple(module.source.splitlines(keepends=True)))
-        return cls(MappingProxyType({symbol: tuple(entries) for symbol, entries in _visitor_headers.items()}))
+_ModuleCallableHeaders = declare_record('_ModuleCallableHeaders', [('headers', 'Mapping[str, tuple[_CallableHeaderEntry, ...]]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(MappingProxyType({symbol: tuple(entries) for symbol, entries in _callable_header_visitor(module.module, module.module_name, tuple(module.source.splitlines(keepends=True))).items()})))})
 
 @dataclass(frozen=True)
 class ChangedCallBindingProof:
@@ -391,7 +371,6 @@ class ChangedCallBindingProof:
         return {symbol: tuple(rows) for symbol, rows in grouped.items()}
     @staticmethod
     def module_sources(modules: tuple[ParsedModule, ...]) -> dict[tuple[str, str], tuple[str, ...]]:
-        """Group original source text without collapsing repeated module owners."""
         grouped: dict[tuple[str, str], list[str]] = {}
         for module in modules: grouped.setdefault((module.file_path, module.module_name), []).append(module.source)
         return {identity: tuple(sources) for identity, sources in grouped.items()}
@@ -402,13 +381,6 @@ class ChangedCallBindingProof:
         return frozenset((identity for identity in before.keys() & after.keys() if before[identity] == after[identity]))
     @classmethod
     def changed_header_symbols(cls, before_modules: tuple[ParsedModule, ...], after_modules: tuple[ParsedModule, ...]) -> frozenset[str]:
-        """Return only callable symbols whose header fingerprint or multiplicity changed.
-
-                `CompactFunctionDeclaration`'s `binding_kind`, `signature_decorator_hazard`, and
-                `signature` are pure functions of each `FunctionDef`/`AsyncFunctionDef`'s enclosing
-                class owner, `args`, and `decorator_list`. Checking those AST headers directly avoids
-                running bytecode `source_product_flow_projection` on unchanged-signature modules.
-                """
         unchanged = cls.unchanged_source_module_identities(before_modules, after_modules)
         before_headers: dict[str, list[_CallableHeaderEntry]] = {}
         after_headers: dict[str, list[_CallableHeaderEntry]] = {}
@@ -419,8 +391,8 @@ class ChangedCallBindingProof:
                 continue
             for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items(): before_headers.setdefault(symbol, []).extend(entries)
         for module in after_modules:
-            if (module.file_path, module.module_name) in unchanged: continue
-            for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items(): after_headers.setdefault(symbol, []).extend(entries)
+            if (module.file_path, module.module_name) not in unchanged:
+                for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items(): after_headers.setdefault(symbol, []).extend(entries)
         def _exists_in_unchanged(symbol: str) -> bool:
             parts = symbol.split('.')
             for length in range(1, len(parts) + 1):
@@ -440,25 +412,19 @@ class ChangedCallBindingProof:
     @cached_property
     def unchanged_source_modules(self) -> frozenset[tuple[str, str]]: return self.unchanged_source_module_identities(self.before_modules, self.modules)
     @cached_property
-    def candidate_symbols(self) -> frozenset[str]:
-        """Demand full flow projections only for symbols whose AST callable headers changed."""
-        return self.changed_header_symbols(self.before_modules, self.modules)
+    def candidate_symbols(self) -> frozenset[str]: return self.changed_header_symbols(self.before_modules, self.modules)
     @cached_property
     def parameter_changes(self) -> tuple[ChangedSourceSignature, ...]:
-        """Parameter declarations requiring namespace proof, including positional names."""
         before = self.declarations(self.before)
         after = self.declarations(self.after)
         return tuple((change for symbol in sorted(before.keys() & after.keys()) if not (change := ChangedSourceSignature(symbol, before[symbol], after[symbol])).unchanged or any((old.signature != new.signature for old, new in zip(change.before, change.after)))))
     @cached_property
-    def changes(self) -> tuple[ChangedSourceSignature, ...]:
-        """Externally changed binding interfaces requiring actual invocation coverage."""
-        return tuple((change for change in self.parameter_changes if not change.unchanged))
+    def changes(self) -> tuple[ChangedSourceSignature, ...]: return tuple((change for change in self.parameter_changes if not change.unchanged))
     @cached_property
     def changed_symbols(self) -> tuple[str, ...]: return tuple((change.symbol for change in self.changes))
     @cached_property
     def preserved_annotations(self) -> PreservedAnnotationSignatures: return PreservedAnnotationSignatures(self.parameter_changes, self.before_modules, self.modules)
     def _candidate_consumer_files(self, modules: Mapping[str, ParsedModule]) -> frozenset[str]:
-        """Files that define, transitively import, or syntactically name a changed symbol."""
         changed_modules = {declaration.identity.module_name for change in self.changes for declaration in (*change.before, *change.after)}
         changed_files = {file_path for file_path, module in modules.items() if module.module_name in changed_modules}
         changed_leaf_names = frozenset((symbol.rsplit('.', 1)[-1] for symbol in self.changed_symbols))
@@ -468,19 +434,11 @@ class ChangedCallBindingProof:
         while changed:
             changed = False
             for module_name, targets in imports_by_module.items():
-                if module_name in reachable_modules: continue
-                if any((target in reachable_modules or any((target.startswith(f'{rm}.') or rm.startswith(f'{target}.') for rm in reachable_modules)) for target in targets)):
+                if module_name not in reachable_modules and any((target in reachable_modules or any((target.startswith(f'{rm}.') or rm.startswith(f'{target}.') for rm in reachable_modules)) for target in targets)):
                     reachable_modules.add(module_name)
                     changed = True
         return frozenset((file_path for file_path, module in modules.items() if file_path in changed_files or module.module_name in reachable_modules or _module_mentions_any_name(module.module, changed_leaf_names)))
     def _nested_escape_summary_by_file(self, modules: Mapping[str, ParsedModule]) -> dict[str, _NestedEscapeSummary]:
-        """Compute bounded nested-function escape summaries per module.
-
-                For each module, consider only changed declarations that belong to that
-                module or to modules it imports / leaf names it mentions. If every such
-                reachable changed declaration is a nested function, return its escape
-                summary so provably unreachable calls in sibling methods can be skipped.
-                """
         nested_by_file: dict[str, dict[str, _NestedFunctionLocation]] = {}
         for file_path, module in modules.items():
             visitor = _NestedFunctionScopeVisitor(module.module_name)
@@ -517,7 +475,6 @@ class ChangedCallBindingProof:
     def _is_unreachable_nested_call(module: ParsedModule, owner_symbol: str, line: int, summary: _NestedEscapeSummary, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
         return False if summary.unbounded_escape else (False if not summary.escaped_attr_names else _is_unrelated_super_call_on_line(module, owner_symbol, line, summary, call_nodes_cache)) if any((owner_symbol == enc or owner_symbol.startswith(f'{enc}.') for enc in summary.enclosing_symbols)) else True if not summary.escaped_attr_names else _is_unrelated_super_call_on_line(module, owner_symbol, line, summary, call_nodes_cache)
     def _same_module_earliest_changed_line(self) -> dict[str, int]:
-        """When all changed declarations live in one module, return its earliest def line."""
         if len((changed_modules := {declaration.identity.module_name for change in self.changes for declaration in change.after})) != 1: return {}
         only_module = next(iter(changed_modules))
         return {only_module: min(lines)} if (lines := [declaration.line for change in self.changes for declaration in change.after if declaration.identity.module_name == only_module]) else {}
@@ -526,8 +483,7 @@ class ChangedCallBindingProof:
     def _require_non_escaping_method_fallback(self, module: ParsedModule, resolution: CompactFunctionCallResolution, non_escaping_method_names: frozenset[str], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]], error: Exception) -> tuple[CompactFunctionDeclaration, ...]:
         if (resolved := resolution.resolved_call) is not None:
             declaration = resolved.resolved_target.declaration
-            leaf_name = declaration.identity.symbol.rsplit('.', 1)[-1]
-            if declaration.binding_kind.implicit_parameter_count == 1 and leaf_name in non_escaping_method_names and resolved.call_signature.bind(resolution.call.arguments.positional, resolution.call.arguments.keywords).is_exact:
+            if declaration.binding_kind.implicit_parameter_count == 1 and declaration.identity.symbol.rsplit('.', 1)[-1] in non_escaping_method_names and resolved.call_signature.bind(resolution.call.arguments.positional, resolution.call.arguments.keywords).is_exact:
                 return (declaration,)
         if non_escaping_method_names and (call_node := self._call_node_for_resolution(module, resolution, call_nodes_cache)) is not None and ((attr := next(AttributeAccess.within((call_node.func,)), None)) is not None) and (attr.attr in non_escaping_method_names):
             matching = tuple((decl for symbol in self.changed_symbols if symbol.rsplit('.', 1)[-1] == attr.attr and (decl := self.after.function_declarations_by_symbol.get(symbol)) is not None))
@@ -546,9 +502,7 @@ class ChangedCallBindingProof:
         target_span = resolution.call.source_span
         return next((call_node for call_node in call_map.get(resolution.call.line, ()) if SourceByteSpan.require_node(call_node) == target_span), None)
     @staticmethod
-    def _is_super_call_node(call_node: ast.Call | CallExpression, bound_names: frozenset[str], changed_leaf_names: frozenset[str]) -> bool:
-        if 'super' in bound_names or 'super' in changed_leaf_names: return False
-        return (name := next(NameExpression.within((call_node.func,)), None)) is not None and name.id == 'super'
+    def _is_super_call_node(call_node: ast.Call | CallExpression, bound_names: frozenset[str], changed_leaf_names: frozenset[str]) -> bool: return False if 'super' in bound_names or 'super' in changed_leaf_names else (name := next(NameExpression.within((call_node.func,)), None)) is not None and name.id == 'super'
     def _resolve_super_method_declarations(self, module: ParsedModule, resolution: CompactFunctionCallResolution, changed_leaf_names: frozenset[str], bound_names_cache: dict[str, frozenset[str]], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> tuple[CompactFunctionDeclaration, ...]:
         if (call_node := self._call_node_for_resolution(module, resolution, call_nodes_cache)) is None or (attr := next(AttributeAccess.within((call_node.func,)), None)) is None or (receiver_call := next(CallExpression.within((attr.value,)), None)) is None:
             return ()
@@ -567,11 +521,9 @@ class ChangedCallBindingProof:
             matched.append(decl)
         return tuple(matched)
     def _non_escaping_changed_method_names(self, modules_by_path: Mapping[str, ParsedModule], changed_leaf_names: frozenset[str]) -> frozenset[str]:
-        """Return changed method leaf names when every changed declaration is a non-dunder class method that never escapes as a first-class value or dynamic attribute lookup in the snapshot."""
         if not self.changed_symbols or not changed_leaf_names: return frozenset()
         for change in self.changes:
-            if len(change.after) != 1: return frozenset()
-            if change.after[0].binding_kind.implicit_parameter_count != 1: return frozenset()
+            if len(change.after) != 1 or change.after[0].binding_kind.implicit_parameter_count != 1: return frozenset()
         if any((name.startswith('__') and name.endswith('__') for name in changed_leaf_names)): return frozenset()
         dynamic_lookup_names = frozenset({'getattr', 'setattr', '__getattribute__'})
         for module in modules_by_path.values():
@@ -588,7 +540,6 @@ class ChangedCallBindingProof:
                 if attr.attr in changed_leaf_names and id(attr) not in call_funcs: return frozenset()
         return changed_leaf_names
     def _is_provably_unrelated_non_escaping_method_call(self, module: ParsedModule, resolution: CompactFunctionCallResolution, non_escaping_method_names: frozenset[str], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
-        """True when the resolved call statically targets an attribute or name outside ``non_escaping_method_names`` and cannot dispatch to a changed method."""
         if not non_escaping_method_names: return False
         if (exact := self._call_node_for_resolution(module, resolution, call_nodes_cache)) is not None:
             target_calls: tuple[ast.Call, ...] = (exact,)
@@ -641,9 +592,7 @@ class ChangedCallBindingProof:
             if len(_change.before) != len(_change.after): continue
             pure_rename = True
             for old_decl, new_decl in zip(_change.before, _change.after):
-                old_params = old_decl.call_signature.parameters
-                new_params = new_decl.call_signature.parameters
-                if len(old_params) != len(new_params):
+                if len((old_params := old_decl.call_signature.parameters)) != len((new_params := new_decl.call_signature.parameters)):
                     pure_rename = False
                     break
                 if any((op.kind != np.kind or type(op) is not type(np) for op, np in zip(old_params, new_params))):
@@ -653,8 +602,8 @@ class ChangedCallBindingProof:
             module_paths = {m.module_name: m.file_path for m in self.modules}
             if not (file_paths := {module_paths[decl.identity.module_name] for decl in _change.after if decl.identity.module_name in module_paths}): continue
             if all(((summary := nested_summaries.get(fp)) is not None and (not summary.unbounded_escape) and bool(summary.escaped_attr_names) for fp in file_paths)): exempt.add(_change.symbol)
-        attribute_escaped_pure_renames = frozenset(exempt)
-        if (missing := (frozenset(self.changed_symbols) - bound_source_symbols - attribute_escaped_pure_renames)): raise ValueError('Native invocation coverage remains open for ' + ', '.join(sorted(missing)))
+        if (missing := (frozenset(self.changed_symbols) - bound_source_symbols - (attribute_escaped_pure_renames := frozenset(exempt)))):
+            raise ValueError('Native invocation coverage remains open for ' + ', '.join(sorted(missing)))
         if (family_changes := tuple((change for change in self.parameter_changes if change.symbol not in attribute_escaped_pure_renames and change.symbol.rsplit('.', 1)[-1] not in non_escaping_method_names))):
             self.require_call_family(self.before, {change.symbol: change.before for change in family_changes})
             self.require_call_family(self.after, {change.symbol: change.after for change in family_changes})
@@ -697,7 +646,6 @@ def _pure_literal_container_visitor(_root):
     return pure
 
 class NativePureContainerCall(NativeCallAuthority):
-    """Pure builtin container construction (`frozenset`, `set`, `tuple`, `list`) over empty or literal arguments."""
     native_declarations = (NativeDeclaration(builtins.frozenset), NativeDeclaration(builtins.set), NativeDeclaration(builtins.tuple), NativeDeclaration(builtins.list))
     def require_closed(self) -> None:
         self.require_original_operation()

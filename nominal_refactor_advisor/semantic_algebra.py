@@ -1,13 +1,5 @@
-"""Finite algebraic primitives for semantic compression decisions.
-
-The paper-side theory gives the advisor a small set of deterministic objects:
-representation fibers, axis closure, confusability graphs, independent-rate
-budgets, and replacement object families.  This module keeps those objects pure
-so detectors can use them as evidence instead of local line-count thresholds.
-"""
-
 from __future__ import annotations
-from typing import ClassVar
+from typing import ClassVar, Generic, Self, TypeAlias, TypeVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 from collections import deque
@@ -15,9 +7,8 @@ from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
-from typing import Generic, Self, TypeAlias, TypeVar
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
 ObjectT = TypeVar('ObjectT')
 ValueT = TypeVar('ValueT', bound=Hashable)
 AxisT = TypeVar('AxisT', bound=Hashable)
@@ -25,16 +16,13 @@ ProjectionMemberT = TypeVar('ProjectionMemberT')
 ObjectEdgePairs: TypeAlias = tuple[tuple[ObjectT, ObjectT], ...]
 
 def structural_key(value: object) -> Hashable:
-    """Normalize common containers into hashable structural values."""
     return sorted_tuple(((structural_key(key), structural_key(item)) for key, item in value.items()), key=repr) if isinstance(value, Mapping) else tuple((structural_key(item) for item in value)) if isinstance(value, tuple | list) else frozenset((structural_key(item) for item in value)) if isinstance(value, frozenset | set) else value if isinstance(value, Hashable) else repr(value)
 
 def ceil_log2_cardinality(cardinality: int) -> int:
-    """Exact integer bit budget for naming one item from a finite set."""
     if cardinality < 0: raise ValueError('cardinality must be non-negative')
     return 0 if cardinality <= 1 else (cardinality - 1).bit_length()
 
 class FiniteProjectionModel(ABC, Generic[ObjectT, ValueT]):
-    """ABC for finite semantic objects observed through one representation."""
     @property
     @abstractmethod
     def semantic_objects(self) -> tuple[ObjectT, ...]: raise NotImplementedError
@@ -49,7 +37,6 @@ def projection_groups(objects: Iterable[ObjectT], projection: Callable[[ObjectT]
     return sorted_tuple(((value, tuple(members)) for value, members in buckets.items()), key=lambda item: repr(item[0]))
 
 class GroupedProjectionPartition(ABC, Generic[ObjectT, ValueT, ProjectionMemberT]):
-    """ABC for one-tuple carriers derived from projection fibers."""
     @classmethod
     def from_projection(cls, objects: Iterable[ObjectT], projection: Callable[[ObjectT], ValueT]) -> Self: return cls.from_projection_groups(projection_groups(objects, projection))
     @classmethod
@@ -57,7 +44,6 @@ class GroupedProjectionPartition(ABC, Generic[ObjectT, ValueT, ProjectionMemberT
     @staticmethod
     @abstractmethod
     def projection_group_member(value: ValueT, members: tuple[ObjectT, ...]) -> ProjectionMemberT: raise NotImplementedError
-
 CallableProjectionModel = declare_record('CallableProjectionModel', [('objects', 'tuple[ObjectT, ...]'), ('projector', 'Callable[[ObjectT], ValueT]'), ('semantic_objects', 'ClassVar[AliasProperty[tuple[ObjectT, ...]]]', AliasProperty('objects'))], _bases=(FiniteProjectionModel[ObjectT, ValueT],), namespace={'project': lambda self, value: self.projector(value)})
 RepresentationFiber = declare_record('RepresentationFiber', [('representation_value', 'ValueT'), ('members', 'tuple[ObjectT, ...]')], _bases=(Generic[ObjectT, ValueT],), namespace={'size': property(lambda self: len(self.members)), 'auxiliary_bits': property(lambda self: ceil_log2_cardinality(self.size)), 'is_ambiguous': property(lambda self: self.size > 1)})
 RepresentationFibers: TypeAlias = tuple[RepresentationFiber[ObjectT, ValueT], ...]
@@ -66,7 +52,6 @@ DispatchAxisExpression = declare_record('DispatchAxisExpression', [('dispatch_ax
 
 @dataclass(frozen=True)
 class AxisPoint(Generic[ObjectT, AxisT]):
-    """One semantic object represented as a finite axis-value tuple."""
     semantic_object: ObjectT
     axis_values: tuple[tuple[AxisT, Hashable], ...]
     @classmethod
@@ -77,12 +62,10 @@ class AxisPoint(Generic[ObjectT, AxisT]):
         for axis_name, value in self.axis_values:
             if axis_name == axis: return value
         raise KeyError(axis)
-
 VertexIndexEdge = declare_record('VertexIndexEdge', [('left', 'int'), ('right', 'int')], namespace={'from_indices': classmethod(lambda cls, first_index, second_index: cls(first_index, second_index) if first_index < second_index else cls(second_index, first_index)), 'from_distinct_indices': classmethod(lambda cls, first_index, second_index: None if first_index == second_index else cls.from_indices(first_index, second_index)), 'as_pair': lambda self: (self.left, self.right)})
 
 @dataclass(frozen=True)
 class DirectedGraph(Generic[ValueT]):
-    """Ordered adjacency with lazy, cycle-safe breadth-first reachability."""
     neighbors: Mapping[ValueT, tuple[ValueT, ...]]
     @cached_property
     def reversed(self) -> DirectedGraph[ValueT]:
@@ -95,7 +78,6 @@ class DirectedGraph(Generic[ValueT]):
     @cached_property
     def _reachability_by_vertex(self) -> dict[ValueT, tuple[ValueT, ...]]: return {}
     def reachable_from(self, vertex: ValueT) -> tuple[ValueT, ...]:
-        """Return each reachable vertex once; a cycle can reach its own root."""
         if (cached := self._reachability_by_vertex.get(vertex)) is not None: return cached
         pending = deque(self.neighbors.get(vertex, ()))
         reached: dict[ValueT, None] = {}
@@ -108,7 +90,6 @@ class DirectedGraph(Generic[ValueT]):
         return result
     def nonempty_reachability_from(self, vertices: Iterable[ValueT]) -> dict[ValueT, tuple[ValueT, ...]]: return {vertex: reachable for vertex in vertices if (reachable := self.reachable_from(vertex))}
     def closure_parents_from(self, seeds: Iterable[ValueT]) -> dict[ValueT, ValueT | None]:
-        """Return BFS parent pointers for every seed (mapped to ``None``) and reachable vertex."""
         parents: dict[ValueT, ValueT | None] = {}
         pending: deque[ValueT] = deque()
         for seed in seeds:
@@ -122,16 +103,11 @@ class DirectedGraph(Generic[ValueT]):
                     parents[neighbor] = current
                     pending.append(neighbor)
         return parents
-    def closure_order_from(self, seeds: Iterable[ValueT]) -> tuple[ValueT, ...]:
-        """Return every seed and every vertex reachable from it, once, in BFS order."""
-        return tuple(self.closure_parents_from(seeds))
-    def closure_from(self, seeds: Iterable[ValueT]) -> frozenset[ValueT]:
-        """Return the cycle-safe transitive closure including every seed vertex."""
-        return frozenset(self.closure_parents_from(seeds))
+    def closure_order_from(self, seeds: Iterable[ValueT]) -> tuple[ValueT, ...]: return tuple(self.closure_parents_from(seeds))
+    def closure_from(self, seeds: Iterable[ValueT]) -> frozenset[ValueT]: return frozenset(self.closure_parents_from(seeds))
 
 @dataclass(frozen=True)
 class UndirectedGraph(Generic[ObjectT]):
-    """Undirected graph with declaration-ordered maximal components."""
     vertices: tuple[ObjectT, ...]
     edges: tuple[VertexIndexEdge, ...]
     @property
@@ -163,17 +139,13 @@ class UndirectedGraph(Generic[ObjectT]):
     @property
     def connected_components(self) -> tuple[tuple[ObjectT, ...], ...]: return tuple((tuple((self.vertices[index] for index in component)) for component in self._connected_component_indices()))
     @property
-    def clique_components(self) -> tuple[tuple[ObjectT, ...], ...]:
-        """Return maximal connected components whose relation is complete."""
-        return tuple((tuple((self.vertices[index] for index in component)) for component in self._connected_component_indices() if all((self.adjacent(left, right) for left, right in combinations(component, 2)))))
+    def clique_components(self) -> tuple[tuple[ObjectT, ...], ...]: return tuple((tuple((self.vertices[index] for index in component)) for component in self._connected_component_indices() if all((self.adjacent(left, right) for left, right in combinations(component, 2)))))
     @property
     def components_are_cliques(self) -> bool: return len(self.clique_components) == len(self.connected_components)
-
 ConfusabilityGraph = declare_record('ConfusabilityGraph', _bases=(UndirectedGraph[ObjectT],), namespace={'is_transitive': AliasProperty[bool]('components_are_cliques'), 'component_tag_bits': property(lambda self: ceil_log2_cardinality(len(self.connected_components)))})
 
 @dataclass(frozen=True)
 class FiniteAxisSystem(Generic[ObjectT, AxisT]):
-    """Finite axis projection system with Lean-style closure semantics."""
     points: tuple[AxisPoint[ObjectT, AxisT], ...]
     @classmethod
     def from_rows(cls, rows: Iterable[tuple[ObjectT, Mapping[AxisT, object]]]) -> FiniteAxisSystem[ObjectT, AxisT]: return cls(tuple((AxisPoint.from_mapping(item, values) for item, values in rows)))
@@ -183,8 +155,7 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
         if any((point.axes != axis_set for point in self.points)): raise ValueError('all axis points must declare the same axes')
     @property
     def axes(self) -> tuple[AxisT, ...]: return () if not self.points else sorted_tuple(self.points[0].axes, key=repr)
-    @property
-    def semantic_objects(self) -> tuple[ObjectT, ...]: return tuple((point.semantic_object for point in self.points))
+    semantic_objects = CollectionAttributeProjection('points', 'semantic_object')
     def axis_equal(self, left: AxisPoint[ObjectT, AxisT], right: AxisPoint[ObjectT, AxisT], axes: Iterable[AxisT]) -> bool: return all((left.value_for(axis) == right.value_for(axis) for axis in axes))
     def determines(self, source_axes: Iterable[AxisT], target_axis: AxisT) -> bool:
         source_axis_set = frozenset(source_axes)
@@ -207,9 +178,7 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
     def fiber_geometry_for_axes(self, axes: Iterable[AxisT]) -> FiberGeometry[ObjectT, tuple[Hashable, ...]]:
         axis_tuple = tuple(axes)
         buckets: dict[tuple[Hashable, ...], list[ObjectT]] = {}
-        for point in self.points:
-            fiber_key = tuple((point.value_for(axis) for axis in axis_tuple))
-            buckets.setdefault(fiber_key, []).append(point.semantic_object)
+        for point in self.points: buckets.setdefault(tuple((point.value_for(axis) for axis in axis_tuple)), []).append(point.semantic_object)
         return FiberGeometry(sorted_tuple((RepresentationFiber(fiber_key, tuple(members)) for fiber_key, members in buckets.items()), key=lambda item: repr(item.representation_value)))
     def confusability_graph(self, view_axes: Iterable[Iterable[AxisT]]) -> ConfusabilityGraph[ObjectT]:
         view_axis_sets = tuple((frozenset(view) for view in view_axes))
@@ -220,7 +189,6 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
             if any((self.axis_equal(left, right, view) for view in view_axis_sets)): edges.append(VertexIndexEdge.from_indices(left_index, right_index))
         return ConfusabilityGraph(self.semantic_objects, tuple(edges))
     def confusability_components(self, view_axes: Iterable[Iterable[AxisT]]) -> tuple[tuple[ObjectT, ...], ...]:
-        """Return exact view-confusability components without clique expansion."""
         if len(self.points) < 2: return tuple(((point.semantic_object,) for point in self.points))
         view_axis_tuples = tuple((tuple(view) for view in view_axes))
         parents = list(range(len(self.points)))
@@ -240,12 +208,10 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
             for index, point in enumerate(self.points): union(first_index_by_values.setdefault(tuple((point.value_for(axis) for axis in view)), index), index)
         indices_by_root: dict[int, list[int]] = {}
         for index in range(len(self.points)): indices_by_root.setdefault(find(index), []).append(index)
-        ordered_indices = sorted(indices_by_root.values(), key=lambda indices: indices[0])
-        return tuple((tuple((self.points[index].semantic_object for index in component_indices)) for component_indices in ordered_indices))
+        return tuple((tuple((self.points[index].semantic_object for index in component_indices)) for component_indices in sorted(indices_by_root.values(), key=lambda indices: indices[0])))
 
 @dataclass(frozen=True)
 class ObjectFamilyShape:
-    """Replacement-support schema whose budget is derived from object names."""
     shared_objects: tuple[str, ...]
     per_axis_objects: tuple[str, ...] = ()
     per_source_objects: tuple[str, ...] = ()
@@ -254,5 +220,4 @@ class ObjectFamilyShape:
     def replacement_object_count(self, *, axis_count: int=0, independent_source_count: int=1) -> int:
         if axis_count < 0 or independent_source_count < 0: raise ValueError('object counts must be non-negative')
         return sum((len(self.shared_objects), len(self.per_axis_objects) * axis_count, len(self.per_source_objects) * independent_source_count))
-
 AlgebraicRentProfile = declare_record('AlgebraicRentProfile', [('manual_object_count', 'int'), ('replacement_shape', 'ObjectFamilyShape'), ('axis_count', 'int'), ('independent_source_count', 'int', 1), ('max_collision_fiber_size', 'int', 1)], namespace={'from_axes': classmethod(lambda cls, *, manual_object_count, replacement_shape, axes, independent_source_count=1, max_collision_fiber_size=1: cls(manual_object_count=manual_object_count, replacement_shape=replacement_shape, axis_count=len(frozenset((structural_key(axis) for axis in axes))), independent_source_count=independent_source_count, max_collision_fiber_size=max_collision_fiber_size)), 'replacement_object_count': property(lambda self: self.replacement_shape.replacement_object_count(axis_count=self.axis_count, independent_source_count=self.independent_source_count)), 'net_object_savings': property(lambda self: self.manual_object_count - self.replacement_object_count), 'side_information_bits': property(lambda self: ceil_log2_cardinality(self.max_collision_fiber_size)), 'independent_rate_debt': property(lambda self: max(self.independent_source_count - 1, 0)), 'semantic_margin_floor': property(lambda self: max(self.axis_count, self.side_information_bits, self.independent_rate_debt)), 'pays_rent': property(lambda self: self.net_object_savings > self.semantic_margin_floor)})

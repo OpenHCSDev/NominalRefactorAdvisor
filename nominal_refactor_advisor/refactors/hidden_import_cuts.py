@@ -1,15 +1,3 @@
-"""Cut the cycles hidden imports keep, one hub at a time.
-
-A hidden import that `HiddenImportPlan` refuses for a cycle, `A` importing names
-from `B` while `B` already loads `A`, says the names `A` reads are declared too
-high: in a module that sits above `A` in the load order. A hub is such a `B`.
-Its cut moves every declaration the refused readers take from it, with what
-those read in `B`, down to a module below `B` and its importers that reaches no
-reader (`ModuleImportGraph.shared_lower_module`). Each reader then imports that
-module with no cycle, so promoting the import again finds it free. A hub whose
-moved code reads a module that reaches a reader cannot go down; the need names
-the declaration that reads back.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -38,7 +26,6 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 HubEdge = declare_record('HubEdge', [('refusal', 'ClosesCycle'), ('names', 'tuple[str, ...]')], namespace={'reader': AliasProperty[str]('refusal.hidden.module.module_name'), 'hub_of': staticmethod(lambda refusal: refusal.hidden.bindings[0].module if isinstance(refusal.hidden.statement, ast.ImportFrom) else None)})
 
 class ReadsBack(NeedsInput):
-    """The moved code reads a module that reaches a reader, so no module below the readers can hold it. Each kind is one shape of that read, and names the input that would close it."""
     shape = ''
     def __init__(self, hub: str, closure: MovedClosure, below: tuple[str, ...], pins: str) -> None: super().__init__(f'{self.head(hub, closure, below)}: {pins}', NeededInput.SOURCE_CHANGE)
     def head(self, hub: str, closure: MovedClosure, below: tuple[str, ...]) -> str: return self.shape.format(hub=hub, roots=', '.join((f'`{root}`' for root in closure.roots)), below=', '.join((f'`{module}`' for module in below)))
@@ -47,7 +34,6 @@ SoleReaderKept = declare_member('SoleReaderKept', (ReadsBack,), shape='{roots} r
 OneReaderReadsBack = declare_member('OneReaderReadsBack', (ReadsBack,), shape='{roots} read back toward {below} alone')
 
 class CentralClassReadsBack(ReadsBack):
-    """The moved code reads back through more than `limit` modules: the class is central, so no move or contract below its readers holds what it reads, and its readers' layering is the input."""
     limit = 10
     def __init__(self, hub: str, closure: MovedClosure, through: tuple[str, ...], pins: str) -> None:
         self.through = through
@@ -59,7 +45,6 @@ HubOperationT = TypeVar('HubOperationT', bound=RepositorySourceReprovedOperation
 
 @dataclass(frozen=True)
 class ExecutableHubPlan(HubPlan, Generic[HubOperationT]):
-    """A hub plan that produces an executable codemod operation."""
     @abstractmethod
     def operation(self) -> HubOperationT: raise NotImplementedError
     @abstractmethod
@@ -73,26 +58,15 @@ HubCut = declare_record('HubCut', [('file_path', 'str'), ('moved', 'tuple[str, .
 
 @dataclass(frozen=True, kw_only=True)
 class CutHiddenCycleOperation(RelocationStep, RepositorySourceReprovedOperation):
-    """Move `moved` from the target hub to `destination`, then import at the top
-    every hidden import the moved state no longer needs to hide.
-
-    The relocation redirects each importer of a moved name, the hidden ones
-    included, in place; those it frees would stay guarded or function-local,
-    a new hidden import the cut wrote. So the cut is the relocation followed by
-    the promotion of every module whose hidden imports the plan, derived again
-    on the moved source, now accepts, each step proved on the source the
-    previous one left."""
     moved: tuple[str, ...]
     destination: str
     def relocation(self, snapshot: CodemodSourceSnapshot) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation: return relocation_to(snapshot, self.target, self.destination, self.moved)
     @staticmethod
     def _is_emptied_dead_husk(moved: CodemodSourceSnapshot, moved_plan: HiddenImportPlan, source_path: str, promoted_paths: frozenset[str]) -> bool:
-        """True when moving declarations out left a non-package module holding only optional docstring / `from __future__` prelude with zero remaining importers."""
         if source_path == '__init__.py' or source_path.endswith('/__init__.py') or source_path in promoted_paths or ((moved_module := moved.module_nodes_by_file_path.get(source_path)) is None): return False
         for index, statement in enumerate(moved_module.body):
-            if index == 0 and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str) or (isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == '__future__')):
-                continue
-            return False
+            if not (index == 0 and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str) or (isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == '__future__'))):
+                return False
         source_module = moved.module_import_graph.module_name_for_file_path(source_path)
         return False if source_module is None or any((source_module in edges for edges in moved.module_import_graph.import_edges_by_module.values())) else not any((source_module in hidden.targets for hidden in (*moved_plan.accepted, *(refusal.hidden for refusal in moved_plan.refused))))
     def _cut_outcome(self, snapshot: CodemodSourceSnapshot) -> tuple[tuple[NominalSourceEdit, ...], tuple[SourceFileDeletion, ...]]:
@@ -119,7 +93,6 @@ HubRetype = declare_record('HubRetype', [('reads', 'tuple[TypeOnlyRead, ...]')],
 
 @dataclass(frozen=True)
 class HiddenImportCuts:
-    """Each hub of one state's cycle-refused hidden imports, planned against the load-time graph with every accepted promotion in place."""
     snapshot: CodemodSourceSnapshot
     plan: HiddenImportPlan
     imports: ModuleImportGraph
@@ -134,7 +107,6 @@ class HiddenImportCuts:
         snapshot._derived[cls] = cuts
         return cuts
     def plans_for_hub(self, hub: str) -> tuple[HubPlan, ...]:
-        """Cached cut/retype plans for `hub` on this snapshot."""
         if (cached := self._planned_by_hub.get(hub)) is not None: return cached
         refusals = self.edges_by_hub.get(hub)
         plans = self.retyped(self.hub(hub, refusals)) if refusals else ()
@@ -146,11 +118,8 @@ class HiddenImportCuts:
         for refusal in self.plan.refused:
             if isinstance(refusal, ClosesCycle): hubs[HubEdge.hub_of(refusal) or refusal.reaching].append(refusal)
         return hubs
-    def hubs(self) -> tuple[HubPlan, ...]:
-        """Every hub's plans, cuts first by edges dissolved per declaration moved."""
-        return tuple(sorted(tuple((plan for hub in sorted(self.edges_by_hub) for plan in self.plans_for_hub(hub))), key=lambda plan: (not isinstance(plan, HubCut), not isinstance(plan, HubRetype), -plan.yield_per_declaration if isinstance(plan, HubCut) else 0, -len(plan.dissolved), plan.hub)))
+    def hubs(self) -> tuple[HubPlan, ...]: return tuple(sorted(tuple((plan for hub in sorted(self.edges_by_hub) for plan in self.plans_for_hub(hub))), key=lambda plan: (not isinstance(plan, HubCut), not isinstance(plan, HubRetype), -plan.yield_per_declaration if isinstance(plan, HubCut) else 0, -len(plan.dissolved), plan.hub)))
     def retyped(self, plans: tuple[HubPlan, ...]) -> tuple[HubPlan, ...]:
-        """Each edge no cut dissolves whose reader imports the hub's classes only to annotate with them, retyped to a base below the reader instead, whatever kept the cut from it; a reader with no such base needs one."""
         reads: list[TypeOnlyRead] = []
         dissolved: list[HubEdge] = []
         out: list[HubPlan] = []
@@ -173,7 +142,6 @@ class HiddenImportCuts:
         if reads: out.append(HubRetype(plans[0].hub, tuple(dissolved), (), tuple(reads)))
         return tuple(out)
     def hub(self, hub: str, refusals: list[ClosesCycle]) -> tuple[HubPlan, ...]:
-        """One cut of everything the hub's readers take, when it frees them all; else one cut per reader that goes down alone, and what every other edge needs."""
         needs: list[tuple[ClosesCycle, NeedsInput]] = []
         edges: list[HubEdge] = []
         for refusal in refusals:
@@ -189,12 +157,6 @@ class HiddenImportCuts:
         cuts = tuple((plan for plan in alone if isinstance(plan, HubCut)))
         return (*cuts, HubStays(hub, (), left)) if (left := (*needs, *(need for plan in alone for need in plan.needs))) else cuts
     def cut(self, hub: str, file_path: str, edges: tuple[HubEdge, ...], cycle: tuple[str, ...]) -> HubPlan:
-        """Moving every name `edges` read, with its closure, down to one module.
-            The destination sits below every module `cycle` holds, each a reader of the
-            hub through a refused import, not only the readers this cut frees: a
-            declaration moved into another reader stays inside the cycle it leaves.
-            Into the sole reader it reads back from, it leaves the cycle: that
-            reader's import of it becomes its own name."""
         closure = MovedClosure.of_roots(self.snapshot, file_path, tuple(sorted({n for e in edges for n in e.names})))
         readers = tuple(sorted({edge.reader for edge in edges}))
         users = (hub, *self.importers(hub, frozenset(closure.qualnames)))
@@ -205,7 +167,6 @@ class HiddenImportCuts:
         needs = tuple(((edge.refusal, NeedsInput(f'`{destination}` would load `{back}`, which loads `{edge.reader}`', NeededInput.SOURCE_CHANGE)) for edge in edges if edge not in dissolved for back in (next((m for m in reached if self.imports.reaches(m, edge.reader))),)))
         return HubStays(hub, (), needs) if not dissolved else HubCut(hub, dissolved, needs, file_path, closure.qualnames, destination)
     def edge(self, hub: str, refusal: ClosesCycle) -> HubEdge:
-        """The names the refused import reads from the hub, each declared there."""
         if not isinstance((statement := refusal.hidden.statement), ast.ImportFrom): raise NeedsInput(f'`import {statement.names[0].name}` reads attributes; a cut moves names an import names', NeededInput.OPERATION)
         names = tuple((alias.name for alias in statement.names))
         source = self.snapshot.module_import_graph.unique_source_file_for_module_name(hub)
@@ -213,8 +174,8 @@ class HiddenImportCuts:
         for name in names:
             if (owner := ImportedNameOwner.declaring_module(self.snapshot, hub, name)) == f'{hub}.{name}':
                 raise NeedsInput(f'`from {hub} import {name}` imports the submodule `{owner}` itself, and a cut moves declarations, not modules', NeededInput.OPERATION)
-            if owner != hub: raise NeedsInput(f'`{name}` is declared in `{owner}`, not `{hub}`: import it from its owner first', NeededInput.SOURCE_CHANGE)
-            if declarations is None or declarations.declaration_if_unambiguous(name) is None: raise NeedsInput(f'`{hub}` binds `{name}` by more than one movable top-level declaration', NeededInput.OPERATION)
+            NeedsInput.fail_if(owner != hub, f'`{name}` is declared in `{owner}`, not `{hub}`: import it from its owner first', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(declarations is None or declarations.declaration_if_unambiguous(name) is None, f'`{hub}` binds `{name}` by more than one movable top-level declaration', NeededInput.OPERATION)
         return HubEdge(refusal, names)
     @cached_property
     def _importers_by_hub_and_name(self) -> dict[str, dict[str, set[str]]]:
@@ -227,18 +188,8 @@ class HiddenImportCuts:
                 by_name = index[target]
                 for alias in statement.names: by_name[alias.name].add(importer)
         return index
-    def importers(self, hub: str, moved: frozenset[str]) -> tuple[str, ...]:
-        """The modules importing a moved name from the hub at load time."""
-        return () if not (by_name := self._importers_by_hub_and_name.get(hub)) else tuple(sorted({importer for name in moved for importer in by_name.get(name, ())}))
+    def importers(self, hub: str, moved: frozenset[str]) -> tuple[str, ...]: return () if not (by_name := self._importers_by_hub_and_name.get(hub)) else tuple(sorted({importer for name in moved for importer in by_name.get(name, ())}))
     def destination(self, hub: str, users: tuple[str, ...], readers: tuple[str, ...], closure: MovedClosure) -> str:
-        """A module below the hub and every importer of the moved names that
-            reaches no reader; else a new module of the hub's package, named for the
-            first declaration the move is for. Needs a source change, naming each declaration
-            that reads back, when the moved code reads a module that reaches them.
-
-            When the moved names are misplaced in a composition root's layering, the
-            module is one that layer loads, or the new module reads only modules it
-            loads: a cut never moves a declaration to another place above its readers."""
         layer = self.snapshot.module_set.fact(CompositionRootLayering).layer_of(hub, closure.qualnames)
         if (lower := self.imports.shared_lower_module(users, closure.reads, above=readers, modes=annotation_modes(self.snapshot), source=hub, layer=layer)) is not None and (not layer or lower.module in layer):
             return lower.module
@@ -255,24 +206,16 @@ class HiddenImportCuts:
             raise NeedsInput(f'`{hub}.{closure.roots[0]}` belongs to a composition-root layer that loads none of ' + ', '.join((f'`{module}`' for module in above_layer)) + ', which the moved code reads', NeededInput.SOURCE_CHANGE)
         package = common_package((hub,))
         home = f'{package}.{snake_case(closure.roots[0])}'
-        if not package or home in self.imports.imports: raise NeedsInput(f'no module below `{hub}` and its importers avoids the cycle, and no new one can hold it', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not package or home in self.imports.imports, f'no module below `{hub}` and its importers avoids the cycle, and no new one can hold it', NeededInput.SOURCE_CHANGE)
         if (source := self.snapshot.module_import_graph.unique_source_file_for_module_name(hub)) is not None:
             declarations = self.snapshot.retained_operation_derivation((SourceTopLevelDeclarationIndex, source.file_path), lambda: SourceTopLevelDeclarationIndex(source_path=source.file_path, module=self.snapshot.module_nodes_by_file_path[source.file_path]))
             moved = frozenset(closure.qualnames)
             dragged = tuple((name for name in closure.qualnames if name not in closure.roots))
             remaining = tuple((name for name in declarations.declarations_by_name if name not in moved))
             if dragged and len(moved) > len(remaining):
-                kept_sample = ', '.join((f'`{name}`' for name in remaining[:3])) if remaining else 'none'
-                raise NeedsInput(f"extracting {', '.join((f'`{root}`' for root in closure.roots))} into a new module `{home}` would drag {len(dragged)} sibling declaration(s) and move {len(moved)} of {len(moved) + len(remaining)} declaration(s) out of `{hub}` (leaving {kept_sample}): move the cycle-closing declaration out of `{hub}` instead", NeededInput.SOURCE_CHANGE)
+                raise NeedsInput(f"extracting {', '.join((f'`{root}`' for root in closure.roots))} into a new module `{home}` would drag {len(dragged)} sibling declaration(s) and move {len(moved)} of {len(moved) + len(remaining)} declaration(s) out of `{hub}` (leaving {(', '.join((f'`{name}`' for name in remaining[:3])) if remaining else 'none')}): move the cycle-closing declaration out of `{hub}` instead", NeededInput.SOURCE_CHANGE)
         return home
     def reader_home(self, hub: str, users: tuple[str, ...], readers: tuple[str, ...], closure: MovedClosure, layer: frozenset[str], pinned: frozenset[str]) -> str | None:
-        """The sole reader, when the moved code reads back only from it: in the
-            reader, what it reads is its own, and the cycle the two modules closed
-            is gone. Only when nothing left in the hub reads a moved name (the hub
-            would then import the reader), the reader loads no other importer of
-            the moved names and can bind every other module the code reads, and,
-            under a composition root, the reader is in the declarations' layer.
-            A sole reader that fails one of those refuses, naming which."""
         if len(readers) != 1 or pinned != {readers[0]}: return None
         reader = readers[0]
         def kept(reason: str) -> SoleReaderKept: return SoleReaderKept(hub, closure, (reader,), reason)
@@ -296,13 +239,10 @@ class HiddenImportCuts:
         reader_lines = len(self.snapshot.sources_by_file_path[reader_source.file_path].splitlines()) if reader_source is not None else 0
         if moved_lines >= 60 and (not remaining_declarations or reader_lines >= 400 or moved_lines > remaining_lines):
             raise kept(f"moving `{', '.join(closure.roots)}` ({moved_lines} lines) into `{reader}` ({reader_lines} lines) would collapse `{hub}` into a hub instead of extracting a shared contract/base below both")
-        staying = (statement for statement in module_body if not (isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and statement.name in moved) and (not isinstance(statement, ast.Import | ast.ImportFrom)))
-        if (read := next((node.id for statement in staying for node in ast.walk(statement) if isinstance(node, ast.Name) and node.id in moved), None)):
+        if (read := next((node.id for statement in (statement for statement in module_body if not (isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and statement.name in moved) and (not isinstance(statement, ast.Import | ast.ImportFrom))) for node in ast.walk(statement) if isinstance(node, ast.Name) and node.id in moved), None)):
             raise kept(f'`{hub}` keeps reading `{read}`, so it would import `{reader}`')
         return reader
     def reached_by(self, destination: str, closure: MovedClosure) -> tuple[str, ...]:
-        """What loading `destination` runs once the cut moves in: the module, its packages' `__init__`s, and every module the moved code reads."""
         parts = destination.split('.')
-        packages = tuple(('.'.join(parts[:length]) for length in range(1, len(parts))))
-        return tuple((module for module in (destination, *packages, *sorted(closure.reads)) if module in self.imports.imports))
+        return tuple((module for module in (destination, *tuple(('.'.join(parts[:length]) for length in range(1, len(parts)))), *sorted(closure.reads)) if module in self.imports.imports))
 __all__ = ('CutHiddenCycleOperation', 'HiddenImportCutFindingRecipeSynthesizer', 'HiddenImportCuts', 'HubCut', 'HubEdge', 'HubPlan', 'HubStays', 'LayeringViolationFindingRecipeSynthesizer')

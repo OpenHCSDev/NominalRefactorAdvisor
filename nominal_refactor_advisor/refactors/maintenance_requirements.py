@@ -1,4 +1,3 @@
-"""Positive maintenance requirements evaluated by the existing codemod preflight."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -24,7 +23,6 @@ IterationCallRequirementResolution = declare_record('IterationCallRequirementRes
 
 @dataclass(frozen=True, kw_only=True)
 class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
-    """A no-edit operation whose source proof enters the normal preflight report."""
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         self.required_resolution(snapshot)
         return ()
@@ -38,15 +36,12 @@ class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class RequireDeclaredCallOperation(DeclaredCallSelection, MaintenanceRequirementOperation):
-    """Require one consumer to call one provider through resolved declarations."""
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> DeclaredCallRequirementResolution:
         _consumer_id, consumer = self.target_digest(snapshot)
-        provider_id = self.callee.required_target_id(snapshot.source_index)
-        return DeclaredCallRequirementResolution(consumer=consumer.qualname, provider=(provider := snapshot.source_index.target_by_id[provider_id]).qualname, call_count=len(DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)))
+        return DeclaredCallRequirementResolution(consumer=consumer.qualname, provider=(provider := snapshot.source_index.target_by_id[self.callee.required_target_id(snapshot.source_index)]).qualname, call_count=len(DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)))
 
 @dataclass(frozen=True, kw_only=True)
 class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
-    """Require one competing declaration to be absent from a final source module."""
     forbidden: SourceRewriteTarget
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> AbsentDeclarationRequirementResolution:
         _scope_id, scope = self.target_digest(snapshot)
@@ -57,7 +52,6 @@ class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class InheritanceRequirementOperation(MaintenanceRequirementOperation):
-    """One consumer/provider pair interpreted through resolved Python ancestry."""
     provider: SourceRewriteTarget
     def resolved_inheritance(self, snapshot: CodemodSourceSnapshot) -> InheritanceRequirementResolution:
         consumer = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
@@ -66,21 +60,18 @@ class InheritanceRequirementOperation(MaintenanceRequirementOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class RequireInheritanceOperation(InheritanceRequirementOperation):
-    """Require the consumer to inherit the provider through native ancestry."""
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> InheritanceRequirementResolution:
         if not (resolution := self.resolved_inheritance(snapshot)).inherited: raise ValueError(f'{resolution.consumer!r} does not inherit {resolution.provider!r}')
         return resolution
 
 @dataclass(frozen=True, kw_only=True)
 class ForbidInheritanceOperation(InheritanceRequirementOperation):
-    """Require the consumer not to inherit the provider."""
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> InheritanceRequirementResolution:
         if (resolution := self.resolved_inheritance(snapshot)).inherited: raise ValueError(f'{resolution.consumer!r} still inherits {resolution.provider!r}')
         return resolution
 
 @dataclass(frozen=True, kw_only=True)
 class RequireCallOutsideIterationOperation(DeclaredCallSelection, MaintenanceRequirementOperation):
-    """Require resolved provider calls to execute outside repeated source regions."""
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> IterationCallRequirementResolution:
         consumer_id, consumer = self.target_digest(snapshot)
         provider_id = self.callee.required_target_id(snapshot.source_index)

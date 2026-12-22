@@ -1,4 +1,3 @@
-"""Shared lexical binding and import-origin declarations."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -16,7 +15,6 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 class CompactParameterKind(AttributedStrEnum):
-    """Python parameter kinds with their binding behavior on each member."""
     POSITIONAL_ONLY = ('positional_only', True, False, False)
     POSITIONAL_OR_KEYWORD = ('positional_or_keyword', True, True, False)
     VAR_POSITIONAL = ('var_positional', True, False, True)
@@ -25,35 +23,28 @@ class CompactParameterKind(AttributedStrEnum):
     _accepts_positional: bool
     _accepts_keyword: bool
     _variadic: bool
-    @property
-    def accepts_positional(self) -> bool: return self._accepts_positional
-    @property
-    def accepts_keyword(self) -> bool: return self._accepts_keyword
-    @property
-    def variadic(self) -> bool: return self._variadic
+    accepts_positional = AliasProperty('_accepts_positional')
+    accepts_keyword = AliasProperty('_accepts_keyword')
+    variadic = AliasProperty('_variadic')
 
 @dataclass(frozen=True, slots=True)
 class FunctionArgumentSource:
-    """Actual argument nodes and kinds, independent of default alignment."""
     argument: ast.arg
     kind: CompactParameterKind
     @classmethod
     def from_arguments(cls, arguments: ast.arguments) -> tuple[Self, ...]:
         parameters = [cls(argument, CompactParameterKind.POSITIONAL_ONLY) for argument in arguments.posonlyargs]
         parameters.extend((cls(argument, CompactParameterKind.POSITIONAL_OR_KEYWORD) for argument in arguments.args))
-        for vararg_parameter in vararg_parameters(arguments): parameters.append(cls(vararg_parameter, CompactParameterKind.VAR_POSITIONAL))
+        parameters.extend((cls(vararg_parameter, CompactParameterKind.VAR_POSITIONAL) for vararg_parameter in vararg_parameters(arguments)))
         parameters.extend((cls(argument, CompactParameterKind.KEYWORD_ONLY) for argument in arguments.kwonlyargs))
-        for kwarg_parameter in kwarg_parameters(arguments): parameters.append(cls(kwarg_parameter, CompactParameterKind.VAR_KEYWORD))
+        parameters.extend((cls(kwarg_parameter, CompactParameterKind.VAR_KEYWORD) for kwarg_parameter in kwarg_parameters(arguments)))
         return tuple(parameters)
     @staticmethod
-    def annotation_roots(parameters: Iterable[FunctionArgumentSource], function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.expr, ...]:
-        """Project expressions, preserving the supplied argument-root order."""
-        return tuple((declared_annotation for parameter in parameters for declared_annotation in declared_annotations(parameter.argument))) + declared_annotations(function)
+    def annotation_roots(parameters: Iterable[FunctionArgumentSource], function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.expr, ...]: return tuple((declared_annotation for parameter in parameters for declared_annotation in declared_annotations(parameter.argument))) + declared_annotations(function)
 
 DefaultAnswerT = TypeVar('DefaultAnswerT')
 
 class ParameterDefaultQuestion(ABC, Generic[DefaultAnswerT]):
-    """A consumer's question about one parameter, answered once per default state."""
     @abstractmethod
     def defaulted(self, source: DefaultedParameterSource) -> DefaultAnswerT: raise NotImplementedError
     @abstractmethod
@@ -61,7 +52,6 @@ class ParameterDefaultQuestion(ABC, Generic[DefaultAnswerT]):
 
 @dataclass(frozen=True, slots=True)
 class FunctionParameterSource(FunctionArgumentSource, ABC):
-    """Actual argument/default nodes in signature order, not execution evidence."""
     @classmethod
     def from_arguments(
         cls, arguments: ast.arguments
@@ -94,7 +84,6 @@ DefaultedParameterSource = declare_record('DefaultedParameterSource', [('default
 UndefaultedParameterSource = declare_record('UndefaultedParameterSource', _bases=(FunctionParameterSource,), slots=True, namespace={'answer': lambda self, question: question.undefaulted(self)})
 
 class DictionaryEvaluationVisitor[DictionaryResultT](ast.NodeVisitor):
-    """Visit keys before values; specialized visitors may project a result."""
     def visit_Dict(self, node: ast.Dict) -> DictionaryResultT | None:
         for key, value in zip(node.keys, node.values):
             if key is not None: self.visit(key)
@@ -104,7 +93,6 @@ class DictionaryEvaluationVisitor[DictionaryResultT](ast.NodeVisitor):
 AsyncCompoundStatementVisitor = declare_member('AsyncCompoundStatementVisitor', (ast.NodeVisitor,), visit_AsyncFunctionDef=lambda self, node: (self.visit_FunctionDef(node), None)[1], visit_AsyncFor=lambda self, node: (self.visit_For(node), None)[1], visit_AsyncWith=lambda self, node: (self.visit_With(node), None)[1], visit_TryStar=lambda self, node: (self.visit_Try(node), None)[1])
 
 class FunctionDefaultVisitor(ast.NodeVisitor):
-    """Visit defaults when a function is created, without entering its lambda body."""
     __slots__ = ()
     @staticmethod
     def default_roots(arguments: ast.arguments) -> tuple[ast.expr, ...]: return tuple((default for default in (*arguments.defaults, *arguments.kw_defaults) if default is not None))
@@ -113,7 +101,6 @@ class FunctionDefaultVisitor(ast.NodeVisitor):
     def visit_Lambda(self, node: ast.Lambda) -> None: self.visit_argument_defaults(node.args)
 
 class FunctionAnnotationVisitor(FunctionDefaultVisitor):
-    """Shared annotation inventory; iteration alone asserts no evaluation order."""
     def visit_function_annotations(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: self.visit_unordered_annotations(FunctionArgumentSource.annotation_roots(FunctionArgumentSource.from_arguments(node.args), node))
     def visit_annotation(self, expression: ast.expr) -> None: self.visit(expression)
     def visit_ordered_annotations(self, roots: tuple[ast.expr, ...]) -> None:
@@ -122,17 +109,13 @@ class FunctionAnnotationVisitor(FunctionDefaultVisitor):
         # Inventory consumers retain all roots without asserting execution order.
         self.visit_ordered_annotations(roots)
 
-def _member_order(name: str) -> tuple[int, str, str]:
-    """Order-by-type for an imported name: a constant (`TYPE_CHECKING`) sorts before a class (`ClassVar`), a class before anything else (`field`)."""
-    return (0 if name.isupper() and len(name) > 1 else 1 if name[:1].isupper() else 2, name.lower(), name)
+def _member_order(name: str) -> tuple[int, str, str]: return (0 if name.isupper() and len(name) > 1 else 1 if name[:1].isupper() else 2, name.lower(), name)
 
 @dataclass(frozen=True, slots=True)
 class ImportAlias:
-    """One import alias spelled without an `as` clause."""
     name: str
     @classmethod
     def from_alias(cls, alias: ast.alias) -> ImportAlias:
-        """The ast boundary: the authored `as` clause picks the alias type."""
         if alias.name == '*': return StarImportAlias(alias.name)
         for import_alias in alias_names(alias): return RenamedImportAlias(alias.name, import_alias)
         return ImportAlias(alias.name)
@@ -140,26 +123,15 @@ class ImportAlias:
     @property
     def ast_alias(self) -> ast.alias: return ast.alias(name=self.name)
     @property
-    def canonical_key(self) -> tuple[int, str, str, str]:
-        """The alias's place in its statement: constants, then classes, then the rest (the order-by-type ruff's import sort keeps), case-insensitively."""
-        return (*_member_order(self.name), '')
+    def canonical_key(self) -> tuple[int, str, str, str]: return (*_member_order(self.name), '')
     declares_reexport = ConstantProperty[bool](False)
-    def legacy_marker_spellings(self) -> tuple[str, ...]:
-        """Spellings this alias authors for an imported name: none without `as`."""
-        return ()
-    def renamed(self, new_name: str) -> ImportAlias:
-        """The alias importing a renamed declaration under the binding it implies."""
-        return ImportAlias(new_name)
+    def legacy_marker_spellings(self) -> tuple[str, ...]: return ()
+    def renamed(self, new_name: str) -> ImportAlias: return ImportAlias(new_name)
     def bound_name_in(self, declaration: ImportDeclarationABC) -> str: return declaration._unaliased_bound_name(self)
-    def bound_names_in(self, declaration: ImportDeclarationABC) -> tuple[str, ...]:
-        """The names this alias binds individually: its one name, none for a star."""
-        return (self.bound_name_in(declaration),)
-    def module_reference_in(self, declaration: ModuleImportDeclaration) -> str:
-        """The dotted module path a module import of this alias reaches by its binding."""
-        return declaration._unaliased_bound_name(self)
+    def bound_names_in(self, declaration: ImportDeclarationABC) -> tuple[str, ...]: return (self.bound_name_in(declaration),)
+    def module_reference_in(self, declaration: ModuleImportDeclaration) -> str: return declaration._unaliased_bound_name(self)
     @property
     def module_spellings(self) -> tuple[tuple[str, str], ...]:
-        """Dotted module paths this module-import alias makes reachable, with their spelling."""
         parts = self.name.split('.')
         return tuple(((dotted, dotted) for dotted in ('.'.join(parts[:stop]) for stop in range(1, len(parts) + 1))))
 
@@ -167,21 +139,17 @@ RenamedImportAlias = declare_record('RenamedImportAlias', [('asname', 'str')], _
 
 @dataclass(frozen=True, slots=True)
 class StarImportAlias(ImportAlias):
-    """`from m import *`: it binds whatever `m` exports, no one name of its own."""
     def bound_name_in(self, declaration: ImportDeclarationABC) -> str: raise ValueError('A star request has no explicit individual binding')
     def bound_names_in(self, declaration: ImportDeclarationABC) -> tuple[str, ...]: return ()
 
 @dataclass(frozen=True, slots=True)
 class ImportFromModuleName:
-    """Canonical source spelling for an ImportFrom module."""
     source: str
     package_binding: ClassVar[str] = '__package__'
     def resolve_from_package(self, package: Callable[[], str]) -> str:
-        """Native resolution consumes a runtime package only for relative requests."""
         if not self.is_relative: return self.module_name
         current = package()
-        parts = current.rsplit('.', self.level - 1)
-        if not current or len(parts) < self.level: raise ValueError('Relative import exceeds its actual package boundary')
+        if not current or len((parts := current.rsplit('.', self.level - 1))) < self.level: raise ValueError('Relative import exceeds its actual package boundary')
         root = parts[0]
         return f'{root}.{self.module_name}' if self.module_name else root
     @property
@@ -203,7 +171,6 @@ ImportContextT = TypeVar('ImportContextT')
 ImportResolutionT = TypeVar('ImportResolutionT')
 
 class ImportOriginResolverABC(ABC, Generic[ImportContextT, ImportResolutionT]):
-    """Interpret an actual import origin with consumer-owned execution evidence."""
     @abstractmethod
     def _module_import_resolution(self, origin: ImportedNameOrigin, context: ImportContextT) -> ImportResolutionT: raise NotImplementedError
     @abstractmethod
@@ -211,18 +178,13 @@ class ImportOriginResolverABC(ABC, Generic[ImportContextT, ImportResolutionT]):
 
 @dataclass(frozen=True, slots=True)
 class ImportDeclarationABC(ABC):
-    """One AST-free import request; binding views derive from its aliases."""
     aliases: tuple[ImportAlias, ...]
     @property
     @abstractmethod
-    def module_references(self) -> tuple[ImportFromModuleName, ...]:
-        """Project unresolved module references from this declaration's syntax."""
-        raise NotImplementedError
+    def module_references(self) -> tuple[ImportFromModuleName, ...]: raise NotImplementedError
     @property
     @abstractmethod
-    def is_future_import(self) -> bool:
-        """Distinguish a language directive from an ordinary module import."""
-        raise NotImplementedError
+    def is_future_import(self) -> bool: raise NotImplementedError
     @property
     @abstractmethod
     def source_prefix(self) -> str: raise NotImplementedError
@@ -234,9 +196,7 @@ class ImportDeclarationABC(ABC):
     @abstractmethod
     def requested_module_name(self, alias: ImportAlias, module_identity: PythonImportNamespace) -> str | None: raise NotImplementedError
     @abstractmethod
-    def qualified_name(self, alias: ImportAlias, module_identity: PythonImportNamespace) -> str | None:
-        """A source catalogue path, not a claim about the imported runtime object."""
-        raise NotImplementedError
+    def qualified_name(self, alias: ImportAlias, module_identity: PythonImportNamespace) -> str | None: raise NotImplementedError
     @abstractmethod
     def resolve_origin(self, resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT], origin: ImportedNameOrigin, context: ImportContextT) -> ImportResolutionT: raise NotImplementedError
     def names(self) -> tuple[str, ...]: return tuple((name for alias in self.aliases for name in alias.bound_names_in(self)))
@@ -248,7 +208,6 @@ FromImportDeclaration = declare_record('FromImportDeclaration', [('module_name',
 
 @dataclass(frozen=True, slots=True)
 class ImportedNameOrigin:
-    """A selected source position in the actual import declaration."""
     declaration: ImportDeclarationABC
     alias_index: int
     module_identity: PythonModulePathIdentity
@@ -269,7 +228,6 @@ class ImportedNameOrigin:
 
 @dataclass(frozen=True)
 class ImportBoundNameProjection:
-    """AST bridge to the declaration owning import syntax and binding rules."""
     statement: ast.Import | ast.ImportFrom
     @cached_property
     def declaration(self) -> ImportDeclarationABC:
@@ -277,9 +235,7 @@ class ImportBoundNameProjection:
         return ModuleImportDeclaration(aliases) if isinstance(self.statement, ast.Import) else FromImportDeclaration(aliases, ImportFromModuleName.from_node(self.statement))
     def names(self) -> tuple[str, ...]: return self.declaration.names()
     def origins(self, module_identity: PythonModulePathIdentity) -> tuple[ImportedNameOrigin, ...]: return self.declaration.origins(module_identity)
-    def qualified_origins(self, module_identity: PythonImportNamespace) -> tuple[tuple[str, str], ...]:
-        """Project namespace bindings without requiring a filesystem-positioned origin."""
-        return tuple(((name, qualified) for alias in self.declaration.aliases for name in alias.bound_names_in(self.declaration) if (qualified := self.declaration.qualified_name(alias, module_identity)) is not None))
+    def qualified_origins(self, module_identity: PythonImportNamespace) -> tuple[tuple[str, str], ...]: return tuple(((name, qualified) for alias in self.declaration.aliases for name in alias.bound_names_in(self.declaration) if (qualified := self.declaration.qualified_name(alias, module_identity)) is not None))
     def name_sources(self) -> tuple[tuple[str, str], ...]: return self.declaration.name_sources()
     def alias_bound_name(self, alias: ast.alias) -> str:
         # A star binds no one name; its spelling here stays the empty name.
@@ -287,7 +243,6 @@ class ImportBoundNameProjection:
 
 @dataclass(slots=True)
 class ScopeBindingCollector(ast.NodeVisitor):
-    """Collect compile-time bindings without descending into child scopes."""
     bound_names: set[str] = field(default_factory=set)
     global_names: set[str] = field(default_factory=set)
     nonlocal_names: set[str] = field(default_factory=set)
@@ -456,7 +411,6 @@ class ScopeBindingCollector(ast.NodeVisitor):
 ImportSeparatingScopeBindingCollector = declare_record('ImportSeparatingScopeBindingCollector', [('imports', 'list[ast.Import | ast.ImportFrom]', field(default_factory=list))], _bases=(ScopeBindingCollector,), frozen=False, slots=True, namespace={'visit_Import': lambda self, node: (self.imports.append(node), None)[1], 'visit_ImportFrom': lambda self, node: (self.imports.append(node), None)[1]})
 
 class _ComprehensionContainingScopeBindingCollector(ScopeBindingCollector):
-    """Only walrus targets escape a comprehension; headers retain normal ownership."""
     def visit_Name(self, node: ast.Name) -> None: return
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
         self.bind(_store_names(node.target), node)
@@ -465,15 +419,8 @@ class _ComprehensionContainingScopeBindingCollector(ScopeBindingCollector):
 def _store_names(target: ast.expr) -> tuple[str, ...]: return AssignmentTargetNameProjection(target).names
 
 class LexicalScopeBindingAuthority:
-    """Recover names bound by one lexical scope without entering child scopes."""
     @staticmethod
     def single_synchronous_function(nodes: Sequence[ast.stmt]) -> ast.FunctionDef | None:
-        """Project one direct `def`, refusing wrappers, async defs and extra statements.
-
-            The existing visitor retains the actual declaration. Identity with the
-            sole statement distinguishes a direct definition from one inside an if
-            or other compound statement; this says nothing about executing it.
-            """
         if len(nodes) != 1: return None
         collector = ScopeBindingCollector()
         collector.visit(nodes[0])
@@ -573,28 +520,9 @@ class LexicalScopeBindingAuthority:
                 elif isinstance(child, ast_type): stack_append(child)
         return frozenset(bound)
     @classmethod
-    def parameter_annotation(cls, read: ast.Name, ancestors: Sequence[ast.AST]) -> ast.expr | None:
-        """The annotation of the parameter a read of a name reads, when nothing rebinds it."""
-        return None if (function := cls.bound_parameter(read, ancestors)) is None else cls.declared_annotation(function, read.id)
+    def parameter_annotation(cls, read: ast.Name, ancestors: Sequence[ast.AST]) -> ast.expr | None: return None if (function := cls.bound_parameter(read, ancestors)) is None else cls.declared_annotation(function, read.id)
     @classmethod
     def bound_parameter(cls, read: ast.Name, ancestors: Sequence[ast.AST]) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None:
-        """The function whose parameter a read of a name reads, when no rebinding reaches it.
-
-            `ancestors` run from the module down to the read's parent. The read
-            resolves in the nearest enclosing scope that binds the name: a
-            comprehension targeting it, a class body it is read in directly, or a
-            function whose body holds the read (a read in a function's defaults,
-            decorators or annotations runs in the scope around it). The answer is
-            that function only when the function declares
-            it a positional or keyword parameter and no rebinding reaches the read: no
-            binding in the function's own scope (assignment, augmented assignment,
-            `del`, a `for` or `with` target, a walrus, `except E as name`, a match
-            capture, an import, a nested `def` or `class`) that starts before the read
-            or sits in a loop that also holds the read, and no nested scope declaring
-            it `nonlocal`. A binding after the read, outside any loop around it, runs
-            only once the read has taken the argument. A read reaching any other
-            binding answers None.
-            """
         name = read.id
         path = (*ancestors, read)
         crossed_function = False
@@ -623,30 +551,15 @@ class LexicalScopeBindingAuthority:
         return None
     @staticmethod
     def _reaching_containers(path: Sequence[ast.AST], scope_depth: int) -> tuple[ast.AST, ...]:
-        """Enclosing loops, eager comprehensions, and ternary tests that can run a later binding before the read at `path[-1]`."""
         containers: list[ast.AST] = []
         for index in range(scope_depth + 1, len(path) - 1):
             if isinstance((node := path[index]), ast.For | ast.AsyncFor | ast.While | ast.ListComp | ast.SetComp | ast.DictComp): containers.append(node)
             elif isinstance(node, ast.IfExp) and path[index + 1] is node.body: containers.append(node.test)
         return tuple(containers)
     @staticmethod
-    def reaches(binding: ast.AST, read: ast.Name, loops: Sequence[ast.AST]) -> bool:
-        """Whether a binding in a function's own scope can run before a read in it: it starts first, or one of the `loops` holding the read also holds it (the next pass reads what this one bound)."""
-        return True if (binding.lineno, binding.col_offset) < (read.lineno, read.col_offset) else any((node is binding for loop in loops for node in ast.walk(loop)))
+    def reaches(binding: ast.AST, read: ast.Name, loops: Sequence[ast.AST]) -> bool: return True if (binding.lineno, binding.col_offset) < (read.lineno, read.col_offset) else any((node is binding for loop in loops for node in ast.walk(loop)))
     @classmethod
     def bound_once(cls, read: ast.Name, ancestors: Sequence[ast.AST]) -> bool:
-        """Whether every value a read of a name can hold there comes from one
-                reaching binding in its defining scope: a function (its parameter or one
-                binding in its own scope that can run before `read`, none declaring it
-                `global` or `nonlocal`, no nested scope declaring it `nonlocal`) or a
-                comprehension (one target). A later binding strictly after `read` outside
-                any enclosing loop, eager comprehension, or `IfExp.test` cannot reach
-                `read`, unless `read` runs lazily inside a generator expression. A name
-                bound in an enclosing function, a class body or the module can be rebound
-                by code running between, so it is never bound once.
-
-                `ancestors` run from the module down to the read's parent, as for
-                `bound_parameter`."""
         name = read.id
         path = (*ancestors, read)
         deferred = False
@@ -674,17 +587,11 @@ class LexicalScopeBindingAuthority:
         return False
     @staticmethod
     def declared_annotation(function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, name: str) -> ast.expr | None:
-        """The annotation a function declares for its positional or keyword parameter `name`.
-
-            A lambda declares none, and `*args: T` / `**kwargs: T` annotate the
-            elements the parameter collects, not the parameter's value.
-            """
         if isinstance(function, ast.Lambda): return None
         arguments = function.args
         return next((argument.annotation for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs) if argument.arg == name), None)
     @staticmethod
     def import_only_bindings(nodes: Iterable[ast.AST]) -> tuple[frozenset[str], dict[str, ast.Import | ast.ImportFrom]]:
-        """One scope's names bound by anything but an import, and each name bound by exactly one import and nothing else, with that import."""
         collector = ImportSeparatingScopeBindingCollector()
         for node in nodes: collector.visit(node)
         by_name: dict[str, list[ast.Import | ast.ImportFrom]] = defaultdict(list)
@@ -694,7 +601,6 @@ class LexicalScopeBindingAuthority:
         return (frozenset(collector.bound_names | by_name.keys() - imported.keys()), imported)
     @staticmethod
     def enclosing_comprehensions(reference: ast.AST, boundary: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, ...]:
-        """Nearest lexical frames, excluding their outer-evaluated first iterable."""
         ancestry = [reference]
         while ancestry[-1] is not boundary:
             if (parent := parents.get(ancestry[-1])) is None: return ()
@@ -702,7 +608,6 @@ class LexicalScopeBindingAuthority:
         return tuple((node for node in ancestry if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) and node.generators[0].iter not in ancestry))
     @staticmethod
     def type_parameter_names(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
-        """Names bound by a PEP695 declaration's type-parameter scope."""
         from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS
         return frozenset(TYPE_PARAMETERS.names(node))
     @staticmethod

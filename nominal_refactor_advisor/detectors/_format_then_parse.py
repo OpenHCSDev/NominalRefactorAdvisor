@@ -1,19 +1,9 @@
-"""Detect `BOUND-4` string-assembly roundtrips into same-repo `.parse`/`.from_str` decoders.
-
-When code formats in-memory Python values into an f-string, `"".join(...)`, `.format(...)`,
-`%`-format, or string concatenation solely to pass them immediately to an owned class's
-`.parse(...)` / `.from_str(...)` / `.from_string(...)` decoder, it flattens structured data
-to text and parses it back instead of calling the type's structured constructors or
-parametric factories (Paper 1 §2; `BOUND-4`).
-"""
-
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CallAttributeProbe, CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
@@ -30,37 +20,35 @@ _PARSE_ARG_KEYWORDS = frozenset({'text', 'raw', 'spec', 'source', 'program', 'ex
 _FACTORY_PREFIXES = ('sample_', 'from_', 'build_', 'create_', 'make_', 'default_')
 FormatThenParseSite = declare_record('FormatThenParseSite', [('module_name', 'str'), ('enclosing_class_symbol', 'str'), ('receiver_parts', 'tuple[str, ...]'), ('parse_method', 'str'), ('assembly_kind', 'str')], _bases=(RestatingSite,))
 FormatThenParseModule = declare_record('FormatThenParseModule', [('sites', 'tuple[FormatThenParseSite, ...]')], _bases=(RestatingSiteModule,))
-def _is_string_literal_probe(node: ast.AST): return False if (node := as_ast(node, ast.Constant)) is None else ast.unparse(node).startswith(("'", '"'))
 
-def _bin_op_assembly_probe(node: ast.AST, left: ast.expr, right: ast.expr):
-    match node:
-        case ast.Mod(): return '%-format' if _is_string_literal_probe(left) else ''
-        case ast.Add():
-            _result = ''
-            left_lit = _is_string_literal_probe(left)
-            right_lit = _is_string_literal_probe(right)
-            if left_lit and right_lit: return _result
-            if left_lit or right_lit or _string_assembly_probe(left, frozenset()): return 'str-concat'
-            if _string_assembly_probe(right, frozenset()): _result = 'str-concat'
-            return _result
-        case _: return ''
+def _is_string_literal_probe(node: ast.AST): return False if (node := as_ast(node, ast.Constant)) is None else ast.unparse(node).startswith(("'", '"'))
 
 def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
     match node:
         case ast.JoinedStr(): return 'f-string'
         case ast.Name(): return 'local-formatted-string' if node.id in assembled_locals else ''
-        case ast.BinOp(): return _bin_op_assembly_probe(node.op, node.left, node.right)
+        case ast.BinOp():
+            _node, left, right = (node.op, node.left, node.right)
+            match _node:
+                case ast.Mod(): return '%-format' if _is_string_literal_probe(left) else ''
+                case ast.Add():
+                    _in_result = ''
+                    left_lit = _is_string_literal_probe(left)
+                    right_lit = _is_string_literal_probe(right)
+                    if left_lit and right_lit: return _in_result
+                    if left_lit or right_lit or _string_assembly_probe(left, frozenset()): return 'str-concat'
+                    if _string_assembly_probe(right, frozenset()): _in_result = 'str-concat'
+                    return _in_result
+                case _: return ''
         case ast.Call():
             _result = ''
             attr_probe = CallAttributeProbe()
             attr_probe.visit(node.func)
-            if not (receiver := attr_probe.receiver): return _result
-            if not (assembly_label := _CALL_ASSEMBLY_LABELS.get(attr_probe.attr)): return _result
+            if not (receiver := attr_probe.receiver) or not (assembly_label := _CALL_ASSEMBLY_LABELS.get(attr_probe.attr)): return _result
             if _is_string_literal_probe(receiver): return assembly_label
             if attr_probe.attr == 'join' and _string_assembly_probe(receiver, assembled_locals): _result = assembly_label
             return _result
         case _: return ''
-
 _CALL_ASSEMBLY_LABELS: dict[str, str] = {'join': 'str.join', 'format': 'str.format'}
 
 def _function_body_scanner(_roots, *, parsed_module: ParsedModule, scope_symbol: str, enclosing_class_symbol: str, out: list[FormatThenParseSite]):
@@ -94,7 +82,6 @@ def _function_body_scanner(_roots, *, parsed_module: ParsedModule, scope_symbol:
     for _item in _roots: _visit(_item)
 
 class _FormatThenParseCollector(ShallowMethodVisitor):
-    """Collect `BOUND-4` format-then-parse sites from every function/method in one module."""
     def __init__(self, parsed_module: ParsedModule) -> None:
         self._module = parsed_module
         self._class_stack: list[str] = []
@@ -109,13 +96,11 @@ class _FormatThenParseCollector(ShallowMethodVisitor):
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._scope_stack.append(node.name)
         enclosing_class_symbol = f"{self._module.module_name}.{'.'.join(self._class_stack)}" if self._class_stack else ''
-        scope_symbol = '.'.join(self._scope_stack)
-        _function_body_scanner(node.body, parsed_module=self._module, scope_symbol=scope_symbol, enclosing_class_symbol=enclosing_class_symbol, out=self.sites)
+        _function_body_scanner(node.body, parsed_module=self._module, scope_symbol='.'.join(self._scope_stack), enclosing_class_symbol=enclosing_class_symbol, out=self.sites)
         for stmt in node.body: self.visit(stmt)
         self._scope_stack.pop()
 
 class FormatThenParseProjectionFamily(RestatingSiteFamily[FormatThenParseModule]):
-    """Per-module compact projection for `BOUND-4` format-then-parse sites."""
     item_type = FormatThenParseModule
     focused_report_local_only = False
     @classmethod
@@ -126,7 +111,6 @@ class FormatThenParseProjectionFamily(RestatingSiteFamily[FormatThenParseModule]
         yield from collector.sites
 
 class FormatThenParseDetector(CompactClassIndexMultiProjectionDetector, IssueDetector):
-    """Detect `OwnedClass.parse(f"...")` / `.parse("...".join(...))` string roundtrips (BOUND-4)."""
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
@@ -148,8 +132,5 @@ class FormatThenParseDetector(CompactClassIndexMultiProjectionDetector, IssueDet
                 findings.append(self.build_finding(f'`{site.symbol}` builds a {site.assembly_kind} and passes it straight into `{target_decl.qualname}.{site.parse_method}(...)` (`{resolved}`, BOUND-4){factory_hint} — construct `{target_decl.simple_name}` directly from structured values.', (SourceLocation(site.file_path, site.lineno, site.symbol), SourceLocation(target_decl.file_path, target_decl.line, target_decl.qualname))))
         return findings
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
-        class_index = CompactClassFamilyIndex.require(context)
-        return self._findings_from_sites(FormatThenParseProjectionFamily.modules_in(projections_by_family), class_projections, class_index)
-
+        return self._findings_from_sites(FormatThenParseProjectionFamily.modules_in(projections_by_family), CompactModuleClassProjectionFamily.modules_in(projections_by_family), CompactClassFamilyIndex.require(context))
 __all__ = ('FormatThenParseDetector', 'FormatThenParseModule', 'FormatThenParseProjectionFamily', 'FormatThenParseSite')

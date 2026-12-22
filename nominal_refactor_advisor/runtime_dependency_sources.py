@@ -1,8 +1,3 @@
-"""Check declared Git sources against the resolved lock and installed provenance.
-
-This preflight uses only the standard library: a wrong dependency must be reported
-before importing that dependency to run the native compiler or console scripts.
-"""
 from __future__ import annotations
 import json
 import re
@@ -14,13 +9,10 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
-def distribution_name(name: str) -> str:
-    """PEP 503 distribution-name identity, independent of import spelling."""
-    return re.sub('[-_.]+', '-', name).lower()
+def distribution_name(name: str) -> str: return re.sub('[-_.]+', '-', name).lower()
 
 @dataclass(frozen=True)
 class GitDependencySource:
-    """A repository and exact resolved commit, not a package version."""
     repository: str
     commit: str
     @classmethod
@@ -33,7 +25,6 @@ class GitDependencySource:
 
 @dataclass(frozen=True)
 class DeclaredGitDependency:
-    """One uv source declaration and its optional branch, tag or revision."""
     name: str
     repository: str
     reference: tuple[str, str] | None
@@ -59,7 +50,6 @@ class DeclaredGitDependency:
 
 @dataclass(frozen=True)
 class RuntimeDependencySources:
-    """The existing archived project/lock joined to current installed distributions."""
     ref: RuntimeRef
     def declarations(self) -> tuple[DeclaredGitDependency, ...]:
         path = self.ref.build_source / 'pyproject.toml'
@@ -85,8 +75,7 @@ class RuntimeDependencySources:
             case _: raise ValueError(f'{path}: missing resolved packages')
         for name, candidates in resolved.items():
             if len(candidates) != 1: raise ValueError(f'{name}: expected one resolved source for installed version, found {len(candidates)}')
-            expected = candidates[0]
-            if (actual := GitDependencySource.installed(name, self.ref.root)) != expected: raise ValueError(f'{name}: installed Git source {actual!r} differs from resolved source {expected!r}')
+            if (actual := GitDependencySource.installed(name, self.ref.root)) != (expected := candidates[0]): raise ValueError(f'{name}: installed Git source {actual!r} differs from resolved source {expected!r}')
         print(f'Validated {len(declarations)} declared Git dependency sources', file=sys.stderr)
 
 def process_main() -> int:

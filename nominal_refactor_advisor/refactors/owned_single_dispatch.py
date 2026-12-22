@@ -1,11 +1,3 @@
-"""Push a module-level `@singledispatch` over scanned classes onto family methods.
-
-When a module-level `@singledispatch` function dispatches on a scanned base class
-and registers overrides for scanned subclasses of that base, moving the default body
-onto the base class and each registered body onto its owning subclass deletes the
-external dispatch table and replaces every direct call `fn(x, ...)` with
-`x.<method>(...)`.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -31,7 +23,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import TypeTestDispatchConcept
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edits
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.type_test_dispatch import SharedAncestorBaseSelection
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 RegisteredSingleDispatchArm = declare_record('RegisteredSingleDispatchArm', [('function', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('target_class', 'CompactIndexedClass')])
@@ -45,7 +37,6 @@ def _decorator_leaf_name(decorator: ast.expr) -> str | None:
     return None
 
 def _rename_first_parameter(statements: Sequence[ast.stmt], param_name: str) -> tuple[ast.stmt, ...]:
-    """Rename free references to `param_name` to `self` inside a moved arm body."""
     if param_name == 'self': return tuple((copy.deepcopy(stmt) for stmt in statements))
     class _ParamRenamer(ast.NodeTransformer):
         def visit_Name(self, node: ast.Name) -> ast.AST: return ast.copy_location(ast.Name(id='self', ctx=node.ctx), node) if node.id == param_name else node
@@ -56,7 +47,6 @@ def _rename_first_parameter(statements: Sequence[ast.stmt], param_name: str) -> 
     return tuple((cast(ast.stmt, renamer.visit(copy.deepcopy(stmt))) for stmt in statements))
 
 def _free_loaded_names_of_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
-    """Names loaded in `fn`'s body, defaults, or kept annotations (excluding decorators and first param annotation)."""
     all_params = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs, *(item for item in (fn.args.vararg, fn.args.kwarg) if item is not None))
     masked = frozenset((arg.arg for arg in all_params)) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(fn.body)
     roots: list[ast.AST] = [*fn.body]
@@ -65,9 +55,9 @@ def _free_loaded_names_of_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -
     roots.extend(fn.args.defaults)
     roots.extend((item for item in fn.args.kw_defaults if item is not None))
     for idx, arg in enumerate(all_params):
-        if idx == 0: continue
-        match arg:
-            case ast.arg(annotation=ast.expr() as ann): roots.append(ann)
+        if idx != 0:
+            match arg:
+                case ast.arg(annotation=ast.expr() as ann): roots.append(ann)
     loaded: set[str] = set()
     for root in roots:
         for node in ast.walk(root):
@@ -76,7 +66,6 @@ def _free_loaded_names_of_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -
     return frozenset(loaded)
 
 def _class_body_insert_line(source: str, class_node: ast.ClassDef) -> tuple[int, str]:
-    """Return `(1-based insertion_line, method_indent)` at the end of `class_node`."""
     header_line = source.splitlines()[class_node.lineno - 1]
     return ((class_node.end_lineno or class_node.lineno) + 1, header_line[:len(header_line) - len(header_line.lstrip(' \t'))] + '    ')
 
@@ -91,7 +80,6 @@ def _class_node_in_module(parsed: ParsedModule, qualname: str) -> ast.ClassDef |
 
 @dataclass(frozen=True)
 class OwnedSingleDispatchProof:
-    """Proof that a module-level `@singledispatch` over scanned classes can push onto methods."""
     source_path: str
     dispatcher: ast.FunctionDef | ast.AsyncFunctionDef
     base_class: CompactIndexedClass
@@ -115,12 +103,11 @@ class OwnedSingleDispatchProof:
         if positional:
             match positional[0]:
                 case ast.arg(annotation=ast.expr() as ann): first_ann = ann
-        if first_ann is None: raise NeedsInput(f'`{dispatcher_name}` has no type annotation on its dispatched first parameter', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(first_ann is None, f'`{dispatcher_name}` has no type annotation on its dispatched first parameter', NeededInput.SOURCE_CHANGE)
         index = snapshot.required_class_family_index
         classes_by_symbol = index.classes_by_symbol
         parents = parsed.fact(ModuleNodeIndex).parents
-        resolver = AnsweredMethod(snapshot, SharedAncestorBaseSelection().resolver_class(snapshot), dispatcher)
-        if (base_symbol := resolver.class_symbol(target.file_path, first_ann, cast(dict[ast.AST, ast.AST], parents))) is None or base_symbol not in classes_by_symbol:
+        if (base_symbol := (resolver := AnsweredMethod(snapshot, SharedAncestorBaseSelection().resolver_class(snapshot), dispatcher)).class_symbol(target.file_path, first_ann, cast(dict[ast.AST, ast.AST], parents))) is None or base_symbol not in classes_by_symbol:
             raise NeedsInput(f'`{dispatcher_name}` dispatches on `{ast.unparse(first_ann)}`, which is outside the scanned class families', NeededInput.SOURCE_CHANGE)
         base_class = classes_by_symbol[base_symbol]
         arms: list[RegisteredSingleDispatchArm] = []
@@ -145,11 +132,11 @@ class OwnedSingleDispatchProof:
             if len(stmt.decorator_list) != 1 or len(reg_types) != 1: raise NeedsInput(f'registration `{stmt.name}` combines multiple decorators or target types', NeededInput.SOURCE_CHANGE)
             if (arm_symbol := resolver.class_symbol(target.file_path, reg_types[0], cast(dict[ast.AST, ast.AST], parents))) is None or arm_symbol not in classes_by_symbol:
                 raise NeedsInput(f'registration `{stmt.name}` targets `{ast.unparse(reg_types[0])}` outside the scan', NeededInput.SOURCE_CHANGE)
-            if arm_symbol == base_symbol or base_symbol not in index.ancestor_symbols(arm_symbol): raise NeedsInput(f'registered class `{arm_symbol}` does not inherit from `{base_symbol}`', NeededInput.SOURCE_CHANGE)
-            if arm_symbol in seen_targets: raise NeedsInput(f'`{dispatcher_name}` registers `{arm_symbol}` more than once', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(arm_symbol == base_symbol or base_symbol not in index.ancestor_symbols(arm_symbol), f'registered class `{arm_symbol}` does not inherit from `{base_symbol}`', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(arm_symbol in seen_targets, f'`{dispatcher_name}` registers `{arm_symbol}` more than once', NeededInput.SOURCE_CHANGE)
             seen_targets.add(arm_symbol)
             arms.append(RegisteredSingleDispatchArm(stmt, classes_by_symbol[arm_symbol]))
-        if not arms: raise NeedsInput(f'`{dispatcher_name}` has no scanned `.register(...)` overrides to push', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not arms, f'`{dispatcher_name}` has no scanned `.register(...)` overrides to push', NeededInput.SOURCE_CHANGE)
         if not (chosen_method := (method_name or dispatcher_name.lstrip('_'))) or not chosen_method.isidentifier() or keyword_module.iskeyword(chosen_method):
             raise NeedsInput(f'derived method name `{chosen_method}` is not a valid Python identifier', NeededInput.SOURCE_CHANGE)
         for sym in (base_symbol, *index.descendant_symbols(base_symbol)):
@@ -204,16 +191,14 @@ class OwnedSingleDispatchProof:
         for req in self.required_imports:
             stmt = ast.ImportFrom(module=req.module_name, names=[ast.alias(name=req.imported_name, asname=None if req.local_name == req.imported_name else req.local_name)], level=0)
             imports_by_file.setdefault(req.file_path, []).append(RequestedImportStatement(stmt))
-        for dest_file, additions in imports_by_file.items(): edits.append(ModuleImportMutation(file_path=dest_file, additions=tuple(additions), rationale=rationale))
+        edits.extend((ModuleImportMutation(file_path=dest_file, additions=tuple(additions), rationale=rationale) for dest_file, additions in imports_by_file.items()))
         for fn_node, owner_cls in ((self.dispatcher, self.base_class), *((arm.function, arm.target_class) for arm in self.arms)):
-            dest_parsed = snapshot.parsed_module_for_source_path(owner_cls.file_path)
-            dest_source = snapshot.sources_by_file_path[owner_cls.file_path]
-            if (class_node := _class_node_in_module(dest_parsed, owner_cls.qualname)) is None: raise NeedsInput(f'could not locate `{owner_cls.qualname}` in `{owner_cls.file_path}`', NeededInput.PROOF)
-            insert_line, indent = _class_body_insert_line(dest_source, class_node)
+            if (class_node := _class_node_in_module(snapshot.parsed_module_for_source_path(owner_cls.file_path), owner_cls.qualname)) is None:
+                raise NeedsInput(f'could not locate `{owner_cls.qualname}` in `{owner_cls.file_path}`', NeededInput.PROOF)
+            insert_line, indent = _class_body_insert_line(snapshot.sources_by_file_path[owner_cls.file_path], class_node)
             fn, method_name = (fn_node, self.method_name)
             first_param = (*fn.args.posonlyargs, *fn.args.args)[0].arg
-            bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(fn.body)
-            if first_param != 'self' and 'self' in bound: raise NeedsInput(f'`{fn.name}` already binds local name `self`', NeededInput.SOURCE_CHANGE)
+            if first_param != 'self' and 'self' in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(fn.body): raise NeedsInput(f'`{fn.name}` already binds local name `self`', NeededInput.SOURCE_CHANGE)
             new_posonly = list(fn.args.posonlyargs)
             new_args = list(fn.args.args)
             if new_posonly: new_posonly[0] = ast.arg(arg='self', annotation=None)
@@ -222,9 +207,7 @@ class OwnedSingleDispatchProof:
             new_body = list(_rename_first_parameter(fn.body, first_param))
             method_node = (ast.AsyncFunctionDef if isinstance(fn, ast.AsyncFunctionDef) else ast.FunctionDef)(name=method_name, args=new_arguments, body=new_body, decorator_list=[], returns=copy.deepcopy(fn.returns), type_params=list(fn.type_params))
             ast.fix_missing_locations(method_node)
-            rendered = textwrap.indent(ast.unparse(method_node), indent)
-            method_lines = tuple((f'{line}\n' for line in ('', *rendered.splitlines())))
-            edits.append(SourceInsertion(file_path=owner_cls.file_path, insertion_line=insert_line, inserted_lines=method_lines, rationale=rationale, declared_member_names=(self.method_name,)))
+            edits.append(SourceInsertion(file_path=owner_cls.file_path, insertion_line=insert_line, inserted_lines=tuple((f'{line}\n' for line in ('', *textwrap.indent(ast.unparse(method_node), indent).splitlines()))), rationale=rationale, declared_member_names=(self.method_name,)))
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.source_path])
         replacements: list[SourceTextSpanReplacement] = []
         for call in self.calls:
@@ -236,27 +219,24 @@ class OwnedSingleDispatchProof:
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=c_start, end_offset=c_end, replacement_source=f"{recv_src}.{self.method_name}({', '.join(rest_parts)})"))
         obsolete_nodes: tuple[ast.AST, ...] = (self.dispatcher, *(arm.function for arm in self.arms))
         if replacements: edits.append(geometry.nominal_edit(file_path=self.source_path, replacements=tuple(replacements), rationale=rationale))
-        for fn_node in (self.dispatcher, *(arm.function for arm in self.arms)):
-            start_line = statement_start_line(fn_node)
-            edits.append(SourceSpanDeletion(file_path=self.source_path, span=SourceLineSpan(start_line=start_line, end_line=fn_node.end_lineno or fn_node.lineno), rationale=rationale))
+        edits.extend((SourceSpanDeletion(file_path=self.source_path, span=SourceLineSpan(start_line=statement_start_line(fn_node), end_line=fn_node.end_lineno or fn_node.lineno), rationale=rationale) for fn_node in (self.dispatcher, *(arm.function for arm in self.arms))))
         edits.extend(obsolete_import_edits(snapshot, self.source_path, obsolete_nodes, rationale))
         return tuple(edits)
 
 @dataclass(frozen=True, kw_only=True)
 class PushOwnedSingleDispatchOperation(RepositorySourceReprovedOperation):
-    """Push a module-level `@singledispatch` over scanned classes onto methods."""
     method_name: str
     def __post_init__(self) -> None:
         if not self.method_name.isidentifier() or keyword_module.iskeyword(self.method_name): raise ValueError('method_name must be a Python identifier')
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return (proof := OwnedSingleDispatchProof.require(snapshot, self.target, method_name=self.method_name)).edits(snapshot, self.rationale_text(proof.rationale()))
 
-class OwnedSingleDispatchFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, TypeTestDispatchConcept):
-    """Push an `OWNED_SINGLEDISPATCH` dispatcher onto its scanned class family when proved safe."""
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence: return self.rejected_evaluation('pushing an owned `@singledispatch` onto its class family needs source context and evidence', (NeededInput.SOURCE_CHANGE,))
+class OwnedSingleDispatchFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, TypeTestDispatchConcept):
+    missing_context_inputs = (NeededInput.SOURCE_CHANGE,)
+    requires_evidence = True
+    missing_evidence_inputs = (NeededInput.SOURCE_CHANGE,)
+    def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
         target = self.primary_evidence_target(finding)
-        try: proof = OwnedSingleDispatchProof.require(snapshot, target)
-        except ValueError as error: return self.stopped_evaluation(error)
+        proof = OwnedSingleDispatchProof.require(snapshot, target)
         return self.prove_operation_for_finding(finding, context, (operation := PushOwnedSingleDispatchOperation(target=target, method_name=proof.method_name)), proof.rationale(), recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 __all__ = ('OwnedSingleDispatchFindingRecipeSynthesizer', 'OwnedSingleDispatchProof', 'PushOwnedSingleDispatchOperation')

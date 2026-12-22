@@ -1,11 +1,3 @@
-"""False distinctions: code that tells cases apart and then treats them the same.
-
-A branch whose arms all run the same code distinguishes cases only in its
-test. The site families here collect each shape per module; the detectors in
-`detectors/_false_distinctions.py` name the fact each one restates. Each shape
-also knows how to collapse itself to its one arm, refusing when the tests it
-would delete could have an effect.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -39,27 +31,17 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.observation_shapes import RestatingSite
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
 StatementList = Sequence[ast.stmt]
 ScopeNode = ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 
-def same_code(left: Sequence[ast.AST], right: Sequence[ast.AST]) -> bool:
-    """Whether two node sequences are the same code, positions aside."""
-    return len(left) == len(right) and all((ast.dump(one) == ast.dump(other) for one, other in zip(left, right)))
+def same_code(left: Sequence[ast.AST], right: Sequence[ast.AST]) -> bool: return len(left) == len(right) and all((ast.dump(one) == ast.dump(other) for one, other in zip(left, right)))
 
 def node_source(geometry: SourceTextGeometry, node: ast.AST) -> str:
-    """The exact source text of one parsed node."""
     start, end = geometry.required_node_offsets(node)
     return geometry.source[start:end]
 
 def evaluates_without_effect(node: ast.AST) -> bool:
-    """Whether evaluating `node` only reads: names, constants, attributes, `is`,
-    `and`/`or`/`not`, tuples and calls of the bare `isinstance`/`issubclass`.
-
-    `==`, `in`, operators, subscripts and every other call can run user code,
-    so a test using them is not one a collapse may delete. Attribute reads are
-    taken as reads; a property with an effect is outside this decision.
-    """
     match node:
         case ast.Name() | ast.Constant(): return True
         case ast.Attribute(value=value): return evaluates_without_effect(value)
@@ -70,11 +52,6 @@ def evaluates_without_effect(node: ast.AST) -> bool:
     return False
 
 def matches_without_effect(pattern: ast.pattern) -> bool:
-    """Whether matching `pattern` only tests types and reads attributes.
-
-    A value pattern compares with `==`; sequence and mapping patterns call
-    `len` and `__getitem__`; each can run user code.
-    """
     match pattern:
         case ast.MatchAs(pattern=None) | ast.MatchSingleton(): return True
         case ast.MatchAs(pattern=ast.pattern() as inner): return matches_without_effect(inner)
@@ -83,7 +60,6 @@ def matches_without_effect(pattern: ast.pattern) -> bool:
     return False
 
 def captures_names(pattern: ast.pattern) -> bool:
-    """Whether matching `pattern` binds a name the arm can read."""
     for node in ast.walk(pattern):
         match node:
             case ast.MatchAs(name=str()) | ast.MatchStar(name=str()) | ast.MatchMapping(rest=str()): return True
@@ -91,18 +67,15 @@ def captures_names(pattern: ast.pattern) -> bool:
 
 @dataclass(frozen=True)
 class Scope:
-    """One scope's own code: its body walked without entering nested definitions."""
     body: list[ast.stmt]
     @cached_property
     def nodes(self) -> tuple[ast.AST, ...]: return walk_function_body_nodes(self.body)
     def ladder_heads(self) -> Iterator[ast.If]:
-        """Each if/elif ladder once, by its first `if`."""
         continuations = {id(node.orelse[0]) for node in self.nodes if isinstance(node, ast.If) and IfLadderArms.continues(node)}
         for node in self.nodes:
             match node:
                 case ast.If() if id(node) not in continuations: yield node
     def blocks(self) -> Iterator[StatementList]:
-        """The body and every statement block nested in it, definitions aside."""
         yield self.body
         for node in self.nodes:
             match node:
@@ -111,7 +84,6 @@ class Scope:
                 if isinstance(value, list) and value and isinstance(value[0], ast.stmt): yield value
     @classmethod
     def of_module(cls, module: ast.Module) -> Iterator[Scope]:
-        """The module's own scope and every definition's, each once."""
         yield cls(module.body)
         pending: list[list[ast.stmt]] = [module.body]
         while pending:
@@ -126,35 +98,26 @@ class Scope:
                 elif isinstance(stmt, (ast.Try, ast.TryStar)):
                     if stmt.finalbody: pending.append(stmt.finalbody)
                     if stmt.orelse: pending.append(stmt.orelse)
-                    for handler in reversed(stmt.handlers): pending.append(handler.body)
+                    pending.extend((handler.body for handler in reversed(stmt.handlers)))
                     pending.append(stmt.body)
-                elif isinstance(stmt, ast.Match):
-                    for case in reversed(stmt.cases): pending.append(case.body)
+                elif isinstance(stmt, ast.Match): pending.extend((case.body for case in reversed(stmt.cases)))
 
 @dataclass(frozen=True)
 class IdenticalArms(ABC):
-    """A branch every arm of which runs the same code, so its tests decide nothing."""
     node: ast.stmt | ast.expr
     @property
     @abstractmethod
-    def tests(self) -> tuple[ast.expr, ...]:
-        """Every expression the branch evaluates only to choose an arm."""
-        raise NotImplementedError
+    def tests(self) -> tuple[ast.expr, ...]: raise NotImplementedError
     @abstractmethod
-    def collapsed(self, geometry: SourceTextGeometry) -> SourceTextSpanReplacement:
-        """The branch's source replaced by its one arm."""
-        raise NotImplementedError
+    def collapsed(self, geometry: SourceTextGeometry) -> SourceTextSpanReplacement: raise NotImplementedError
     def refusals(self) -> Iterator[str]:
-        """Why deleting the tests could change behaviour, one reason per test."""
         for test in self.tests:
             if not evaluates_without_effect(test): yield f'evaluating `{ast.unparse(test)}` can have an effect'
     def collapse(self, geometry: SourceTextGeometry) -> SourceTextSpanReplacement:
-        """The collapse, or a ValueError naming why it would change behaviour."""
         if (refusals := tuple(self.refusals())): raise ValueError(f"Branch at line {self.node.lineno}: {'; '.join(refusals)}")
         return self.collapsed(geometry)
     @classmethod
     def in_scope(cls, scope: Scope) -> Iterator[IdenticalArms]:
-        """Every branch of one scope, nested definitions left to their own scope."""
         for head in scope.ladder_heads(): yield from IfLadderArms.found(head)
         for node in scope.nodes:
             match node:
@@ -164,7 +127,6 @@ class IdenticalArms(ABC):
 
 @dataclass(frozen=True)
 class StatementArms(IdenticalArms, ABC):
-    """A branch statement that collapses to the statements of its one arm."""
     node: ast.If | ast.Match
     @property
     @abstractmethod
@@ -187,12 +149,9 @@ class StatementArms(IdenticalArms, ABC):
 
 @dataclass(frozen=True)
 class IfLadderArms(StatementArms):
-    """`if a: S elif b: S else: S`: every arm, the final `else` included, is S."""
     node: ast.If
     @staticmethod
-    def continues(node: ast.If) -> bool:
-        """Whether `node`'s else is one `if`: an `elif`, or `else:` holding only an `if`."""
-        return len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If)
+    def continues(node: ast.If) -> bool: return len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If)
     @property
     def ladder(self) -> tuple[ast.If, ...]:
         rungs = [self.node]
@@ -200,8 +159,7 @@ class IfLadderArms(StatementArms):
             match rungs[-1].orelse:
                 case [ast.If() as rung]: rungs.append(rung)
                 case _: return tuple(rungs)
-    @property
-    def tests(self) -> tuple[ast.expr, ...]: return tuple((rung.test for rung in self.ladder))
+    tests = CollectionAttributeProjection('ladder', 'test')
     kept = AliasProperty[StatementList]('node.body')
     @classmethod
     def found(cls, node: ast.If) -> Iterator[IfLadderArms]:
@@ -209,11 +167,6 @@ class IfLadderArms(StatementArms):
 
 @dataclass(frozen=True)
 class MatchArms(StatementArms):
-    """A `match` whose cases all run the same code and whose last case is `case _:`.
-
-    A pattern that binds a name is left out: the same text in each arm then
-    reads a different binding, which is a distinction, not a false one.
-    """
     node: ast.Match
     @property
     def tests(self) -> tuple[ast.expr, ...]: return (self.node.subject, *self.guards())
@@ -234,7 +187,6 @@ class MatchArms(StatementArms):
 
 @dataclass(frozen=True)
 class ConditionalExpressionArms(IdenticalArms):
-    """`x if test else x`, collapsed to `x`."""
     node: ast.IfExp
     @property
     def tests(self) -> tuple[ast.expr, ...]: return (self.node.test,)
@@ -246,10 +198,6 @@ class ConditionalExpressionArms(IdenticalArms):
 
 @dataclass(frozen=True)
 class FallThroughArms(IdenticalArms):
-    """`if test: S` followed directly by the same S, where S leaves the block.
-
-    The collapse deletes the `if`: the statement after it already runs S.
-    """
     node: ast.If
     @property
     def tests(self) -> tuple[ast.expr, ...]: return (self.node.test,)
@@ -267,7 +215,6 @@ class FallThroughArms(IdenticalArms):
                 case ast.If(body=[ast.Return() | ast.Raise() | ast.Continue() | ast.Break()], orelse=[]) if same_code(statement.body, [following]): yield cls(statement)
 
 class IdenticalArmsSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    """Branches whose every arm is the same code, one site per branch."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
@@ -277,7 +224,6 @@ class IdenticalArmsSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
 
 @dataclass(frozen=True)
 class TypeTestRung:
-    """One rung `isinstance(subject, classes)` of an if/elif ladder."""
     branch: ast.If
     subject: ast.expr
     classes: tuple[ast.expr, ...]
@@ -290,13 +236,10 @@ class TypeTestRung:
 
 @dataclass(frozen=True)
 class UndistinguishedTypeArms(ABC):
-    """Rungs of one `isinstance` ladder whose outcomes the code treats identically."""
     rungs: tuple[TypeTestRung, ...]
     @property
     @abstractmethod
-    def merged(self) -> tuple[TypeTestRung, ...]:
-        """The rungs whose type tests make no difference."""
-        raise NotImplementedError
+    def merged(self) -> tuple[TypeTestRung, ...]: raise NotImplementedError
     @abstractmethod
     def collapsed(self, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]: raise NotImplementedError
     @property
@@ -307,19 +250,16 @@ class UndistinguishedTypeArms(ABC):
         for expression in (self.subject, *(tested for rung in self.merged for tested in rung.classes)):
             if not evaluates_without_effect(expression): yield f'evaluating `{ast.unparse(expression)}` can have an effect'
     def collapse(self, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
-        """The merge, or a ValueError naming why it would change behaviour."""
         if (refusals := tuple(self.refusals())): raise ValueError(f"Type tests at line {self.line}: {'; '.join(refusals)}")
         return self.collapsed(geometry, fit)
     @staticmethod
     def deleted(geometry: SourceTextGeometry, rung: TypeTestRung) -> SourceTextSpanReplacement:
-        """The `elif` rung's lines removed, test and body."""
         if not geometry.lines[(line := rung.branch.lineno) - 1].lstrip().startswith('elif '): raise ValueError(f'The rung at line {line} is not written as `elif`')
         start, end = geometry.line_span_offsets(line, rung.body[-1].end_lineno or line)
         if geometry.span_contains_comment(SourceTextSpan(start, end)): raise ValueError(f'Deleting the rung at line {line} would drop a comment')
         return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='')
     @staticmethod
     def distinct_prefix(rungs: tuple[TypeTestRung, ...], final: StatementList) -> int:
-        """How many leading rungs remain once trailing rungs equal to `else` are dropped."""
         distinct = len(rungs)
         for rung in reversed(rungs):
             if not (final and same_code(rung.body, final)): break
@@ -341,24 +281,16 @@ class UndistinguishedTypeArms(ABC):
 
 @dataclass(frozen=True)
 class AdjacentTypeArms(UndistinguishedTypeArms):
-    """Adjacent rungs `isinstance(x, A): S` / `isinstance(x, B): S`, merged into one test.
-
-    Only adjacent rungs merge: moving a later class test above an intervening
-    rung would change which arm an instance of both classes takes.
-    """
     first: int
     last: int
     @property
     def merged(self) -> tuple[TypeTestRung, ...]: return self.rungs[self.first:self.last + 1]
     def collapsed(self, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
         start, end = geometry.required_node_offsets(self.merged[0].branch.test)
-        subject = node_source(geometry, self.subject)
-        classes = ', '.join((node_source(geometry, tested) for rung in self.merged for tested in rung.classes))
-        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=fit.fitted(f'isinstance({subject}, ({classes}))', start, end)), *(self.deleted(geometry, rung) for rung in self.merged[1:]))
+        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=fit.fitted(f"isinstance({node_source(geometry, self.subject)}, ({', '.join((node_source(geometry, tested) for rung in self.merged for tested in rung.classes))}))", start, end)), *(self.deleted(geometry, rung) for rung in self.merged[1:]))
 TypeArmsLikeElse = declare_record('TypeArmsLikeElse', [('first', 'int')], _bases=(UndistinguishedTypeArms,), namespace={'merged': property(lambda self: self.rungs[self.first:]), 'collapsed': lambda self, geometry, fit: tuple((self.deleted(geometry, rung) for rung in self.merged))})
 
 class UndistinguishedTypeArmsSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    """`isinstance` ladders with rungs that run the same code, one site per group."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
@@ -368,24 +300,20 @@ class UndistinguishedTypeArmsSiteFamily(RestatingSiteFamily[RestatingSiteModule]
             yield cls.site(parsed_module, branch, index.lexical_symbol(node_indices[id(branch)]), f'line {branch.lineno}', tuple((ast.unparse(tested) for rung in arms.merged for tested in rung.classes)))
 
 class ExceptionMatcherCall(StrEnum):
-    """Test calls that pass when their block raises the class they are given: an `except` clause spelled as a call."""
     RAISES = 'raises'
     ASSERT_RAISES = 'assertRaises'
     ASSERT_RAISES_REGEX = 'assertRaisesRegex'
     @classmethod
     def catches_with(cls, call: ast.AST, argument: ast.AST) -> bool:
-        """Whether `call` matches exceptions against `argument`, its first argument."""
         match call:
             case ast.Call(func=callee, args=[first, *_]) if first is argument: return ExpressionReference.decoded(callee).terminal_name in set(cls)
         return False
 
 class NameUseKind(StrEnum):
-    """What one spelling of a name does with the object it names."""
     CONSTRUCT = 'construct'
     RAISE = 'raise'
     CATCH = 'catch'
     READ_IDENTITY = 'read_identity'
-    "Caught by a handler that reads the caught object's class (`type(error)`,\n    `error.__class__`): every subclass of the caught class is told apart there."
     OTHER = 'other'
     @classmethod
     def of(cls, node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> NameUseKind:
@@ -397,15 +325,12 @@ class NameUseKind(StrEnum):
         return cls.OTHER
     @staticmethod
     def caught(node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
-        """Whether `node` is what an `except` clause or a raises-matcher catches."""
         match parents.get(node):
             case ast.ExceptHandler(type=classes) if classes is node: return True
             case ast.Call() as call: return ExceptionMatcherCall.catches_with(call, node)
         return False
     @classmethod
-    def only_builds(cls) -> frozenset[NameUseKind]:
-        """The uses that only make an instance: calling the class, raising it."""
-        return frozenset((cls.CONSTRUCT, cls.RAISE))
+    def only_builds(cls) -> frozenset[NameUseKind]: return frozenset((cls.CONSTRUCT, cls.RAISE))
 
 def identity_read_of(node: ast.AST, bound: str) -> bool:
     match (BuiltinCall.type_query_subject(node), node):
@@ -414,7 +339,6 @@ def identity_read_of(node: ast.AST, bound: str) -> bool:
     return False
 
 def caught_names(caught: ast.expr) -> Iterator[str]:
-    """The class names an `except` clause catches."""
     match caught:
         case ast.Tuple(elts=elements):
             for element in elements: yield from caught_names(element)
@@ -422,20 +346,17 @@ def caught_names(caught: ast.expr) -> Iterator[str]:
 
 @dataclass(frozen=True)
 class NameUse:
-    """One name spelled somewhere in a module, and what that spelling does."""
     name: str
     kind: NameUseKind
     _IN_MODULE_CACHE: ClassVar[weakref.WeakKeyDictionary[ast.Module, frozenset[NameUse]]] = weakref.WeakKeyDictionary()
     @classmethod
     def in_module(cls, parsed_module: ParsedModule) -> frozenset[NameUse]:
-        """Every name the module spells, by what the spelling does."""
         if (cached := cls._IN_MODULE_CACHE.get(parsed_module.module)) is not None: return cached
         uses = frozenset((cls(name, kind) for name, kind, _line in cls.spellings(parsed_module)))
         cls._IN_MODULE_CACHE[parsed_module.module] = uses
         return uses
     @staticmethod
     def spellings(parsed_module: ParsedModule) -> Iterator[tuple[str, NameUseKind, int]]:
-        """Every name the module spells, with what it does and where: references by what they do; the capitalised words of strings and comments, and explicit re-exports (`from m import X as X`), as other uses."""
         index = parsed_module.syntax_index
         parents = index.parent_by_node
         for _node_index, node in index.indexed_nodes_of_type(ast.Name): yield (node.id, NameUseKind.of(node, parents), node.lineno)
@@ -454,7 +375,6 @@ class NameUse:
                     for word in SPELLED_WORD.findall(token.string): yield (word, NameUseKind.OTHER, token.start[0])
 
 class SiblingTestFilter(ABC):
-    """Which unheld sibling test files need parsing for a proof."""
     is_empty: ClassVar[bool] = False
     @abstractmethod
     def matches(self, path: Path) -> bool: raise NotImplementedError
@@ -465,7 +385,6 @@ EMPTY_SIBLING_TESTS = EmptySiblingTests()
 
 @dataclass(frozen=True)
 class MentioningSiblingTests(SiblingTestFilter):
-    """Parse only sibling test files whose source text mentions a watched name."""
     str_pattern: re.Pattern[str]
     @classmethod
     def for_names(cls, names: frozenset[str]) -> SiblingTestFilter:
@@ -490,56 +409,31 @@ def _cached_sibling_test_bytes(path: Path) -> bytes | None:
 
 @dataclass(frozen=True)
 class AsciiMentioningSiblingTests(MentioningSiblingTests):
-    """ASCII watched names scan ASCII test files directly without UTF-8 decoding."""
     bytes_pattern: re.Pattern[bytes]
     def matches_bytes(self, raw: bytes) -> bool: return self.bytes_pattern.search(raw) is not None if raw.isascii() else super().matches_bytes(raw)
 
 @ScanCache.cached
-def _repository_test_paths(root: Path, pyproject: Path | None) -> tuple[Path, ...]:
-    policy = PythonSourcePathPolicy(include_tests=True)
-    return tuple((path for path in PythonSourcePathDiscovery(root, policy).paths() if PythonSourcePathPolicy.is_test_path(path.relative_to(root)) and DeclaredRoot.nearest_pyproject(path) == pyproject))
+def _repository_test_paths(root: Path, pyproject: Path | None) -> tuple[Path, ...]: return tuple((path for path in PythonSourcePathDiscovery(root, PythonSourcePathPolicy(include_tests=True)).paths() if PythonSourcePathPolicy.is_test_path(path.relative_to(root)) and DeclaredRoot.nearest_pyproject(path) == pyproject))
 
 @ScanCache.cached
 def _cached_sibling_test_name_uses(root: Path, path: Path) -> frozenset[NameUse]: return frozenset() if not (parsed := PythonModuleRootParser.for_root(root, source_policy=PythonSourcePathPolicy(include_tests=True)).parsed_source_paths((path,))) else NameUse.in_module(parsed[0])
 
 @dataclass(frozen=True)
 class SiblingTestModules(ParsedModuleSetFact):
-    """The test modules of the repositories the scanned modules belong to.
-
-    They are consumer evidence: a test that catches a class or names a member
-    tells it apart as surely as library code does. They are never where a
-    finding is reported, and the scan itself still excludes them. A scanned
-    module's repository is the directory of its nearest `pyproject.toml`, or
-    its import root when none is above it, so a `src/` package's `tests/` are
-    read. They are found by the scan's own discovery
-    (`PythonSourcePathDiscovery`, with tests included, kept when
-    `PythonSourcePathPolicy.is_test_path` says so and their own nearest
-    `pyproject.toml` is that repository's) and parsed by the scan's parser.
-    """
     modules: tuple[ParsedModule, ...]
     @classmethod
     def under(cls, sources: Iterable[tuple[str, str]], held: frozenset[Path]=frozenset(), *, test_filter: SiblingTestFilter=ALL_SIBLING_TESTS) -> SiblingTestModules:
-        """The tests of each source's repository that the scan does not hold.
-
-            `sources` pairs each scanned module's import root with its file path.
-            `held` is the scanned files, resolved. Their uses are already in the
-            scan's own projections, and one file can sit under several roots, so a
-            file is matched by where it is, not by the name a root gives it.
-            `test_filter` selects which discovered test files need parsing.
-            """
         if test_filter.is_empty: return cls(())
         policy = PythonSourcePathPolicy(include_tests=True)
         modules: list[ParsedModule] = []
         repositories = cls.repositories(sources)
         active_cache = ScanCache.active() is not None
         for root, pyproject in sorted(repositories):
-            discovered = _repository_test_paths(root, pyproject) if active_cache else tuple((path for path in PythonSourcePathDiscovery(root, policy).paths() if PythonSourcePathPolicy.is_test_path(path.relative_to(root)) and DeclaredRoot.nearest_pyproject(path) == pyproject))
-            if not (paths := tuple((path for path in discovered if path.resolve() not in held and test_filter.matches(path)))): continue
-            modules.extend(PythonModuleRootParser.for_root(root, source_policy=policy).parsed_source_paths(paths))
+            if (paths := tuple((path for path in (_repository_test_paths(root, pyproject) if active_cache else tuple((path for path in PythonSourcePathDiscovery(root, policy).paths() if PythonSourcePathPolicy.is_test_path(path.relative_to(root)) and DeclaredRoot.nearest_pyproject(path) == pyproject))) if path.resolve() not in held and test_filter.matches(path)))):
+                modules.extend(PythonModuleRootParser.for_root(root, source_policy=policy).parsed_source_paths(paths))
         return cls(tuple(modules))
     @classmethod
     def repositories(cls, sources: Iterable[tuple[str, str]]) -> frozenset[tuple[Path, Path | None]]:
-        """The repositories holding these `(import_root, file_path)` sources, each directory read once."""
         seen: set[tuple[str, str]] = set()
         found: set[tuple[Path, Path | None]] = set()
         for import_root, file_path in sources:
@@ -548,44 +442,30 @@ class SiblingTestModules(ParsedModuleSetFact):
                 found.add(cls.repository(Path(import_root), Path(file_path)))
         return frozenset(found)
     @staticmethod
-    def repository(import_root: Path, file_path: Path) -> tuple[Path, Path | None]:
-        """The directory a scanned file's repository is, with its `pyproject.toml`."""
-        return (import_root.resolve(), None) if (pyproject := DeclaredRoot.nearest_pyproject(file_path)) is None else (pyproject.parent, pyproject)
+    def repository(import_root: Path, file_path: Path) -> tuple[Path, Path | None]: return (import_root.resolve(), None) if (pyproject := DeclaredRoot.nearest_pyproject(file_path)) is None else (pyproject.parent, pyproject)
     @staticmethod
     def _relative_under_root(lexical_path: Path, resolved_path: Path, root: Path) -> Path:
         if resolved_path.is_relative_to((resolved_root := root.resolve())): return resolved_path.relative_to(resolved_root)
         lexical_root = lexical_absolute_path(root)
-        if (lexical_abs := lexical_absolute_path(lexical_path)).is_relative_to(lexical_root): return lexical_abs.relative_to(lexical_root)
-        return parent_resolved.relative_to(resolved_root) if (parent_resolved := (lexical_abs.parent.resolve() / lexical_abs.name)).is_relative_to(resolved_root) else lexical_abs
+        return lexical_abs.relative_to(lexical_root) if (lexical_abs := lexical_absolute_path(lexical_path)).is_relative_to(lexical_root) else parent_resolved.relative_to(resolved_root) if (parent_resolved := (lexical_abs.parent.resolve() / lexical_abs.name)).is_relative_to(resolved_root) else lexical_abs
     @classmethod
-    def holds(cls, parsed_module: ParsedModule) -> bool:
-        """Whether a module is itself a test: evidence only, never a finding's site."""
-        return PythonSourcePathPolicy.is_test_path(cls._relative_under_root(parsed_module.path, Path(parsed_module.resolved_file_path), parsed_module.module_path_identity.declared_import_root))
+    def holds(cls, parsed_module: ParsedModule) -> bool: return PythonSourcePathPolicy.is_test_path(cls._relative_under_root(parsed_module.path, Path(parsed_module.resolved_file_path), parsed_module.module_path_identity.declared_import_root))
     @classmethod
     def repository_test(cls, parsed_module: ParsedModule) -> bool:
-        """Whether a module is a test of its repository: a test path below the directory `repository` names, the classification `under` discovers tests by. A helper package a test root imports (`tests/support`) is one, though `holds`, reading the path from that root, does not see it."""
         resolved = Path(parsed_module.resolved_file_path)
         root, _pyproject = cls.repository(Path(parsed_module.module_path_identity.declared_import_root), parsed_module.path)
         return PythonSourcePathPolicy.is_test_path(cls._relative_under_root(parsed_module.path, resolved, root))
     @classmethod
     def beside(cls, modules: ParsedModuleSet, *, test_filter: SiblingTestFilter=ALL_SIBLING_TESTS) -> SiblingTestModules:
-        """The tests beside one module set: the set's own test parses, then the tests it does not hold selected by `test_filter`."""
         return cls((*tuple((module for module in modules if cls.holds(module))), *cls.under(((str(module.module_path_identity.declared_import_root), module.file_path) for module in modules), frozenset((Path(module.resolved_file_path) for module in modules)), test_filter=test_filter).modules))
     @classmethod
-    def derive(cls, modules: ParsedModuleSet) -> SiblingTestModules:
-        """The tests beside one module set, read once for every proof over it: the set's own test parses, then the tests it does not hold."""
-        return cls.beside(modules)
+    def derive(cls, modules: ParsedModuleSet) -> SiblingTestModules: return cls.beside(modules)
 SPELLED_WORD = re.compile('(?<![\\w])[A-Z]\\w*')
 BUILTIN_EXCEPTION_NAMES = frozenset((exception.__name__ for exception in (BaseException, *runtime_subclasses(BaseException)) if vars(builtins).get(exception.__name__) is exception))
 'Every exception class the interpreter defines, by the name code spells it with.'
 
 @dataclass(frozen=True)
 class EmptySubclass:
-    """A top-level class with one base, spelled as a bare name, and no body.
-
-    It has no decorators and no class keywords; its body is at most a
-    docstring, `pass` or `...`.
-    """
     node: ast.ClassDef
     base: ast.Name
     @classmethod
@@ -620,22 +500,10 @@ def _build_empty_subclass_baseline(modules: Sequence[EmptySubclassSiteModule]) -
                 kinds[use.name].add(use.kind)
     held = frozenset(held_set)
     repositories = tuple(sorted(repositories_set))
-    test_paths_by_repo = tuple(((root, tuple((path for path in _repository_test_paths(root, pyproject) if path.resolve() not in held))) for root, pyproject in repositories))
-    return _EmptySubclassBaseline(by_path={m.file_path: m for m in modules}, pair_counts=dict(pair_counts), kinds_by_name={name: frozenset(found) for name, found in kinds.items()}, held=held, repositories=repositories, test_paths_by_repo=test_paths_by_repo)
+    return _EmptySubclassBaseline(by_path={m.file_path: m for m in modules}, pair_counts=dict(pair_counts), kinds_by_name={name: frozenset(found) for name, found in kinds.items()}, held=held, repositories=repositories, test_paths_by_repo=tuple(((root, tuple((path for path in _repository_test_paths(root, pyproject) if path.resolve() not in held))) for root, pyproject in repositories)))
 
 @dataclass(frozen=True)
 class EmptySubclassIndex:
-    """The scan's empty subclasses that differ from their base only by name.
-
-    A class qualifies when its simple name is unique in the scan; it is not an
-    exception, whose name is the key an `except` selects on; every
-    spelling of that name anywhere constructs or raises it; no handler catching
-    one of its scanned ancestors reads the caught object's class; it and every
-    ancestor resolve to scanned classes or builtins, none with a metaclass,
-    class keywords, a registering metaclass or an `__init_subclass__` that
-    stores the subclass (the class index's registration facts); and its base
-    is concrete, so constructing the base instead still works.
-    """
     class_index: CompactClassFamilyIndex
     kinds_by_name: Mapping[str, frozenset[NameUseKind]]
     bases_by_symbol: Mapping[str, str]
@@ -694,8 +562,7 @@ class EmptySubclassIndex:
                     if not added_paths and (not removed_paths): test_paths_by_repo = base.test_paths_by_repo
                     else:
                         held = frozenset((Path(module.file_path).resolve() for module in modules))
-                        repositories_set = SiblingTestModules.repositories(((module.import_root, module.file_path) for module in modules))
-                        test_paths_by_repo = tuple(((root, tuple((path for path in _repository_test_paths(root, pyproject) if path.resolve() not in held))) for root, pyproject in sorted(repositories_set)))
+                        test_paths_by_repo = tuple(((root, tuple((path for path in _repository_test_paths(root, pyproject) if path.resolve() not in held))) for root, pyproject in sorted(SiblingTestModules.repositories(((module.import_root, module.file_path) for module in modules)))))
                     extra_kinds: dict[str, set[NameUseKind]] = defaultdict(set)
                     for root, test_paths in test_paths_by_repo:
                         for path in test_paths:
@@ -727,27 +594,23 @@ class EmptySubclassIndex:
                     if use.name in watched: kinds[use.name].add(use.kind)
         return replace((index := cls(class_index, {name: frozenset(found) for name, found in kinds.items()}, {})), bases_by_symbol={site.detail[0]: base for site in candidates for base in index.undistinguished_base(site.detail[0], site.group)})
     def undistinguished_base(self, symbol: str, name: str) -> Iterator[str]:
-        """The base symbol, when `symbol` differs from it only by name."""
         if (indexed := self.class_index.classes_by_symbol.get(symbol)) is None or not self.only_built(symbol, name): return
         match indexed.resolved_base_symbols:
             case []: yield indexed.declared_base_names[0]
             case [base] if not self.abstract(base) and (not self.is_unconstructed_polymorphic_base(self.class_index, base, symbol, self.kinds_by_name)): yield base
     @staticmethod
     def is_unconstructed_polymorphic_base(class_index: CompactClassFamilyIndex, base: str, symbol: str, kinds_by_name: Mapping[str, frozenset[NameUseKind]]) -> bool:
-        """Whether `base` is an unconstructed family base with at least one non-empty sibling/descendant outside `symbol`'s own subtree (making `symbol` the explicit default/terminal state member rather than a false distinction)."""
         if base not in class_index.classes_by_symbol or kinds_by_name.get(base.rpartition('.')[2], frozenset()) & NameUseKind.only_builds(): return False
         excluded = frozenset((symbol, *class_index.descendant_symbols(symbol)))
         for descendant in class_index.descendant_symbols(base):
-            if descendant in excluded: continue
-            if (other := class_index.classes_by_symbol.get(descendant)) is not None and (bool(other.body_declarations) or other.direct_base_count > 1 or bool(other.class_keyword_names)): return True
+            if descendant not in excluded and (other := class_index.classes_by_symbol.get(descendant)) is not None and (bool(other.body_declarations) or other.direct_base_count > 1 or bool(other.class_keyword_names)):
+                return True
         return False
     def only_built(self, symbol: str, name: str) -> bool:
-        """Unique in the scan, built by every spelling, and with a closed, unregistered lineage."""
         lineage = (symbol, *self.class_index.ancestor_symbols(symbol))
         return self.class_index.symbols_by_simple_name.get(name) == (symbol,) and self.kinds_by_name.get(name, frozenset()) <= NameUseKind.only_builds() and all(map(self.closed_and_unregistered, lineage)) and (not self.is_exception(lineage)) and (not any((NameUseKind.READ_IDENTITY in self.kinds_by_name.get(ancestor, frozenset()) for ancestor in self.ancestor_names(lineage))))
     @staticmethod
     def ancestor_names(lineage: tuple[str, ...]) -> Iterator[str]:
-        """The simple names of the scanned classes above `lineage[0]`. A handler catching one of them and reading the caught object's class tells that family's members apart; a catch-all `except Exception` does not, since it treats every exception in the program alike."""
         for symbol in lineage[1:]: yield symbol.rpartition('.')[2]
     def closed_and_unregistered(self, symbol: str) -> bool:
         indexed = self.class_index.classes_by_symbol.get(symbol)
@@ -757,9 +620,7 @@ class EmptySubclassIndex:
         match reference:
             case BoundNominalReference(root_binding=CompactNominalBinding(kind=CompactNominalBindingKind.BUILTIN)): return True
         return False
-    def is_exception(self, lineage: tuple[str, ...]) -> bool:
-        """Whether the lineage reaches a builtin exception. An exception type's name is the key an `except` selects on, in the scan or in any caller outside it, so raising it is never merely constructing its base."""
-        return any((reference.simple_name in BUILTIN_EXCEPTION_NAMES and reference.names_builtin((builtins.__name__, reference.simple_name)) for symbol in lineage if (indexed := self.class_index.classes_by_symbol.get(symbol)) is not None for reference in indexed.base_references))
+    def is_exception(self, lineage: tuple[str, ...]) -> bool: return any((reference.simple_name in BUILTIN_EXCEPTION_NAMES and reference.names_builtin((builtins.__name__, reference.simple_name)) for symbol in lineage if (indexed := self.class_index.classes_by_symbol.get(symbol)) is not None for reference in indexed.base_references))
     def abstract(self, symbol: str) -> bool: return (indexed := self.class_index.classes_by_symbol[symbol]).is_abstract or bool(indexed.abstract_method_names)
     def siblings(self, symbol: str) -> tuple[str, ...]:
         base = self.bases_by_symbol[symbol]
@@ -767,23 +628,17 @@ class EmptySubclassIndex:
 
 @dataclass(frozen=True)
 class EnumMemberUse(ABC):
-    """One spelling of `Owner.MEMBER`, with the members spelled beside it."""
     owner: str
     member: str
     together: tuple[str, ...]
     line: int
     @abstractmethod
-    def record(self, groups_by_member: dict[str, set[tuple[str, ...]]], alone: set[str]) -> None:
-        """Count this spelling toward the member's groups, or mark it named alone."""
-        raise NotImplementedError
+    def record(self, groups_by_member: dict[str, set[tuple[str, ...]]], alone: set[str]) -> None: raise NotImplementedError
     @abstractmethod
-    def refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]:
-        """Why this spelling forbids folding `folded`."""
-        raise NotImplementedError
+    def refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]: raise NotImplementedError
 
 @dataclass(frozen=True)
 class GroupedMemberUse(EnumMemberUse):
-    """A member spelled inside a grouped test."""
     def record(self, groups_by_member: dict[str, set[tuple[str, ...]]], alone: set[str]) -> None: groups_by_member[self.member].add(self.together)
     def refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]:
         missing = [other for other in folded if other not in self.together]
@@ -791,27 +646,22 @@ class GroupedMemberUse(EnumMemberUse):
 
 @dataclass(frozen=True)
 class LoneMemberUse(EnumMemberUse):
-    """A member spelled on its own: read, passed, compared or reached by attribute."""
     def record(self, groups_by_member: dict[str, set[tuple[str, ...]]], alone: set[str]) -> None: alone.add(self.member)
     def refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]:
         if self.member in folded: yield f'{file_path}:{self.line} names `{self.owner}.{self.member}` outside a grouped test'
 
 def spelled_through(member: ast.Attribute, owner: str) -> bool:
-    """Whether `member` is an `owner.MEMBER` access."""
     match member.value:
         case ast.Name(id=spelled) | ast.Attribute(attr=spelled): return spelled == owner
     return False
 
 @dataclass(frozen=True)
 class MemberGroup(ABC):
-    """Where enum members are spelled: together in one grouped test, or alone."""
     members: tuple[ast.Attribute, ...]
     @abstractmethod
     def use(self, owner: str, member: ast.Attribute) -> EnumMemberUse: raise NotImplementedError
     @abstractmethod
-    def folded(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str], file_path: str) -> Iterator[SourceTextSpanReplacement]:
-        """This group's source without the folded members' spellings."""
-        raise NotImplementedError
+    def folded(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str], file_path: str) -> Iterator[SourceTextSpanReplacement]: raise NotImplementedError
     def names(self, owner: str) -> tuple[str, ...]: return tuple(sorted({member.attr for member in self.members if spelled_through(member, owner)}))
     @classmethod
     def of(cls, member: ast.Attribute, parents: Mapping[ast.AST, ast.AST]) -> MemberGroup:
@@ -831,13 +681,10 @@ class MemberGroup(ABC):
             match node:
                 case ast.Attribute(value=ast.Name() | ast.Attribute()): yield node
     @staticmethod
-    def is_identity_chain(values: Sequence[ast.expr]) -> bool:
-        """`s is E.A or s is E.B ...`: every operand an `is` test of one subject."""
-        return len((subjects := [ast.dump(left) for value in values for left in ([value.left] if isinstance(value, ast.Compare) and isinstance(value.ops[0], ast.Is) and (len(value.ops) == 1) else [])])) == len(values) and len(set(subjects)) == 1
+    def is_identity_chain(values: Sequence[ast.expr]) -> bool: return len((subjects := [ast.dump(left) for value in values for left in ([value.left] if isinstance(value, ast.Compare) and isinstance(value.ops[0], ast.Is) and (len(value.ops) == 1) else [])])) == len(values) and len(set(subjects)) == 1
 
 @dataclass(frozen=True)
 class GroupedMembers(MemberGroup):
-    """`x in (E.A, E.B)`, `case E.A | E.B:` or `x is E.A or x is E.B`."""
     node: ast.expr | ast.pattern
     def use(self, owner: str, member: ast.Attribute) -> EnumMemberUse: return GroupedMemberUse(owner, member.attr, self.names(owner), member.lineno)
     def folded(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str], file_path: str) -> Iterator[SourceTextSpanReplacement]:
@@ -846,7 +693,6 @@ class GroupedMembers(MemberGroup):
         if geometry.span_contains_comment(SourceTextSpan(start, end)): raise ValueError(f'{file_path}:{self.node.lineno} folding would drop a comment')
         yield SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.source_without(geometry, owner, folded))
     def source_without(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str]) -> str:
-        """The grouped test's source with the folded members' spellings dropped."""
         match self.node:
             case ast.Tuple(elts=elements): return f'({remaining[0]},)' if len((remaining := self.kept(geometry, elements, owner, folded))) == 1 else f"({', '.join(remaining)})"
             case ast.List(elts=elements): return f"[{', '.join(self.kept(geometry, elements, owner, folded))}]"
@@ -855,9 +701,7 @@ class GroupedMembers(MemberGroup):
             case ast.BoolOp(values=values): return ' or '.join(self.kept(geometry, values, owner, folded))
         raise ValueError('Folding met a node that is not a grouped test')
     @classmethod
-    def kept(cls, geometry: SourceTextGeometry, parts: Sequence[ast.AST], owner: str, folded: frozenset[str]) -> list[str]:
-        """The source of each part that does not spell a folded member."""
-        return [node_source(geometry, part) for part in parts if not cls.names_folded(part, owner, folded)]
+    def kept(cls, geometry: SourceTextGeometry, parts: Sequence[ast.AST], owner: str, folded: frozenset[str]) -> list[str]: return [node_source(geometry, part) for part in parts if not cls.names_folded(part, owner, folded)]
     @staticmethod
     def names_folded(part: ast.AST, owner: str, folded: frozenset[str]) -> bool:
         match part:
@@ -866,24 +710,15 @@ class GroupedMembers(MemberGroup):
 
 @dataclass(frozen=True)
 class LoneMember(MemberGroup):
-    """One member spelled outside any grouped test."""
     def use(self, owner: str, member: ast.Attribute) -> EnumMemberUse: return LoneMemberUse(owner, member.attr, (member.attr,), member.lineno)
-    def folded(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str], file_path: str) -> Iterator[SourceTextSpanReplacement]:
-        """Nothing: a folded member spelled alone refuses the fold before any edit."""
-        yield from ()
+    def folded(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str], file_path: str) -> Iterator[SourceTextSpanReplacement]: yield from ()
 
 class EnumUseKind(StrEnum):
-    """What one spelling of an enum class name does."""
     MEMBER = 'member'
     TYPE = 'type'
     OTHER = 'other'
     @classmethod
     def of(cls, node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> EnumUseKind:
-        """A member access, a type use (annotation or `isinstance`), or anything else.
-
-            Calling, subscripting or iterating the class reaches members by value,
-            name or order, which a fold would change.
-            """
         match (parent := parents.get(node)):
             case ast.Attribute(value=owner) if owner is node: return cls.MEMBER
             case ast.arg(annotation=annotation) | ast.AnnAssign(annotation=annotation) if annotation is node: return cls.TYPE
@@ -894,7 +729,6 @@ EnumClassUse = declare_record('EnumClassUse', [('owner', 'str'), ('kind', 'EnumU
 
 @dataclass(frozen=True)
 class EnumMembers:
-    """A top-level class whose body only binds names to constants."""
     node: ast.ClassDef
     @classmethod
     def decoded(cls, node: ast.AST) -> Iterator[EnumMembers]:
@@ -910,7 +744,6 @@ class EnumMembers:
 EnumUseModule = declare_record('EnumUseModule', [('import_root', 'str'), ('file_path', 'str'), ('member_uses', 'tuple[EnumMemberUse, ...]', ()), ('class_uses', 'tuple[EnumClassUse, ...]', ())], _bases=(RestatingSiteModule,))
 
 def enum_uses(parsed: ParsedModule, owners: Callable[[str], bool]) -> tuple[list[EnumMemberUse], list[EnumClassUse], list[MemberGroup]]:
-    """Every `Owner.MEMBER` and every other spelling of an owner that `owners` admits."""
     syntax_index = parsed.syntax_index
     parents = syntax_index.parent_by_node
     depth_nodes = syntax_index.depth_first_nodes
@@ -924,16 +757,10 @@ def enum_uses(parsed: ParsedModule, owners: Callable[[str], bool]) -> tuple[list
             groups.append(group)
             member_uses.append(group.use(owner, node))
         if owners(node.attr): class_uses.append(EnumClassUse(node.attr, EnumUseKind.of(node, parents), node.lineno))
-    for node_index in by_type.get(ast.Name, ()):
-        if owners((node_name := cast(ast.Name, depth_nodes[node_index])).id): class_uses.append(EnumClassUse(node_name.id, EnumUseKind.of(node_name, parents), node_name.lineno))
+    class_uses.extend((EnumClassUse(node_name.id, EnumUseKind.of(node_name, parents), node_name.lineno) for node_index in by_type.get(ast.Name, ()) if owners((node_name := cast(ast.Name, depth_nodes[node_index])).id)))
     return (member_uses, class_uses, groups)
 
 class EnumUseSiteFamily(PresenceSiteModuleFamilyMixin, ShapeFamily[EnumUseModule]):
-    """Literal-valued classes, one site each, and the module's enum-shaped spellings.
-
-    Owners are spelled names that some scanned class could be: capitalised,
-    the shape a class name takes. The join keeps only plain Enum classes.
-    """
     item_type = EnumUseModule
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[EnumUseModule]:
@@ -944,13 +771,6 @@ class EnumUseSiteFamily(PresenceSiteModuleFamilyMixin, ShapeFamily[EnumUseModule
 
 @dataclass(frozen=True)
 class EnumMemberIndex:
-    """Plain-Enum members that every spelling in the scan names together.
-
-    Members qualify when the class is a plain `Enum` with literal values and a
-    simple name unique in the scan; every spelling of the class is a member
-    access or a type use; every spelling of each member sits in a grouped
-    form; and the members share exactly the same groups.
-    """
     class_index: CompactClassFamilyIndex
     folds: Mapping[str, tuple[tuple[str, ...], ...]]
     @classmethod
@@ -974,7 +794,6 @@ class EnumMemberIndex:
     def plain_enum(class_index: CompactClassFamilyIndex, symbol: str, name: str) -> bool: return False if (indexed := class_index.classes_by_symbol.get(symbol)) is None or class_index.symbols_by_simple_name.get(name) != (symbol,) else indexed.enum_declaration.plain_enum_declaration(indexed)
     @staticmethod
     def undistinguished(uses: Sequence[EnumMemberUse]) -> tuple[tuple[str, ...], ...]:
-        """Sets of two or more members spelled only in groups, and always together."""
         groups_by_member: dict[str, set[tuple[str, ...]]] = defaultdict(set)
         alone: set[str] = set()
         for use in uses: use.record(groups_by_member, alone)

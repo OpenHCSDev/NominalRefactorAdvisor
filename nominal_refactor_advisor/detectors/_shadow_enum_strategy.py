@@ -1,14 +1,5 @@
-"""Detector for shadow-enum strategy hierarchies mirroring an existing Enum 1:1 (IMPL-2).
-
-Paper1 Theorem 4.8 / IMPL-2: an `AutoRegisterMeta` / `KeyedAutoRegistry` / `ABC` strategy
-hierarchy whose concrete leaves map 1:1 onto the members of an existing `Enum` via a class
-attribute restates the enum's nominal case identity across `N + 1` extra classes and a
-registry table. Fold stateless behavior directly onto the `Enum` and delete the shadow
-hierarchy (`nra codemod collapse-shadow-enum-strategy`).
-"""
-
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from collections.abc import Callable
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
@@ -35,9 +26,7 @@ def _enum_key_and_member(val: LexicalValueReference) -> tuple[str, str] | None:
 def _covers_enum_members(leaf_count: int, total_enum_members: int) -> bool: return True if leaf_count == total_enum_members else total_enum_members >= 3 and leaf_count == total_enum_members - 1
 
 def find_shadow_enum_strategies(class_index: CompactClassFamilyIndex) -> tuple[ShadowEnumStrategySite, ...]:
-    """Find strategy hierarchies whose concrete leaves map 1:1 onto an existing Enum."""
-    classes = class_index.classes_by_symbol
-    prod_classes = {sym: cls for sym, cls in classes.items() if not PythonSourcePathPolicy.is_test_path(Path(cls.file_path))}
+    prod_classes = {sym: cls for sym, cls in class_index.classes_by_symbol.items() if not PythonSourcePathPolicy.is_test_path(Path(cls.file_path))}
     enums_by_symbol: dict[str, tuple[CompactIndexedClass, frozenset[str]]] = {}
     enums_by_short: dict[str, list[str]] = {}
     for sym, cls in prod_classes.items():
@@ -91,16 +80,5 @@ def find_shadow_enum_strategies(class_index: CompactClassFamilyIndex) -> tuple[S
     deduped = [max(group, key=lambda item: (item[0].is_registration_authority, -item[2] if item[0].is_registration_authority else item[2], item[0].base_symbol)) for group in by_exact.values()]
     return tuple(sorted([site for site, leaf_set, _depth in deduped if not any((other_site is not site and other_site.key_attribute == site.key_attribute and (other_site.enum_symbol == site.enum_symbol) and (leaf_set < other_leaf_set) for other_site, other_leaf_set, _other_depth in deduped))], key=lambda site: (site.base_file_path, site.base_line, site.base_symbol)))
 
-class ShadowEnumStrategyDetector(CompactClassRepositoryCandidateDetector[ShadowEnumStrategySite]):
-    """Flag AutoRegisterMeta / KeyedAutoRegistry / ABC hierarchies mirroring an Enum 1:1 (P167)."""
-    detector_id = 'shadow_enum_strategy'
-    finding_spec = finding_spec_template(PatternId.SHADOW_ENUM_STRATEGY, 'Shadow-enum strategy hierarchy mirrors an existing Enum 1:1 (IMPL-2)', "A strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum via a class-attribute key restates the Enum's nominal cases across N+1 classes and a lookup registry. Fold stateless methods directly onto the Enum and delete the shadow hierarchy (`nra codemod collapse-shadow-enum-strategy`).", 'behavior owned directly on the Enum with the shadow strategy hierarchy deleted', 'strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,))
-    finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.describe(), evidence=lambda candidate: candidate.evidence(), metrics=lambda candidate: candidate.metrics())
-    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ShadowEnumStrategySite, ...]: return find_shadow_enum_strategies(context.class_index)
-    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        if not (in_scope_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))): return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        candidates = tuple((site for site in find_shadow_enum_strategies(class_index) if site.touched_file_paths() & in_scope_paths))
-        return self._normalize_findings([self._finding_for_candidate(candidate) for candidate in candidates], config)
-
+ShadowEnumStrategyDetector = declare_member('ShadowEnumStrategyDetector', (CompactClassRepositoryCandidateDetector[ShadowEnumStrategySite],), detector_id='shadow_enum_strategy', finding_spec=finding_spec_template(PatternId.SHADOW_ENUM_STRATEGY, 'Shadow-enum strategy hierarchy mirrors an existing Enum 1:1 (IMPL-2)', "A strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum via a class-attribute key restates the Enum's nominal cases across N+1 classes and a lookup registry. Fold stateless methods directly onto the Enum and delete the shadow hierarchy (`nra codemod collapse-shadow-enum-strategy`).", 'behavior owned directly on the Enum with the shadow strategy hierarchy deleted', 'strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,)), finding_renderer=CandidateFindingRenderer(summary=lambda candidate: candidate.describe(), evidence=lambda candidate: candidate.evidence(), metrics=lambda candidate: candidate.metrics()), _candidates_from_compact_context=lambda self, context, config: find_shadow_enum_strategies(context.class_index), detect_focused_report_scope=lambda self, modules, config, includes_path: [] if not (in_scope_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))) else self._normalize_findings([self._finding_for_candidate(candidate) for candidate in tuple((site for site in find_shadow_enum_strategies(CompactClassFamilyIndex.from_modules(modules.modules)) if site.touched_file_paths() & in_scope_paths))], config))
 __all__ = ('ShadowEnumLeafBinding', 'ShadowEnumStrategyDetector', 'ShadowEnumStrategySite', 'find_shadow_enum_strategies')

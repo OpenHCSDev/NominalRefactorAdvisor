@@ -1,6 +1,5 @@
-"""Native subscription families own their argument-effect obligations."""
 from __future__ import annotations
-from typing import ClassVar
+from typing import ClassVar, TYPE_CHECKING
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
@@ -8,7 +7,6 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 from types import BuiltinFunctionType, GenericAlias
-from typing import TYPE_CHECKING
 from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, CapturedReferenceViolation, NativeTypeCapture, OpaqueCapturedObjectOperations, CompletedSourceOperation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.native_compilation import CPythonContainerConstruction, CPythonTypingConstruction, NativeCreationBackend
@@ -19,23 +17,9 @@ NATIVE_BUILTIN_DECLARATIONS = tuple((NativeDeclaration(declaration) for declarat
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 
-@dataclass(frozen=True, eq=False)
-class InertNativeArgumentWitness:
-    """Binding representative derived from one original read, never target identity.
-
-    The source owns the syntax and read. Inspection admits only native values
-    with inert argument operations; it does not execute the source expression or
-    establish its completion. The bound operation owns that separate prerequisite.
-    """
-    environment: NativeReferenceEnvironment
-    read: CompactFlowValue
-    @property
-    def value(self) -> object:
-        operation = self.environment.source.value_operation(self.read)
-        return NativeArgumentInspection(self.environment).visit(operation.node)
+InertNativeArgumentWitness = declare_record('InertNativeArgumentWitness', [('environment', 'NativeReferenceEnvironment'), ('read', 'CompactFlowValue')], eq=False, namespace={'value': property(lambda self: NativeArgumentInspection(self.environment).visit(self.environment.source.value_operation(self.read).node))})
 
 class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperation):
-    """One native subscription consuming its original ordered source operands."""
     node = AliasProperty[ast.Subscript]('operation.node')
     invocation = AliasProperty[CompactSubscription]('operation.event')
     @cached_property
@@ -61,16 +45,12 @@ class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperat
     def require_closed(self) -> None: _ = self.completed
     @cached_property
     def completed(self) -> None:
-        """Reuse successful construction proof within this original activation."""
         _ = self.declaration
         self.argument.require_closed()
         self.require_invocation()
     @abstractmethod
-    def require_invocation(self) -> None:
-        """Discharge this native protocol's binding and completion obligations."""
-        raise NotImplementedError
+    def require_invocation(self) -> None: raise NotImplementedError
     def require_inspected_result(self) -> object:
-        """Construction alone does not prove native hashing or metadata access."""
         self.require_closed()
         raise ValueError('Subscription result hashing or metadata remains unproved')
 
@@ -81,18 +61,10 @@ class BuiltinGenericAliasSubscription(NativeSubscriptionAuthority):
         self.require_closed()
         return BuiltinGenericAliasCapture(self)
     def require_inspected_result(self) -> object:
-        """Return an inert binding representative, not the source alias object."""
         self.require_closed()
         return self.declaration.declaration[self.inspected_argument.value]
 
 class ClassVariableSubscription(NativeSubscriptionAuthority):
-    """ClassVar binding with explicit private-cache callback noninterference.
-
-    A completing cache lookup can invoke resident keys' arbitrary equality or
-    release callbacks. The supplied behavior condition excludes unmodelled
-    mutations of admitted state, not the cache's own internal bookkeeping.
-    Actual binding is independently checked; returned identity remains open.
-    """
     native_declarations = (CPythonTypingConstruction.class_variable,)
     def require_invocation(self) -> None:
         NativeCreationBackend.current().require_classvar_binding(self.inspected_argument)
@@ -101,7 +73,6 @@ class ClassVariableSubscription(NativeSubscriptionAuthority):
 BuiltinGenericAliasCapture = declare_record('BuiltinGenericAliasCapture', [('authority', 'BuiltinGenericAliasSubscription'), ('native_type', 'ClassVar[type]', GenericAlias)], _bases=(NativeTypeCapture, OpaqueCapturedObjectOperations), eq=False, namespace={'violation': CapturedReferenceViolation.UNPROVED_ACCESS, 'origin': AliasProperty[CapturedReferenceResolution]('authority.receiver'), 'argument': AliasProperty[CapturedReferenceResolution]('authority.argument'), 'require_closed': lambda self: (self.authority.require_closed(), None)[1]})
 
 class NativeArgumentInspection(ast.NodeVisitor):
-    """Derive inert binding representatives without evaluating repository objects."""
     def __init__(self, environment: NativeReferenceEnvironment) -> None: self.environment = environment
     def generic_visit(self, node: ast.AST) -> object: raise ValueError("Native argument has unproved hashing or metadata effects")
     def visit_Name(self, node: ast.Name | ast.Attribute) -> object: return self.environment.require_native(node, NATIVE_BUILTIN_DECLARATIONS).declaration

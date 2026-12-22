@@ -15,7 +15,6 @@ DataclassKeyValueSequenceProjectionCandidate = declare_record('DataclassKeyValue
 
 @dataclass(frozen=True)
 class DataclassKeyValueSequenceProjectionDerivation(SourceDerivedDataclassProjection[ReturnKeyValueSequenceProjectionTarget]):
-    """Current-source proof for one exhaustive dataclass return-pair sequence."""
     element_run: DataclassKeyValueElementRunProjection
     dataclasses_reference: DataclassesModuleReference
     @classmethod
@@ -54,7 +53,6 @@ DeriveDataclassKeyValueSequenceProjectionOperation = declare_record('DeriveDatac
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassKeyValueSequenceProjectionMappingRecipeBuilder(DataclassAuthorityMappingRecipeBuilder[ReturnKeyValueSequenceProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[ReturnKeyValueSequenceProjectionTarget]], DataclassPayloadProjectionConcept):
-    """Derive returned ``("field", value)`` items from a dataclass authority."""
     finding: RefactorFinding
     projection_label = 'dataclass key/value sequence projection'
     executable_recipe_label = 'executable instance-field recipe'

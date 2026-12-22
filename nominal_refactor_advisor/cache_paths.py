@@ -1,6 +1,5 @@
-"""Shared filesystem locations for advisor caches."""
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -17,7 +16,6 @@ from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
 
 def open_wal_sqlite(db_path: Path, *, timeout: float=30.0, busy_timeout_ms: int=30000, isolation_level: str | None=None, synchronous: str='NORMAL', ensure_wal: bool=True) -> sqlite3.Connection:
-    """Open a SQLite connection with shared WAL and busy-timeout pragmas."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(db_path, timeout=timeout, isolation_level=isolation_level)
     connection.execute(f'PRAGMA busy_timeout={busy_timeout_ms}')
@@ -29,18 +27,10 @@ def open_wal_sqlite(db_path: Path, *, timeout: float=30.0, busy_timeout_ms: int=
 ParseCachePolicy = declare_record('ParseCachePolicy', [('use_parse_cache', 'bool', True)], kw_only=True)
 ParseCacheDirectory = declare_record('ParseCacheDirectory', [('_COLLECTED_FAMILY_DIR_NAME', 'ClassVar[str]', 'collected-family-v2'), ('parse_cache_dir', 'Path | None', None)], _bases=(ParseCachePolicy,), kw_only=True, namespace={'from_collected_family_cache_dir': classmethod(lambda cls, family_cache_dir: cls(parse_cache_dir=family_cache_dir.parent if family_cache_dir.name == cls._COLLECTED_FAMILY_DIR_NAME else family_cache_dir, use_parse_cache=True)), 'collected_family_cache_dir': property(lambda self: None if not self.use_parse_cache or self.parse_cache_dir is None else self.parse_cache_dir / self._COLLECTED_FAMILY_DIR_NAME), 'inheritance_amortization_cache_dir': property(lambda self: None if not self.use_parse_cache or self.parse_cache_dir is None else self.parse_cache_dir / 'inheritance-amortization'), 'analysis_cache_dir': property(lambda self: None if not self.use_parse_cache else advisor_cache_layout.analysis_sibling(self.parse_cache_dir) if self.parse_cache_dir is not None else advisor_cache_layout.analysis_cache_dir()), 'semantic_descent_cache_dir': property(lambda self: None if not self.use_parse_cache or self.parse_cache_dir is None else advisor_cache_layout.semantic_descent_sibling(self.parse_cache_dir)), 'semantic_hash_store': lambda self, *, schema_version: DISABLED_SEMANTIC_HASH_STORE if not self.use_parse_cache or self.parse_cache_dir is None else SqliteSemanticHashStore(cache_dir=self.parse_cache_dir, schema_version=schema_version)})
 
-class SemanticHashStore(ABC):
-    """Persistence contract mapping exact source signatures to structural AST hashes."""
-    @abstractmethod
-    def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]: ...
-    @abstractmethod
-    def load_one(self, source_signature: str) -> str | None: ...
-    @abstractmethod
-    def store_many(self, entries: Sequence[tuple[str, str]]) -> None: ...
+SemanticHashStore = declare_member('SemanticHashStore', (ABC,), load_many=abstractmethod(lambda self, source_signatures: None), load_one=abstractmethod(lambda self, source_signature: None), store_many=abstractmethod(lambda self, entries: None))
 
 @dataclass(frozen=True)
 class DisabledSemanticHashStore(SemanticHashStore):
-    """No-op store used when parse caching is disabled or unconfigured."""
     def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]: return {}
     def load_one(self, source_signature: str) -> str | None: return None
     def store_many(self, entries: Sequence[tuple[str, str]]) -> None: del entries
@@ -49,7 +39,6 @@ DISABLED_SEMANTIC_HASH_STORE: SemanticHashStore = DisabledSemanticHashStore()
 
 @dataclass(frozen=True)
 class SqliteSemanticHashStore(SemanticHashStore):
-    """WAL-mode SQLite store mapping exact source signatures to structural AST hashes."""
     cache_dir: Path
     schema_version: int
     _DB_NAME: ClassVar[str] = 'semantic-hashes.sqlite3'
@@ -91,8 +80,7 @@ class SqliteSemanticHashStore(SemanticHashStore):
         running = PythonVersion.running()
         return (f'{running.major}.{running.minor}', self.schema_version)
     def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]:
-        if not (unique_signatures := tuple(dict.fromkeys(source_signatures))): return {}
-        if (connection := self._connect(create=False)) is None: return {}
+        if not (unique_signatures := tuple(dict.fromkeys(source_signatures))) or (connection := self._connect(create=False)) is None: return {}
         py_ver, schema_ver = self._scope_key()
         found: dict[str, str] = {}
         try:
@@ -125,36 +113,7 @@ def _discard_inherited_semantic_hash_connections() -> None:
 
 if hasattr(os, 'register_at_fork'): os.register_at_fork(after_in_child=_discard_inherited_semantic_hash_connections)
 
-@dataclass(frozen=True)
-class AdvisorCacheLayout:
-    """Nominal filesystem layout for persistent advisor cache state."""
-    application_cache_dir_name: str = 'nominal-refactor-advisor'
-    environment_cache_home_name: str = 'NRA_CACHE_HOME'
-    xdg_cache_home_name: str = 'XDG_CACHE_HOME'
-    ast_parse_entry_name: str = 'ast'
-    analysis_entry_name: str = 'analysis'
-    semantic_descent_entry_name: str = 'semantic_descent'
-    query_index_entry_name: str = 'query-index'
-    type_baseline_entry_name: str = 'mypy-baselines'
-    shared_entry_name: str = 'shared'
-    "Every checkout's entries live here together: they are keyed by content\n    and checkout-relative paths, so a new worktree reads what another paid for."
-    def configured_cache_home(self) -> Path | None:
-        """Decode the explicit cache override once for both cache-home policies."""
-        return Path(value) if (value := os.environ.get(self.environment_cache_home_name)) else None
-    def host_cache_home(self) -> Path:
-        """Host coordination ignores shell HOME/XDG overrides, except the explicit override."""
-        return explicit if (explicit := self.configured_cache_home()) is not None else RuntimeLayout.actual_user_home() / '.cache' / self.application_cache_dir_name
-    def persistent_cache_home(self) -> Path:
-        if (explicit_cache_home := self.configured_cache_home()) is not None: return explicit_cache_home
-        return Path(xdg_cache_home) / self.application_cache_dir_name if (xdg_cache_home := os.environ.get(self.xdg_cache_home_name)) else Path.home() / '.cache' / self.application_cache_dir_name
-    def persistent_cache_base(self) -> Path: return self.persistent_cache_home() / self.shared_entry_name
-    def parse_cache_dir(self) -> Path: return self.persistent_cache_base() / self.ast_parse_entry_name
-    def analysis_cache_dir(self) -> Path: return self.persistent_cache_base() / self.analysis_entry_name
-    def semantic_descent_cache_dir(self) -> Path: return self.persistent_cache_base() / self.semantic_descent_entry_name
-    def query_index_cache_dir(self) -> Path: return self.persistent_cache_base() / self.query_index_entry_name
-    def type_baseline_cache_dir(self) -> Path: return self.persistent_cache_base() / self.type_baseline_entry_name
-    def analysis_sibling(self, parse_cache_dir: Path) -> Path: return parse_cache_dir.parent / self.analysis_entry_name if parse_cache_dir.name == self.ast_parse_entry_name else parse_cache_dir.with_name(f'{parse_cache_dir.name}-{self.analysis_entry_name}')
-    def semantic_descent_sibling(self, parse_cache_dir: Path) -> Path: return parse_cache_dir.parent / self.semantic_descent_entry_name if parse_cache_dir.name == self.ast_parse_entry_name else parse_cache_dir.with_name(f'{parse_cache_dir.name}-{self.semantic_descent_entry_name}')
+AdvisorCacheLayout = declare_record('AdvisorCacheLayout', [('application_cache_dir_name', 'str', 'nominal-refactor-advisor'), ('environment_cache_home_name', 'str', 'NRA_CACHE_HOME'), ('xdg_cache_home_name', 'str', 'XDG_CACHE_HOME'), ('ast_parse_entry_name', 'str', 'ast'), ('analysis_entry_name', 'str', 'analysis'), ('semantic_descent_entry_name', 'str', 'semantic_descent'), ('query_index_entry_name', 'str', 'query-index'), ('type_baseline_entry_name', 'str', 'mypy-baselines'), ('shared_entry_name', 'str', 'shared')], namespace={'configured_cache_home': lambda self: Path(value) if (value := os.environ.get(self.environment_cache_home_name)) else None, 'host_cache_home': lambda self: explicit if (explicit := self.configured_cache_home()) is not None else RuntimeLayout.actual_user_home() / '.cache' / self.application_cache_dir_name, 'persistent_cache_home': lambda self: explicit_cache_home if (explicit_cache_home := self.configured_cache_home()) is not None else Path(xdg_cache_home) / self.application_cache_dir_name if (xdg_cache_home := os.environ.get(self.xdg_cache_home_name)) else Path.home() / '.cache' / self.application_cache_dir_name, 'persistent_cache_base': lambda self: self.persistent_cache_home() / self.shared_entry_name, 'parse_cache_dir': lambda self: self.persistent_cache_base() / self.ast_parse_entry_name, 'analysis_cache_dir': lambda self: self.persistent_cache_base() / self.analysis_entry_name, 'semantic_descent_cache_dir': lambda self: self.persistent_cache_base() / self.semantic_descent_entry_name, 'query_index_cache_dir': lambda self: self.persistent_cache_base() / self.query_index_entry_name, 'type_baseline_cache_dir': lambda self: self.persistent_cache_base() / self.type_baseline_entry_name, 'analysis_sibling': lambda self, parse_cache_dir: parse_cache_dir.parent / self.analysis_entry_name if parse_cache_dir.name == self.ast_parse_entry_name else parse_cache_dir.with_name(f'{parse_cache_dir.name}-{self.analysis_entry_name}'), 'semantic_descent_sibling': lambda self, parse_cache_dir: parse_cache_dir.parent / self.semantic_descent_entry_name if parse_cache_dir.name == self.ast_parse_entry_name else parse_cache_dir.with_name(f'{parse_cache_dir.name}-{self.semantic_descent_entry_name}')})
 
 advisor_cache_layout = AdvisorCacheLayout()
 AdvisorCacheRetentionPolicy = declare_record('AdvisorCacheRetentionPolicy', [('max_root_count', 'int', 128), ('max_total_bytes', 'int', 4 * 1024 ** 3), ('max_root_bytes', 'int', 2 * 1024 ** 3), ('max_root_file_count', 'int', 120000), ('maintenance_interval_seconds', 'float', 3600.0), ('prune_target_share', 'float', 0.6), ('active_lock_seconds', 'float', 600.0)], kw_only=True)
@@ -162,13 +121,11 @@ AdvisorCacheMaintenanceReport = declare_record('AdvisorCacheMaintenanceReport', 
 
 @dataclass(frozen=True)
 class AdvisorCacheRetention:
-    """Throttled LRU maintenance for the default persistent cache home."""
     cache_home: Path
     policy: AdvisorCacheRetentionPolicy = AdvisorCacheRetentionPolicy()
     _maintenance_stamp_name = '.retention-maintained'
     _maintenance_lock_name = '.retention.lock'
     def maintain(self, active_cache_base: Path) -> None:
-        """Mark `active_cache_base` used and, once an interval, start a sweep in a detached process: a sweep can unlink a hundred thousand files, and no command waits on it."""
         try:
             self.cache_home.mkdir(parents=True, exist_ok=True)
             active_cache_base.mkdir(parents=True, exist_ok=True)
@@ -180,10 +137,43 @@ class AdvisorCacheRetention:
         except OSError: return
         subprocess.Popen(ChildSearchPath.this_package().isolated_argv(_SWEEP_IN_CHILD, str(self.cache_home), str(active_cache_base)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=ChildSearchPath.this_package().environment())
     def sweep(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
-        """Enforce the retention bounds, unless another process is already sweeping."""
         if (lock_descriptor := self._acquire_lock()) is None: return AdvisorCacheMaintenanceReport(skipped=True)
         try:
-            try: report = self._prune(active_cache_base)
+            try:
+                active_absolute = Path(os.path.abspath(active_cache_base))
+                root_rows = sorted(((self._modified_time(path), path) for path in self.cache_home.iterdir() if path.is_dir() and (not path.name.startswith('.'))), reverse=True)
+                protected_rows = [row for row in root_rows if Path(os.path.abspath(row[1])) == active_absolute]
+                other_rows = [row for row in root_rows if row not in protected_rows]
+                retained_rows = [*protected_rows, *other_rows[:max(0, self.policy.max_root_count - len(protected_rows))]]
+                removed_root_count = 0
+                removed_file_count = 0
+                removed_bytes = 0
+                for _, root_path in other_rows[max(0, self.policy.max_root_count - len(protected_rows)):]:
+                    root_size, root_file_count = self._tree_usage(root_path)
+                    if self._remove_root(root_path):
+                        removed_root_count += 1
+                        removed_file_count += root_file_count
+                        removed_bytes += root_size
+                retained_usage: list[tuple[float, Path, int]] = []
+                for modified_time, root_path in retained_rows:
+                    root_size, root_file_count = self._tree_usage(root_path)
+                    if root_size > self.policy.max_root_bytes or root_file_count > self.policy.max_root_file_count:
+                        file_count, byte_count = self._prune_root_files(root_path, target_bytes=int(self.policy.max_root_bytes * self.policy.prune_target_share), current_bytes=root_size, target_files=int(self.policy.max_root_file_count * self.policy.prune_target_share), current_files=root_file_count)
+                        removed_file_count += file_count
+                        removed_bytes += byte_count
+                        root_size -= byte_count
+                    retained_usage.append((modified_time, root_path, root_size))
+                total_bytes = sum((row[2] for row in retained_usage))
+                for _, root_path, root_size in sorted(retained_usage):
+                    if total_bytes <= self.policy.max_total_bytes: break
+                    if Path(os.path.abspath(root_path)) == active_absolute: continue
+                    _, root_file_count = self._tree_usage(root_path)
+                    if self._remove_root(root_path):
+                        removed_root_count += 1
+                        removed_file_count += root_file_count
+                        removed_bytes += root_size
+                        total_bytes -= root_size
+                report = AdvisorCacheMaintenanceReport(removed_root_count=removed_root_count, removed_file_count=removed_file_count, removed_bytes=removed_bytes)
             except OSError: report = AdvisorCacheMaintenanceReport(skipped=True)
             try: self._maintenance_stamp_path.touch(exist_ok=True)
             except OSError: pass
@@ -211,42 +201,6 @@ class AdvisorCacheRetention:
                 return os.open(self._maintenance_lock_path, flags, 384)
             except (FileExistsError, FileNotFoundError, OSError): return None
         except OSError: return None
-    def _prune(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
-        active_absolute = Path(os.path.abspath(active_cache_base))
-        root_rows = sorted(((self._modified_time(path), path) for path in self.cache_home.iterdir() if path.is_dir() and (not path.name.startswith('.'))), reverse=True)
-        protected_rows = [row for row in root_rows if Path(os.path.abspath(row[1])) == active_absolute]
-        other_rows = [row for row in root_rows if row not in protected_rows]
-        retained_rows = [*protected_rows, *other_rows[:max(0, self.policy.max_root_count - len(protected_rows))]]
-        evicted_rows = other_rows[max(0, self.policy.max_root_count - len(protected_rows)):]
-        removed_root_count = 0
-        removed_file_count = 0
-        removed_bytes = 0
-        for _, root_path in evicted_rows:
-            root_size, root_file_count = self._tree_usage(root_path)
-            if self._remove_root(root_path):
-                removed_root_count += 1
-                removed_file_count += root_file_count
-                removed_bytes += root_size
-        retained_usage: list[tuple[float, Path, int]] = []
-        for modified_time, root_path in retained_rows:
-            root_size, root_file_count = self._tree_usage(root_path)
-            if root_size > self.policy.max_root_bytes or root_file_count > self.policy.max_root_file_count:
-                file_count, byte_count = self._prune_root_files(root_path, target_bytes=int(self.policy.max_root_bytes * self.policy.prune_target_share), current_bytes=root_size, target_files=int(self.policy.max_root_file_count * self.policy.prune_target_share), current_files=root_file_count)
-                removed_file_count += file_count
-                removed_bytes += byte_count
-                root_size -= byte_count
-            retained_usage.append((modified_time, root_path, root_size))
-        total_bytes = sum((row[2] for row in retained_usage))
-        for _, root_path, root_size in sorted(retained_usage):
-            if total_bytes <= self.policy.max_total_bytes: break
-            if Path(os.path.abspath(root_path)) == active_absolute: continue
-            _, root_file_count = self._tree_usage(root_path)
-            if self._remove_root(root_path):
-                removed_root_count += 1
-                removed_file_count += root_file_count
-                removed_bytes += root_size
-                total_bytes -= root_size
-        return AdvisorCacheMaintenanceReport(removed_root_count=removed_root_count, removed_file_count=removed_file_count, removed_bytes=removed_bytes)
     @staticmethod
     def _modified_time(path: Path) -> float:
         try: return path.stat().st_mtime
@@ -275,8 +229,7 @@ class AdvisorCacheRetention:
         removed_file_count = 0
         removed_bytes = 0
         for _, file_size, file_path in sorted(candidates):
-            files_ok = target_files is None or current_files - removed_file_count <= target_files
-            if current_bytes - removed_bytes <= target_bytes and files_ok: break
+            if current_bytes - removed_bytes <= target_bytes and (target_files is None or current_files - removed_file_count <= target_files): break
             try: file_path.unlink()
             except OSError: continue
             removed_file_count += 1
@@ -292,30 +245,16 @@ class AdvisorCacheRetention:
 # under `nra --from CHECKOUT` too.
 _SWEEP_IN_CHILD = '\nimport sys\nfrom pathlib import Path\nfrom nominal_refactor_advisor.cache_paths import AdvisorCacheRetention\nAdvisorCacheRetention(Path(sys.argv[1])).sweep(Path(sys.argv[2]))\n'
 
-def maintain_default_cache() -> None:
-    """Touch the shared default cache; once an interval, sweep it in the background."""
-    AdvisorCacheRetention(advisor_cache_layout.persistent_cache_home()).maintain(advisor_cache_layout.persistent_cache_base())
+def maintain_default_cache() -> None: AdvisorCacheRetention(advisor_cache_layout.persistent_cache_home()).maintain(advisor_cache_layout.persistent_cache_base())
 
-def default_parse_cache_dir() -> Path:
-    """Return the shared persistent AST cache directory."""
-    return advisor_cache_layout.parse_cache_dir()
+def default_parse_cache_dir() -> Path: return advisor_cache_layout.parse_cache_dir()
 
-def default_analysis_cache_dir() -> Path:
-    """Return the shared persistent finding cache directory."""
-    return advisor_cache_layout.analysis_cache_dir()
+def default_analysis_cache_dir() -> Path: return advisor_cache_layout.analysis_cache_dir()
 
-def default_semantic_descent_cache_dir() -> Path:
-    """Return the shared semantic-descent graph cache directory."""
-    return advisor_cache_layout.semantic_descent_cache_dir()
+def default_semantic_descent_cache_dir() -> Path: return advisor_cache_layout.semantic_descent_cache_dir()
 
-def default_query_index_cache_dir() -> Path:
-    """Return the shared persistent `nra query` index cache directory."""
-    return advisor_cache_layout.query_index_cache_dir()
+def default_query_index_cache_dir() -> Path: return advisor_cache_layout.query_index_cache_dir()
 
-def analysis_cache_sibling(parse_cache_dir: Path) -> Path:
-    """Return the finding cache directory paired with one AST cache directory."""
-    return advisor_cache_layout.analysis_sibling(parse_cache_dir)
+def analysis_cache_sibling(parse_cache_dir: Path) -> Path: return advisor_cache_layout.analysis_sibling(parse_cache_dir)
 
-def semantic_descent_cache_sibling(parse_cache_dir: Path) -> Path:
-    """Return the semantic-descent cache directory paired with one AST cache."""
-    return advisor_cache_layout.semantic_descent_sibling(parse_cache_dir)
+def semantic_descent_cache_sibling(parse_cache_dir: Path) -> Path: return advisor_cache_layout.semantic_descent_sibling(parse_cache_dir)

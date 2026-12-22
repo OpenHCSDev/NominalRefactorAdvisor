@@ -1,4 +1,3 @@
-"""Compact facts for calls that expand one nominal carrier into parameters."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict, deque
@@ -19,7 +18,6 @@ ForwardedCarrierExpansion = declare_record('ForwardedCarrierExpansion', [('resol
 
 @dataclass(frozen=True)
 class DeclaredCarrierExpansionComponent:
-    """One maximal carrier expansion and its reachable forwarding graph."""
     root_edges: tuple[DeclaredCarrierExpansion, ...]
     forwarding_edges: tuple[ForwardedCarrierExpansion, ...]
     @property
@@ -39,11 +37,9 @@ class DeclaredCarrierExpansionComponent:
     def field_mapping_by_participant(self) -> Mapping[str, tuple[tuple[str, str], ...]]:
         if any((len(participant_mappings) != 1 for participant_mappings in self.field_mappings_by_participant.values())): raise ValueError('carrier expansion has conflicting participant mappings')
         return {participant_symbol: participant_mappings[0] for participant_symbol, participant_mappings in self.field_mappings_by_participant.items()}
-
 CarrierExpansionAuthorityPredicate: TypeAlias = Callable[['DeclaredCarrierExpansionAuthorityProof'], bool]
 
 class DeclaredCarrierExpansionAuthorityViolation(AttributedStrEnum):
-    """One failed proof obligation for collapsing a carrier expansion graph."""
     UNPROVEN_CARRIER_PRODUCT = ('unproven_carrier_product', 'the carrier does not have one closed nominal product authority', lambda proof: proof.carrier_authority is None)
     INCOMPLETE_PRODUCT_PROJECTION = ('incomplete_product_projection', 'an edge does not project the complete carrier product', lambda proof: proof.carrier_authority is not None and any((frozenset(field_names) != frozenset(proof.carrier_authority.field_names) for field_names in proof.projected_field_names_by_edge)))
     AMBIGUOUS_ROOT_CARRIER = ('ambiguous_root_carrier', 'a root call expands more than one candidate carrier', lambda proof: bool(proof.ambiguous_root_call_identities))
@@ -61,15 +57,12 @@ class DeclaredCarrierExpansionAuthorityViolation(AttributedStrEnum):
     NON_POSITIVE_BATCH_COMPRESSION = ('non_positive_batch_compression', 'the whole atomic batch does not pay positive compression rent', lambda proof: proof.batch_compression_delta <= 0)
     _explanation: str
     _predicate: CarrierExpansionAuthorityPredicate
-    @property
-    def explanation(self) -> str: return self._explanation
+    explanation = AliasProperty('_explanation')
     def is_violated_by(self, proof: DeclaredCarrierExpansionAuthorityProof) -> bool: return self._predicate(proof)
-
 DeclaredCarrierExpansionAuthorityProof = declare_record('DeclaredCarrierExpansionAuthorityProof', [('carrier_authority', 'CompactProductAuthority | None'), ('ambiguous_root_call_identities', 'tuple[CompactFunctionCallIdentity, ...]'), ('competing_carrier_participant_symbols', 'tuple[str, ...]'), ('mutated_parameter_symbols', 'tuple[str, ...]')], _bases=(CarrierCollapseAuthorityProof,), namespace={'violations': cached_property(lambda self: tuple((violation for violation in DeclaredCarrierExpansionAuthorityViolation if violation.is_violated_by(self)))), 'is_proven': property(lambda self: not any((violation.is_violated_by(self) for violation in DeclaredCarrierExpansionAuthorityViolation)))})
 
 @dataclass(frozen=True)
 class DeclaredCarrierExpansionAssessment(ClosedCarrierCollapseComponent):
-    """One derived expansion component paired with its rewrite authority proof."""
     component: DeclaredCarrierExpansionComponent
     proof: DeclaredCarrierExpansionAuthorityProof
     participants: tuple[CarrierCollapseParticipant, ...]
@@ -87,7 +80,6 @@ class DeclaredCarrierExpansionAssessment(ClosedCarrierCollapseComponent):
 
 @dataclass(frozen=True)
 class DeclaredCarrierExpansionBuilder(CarrierCollapseBuilder[DeclaredCarrierExpansionAssessment]):
-    """Derive carrier expansions from resolved calls and bound-result types."""
     minimum_field_count: ClassVar[int] = 2
     @cached_property
     def expansions(self) -> tuple[DeclaredCarrierExpansion, ...]: return tuple((expansion for call in self.repository.resolved_function_calls for expansion in self._call_expansions(call)))
@@ -131,8 +123,7 @@ class DeclaredCarrierExpansionBuilder(CarrierCollapseBuilder[DeclaredCarrierExpa
         callable_component = self.repository.callable_component_authority_proof(parameter_names_by_participant, frozenset((edge.call_identity for edge in component.edges)))
         incompletely_consuming_participant_symbols = tuple((participant_symbol for participant_symbol in component.participant_symbols if participant_symbol not in exact_field_mapping_by_participant or not parameter_names_by_participant[participant_symbol].issubset(self.repository.flow_contexts_by_owner_symbol[participant_symbol].flow.loaded_value_root_names)))
         mutated_parameter_symbols = tuple((participant_symbol for participant_symbol in component.participant_symbols if self.repository.flow_contexts_by_owner_symbol[participant_symbol].flow.mutated_roots_within(parameter_names_by_participant[participant_symbol])))
-        field_count = min((len(edge.field_bindings) for edge in component.edges))
-        return DeclaredCarrierExpansionAuthorityProof(carrier_authority=self.repository.product_authorities_by_symbol.get(component.carrier_class_symbol), projected_field_names_by_edge=tuple((tuple((binding.field_name for binding in edge.field_bindings)) for edge in component.edges)), ambiguous_root_call_identities=tuple((edge.call_identity for edge in component.root_edges if root_expansion_count_by_call[edge.call_identity] != 1)), incompletely_consuming_participant_symbols=incompletely_consuming_participant_symbols, conflicting_mapping_symbols=tuple((participant_symbol for participant_symbol, mappings in component.field_mappings_by_participant.items() if len(mappings) != 1)), competing_carrier_participant_symbols=tuple((participant_symbol for participant_symbol in component.participant_symbols if len(carrier_symbols_by_participant[participant_symbol]) != 1)), mutated_parameter_symbols=mutated_parameter_symbols, callable_component=callable_component, batch_compression_delta=(field_count - 1) * (len(component.participant_symbols) + len(component.edges)))
+        return DeclaredCarrierExpansionAuthorityProof(carrier_authority=self.repository.product_authorities_by_symbol.get(component.carrier_class_symbol), projected_field_names_by_edge=tuple((tuple((binding.field_name for binding in edge.field_bindings)) for edge in component.edges)), ambiguous_root_call_identities=tuple((edge.call_identity for edge in component.root_edges if root_expansion_count_by_call[edge.call_identity] != 1)), incompletely_consuming_participant_symbols=incompletely_consuming_participant_symbols, conflicting_mapping_symbols=tuple((participant_symbol for participant_symbol, mappings in component.field_mappings_by_participant.items() if len(mappings) != 1)), competing_carrier_participant_symbols=tuple((participant_symbol for participant_symbol in component.participant_symbols if len(carrier_symbols_by_participant[participant_symbol]) != 1)), mutated_parameter_symbols=mutated_parameter_symbols, callable_component=callable_component, batch_compression_delta=(min((len(edge.field_bindings) for edge in component.edges)) - 1) * (len(component.participant_symbols) + len(component.edges)))
     def _call_expansions(self, call: CompactResolvedFunctionCall) -> tuple[DeclaredCarrierExpansion, ...]:
         if not call.binding.is_exact: return ()
         bindings_by_carrier: dict[tuple[LexicalValueReference, str], list[CarrierCollapseFieldBinding]] = {}
@@ -157,9 +148,7 @@ class DeclaredCarrierExpansionBuilder(CarrierCollapseBuilder[DeclaredCarrierExpa
         return DeclaredCarrierExpansionComponent(root_edges=(root,), forwarding_edges=tuple(forwarding_edges.values()))
     @staticmethod
     def _merge_components(components: tuple[DeclaredCarrierExpansionComponent, ...]) -> DeclaredCarrierExpansionComponent:
-        root_edges = {(edge.call_identity, edge.carrier_reference, edge.carrier_class_symbol, edge.field_mapping): edge for component in components for edge in component.root_edges}
-        forwarding_edges = {(edge.call_identity, edge.callee_symbol, edge.field_mapping): edge for component in components for edge in component.forwarding_edges}
-        return DeclaredCarrierExpansionComponent(root_edges=tuple(root_edges.values()), forwarding_edges=tuple(forwarding_edges.values()))
+        return DeclaredCarrierExpansionComponent(root_edges=tuple({(edge.call_identity, edge.carrier_reference, edge.carrier_class_symbol, edge.field_mapping): edge for component in components for edge in component.root_edges}.values()), forwarding_edges=tuple({(edge.call_identity, edge.callee_symbol, edge.field_mapping): edge for component in components for edge in component.forwarding_edges}.values()))
     def _forwarded_edge(self, call: CompactResolvedFunctionCall, caller_mapping: tuple[tuple[str, str], ...]) -> ForwardedCarrierExpansion | None:
         if not call.binding.is_exact: return None
         parameters_by_origin: dict[LexicalValueReference, set[str]] = defaultdict(set)

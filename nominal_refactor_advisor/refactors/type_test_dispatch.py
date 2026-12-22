@@ -1,16 +1,3 @@
-"""Push a type test on a scanned class family onto a polymorphic method of that family.
-
-When a consumer branches on `isinstance(x, Sub)`, `issubclass(cls, Sub)`,
-`type(x) is Sub`, `cls is Sub`, or a class pattern `case Sub():` for classes the
-scan declares, and every runtime value of `x` is proved to belong to a closed
-scanned family rooted at `Base`, moving each arm's body onto its tested class as
-an override of one `Base` method deletes the type test at the consumer.
-
-Whole-function dispatches reuse the enclosing function's name automatically when
-it is unbound on the family; embedded dispatches inside larger functions ask for
-a method name and one-line docstring via `--codemod-owner-picks` (`OWNER_PICK`).
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -21,11 +8,11 @@ import keyword as keyword_module
 import re
 import tokenize
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Generic, TypeVar, cast
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, kwarg_parameters, match_guards, match_patterns, optional_values, vararg_parameters, variadic_parameters
-from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, LOOP_CONTROL_BOUNDARY_NODES, LOOP_CONTROL_NODES, RECEIVER_EXPRESSION_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES, ast_node_covers_line
+from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, LOOP_CONTROL_BOUNDARY_NODES, LOOP_CONTROL_NODES, RECEIVER_EXPRESSION_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES, ast_node_covers_line, ExpressionReference, ShallowAstNodeProbe, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, LiteralSequence, NameExpression, NestedScope, ReturnStatement
@@ -43,7 +30,6 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Phy
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionBoundary, SourceInsertionLayer
 from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix, require_fresh_declaration_name
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.relocation_observations import CallParamChurchRole, ChurchDispatchRole, ChurchFamilySummary, NoOpChurchRole, ParametricReturnChurchRole, effective_method_statements
 from nominal_refactor_advisor.local_dataflow import FunctionNode, body_bound_names, escaping_local_stores, live_in_names, names_loaded_in, names_loaded_in_source, names_stored_in
 from nominal_refactor_advisor.declared_receivers import DeclaredClassObject, DeclaredInstance
@@ -57,15 +43,10 @@ from nominal_refactor_advisor.dispatch_receiver import DispatchReceiver
 from nominal_refactor_advisor.refactors.class_overlap import is_typing_self_qualified_name, obsolete_import_edits
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
-from nominal_refactor_advisor.semantic_match import as_ast, name_id
-from nominal_refactor_advisor.semantic_match import has_future_annotations as _has_future_annotations
-from nominal_refactor_advisor.semantic_match import is_docstring_stmt as _is_docstring_stmt
+from nominal_refactor_advisor.semantic_match import as_ast, name_id, has_future_annotations as _has_future_annotations, is_docstring_stmt as _is_docstring_stmt
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-from nominal_refactor_advisor.ast_projection import iter_ast_preorder
-from collections.abc import Iterable
 
 class DispatchKind(DispatchReceiver, ABC):
-    """Whether the tested value is an instance (`self`) or a class (`cls`)."""
     @abstractmethod
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None: raise NotImplementedError
     @abstractmethod
@@ -73,16 +54,11 @@ class DispatchKind(DispatchReceiver, ABC):
     @abstractmethod
     def matches_method_decorators(self, decorators: Sequence[ast.expr]) -> bool: raise NotImplementedError
     @abstractmethod
-    def in_place_override_decorators(self, function: FunctionNode, base_node: ast.ClassDef) -> tuple[str, ...] | None:
-        """Decorators for subclass overrides when splitting `function` on `base_node` in place."""
-        raise NotImplementedError
-    def direct_subject_symbol(self, resolver: AnsweredMethod, source_path: str, subject: ast.expr, parents: AstParentIndex) -> str | None:
-        """Scanned class symbol when `subject` itself denotes a class object (`issubclass(Sub, Base)`)."""
-        return None
+    def in_place_override_decorators(self, function: FunctionNode, base_node: ast.ClassDef) -> tuple[str, ...] | None: raise NotImplementedError
+    def direct_subject_symbol(self, resolver: AnsweredMethod, source_path: str, subject: ast.expr, parents: AstParentIndex) -> str | None: return None
 
 @dataclass(frozen=True)
 class InstanceDispatchKind(DispatchKind):
-    """Instance dispatch: plain method with `self`."""
     receiver = 'self'
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None:
         match annotation:
@@ -105,7 +81,6 @@ class InstanceDispatchKind(DispatchKind):
 
 @dataclass(frozen=True)
 class ClassDispatchKind(DispatchKind):
-    """Class dispatch: `@classmethod` with `cls`."""
     receiver = 'cls'
     decorators = ('@classmethod',)
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None:
@@ -122,24 +97,19 @@ class ClassDispatchKind(DispatchKind):
 ParsedTypeTest = declare_record('ParsedTypeTest', [('subject', 'ast.expr'), ('tested_exprs', 'tuple[ast.expr, ...]'), ('kind', 'DispatchKind'), ('negated', 'bool'), ('exact', 'bool'), ('test_node', 'ast.expr'), ('arm_key', 'object', None)], namespace={'arm': lambda self, body: TypeTestArm(self.tested_exprs, body, self.exact, arm_key=self.arm_key)})
 
 def _is_pure_subject(expr: ast.expr) -> bool:
-    """Whether `expr` is a side-effect-free `Name` or attribute chain (`a.b.c`)."""
     current = expr
     while isinstance(current, ast.Attribute):
         current = current.value
     return isinstance(current, ast.Name)
 
-def _is_dispatchable_type_test_subject(expr: ast.expr) -> bool:
-    """Pure Name/Attribute chain, or single-evaluation Call/Subscript chain."""
-    return True if _is_pure_subject(expr) else False if not isinstance(expr, (ast.Attribute, ast.Call, ast.Subscript)) else _is_dispatchable_match_subject(expr)
+def _is_dispatchable_type_test_subject(expr: ast.expr) -> bool: return True if _is_pure_subject(expr) else False if not isinstance(expr, (ast.Attribute, ast.Call, ast.Subscript)) else _is_dispatchable_match_subject(expr)
 
 def _looks_like_class_reference(expr: ast.expr) -> bool:
-    """Whether `expr` is a `Name` or `Attribute` whose leaf name starts uppercase."""
     match expr:
         case ast.Name(id=leaf) | ast.Attribute(attr=leaf): return bool((stripped := leaf.lstrip('_'))) and stripped[0].isupper()
     return False
 
 def _unpack_exact_class_members(expr: ast.expr) -> tuple[ast.expr, ...] | None:
-    """Unpack `(SubA, SubB)`, `{SubA, SubB}`, `[SubA, SubB]`, or `frozenset((SubA, SubB))`."""
     elts: list[ast.expr]
     match expr:
         case ast.Tuple(elts=items) | ast.Set(elts=items) | ast.List(elts=items): elts = items
@@ -202,7 +172,6 @@ def _matches_preferred_tested(parsed: ParsedTypeTest, preferred_tested_names: fr
 TypeTestArm = declare_record('TypeTestArm', [('tested_exprs', 'tuple[ast.expr, ...]'), ('body', 'tuple[ast.stmt, ...]'), ('exact', 'bool'), ('alias', 'str | None', None), ('embeds_default', 'bool', False), ('falls_through_to_default', 'bool', False), ('arm_key', 'object', None)], namespace={'is_exact_base_arm': lambda self: self.exact and (not self.falls_through_to_default) and (not self.embeds_default), 'is_plain_tautological_arm': lambda self: False if self.exact or self.embeds_default or self.falls_through_to_default else self.alias is None and len(self.tested_exprs) == 1})
 
 class PushableCallSiteMixin(ABC):
-    """Shared default call-site capabilities for dispatch, absence, and threaded-absence sites."""
     is_whole_function: bool
     @abstractmethod
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]: raise NotImplementedError
@@ -214,12 +183,9 @@ class PushableCallSiteMixin(ABC):
     propagates_function_return_type = AliasProperty[bool]('is_whole_function')
     is_void_method = ConstantProperty[bool](False)
     @property
-    def reassigned_targets(self) -> frozenset[str]:
-        """Outer locals explicitly passed in, rebound/augmented, and returned by the pushed method."""
-        return frozenset()
+    def reassigned_targets(self) -> frozenset[str]: return frozenset()
 
 class ElifSiteMixin:
-    """Shared `elif -> else:` delegation for dispatch, absence, and threaded-absence sites."""
     inner: PushableCallSiteMixin
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]: return self.inner.replaced_offsets(geometry)
     def render_call_replacement(self, call_expr: str, line_indent: str='') -> str:
@@ -241,7 +207,6 @@ ReturningCallSiteMixin = declare_member('ReturningCallSiteMixin', (PropagatingRe
 
 @dataclass(frozen=True)
 class StatementSpanSiteMixin:
-    """Shared span/node capability for sites replacing a contiguous tuple of statements."""
     replaced_nodes: tuple[ast.stmt, ...]
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
@@ -256,72 +221,40 @@ PrefixGuardedOrTernaryRenderMixin = declare_member('PrefixGuardedOrTernaryRender
 PrefixGuardedAndStatementSiteMixin = declare_record('PrefixGuardedAndStatementSiteMixin', [('guard_expr', 'ast.expr')], namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'if {ast.unparse(self.guard_expr)}:\n{line_indent}    {call_expr}'})
 PrefixGuardedAndReturningSiteMixin = declare_record('PrefixGuardedAndReturningSiteMixin', [('guard_expr', 'ast.expr'), ('fallback_return', 'ast.Return')], _bases=(PropagatingReturnTypeMixin,), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'if {ast.unparse(self.guard_expr)}:\n{line_indent}    return {call_expr}\n{line_indent}{ast.unparse(self.fallback_return)}'})
 
-@dataclass(frozen=True)
-class PrefixGuardedOrSiteMixin:
-    """Shared `if PREFIX:\\n    <early_exit>\\n[return ]call_expr` capability."""
-    guard_expr: ast.expr
-    guard_body: tuple[ast.stmt, ...]
-    returns_value: bool
-    @property
-    def checks_local_store_escapes(self) -> bool: return not self.returns_value
-    propagates_function_return_type = AliasProperty[bool]('returns_value')
-    @property
-    def is_void_method(self) -> bool: return not self.returns_value
-    def render_call_replacement(self, call_expr: str, line_indent: str='') -> str:
-        body_lines = _render_indented_statements(self.guard_body, f'{line_indent}    ')
-        return '\n'.join((f'if {ast.unparse(self.guard_expr)}:', *body_lines, f'{line_indent}return {call_expr}' if self.returns_value else f'{line_indent}{call_expr}'))
+PrefixGuardedOrSiteMixin = declare_record('PrefixGuardedOrSiteMixin', [('guard_expr', 'ast.expr'), ('guard_body', 'tuple[ast.stmt, ...]'), ('returns_value', 'bool')], namespace={'checks_local_store_escapes': property(lambda self: not self.returns_value), 'propagates_function_return_type': AliasProperty[bool]('returns_value'), 'is_void_method': property(lambda self: not self.returns_value), 'render_call_replacement': lambda self, call_expr, line_indent='': '\n'.join((f'if {ast.unparse(self.guard_expr)}:', *_render_indented_statements(self.guard_body, f'{line_indent}    '), f'{line_indent}return {call_expr}' if self.returns_value else f'{line_indent}{call_expr}'))})
 
 class OrElseGuardedRenderMixin:
-    """Shared `if PREFIX:\\n    body\\nelse:\\n    call_expr` rendering."""
     guard_expr: ast.expr
     guard_body: tuple[ast.stmt, ...]
     def render_call_replacement(self, call_expr: str, line_indent: str='') -> str:
         body_indent = f'{line_indent}    '
-        body_lines = _render_indented_statements(self.guard_body, body_indent)
-        return '\n'.join((f'if {ast.unparse(self.guard_expr)}:', *body_lines, f'{line_indent}else:', f'{body_indent}{call_expr}'))
+        return '\n'.join((f'if {ast.unparse(self.guard_expr)}:', *_render_indented_statements(self.guard_body, body_indent), f'{line_indent}else:', f'{body_indent}{call_expr}'))
 
 @dataclass(frozen=True)
 class DispatchSite(InlineCallReplacementMixin, PushableCallSiteMixin):
-    """One consumer-side type-test site normalized into arms plus a base default."""
     subject: ast.expr
     kind: DispatchKind
     arms: tuple[TypeTestArm, ...]
     default_body: tuple[ast.stmt, ...]
     is_whole_function: bool
     test_nodes: tuple[ast.AST, ...]
-    def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None:
-        """Render the replacement text for `default_body` when splitting a base method in place."""
-        return None
+    def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None: return None
     def replaced_ast_nodes(self) -> tuple[ast.AST, ...]: return ()
     def tested_expr_nodes(self) -> tuple[ast.AST, ...]: return tuple((expr for arm in self.arms for expr in arm.tested_exprs))
     is_yielding = ConstantProperty[bool](False)
     def with_yielding_arms(self, arms: tuple[TypeTestArm, ...], default_body: tuple[ast.stmt, ...]) -> DispatchSite | None: return None
     returns_constant_bool = ConstantProperty[bool](False)
-    def trailing_return_merge_parts(self, subject_dump: str, kind: DispatchKind) -> tuple[tuple[TypeTestArm, ...], tuple[ast.stmt, ...], tuple[ast.AST, ...]] | None:
-        """Arms, default body, and test nodes when this site covers the entire trailing `return` expression and matches the preceding dispatch chain."""
-        return None if ast.dump(self.subject) != subject_dump or type(self.kind) is not type(kind) else (self.arms, self.default_body, self.test_nodes)
-    def has_single_evaluation_subject(self) -> bool:
-        """Whether evaluating `self.subject` once at the dispatch call preserves side effects."""
-        return True if _is_pure_subject(self.subject) else not _expr_occurs_in_nodes(ast.dump(self.subject), [stmt for body in (*(arm.body for arm in self.arms), self.default_body) for stmt in body])
+    def trailing_return_merge_parts(self, subject_dump: str, kind: DispatchKind) -> tuple[tuple[TypeTestArm, ...], tuple[ast.stmt, ...], tuple[ast.AST, ...]] | None: return None if ast.dump(self.subject) != subject_dump or type(self.kind) is not type(kind) else (self.arms, self.default_body, self.test_nodes)
+    def has_single_evaluation_subject(self) -> bool: return True if _is_pure_subject(self.subject) else not _expr_occurs_in_nodes(ast.dump(self.subject), [stmt for body in (*(arm.body for arm in self.arms), self.default_body) for stmt in body])
     @abstractmethod
-    def tautological_unwrap_edit(self, geometry: SourceTextGeometry) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
-        """Return `(start, end, replacement, obsolete_nodes)` unwrapping a proved-always-true test."""
-        raise NotImplementedError
-    def with_tautological_conjunction(self) -> DispatchSite:
-        """Fold consecutive same-subject `and`-chained positive type tests for tautological unwrapping."""
-        return self
-    @property
-    def extra_conjunctive_tested_exprs(self) -> tuple[ast.expr, ...]:
-        """Additional tested class expressions proved alongside `arms[0].tested_exprs` in an `and`-chain."""
-        return ()
-    def with_assigning_targets(self, target_names: tuple[str, ...], arms: tuple[TypeTestArm, ...], default_body: tuple[ast.stmt, ...], *, reassigned_targets: frozenset[str]=frozenset()) -> DispatchSite | None:
-        """Promote this void branch to return and assign `target_names` when supported."""
-        return None
+    def tautological_unwrap_edit(self, geometry: SourceTextGeometry) -> tuple[int, int, str, tuple[ast.AST, ...]] | None: raise NotImplementedError
+    def with_tautological_conjunction(self) -> DispatchSite: return self
+    extra_conjunctive_tested_exprs = ConstantProperty(())
+    def with_assigning_targets(self, target_names: tuple[str, ...], arms: tuple[TypeTestArm, ...], default_body: tuple[ast.stmt, ...], *, reassigned_targets: frozenset[str]=frozenset()) -> DispatchSite | None: return None
 
 _GuardedNoTautologicalUnwrap = declare_member('_GuardedNoTautologicalUnwrap', tautological_unwrap_edit=lambda self, geometry: None)
 
 class _SingleReturnExprInPlaceDefaultMixin:
-    """Shared `render_in_place_default` for expression sites returning one value expression."""
     def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None:
         if len(default_body) == 1 and isinstance(default_body[0], ast.Return):
             for value in optional_values(default_body[0]): return ast.unparse(ast.fix_missing_locations(value))
@@ -329,7 +262,6 @@ class _SingleReturnExprInPlaceDefaultMixin:
 
 @dataclass(frozen=True)
 class TernaryDispatchSite(_SingleReturnExprInPlaceDefaultMixin, NodeOffsetsMixin, DispatchSite):
-    """`a if isinstance(x, Sub) else b` replaced inline by `x.method(...)`."""
     node: ast.IfExp
     def tautological_unwrap_edit(self, geometry: SourceTextGeometry) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
         if len(self.arms) != 1 or (segment := geometry.segment_for_node(self.node.orelse if isinstance(self.node.test, ast.UnaryOp) and isinstance(self.node.test.op, ast.Not) else self.node.body)) is None: return None
@@ -343,16 +275,14 @@ PrefixGuardedOrTernaryDispatchSite = declare_record('PrefixGuardedOrTernaryDispa
 
 @dataclass(frozen=True)
 class BooleanPredicateDispatchSite(_SingleReturnExprInPlaceDefaultMixin, DispatchSite):
-    """`return isinstance(x, Sub)` replaced by `return x.method()`."""
     predicate_expr: ast.expr
     conjunctive_tested_exprs: tuple[ast.expr, ...] = field(default=(), kw_only=True)
     extra_conjunctive_tested_exprs = AliasProperty[tuple[ast.expr, ...]]('conjunctive_tested_exprs')
     @property
     def constant_tautological_obsolete_nodes(self) -> tuple[ast.AST, ...]: return (self.predicate_expr,)
     def with_tautological_conjunction(self) -> DispatchSite:
-        if len(self.arms) != 1 or not self.arms[0].is_plain_tautological_arm() or (not isinstance(self.predicate_expr, ast.BoolOp)) or (not isinstance(self.predicate_expr.op, ast.And)) or (len(self.test_nodes) != 1) or (self.predicate_expr.values[0] is not self.test_nodes[0]):
+        if len(self.arms) != 1 or not self.arms[0].is_plain_tautological_arm() or (not isinstance(self.predicate_expr, ast.BoolOp)) or (not isinstance(self.predicate_expr.op, ast.And)) or (len(self.test_nodes) != 1) or (self.predicate_expr.values[0] is not self.test_nodes[0]) or ((first_parsed := _parse_type_test(self.predicate_expr.values[0])) is None) or first_parsed.negated or first_parsed.exact:
             return self
-        if (first_parsed := _parse_type_test(self.predicate_expr.values[0])) is None or first_parsed.negated or first_parsed.exact: return self
         subject_dump = ast.dump(self.subject)
         extra_tested: list[ast.expr] = []
         collected_nodes: list[ast.AST] = [self.test_nodes[0]]
@@ -390,7 +320,6 @@ class BooleanPredicateDispatchSite(_SingleReturnExprInPlaceDefaultMixin, Dispatc
 
 @dataclass(frozen=True)
 class BoolOpSuffixDispatchSite(_PartialExpressionDispatchSiteMixin, BooleanPredicateDispatchSite):
-    """Suffix `isinstance(x, Sub) and/or REST` inside a longer `BoolOp`."""
     end_expr: ast.expr
     constant_tautological_obsolete_nodes = AliasProperty[tuple[ast.AST, ...]]('test_nodes')
     def with_tautological_conjunction(self) -> DispatchSite: return self
@@ -412,7 +341,6 @@ class BoolOpSuffixDispatchSite(_PartialExpressionDispatchSiteMixin, BooleanPredi
 
 @dataclass(frozen=True)
 class ElifDispatchSite(ElifSiteMixin, _GuardedNoTautologicalUnwrap, DispatchSite):
-    """`elif` branch rewritten to `else:\\n    <inner replacement>` so mutual exclusion holds."""
     inner: DispatchSite
     def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None:
         body_indent = f'{line_indent}    '
@@ -426,7 +354,6 @@ class ElifDispatchSite(ElifSiteMixin, _GuardedNoTautologicalUnwrap, DispatchSite
 
 @dataclass(frozen=True)
 class _StatementSpanDispatchSite(StatementSpanSiteMixin, DispatchSite):
-    """Shared base for statement-span dispatch sites with tautological unwrapping."""
     def tautological_unwrap_edit(self, geometry: SourceTextGeometry) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
         if len(self.arms) != 1 or not self.replaced_nodes or (not isinstance((first_stmt := self.replaced_nodes[0]), ast.If)) or (not (arm_body := self.arms[0].body)): return None
         if (is_negated := (isinstance(first_stmt.test, ast.UnaryOp) and isinstance(first_stmt.test.op, ast.Not))) and (not first_stmt.orelse) and (len(self.replaced_nodes) == 1 + len(arm_body)):
@@ -436,9 +363,7 @@ class _StatementSpanDispatchSite(StatementSpanSiteMixin, DispatchSite):
             return None if guard_line_start >= (next_line_start := (geometry.source.rfind('\n', 0, next_start) + 1)) or SourceTextSpan(guard_line_start, next_line_start).contains_comment(geometry.source) else (guard_line_start, next_line_start, '', (first_stmt,))
         if not is_negated and len(self.replaced_nodes) == 1 and (len(first_stmt.body) == len(arm_body)):
             start, end = geometry.required_node_offsets(first_stmt)
-            if SourceTextSpan(start, end).contains_comment(geometry.source): return None
-            if not (line_indent := geometry.source[geometry.source.rfind('\n', 0, start) + 1:start]).isspace() and line_indent: return None
-            return None if (rendered := self.render_in_place_default(tuple(first_stmt.body), line_indent)) is None else (start, end, rendered, (first_stmt,))
+            return None if SourceTextSpan(start, end).contains_comment(geometry.source) or (not (line_indent := geometry.source[geometry.source.rfind('\n', 0, start) + 1:start]).isspace() and line_indent) else None if (rendered := self.render_in_place_default(tuple(first_stmt.body), line_indent)) is None else (start, end, rendered, (first_stmt,))
         return None
     def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None: return None if not (lines := _render_indented_statements(default_body, line_indent)) else '\n'.join((lines[0][len(line_indent):] if lines[0].startswith(line_indent) else lines[0], *lines[1:]))
 
@@ -448,7 +373,6 @@ _ReassignedTargetsMixin = declare_member('_ReassignedTargetsMixin', _annotations
 CompOffsetsMixin = declare_member('CompOffsetsMixin', _annotations={'comp': 'ast.GeneratorExp | ast.ListComp | ast.SetComp'}, replaced_offsets=lambda self, geometry: geometry.required_node_offsets(self.comp))
 
 class GeneratorComprehensionRenderMixin(CompOffsetsMixin):
-    """Shared element-replacement render for generator comprehensions."""
     comp: ast.GeneratorExp
     remaining_last_ifs: tuple[ast.expr, ...]
     def render_call_replacement(self, call_expr: str, line_indent: str='') -> str:
@@ -458,7 +382,6 @@ class GeneratorComprehensionRenderMixin(CompOffsetsMixin):
         return ast.unparse(ast.fix_missing_locations(new_comp))
 
 class ComprehensionFlatteningRenderMixin(CompOffsetsMixin):
-    """Shared flattening render for filtered comprehensions calling a yielding method."""
     remaining_last_ifs: tuple[ast.expr, ...]
     trailing_ifs: tuple[ast.expr, ...]
     item_name: str
@@ -471,7 +394,6 @@ class ComprehensionFlatteningRenderMixin(CompOffsetsMixin):
 
 @dataclass(frozen=True)
 class AnalysisDispatchSiteAdapter(_ReassignedTargetsMixin, _GuardedNoTautologicalUnwrap, DispatchSite):
-    """Minimal `DispatchSite` view so absence/threaded sites reuse body-analysis helpers."""
     _reassigned_targets: frozenset[str] = frozenset()
     _is_yielding: bool = False
     is_yielding = AliasProperty[bool]('_is_yielding')
@@ -497,7 +419,6 @@ def _subject_root_name(expr: ast.expr) -> str | None:
     return current.id if isinstance(current, ast.Name) else None
 
 def _is_pure_independent_guard(expr: ast.expr, subject: ast.expr) -> bool:
-    """Whether `expr` is side-effect-free and does not guard `subject` (so evaluating `subject` before `expr` preserves short-circuit semantics)."""
     if (subject_root_name := _subject_root_name(subject)) is None: return False
     match expr:
         case ast.Constant(): return True
@@ -510,7 +431,6 @@ def _is_pure_independent_guard(expr: ast.expr, subject: ast.expr) -> bool:
     return False
 
 def _is_trivial_pure_return_expr(expr: ast.expr) -> bool:
-    """Whether `expr` is a pure literal, local name, or small container of them with no calls or attributes."""
     match expr:
         case ast.Constant() | ast.Name(): return True
         case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts): return all((_is_trivial_pure_return_expr(elt) for elt in elts))
@@ -518,7 +438,6 @@ def _is_trivial_pure_return_expr(expr: ast.expr) -> bool:
     return False
 
 def _trivial_pure_return(statements: Sequence[ast.stmt]) -> ast.Return | None:
-    """Return the sole `return` statement when `statements` is one pure, call-free `return`."""
     if len(statements) != 1 or not isinstance(statements[0], ast.Return): return None
     ret = statements[0]
     return ret if all((_is_trivial_pure_return_expr(optional_value) for optional_value in optional_values(ret))) else None
@@ -532,9 +451,7 @@ def _definitely_assigns_in_block(stmts: Sequence[ast.stmt], name: str) -> bool:
             case ast.Assign(targets=targets) if _assign_targets_name(targets, name): return True
             case ast.AnnAssign(target=ast.Name(id=target_name)) if target_name == name and bool(optional_values(stmt)): return True
             case ast.If(body=body, orelse=orelse) if orelse:
-                body_ok = _definitely_assigns_in_block(body, name) or _always_terminates(body)
-                orelse_ok = _definitely_assigns_in_block(orelse, name) or _always_terminates(orelse)
-                if body_ok and orelse_ok: return True
+                if (_definitely_assigns_in_block(body, name) or _always_terminates(body)) and (_definitely_assigns_in_block(orelse, name) or _always_terminates(orelse)): return True
     return False
 
 def _reads_before_assign_in_block(stmts: Sequence[ast.stmt], name: str) -> bool:
@@ -559,7 +476,7 @@ def _reads_before_assign_in_block(stmts: Sequence[ast.stmt], name: str) -> bool:
 def _is_definitely_bound_before(function: FunctionNode, target_stmt: ast.AST, name: str) -> bool:
     args = function.args
     param_names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
-    for variadic in variadic_parameters(args): param_names.add(variadic.arg)
+    param_names.update((variadic.arg for variadic in variadic_parameters(args)))
     if name in param_names: return True
     target_id = id(target_stmt)
     def search(stmts: Sequence[ast.stmt], bound: bool) -> bool | None:
@@ -571,8 +488,7 @@ def _is_definitely_bound_before(function: FunctionNode, target_stmt: ast.AST, na
                     for branch in (body, orelse):
                         if (found := search(branch, current)) is not None: return found
                 case ast.For(target=loop_target, body=body, orelse=orelse) | ast.AsyncFor(target=loop_target, body=body, orelse=orelse):
-                    if (found := search(body, current or _assign_targets_name((loop_target,), name))) is not None: return found
-                    if (found := search(orelse, current)) is not None: return found
+                    if (found := search(body, current or _assign_targets_name((loop_target,), name))) is not None or (found := search(orelse, current)) is not None: return found
                 case ast.While(body=body, orelse=orelse):
                     for branch in (body, orelse):
                         if (found := search(branch, current)) is not None: return found
@@ -595,7 +511,6 @@ def _is_definitely_bound_before(function: FunctionNode, target_stmt: ast.AST, na
 def _body_without_docstring(function: FunctionNode) -> list[ast.stmt]: return list(function.body[1:]) if function.body and _is_docstring_stmt(function.body[0]) else list(function.body)
 
 def _always_terminates(statements: Sequence[ast.stmt]) -> bool:
-    """Whether every control-flow path through `statements` returns or raises."""
     if not statements: return False
     match (last := statements[-1]):
         case ast.Return() | ast.Raise(): return True
@@ -608,7 +523,6 @@ def _always_terminates(statements: Sequence[ast.stmt]) -> bool:
     return False
 
 def _iter_within_function(statements: Sequence[ast.stmt]) -> Iterator[ast.AST]:
-    """Yield AST nodes in `statements` without descending into nested defs or classes."""
     stack: list[ast.AST] = list(statements)
     while stack:
         if isinstance((node := stack.pop()), (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): continue
@@ -618,16 +532,11 @@ def _iter_within_function(statements: Sequence[ast.stmt]) -> Iterator[ast.AST]:
 def _has_any_return(statements: Sequence[ast.stmt]) -> bool: return any((isinstance(node, ast.Return) for node in _iter_within_function(statements)))
 def _has_value_return(statements: Sequence[ast.stmt]) -> bool: return any((isinstance(node, ast.Return) and optional_values(node) for node in _iter_within_function(statements)))
 
-def _always_void_terminates(statements: Sequence[ast.stmt]) -> bool:
-    """Whether every path exits via bare `return` or `raise`, never returning a value."""
-    return _always_terminates(statements) and (not _has_value_return(statements))
+def _always_void_terminates(statements: Sequence[ast.stmt]) -> bool: return _always_terminates(statements) and (not _has_value_return(statements))
 
-def _strip_trailing_bare_return(statements: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
-    if statements and isinstance(statements[-1], ast.Return) and (not optional_values(statements[-1])): return tuple(remaining) if (remaining := statements[:-1]) else (ast.Pass(),)
-    return tuple(statements)
+def _strip_trailing_bare_return(statements: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]: return (tuple(remaining) if (remaining := statements[:-1]) else (ast.Pass(),)) if statements and isinstance(statements[-1], ast.Return) and (not optional_values(statements[-1])) else tuple(statements)
 
 def _has_loop_escape(statements: Sequence[ast.stmt]) -> bool:
-    """Whether `statements` contains `return`, `break`, or `continue` escaping an enclosing loop."""
     stack: list[ast.AST] = list(statements)
     while stack:
         if isinstance((node := stack.pop()), (ast.Return, ast.Break, ast.Continue)): return True
@@ -636,7 +545,6 @@ def _has_loop_escape(statements: Sequence[ast.stmt]) -> bool:
     return False
 
 def _has_break_or_continue(statements: Sequence[ast.stmt]) -> bool:
-    """Whether `statements` contains `break` or `continue` targeting an enclosing loop."""
     stack: list[ast.AST] = list(statements)
     while stack:
         if isinstance((node := stack.pop()), LOOP_CONTROL_NODES): return True
@@ -645,7 +553,6 @@ def _has_break_or_continue(statements: Sequence[ast.stmt]) -> bool:
     return False
 
 def _has_non_continue_loop_escape(statements: Sequence[ast.stmt]) -> bool:
-    """Whether `statements` contains a `break` escaping the current loop or any `return`."""
     if _has_any_return(statements): return True
     stack: list[ast.AST] = list(statements)
     while stack:
@@ -657,7 +564,6 @@ def _has_non_continue_loop_escape(statements: Sequence[ast.stmt]) -> bool:
 _LocalScopeNodeTransformer = declare_member('_LocalScopeNodeTransformer', (ast.NodeTransformer,), visit_FunctionDef=lambda self, node: node, visit_AsyncFunctionDef=lambda self, node: node, visit_ClassDef=lambda self, node: node)
 
 class _LoopContinueToReturnRewriter(_LocalScopeNodeTransformer):
-    """Replace `continue` targeting the current loop with `return <value>`."""
     def __init__(self, return_value: ast.expr | None=None) -> None: self._return_value = return_value
     def visit_Continue(self, node: ast.Continue) -> ast.AST: return ast.copy_location(ast.Return(value=copy.deepcopy(self._return_value) if self._return_value is not None else None), node)
     def visit_For(self, node: ast.For) -> ast.AST: return node
@@ -669,7 +575,6 @@ def _rewrite_loop_continues_to_returns(statements: Sequence[ast.stmt], *, return
     return tuple((cast(ast.stmt, rewriter.visit(copy.deepcopy(stmt))) for stmt in statements))
 
 class _BareReturnToExprRewriter(_LocalScopeNodeTransformer):
-    """Replace top-level bare `return` with `return <expr>`, refusing value returns."""
     def __init__(self, return_value: ast.expr) -> None:
         self._return_value = return_value
         self.saw_value_return = False
@@ -683,17 +588,10 @@ class _BareReturnToExprRewriter(_LocalScopeNodeTransformer):
 def _assigning_return_expr(target_names: tuple[str, ...]) -> ast.expr: return ast.Name(id=target_names[0], ctx=ast.Load()) if len(target_names) == 1 else ast.Tuple(elts=[ast.Name(id=name, ctx=ast.Load()) for name in target_names], ctx=ast.Load())
 
 def _rewrite_bare_returns_for_assigning_targets(statements: Sequence[ast.stmt], target_names: tuple[str, ...]) -> tuple[ast.stmt, ...] | None:
-    """Rewrite bare `return` statements (originating from loop `continue`) to return `target_names`.
-
-    Returns `None` if any top-level `return <value>` exists, since assigning-target
-    promotion cannot preserve an enclosing value return.
-    """
     rewriter = _BareReturnToExprRewriter(_assigning_return_expr(target_names))
-    rewritten = tuple((cast(ast.stmt, rewriter.visit(copy.deepcopy(stmt))) for stmt in statements))
-    return None if rewriter.saw_value_return else rewritten
+    return None if rewriter.saw_value_return else tuple((cast(ast.stmt, rewriter.visit(copy.deepcopy(stmt))) for stmt in statements))
 
 def _has_loop_break_or_yield(statements: Sequence[ast.stmt]) -> bool:
-    """Whether `statements` contains a `break` targeting the current loop or any `yield`."""
     stack: list[ast.AST] = list(statements)
     while stack:
         if isinstance((node := stack.pop()), (ast.Break, ast.Yield, ast.YieldFrom)): return True
@@ -707,10 +605,7 @@ def _is_not_none_guard_dumps(test: ast.expr) -> frozenset[str]:
     match test:
         case ast.Compare(left=left, ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]) if _is_pure_subject(left): return frozenset((ast.dump(left),))
         case ast.Compare(left=ast.Constant(value=None), ops=[ast.IsNot()], comparators=[right]) if _is_pure_subject(right): return frozenset((ast.dump(right),))
-        case ast.BoolOp(op=ast.And(), values=values):
-            found: set[str] = set()
-            for value in values: found.update(_is_not_none_guard_dumps(value))
-            return frozenset(found)
+        case ast.BoolOp(op=ast.And(), values=values): return frozenset((_item for value in values for _item in _is_not_none_guard_dumps(value)))
     return frozenset()
 
 def _is_none_guard_dump(test: ast.expr) -> str:
@@ -728,7 +623,6 @@ def _expr_proved_non_none(expr: ast.expr, non_none_dumps: frozenset[str], subjec
     return False
 
 def _uniform_pure_return_expr(statements: Sequence[ast.stmt]) -> ast.expr | None:
-    """When every non-nested `return` in `statements` yields the same pure constant or unreassigned local `Name`, return that expression; otherwise return `None`."""
     stored = names_stored_in(statements)
     uniform: ast.expr | None = None
     uniform_dump: str | None = None
@@ -789,7 +683,6 @@ def _all_returns_proved_non_none(statements: Sequence[ast.stmt], subject_dump: s
 def _with_loop_fallback_return(statements: Sequence[ast.stmt], fallback_expr: ast.expr) -> tuple[ast.stmt, ...]: return rewritten if _always_terminates((rewritten := _rewrite_loop_continues_to_returns(statements, return_value=copy.deepcopy(fallback_expr)))) else (*rewritten, ast.Return(value=copy.deepcopy(fallback_expr)))
 
 def _build_loop_return_site(first_test: ParsedTypeTest, arms: tuple[TypeTestArm, ...], default_body: tuple[ast.stmt, ...], replaced_nodes: tuple[ast.stmt, ...], test_nodes: tuple[ast.AST, ...], used_local_names: frozenset[str]) -> DispatchSite | None:
-    """Build `LoopBoolReturnDispatchSite` or `LoopNonNoneReturnDispatchSite` when every early return in the loop bodies is `True` or provably non-`None`."""
     all_bodies = (*(arm.body for arm in arms), default_body)
     if any((_has_loop_break_or_yield(body) for body in all_bodies)): return None
     if (uniform_return := _uniform_pure_return_expr((flat_stmts := tuple((stmt for body in all_bodies for stmt in body))))) is not None:
@@ -808,14 +701,11 @@ def _super_fallback_return(method_name: str, param_names: Sequence[str], *, is_a
     if is_async: call = ast.Await(value=call)
     return ast.Return(value=call)
 
-def _ends_with_continue_only(statements: Sequence[ast.stmt]) -> bool:
-    """Whether `statements` ends with `continue` and has no other loop-escaping jumps."""
-    return bool(statements) and isinstance(statements[-1], ast.Continue) and (not _has_loop_escape(statements[:-1]))
+def _ends_with_continue_only(statements: Sequence[ast.stmt]) -> bool: return bool(statements) and isinstance(statements[-1], ast.Continue) and (not _has_loop_escape(statements[:-1]))
 
 def _strip_trailing_continue(statements: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]: return tuple(remaining) if (remaining := statements[:-1]) else (ast.Pass(),)
 
 def _statement_list_children_with_fallthrough(block: list[ast.stmt]) -> list[tuple[list[ast.stmt], int, ast.stmt, bool, tuple[ast.Return, ...]]]:
-    """Every `(containing_list, index, stmt, in_loop_body, fallthrough_returns)` in `block`."""
     found: list[tuple[list[ast.stmt], int, ast.stmt, bool, tuple[ast.Return, ...]]] = []
     stack: list[tuple[list[ast.stmt], bool, tuple[ast.Return, ...]]] = [(block, False, ())]
     while stack:
@@ -838,167 +728,14 @@ def _statement_list_children_with_fallthrough(block: list[ast.stmt]) -> list[tup
                 case ast.Try(body=b, handlers=hs, orelse=o, finalbody=f):
                     stack.append((f, False, ()))
                     stack.append((o, False, ()))
-                    for h in hs: stack.append((h.body, False, ()))
+                    stack.extend(((h.body, False, ()) for h in hs))
                     stack.append((b, False, ()))
-                case ast.Match(cases=cases):
-                    for case in cases: stack.append((case.body, False, child_fallthrough))
+                case ast.Match(cases=cases): stack.extend(((case.body, False, child_fallthrough) for case in cases))
     return found
 
-def _statement_list_children(block: list[ast.stmt]) -> list[tuple[list[ast.stmt], int, ast.stmt, bool]]:
-    """Every `(containing_list, index, stmt, in_loop_body)` in `block` (excluding nested defs/classes)."""
-    return [(container, index, stmt, in_loop_body) for container, index, stmt, in_loop_body, _ in _statement_list_children_with_fallthrough(block)]
+def _statement_list_children(block: list[ast.stmt]) -> list[tuple[list[ast.stmt], int, ast.stmt, bool]]: return [(container, index, stmt, in_loop_body) for container, index, stmt, in_loop_body, _ in _statement_list_children_with_fallthrough(block)]
 
-def _polarity_bodies(negated: bool, hit_body: tuple[ast.stmt, ...], miss_body: tuple[ast.stmt, ...]) -> tuple[tuple[ast.stmt, ...], tuple[ast.stmt, ...]]:
-    """Order `(arm_body, default_body)` for a positive or negated type test."""
-    return (miss_body, hit_body) if negated else (hit_body, miss_body)
-
-def _extract_compound_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_fn_body: list[ast.stmt], test_line: int, in_loop_body: bool=False, preferred_tested_names: frozenset[str]=frozenset(), fallthrough_returns: tuple[ast.Return, ...]=(), parse_test: Callable[[ast.expr], ParsedTypeTest | None]=_parse_type_test) -> DispatchSite | None:
-    """Extract `if [PREFIX and/or] [not] TEST [and/or REST]:`."""
-    if isinstance((test_expr := stmt.test), ast.UnaryOp) and isinstance(test_expr.op, ast.Not) and isinstance(test_expr.operand, ast.BoolOp) and (len(test_expr.operand.values) >= 2):
-        test_expr = ast.BoolOp(op=ast.Or() if isinstance(test_expr.operand.op, ast.And) else ast.And(), values=[ast.copy_location(ast.UnaryOp(op=ast.Not(), operand=value), value) for value in test_expr.operand.values])
-    if not isinstance(test_expr, ast.BoolOp) or len(test_expr.values) < 2 or (len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If)): return None
-    first_value = test_expr.values[0]
-    first_candidate = parse_test(first_value) if first_value.lineno <= test_line <= (first_value.end_lineno or first_value.lineno) else None
-    if (first_test := (first_candidate if first_candidate is not None and _matches_preferred_tested(first_candidate, preferred_tested_names) else None)) is None:
-        if isinstance(test_expr.op, ast.Or):
-            match_index: int | None = None
-            matched_test: ParsedTypeTest | None = None
-            for idx, value in enumerate(test_expr.values[1:], start=1):
-                if (parsed := parse_test(value)) is not None and value.lineno <= test_line <= (value.end_lineno or value.lineno) and _matches_preferred_tested(parsed, preferred_tested_names):
-                    match_index = idx
-                    matched_test = parsed
-                    break
-            if match_index is None or matched_test is None: return None
-            prefix_values = test_expr.values[:match_index]
-            guard_expr: ast.expr = prefix_values[0] if len(prefix_values) == 1 else ast.BoolOp(op=ast.Or(), values=prefix_values)
-            suffix_values = test_expr.values[match_index + 1:]
-            suffix_expr: ast.expr | None = None if not suffix_values else suffix_values[0] if len(suffix_values) == 1 else ast.BoolOp(op=ast.Or(), values=suffix_values)
-            if stmt.orelse:
-                replaced = (stmt,)
-                if _has_any_return((stmt,)):
-                    if not (_always_terminates(stmt.body) and _always_terminates(stmt.orelse)): return None
-                    fallback_body: tuple[ast.stmt, ...] = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=list(stmt.orelse)),) if suffix_expr is not None else tuple(stmt.orelse)
-                    arm_body, default_body = _polarity_bodies(matched_test.negated, tuple(stmt.body), fallback_body)
-                    return PrefixGuardedOrDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=replaced, guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=True)
-                return None
-            if (tail := container[index + 1:]) and _always_terminates(stmt.body) and _always_terminates(tail):
-                replaced = tuple(container[index:])
-                fallback_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]), *tail) if suffix_expr is not None else tuple(tail)
-                arm_body, default_body = _polarity_bodies(matched_test.negated, tuple(stmt.body), fallback_body)
-                return PrefixGuardedOrDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=replaced, guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=_has_any_return(replaced))
-            if container is whole_fn_body and tail and _always_void_terminates(stmt.body) and (not _has_value_return(tail)):
-                stripped = _strip_trailing_bare_return(stmt.body)
-                fallback_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]), *tail) if suffix_expr is not None else tuple(tail)
-                arm_body, default_body = _polarity_bodies(matched_test.negated, stripped, fallback_body)
-                return PrefixGuardedOrDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=tuple(container[index:]), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False)
-            if in_loop_body and tail and _ends_with_continue_only(stmt.body) and (not _has_non_continue_loop_escape(tail)):
-                stripped = _strip_trailing_continue(stmt.body)
-                rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-                fallback_body = (ast.If(test=suffix_expr, body=[*stmt.body[:-1], ast.Return(value=None)], orelse=[]), *rewritten_tail) if suffix_expr is not None else rewritten_tail
-                arm_body, default_body = _polarity_bodies(matched_test.negated, stripped, fallback_body)
-                return PrefixGuardedOrDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=tuple(container[index:]), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False)
-            if not _has_any_return(stmt.body) and (not _has_loop_escape(stmt.body)):
-                fallback_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),) if suffix_expr is not None else (ast.Pass(),)
-                arm_body, default_body = _polarity_bodies(matched_test.negated, tuple(stmt.body), fallback_body)
-                return OrElseGuardedStatementDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=(stmt,), guard_expr=guard_expr, guard_body=tuple(stmt.body))
-            return None
-        if not isinstance(test_expr.op, ast.And): return None
-        match_index = None
-        matched_test = None
-        for idx, value in enumerate(test_expr.values[1:], start=1):
-            if (parsed := parse_test(value)) is not None and value.lineno <= test_line <= (value.end_lineno or value.lineno) and _matches_preferred_tested(parsed, preferred_tested_names):
-                match_index = idx
-                matched_test = parsed
-                break
-        if match_index is None or matched_test is None: return None
-        prefix_values = test_expr.values[:match_index]
-        guard_expr = prefix_values[0] if len(prefix_values) == 1 else ast.BoolOp(op=ast.And(), values=prefix_values)
-        suffix_values = test_expr.values[match_index + 1:]
-        suffix_expr: ast.expr | None = None if not suffix_values else suffix_values[0] if len(suffix_values) == 1 else ast.BoolOp(op=ast.And(), values=suffix_values)
-        if stmt.orelse:
-            if _always_terminates(stmt.body) and _has_any_return(stmt.body) and (not _has_break_or_continue(stmt.body)) and ((fallback := _trivial_pure_return(stmt.orelse)) is not None):
-                hit_body: tuple[ast.stmt, ...] = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[fallback]),) if suffix_expr is not None else tuple(stmt.body)
-                arm_body, default_body = _polarity_bodies(matched_test.negated, hit_body, (fallback,))
-                return PrefixGuardedAndReturningDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=(stmt,), guard_expr=guard_expr, fallback_return=fallback)
-            if _is_pure_subject(matched_test.subject) and _subject_root_name(matched_test.subject) is not None and all((_is_pure_independent_guard(val, matched_test.subject) for val in prefix_values)):
-                other_values = [*prefix_values, *suffix_values]
-                other_expr: ast.expr = other_values[0] if len(other_values) == 1 else ast.BoolOp(op=ast.And(), values=other_values)
-                cond_body: tuple[ast.stmt, ...] = (ast.If(test=other_expr, body=list(stmt.body), orelse=list(stmt.orelse)),)
-                arm_body, default_body = _polarity_bodies(matched_test.negated, cond_body, tuple(stmt.orelse))
-                return _build_statement_site(matched_test, (matched_test.arm(arm_body),), default_body, (stmt,), container is whole_fn_body and len(whole_fn_body) == 1, (matched_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
-            return None
-        if ((tail := container[index + 1:]) or fallthrough_returns) and _always_terminates(stmt.body) and _has_any_return(stmt.body) and (not _has_break_or_continue(stmt.body)) and ((fallback := (_trivial_pure_return(tail) if tail else fallthrough_returns[0])) is not None):
-            hit_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[fallback]),) if suffix_expr is not None else tuple(stmt.body)
-            arm_body, default_body = _polarity_bodies(matched_test.negated, hit_body, (fallback,))
-            return PrefixGuardedAndReturningDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=tuple(container[index:]) if tail else (stmt,), guard_expr=guard_expr, fallback_return=fallback)
-        if tail and _always_terminates(tail) and (_always_terminates(stmt.body) or _has_any_return(stmt.body)) and (not _has_break_or_continue(stmt.body)) and (not _has_break_or_continue(tail)) and _is_pure_subject(matched_test.subject) and (_subject_root_name(matched_test.subject) is not None) and all((_is_pure_independent_guard(val, matched_test.subject) for val in prefix_values)):
-            other_values = [*prefix_values, *suffix_values]
-            other_expr = other_values[0] if len(other_values) == 1 else ast.BoolOp(op=ast.And(), values=other_values)
-            cond_body = (ast.If(test=other_expr, body=list(stmt.body), orelse=[]), *tail)
-            arm_body, default_body = _polarity_bodies(matched_test.negated, cond_body, tuple(tail))
-            return _build_statement_site(matched_test, (matched_test.arm(arm_body),), default_body, tuple(container[index:]), container is whole_fn_body and index == 0, (matched_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
-        if _has_any_return(stmt.body) or _has_loop_escape(stmt.body): return None
-        hit_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),) if suffix_expr is not None else tuple(stmt.body)
-        arm_body, default_body = _polarity_bodies(matched_test.negated, hit_body, (ast.Pass(),))
-        return PrefixGuardedStatementDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=(stmt,), guard_expr=guard_expr)
-    rest_values = test_expr.values[1:]
-    rest_expr: ast.expr = rest_values[0] if len(rest_values) == 1 else ast.BoolOp(op=test_expr.op, values=rest_values)
-    if isinstance(test_expr.op, ast.And):
-        tail = container[index + 1:]
-        if stmt.orelse:
-            hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=list(stmt.orelse)),)
-            arm_body, default_body = _polarity_bodies(first_test.negated, hit_body, tuple(stmt.orelse))
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            return _build_statement_site(first_test, (first_test.arm(arm_body),), default_body, (stmt,), is_whole, (first_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
-        if tail and _always_terminates(tail) and (_always_terminates(stmt.body) or _has_any_return(stmt.body)) and (not _has_break_or_continue(stmt.body)) and (not _has_break_or_continue(tail)):
-            tail_tuple = tuple(tail)
-            if not first_test.negated and names_stored_in(stmt.body).isdisjoint(names_loaded_in(tail_tuple)):
-                return ReturningStatementDispatchSite(subject=first_test.subject, kind=first_test.kind, arms=(first_test.arm((ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),), first_test.exact, falls_through_to_default=True),), default_body=tail_tuple, is_whole_function=container is whole_fn_body and index == 0, test_nodes=(first_test.test_node,), replaced_nodes=tuple(container[index:]))
-            hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *tail)
-            arm_body, default_body = _polarity_bodies(first_test.negated, hit_body, tail_tuple)
-            return _build_statement_site(first_test, (TypeTestArm(first_test.tested_exprs, arm_body),), default_body, tuple(container[index:]), container is whole_fn_body and index == 0, (first_test.test_node,))
-        if container is whole_fn_body and tail and _always_void_terminates(stmt.body) and (not _has_value_return(tail)):
-            hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *tail)
-            arm_body, default_body = _polarity_bodies(first_test.negated, hit_body, tuple(tail))
-            return StatementDispatchSite(subject=first_test.subject, kind=first_test.kind, arms=(first_test.arm(arm_body),), default_body=default_body, is_whole_function=index == 0, test_nodes=(first_test.test_node,), replaced_nodes=tuple(container[index:]))
-        if in_loop_body and tail and _ends_with_continue_only(stmt.body) and (not _has_non_continue_loop_escape(tail)):
-            rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-            hit_body = (ast.If(test=rest_expr, body=list(_strip_trailing_continue(stmt.body)), orelse=list(rewritten_tail)),)
-            arm_body, default_body = _polarity_bodies(first_test.negated, hit_body, rewritten_tail)
-            return StatementDispatchSite(subject=first_test.subject, kind=first_test.kind, arms=(first_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(first_test.test_node,), replaced_nodes=tuple(container[index:]))
-        if not _has_any_return(stmt.body) and (not _has_loop_escape(stmt.body)):
-            hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),)
-            arm_body, default_body = _polarity_bodies(first_test.negated, hit_body, (ast.Pass(),))
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            return StatementDispatchSite(subject=first_test.subject, kind=first_test.kind, arms=(first_test.arm(arm_body),), default_body=default_body, is_whole_function=is_whole, test_nodes=(first_test.test_node,), replaced_nodes=(stmt,))
-        return None
-    if isinstance(test_expr.op, ast.Or):
-        tail = container[index + 1:]
-        if stmt.orelse:
-            miss_body: tuple[ast.stmt, ...] = (ast.If(test=rest_expr, body=list(stmt.body), orelse=list(stmt.orelse)),)
-            arm_body, default_body = _polarity_bodies(first_test.negated, tuple(stmt.body), miss_body)
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            return _build_statement_site(first_test, (first_test.arm(arm_body),), default_body, (stmt,), is_whole, (first_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
-        if tail and _always_terminates(tail) and (_always_terminates(stmt.body) or _has_any_return(stmt.body)):
-            miss_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *tail)
-            arm_body, default_body = _polarity_bodies(first_test.negated, tuple(stmt.body), miss_body)
-            return _build_statement_site(first_test, (first_test.arm(arm_body),), default_body, tuple(container[index:]), container is whole_fn_body and index == 0, (first_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
-        if container is whole_fn_body and tail and _always_void_terminates(stmt.body) and (not _has_value_return(tail)):
-            miss_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *tail)
-            arm_body, default_body = _polarity_bodies(first_test.negated, _strip_trailing_bare_return(stmt.body), miss_body)
-            return StatementDispatchSite(subject=first_test.subject, kind=first_test.kind, arms=(first_test.arm(arm_body),), default_body=default_body, is_whole_function=index == 0, test_nodes=(first_test.test_node,), replaced_nodes=tuple(container[index:]))
-        if in_loop_body and tail and _ends_with_continue_only(stmt.body) and (not _has_non_continue_loop_escape(tail)):
-            rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-            miss_body = (ast.If(test=rest_expr, body=list(_strip_trailing_continue(stmt.body)), orelse=list(rewritten_tail)),)
-            arm_body, default_body = _polarity_bodies(first_test.negated, _strip_trailing_continue(stmt.body), miss_body)
-            return StatementDispatchSite(subject=first_test.subject, kind=first_test.kind, arms=(first_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(first_test.test_node,), replaced_nodes=tuple(container[index:]))
-        if not _has_any_return(stmt.body) and (not _has_loop_escape(stmt.body)):
-            miss_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),)
-            arm_body, default_body = _polarity_bodies(first_test.negated, tuple(stmt.body), miss_body)
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            return StatementDispatchSite(subject=first_test.subject, kind=first_test.kind, arms=(first_test.arm(arm_body),), default_body=default_body, is_whole_function=is_whole, test_nodes=(first_test.test_node,), replaced_nodes=(stmt,))
-        return None
-    return None
+def _polarity_bodies(negated: bool, hit_body: tuple[ast.stmt, ...], miss_body: tuple[ast.stmt, ...]) -> tuple[tuple[ast.stmt, ...], tuple[ast.stmt, ...]]: return (miss_body, hit_body) if negated else (hit_body, miss_body)
 
 def _contains_type_test_on(node: ast.AST, subject_dump: str, parse_test: Callable[[ast.expr], ParsedTypeTest | None]=_parse_type_test) -> bool:
     for child in ast.walk(node):
@@ -1007,7 +744,151 @@ def _contains_type_test_on(node: ast.AST, subject_dump: str, parse_test: Callabl
 
 def _extract_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_fn_body: list[ast.stmt], test_line: int, in_loop_body: bool=False, preferred_tested_names: frozenset[str]=frozenset(), fallthrough_returns: tuple[ast.Return, ...]=(), used_local_names: frozenset[str]=frozenset(), parse_test: Callable[[ast.expr], ParsedTypeTest | None]=_parse_type_test, prefer_raise_guard: bool=False) -> DispatchSite | None:
     if (first_test := parse_test(stmt.test)) is None:
-        return _extract_compound_if_site(container, index, stmt, whole_fn_body, test_line, in_loop_body=in_loop_body, preferred_tested_names=preferred_tested_names, fallthrough_returns=fallthrough_returns, parse_test=parse_test)
+        if isinstance((test_expr := stmt.test), ast.UnaryOp) and isinstance(test_expr.op, ast.Not) and isinstance(test_expr.operand, ast.BoolOp) and (len(test_expr.operand.values) >= 2):
+            test_expr = ast.BoolOp(op=ast.Or() if isinstance(test_expr.operand.op, ast.And) else ast.And(), values=[ast.copy_location(ast.UnaryOp(op=ast.Not(), operand=value), value) for value in test_expr.operand.values])
+        if not isinstance(test_expr, ast.BoolOp) or len(test_expr.values) < 2 or (len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If)): return None
+        first_value = test_expr.values[0]
+        first_candidate = parse_test(first_value) if first_value.lineno <= test_line <= (first_value.end_lineno or first_value.lineno) else None
+        if (_first_test := (first_candidate if first_candidate is not None and _matches_preferred_tested(first_candidate, preferred_tested_names) else None)) is None:
+            if isinstance(test_expr.op, ast.Or):
+                match_index: int | None = None
+                matched_test: ParsedTypeTest | None = None
+                for idx, value in enumerate(test_expr.values[1:], start=1):
+                    if (parsed := parse_test(value)) is not None and value.lineno <= test_line <= (value.end_lineno or value.lineno) and _matches_preferred_tested(parsed, preferred_tested_names):
+                        match_index = idx
+                        matched_test = parsed
+                        break
+                if match_index is None or matched_test is None: return None
+                prefix_values = test_expr.values[:match_index]
+                guard_expr: ast.expr = prefix_values[0] if len(prefix_values) == 1 else ast.BoolOp(op=ast.Or(), values=prefix_values)
+                suffix_values = test_expr.values[match_index + 1:]
+                suffix_expr: ast.expr | None = None if not suffix_values else suffix_values[0] if len(suffix_values) == 1 else ast.BoolOp(op=ast.Or(), values=suffix_values)
+                if stmt.orelse:
+                    _replaced = (stmt,)
+                    if _has_any_return((stmt,)):
+                        if not (_always_terminates(stmt.body) and _always_terminates(stmt.orelse)): return None
+                        fallback_body: tuple[ast.stmt, ...] = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=list(stmt.orelse)),) if suffix_expr is not None else tuple(stmt.orelse)
+                        arm_body, default_body = _polarity_bodies(matched_test.negated, tuple(stmt.body), fallback_body)
+                        return PrefixGuardedOrDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=_replaced, guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=True)
+                    return None
+                if (_tail := container[index + 1:]) and _always_terminates(stmt.body) and _always_terminates(_tail):
+                    _replaced = tuple(container[index:])
+                    fallback_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]), *_tail) if suffix_expr is not None else tuple(_tail)
+                    arm_body, default_body = _polarity_bodies(matched_test.negated, tuple(stmt.body), fallback_body)
+                    return PrefixGuardedOrDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=_replaced, guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=_has_any_return(_replaced))
+                if container is whole_fn_body and _tail and _always_void_terminates(stmt.body) and (not _has_value_return(_tail)):
+                    stripped = _strip_trailing_bare_return(stmt.body)
+                    fallback_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]), *_tail) if suffix_expr is not None else tuple(_tail)
+                    arm_body, default_body = _polarity_bodies(matched_test.negated, stripped, fallback_body)
+                    return PrefixGuardedOrDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=tuple(container[index:]), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False)
+                if in_loop_body and _tail and _ends_with_continue_only(stmt.body) and (not _has_non_continue_loop_escape(_tail)):
+                    stripped = _strip_trailing_continue(stmt.body)
+                    _rewritten_tail = _rewrite_loop_continues_to_returns(_tail)
+                    fallback_body = (ast.If(test=suffix_expr, body=[*stmt.body[:-1], ast.Return(value=None)], orelse=[]), *_rewritten_tail) if suffix_expr is not None else _rewritten_tail
+                    arm_body, default_body = _polarity_bodies(matched_test.negated, stripped, fallback_body)
+                    return PrefixGuardedOrDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=tuple(container[index:]), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False)
+                if not _has_any_return(stmt.body) and (not _has_loop_escape(stmt.body)):
+                    fallback_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),) if suffix_expr is not None else (ast.Pass(),)
+                    arm_body, default_body = _polarity_bodies(matched_test.negated, tuple(stmt.body), fallback_body)
+                    return OrElseGuardedStatementDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=(stmt,), guard_expr=guard_expr, guard_body=tuple(stmt.body))
+                return None
+            if not isinstance(test_expr.op, ast.And): return None
+            match_index = None
+            matched_test = None
+            for idx, value in enumerate(test_expr.values[1:], start=1):
+                if (parsed := parse_test(value)) is not None and value.lineno <= test_line <= (value.end_lineno or value.lineno) and _matches_preferred_tested(parsed, preferred_tested_names):
+                    match_index = idx
+                    matched_test = parsed
+                    break
+            if match_index is None or matched_test is None: return None
+            prefix_values = test_expr.values[:match_index]
+            guard_expr = prefix_values[0] if len(prefix_values) == 1 else ast.BoolOp(op=ast.And(), values=prefix_values)
+            suffix_values = test_expr.values[match_index + 1:]
+            suffix_expr: ast.expr | None = None if not suffix_values else suffix_values[0] if len(suffix_values) == 1 else ast.BoolOp(op=ast.And(), values=suffix_values)
+            if stmt.orelse:
+                if _always_terminates(stmt.body) and _has_any_return(stmt.body) and (not _has_break_or_continue(stmt.body)) and ((fallback := _trivial_pure_return(stmt.orelse)) is not None):
+                    hit_body: tuple[ast.stmt, ...] = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[fallback]),) if suffix_expr is not None else tuple(stmt.body)
+                    arm_body, default_body = _polarity_bodies(matched_test.negated, hit_body, (fallback,))
+                    return PrefixGuardedAndReturningDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=(stmt,), guard_expr=guard_expr, fallback_return=fallback)
+                if _is_pure_subject(matched_test.subject) and _subject_root_name(matched_test.subject) is not None and all((_is_pure_independent_guard(val, matched_test.subject) for val in prefix_values)):
+                    other_values = [*prefix_values, *suffix_values]
+                    other_expr: ast.expr = other_values[0] if len(other_values) == 1 else ast.BoolOp(op=ast.And(), values=other_values)
+                    cond_body: tuple[ast.stmt, ...] = (ast.If(test=other_expr, body=list(stmt.body), orelse=list(stmt.orelse)),)
+                    arm_body, default_body = _polarity_bodies(matched_test.negated, cond_body, tuple(stmt.orelse))
+                    return _build_statement_site(matched_test, (matched_test.arm(arm_body),), default_body, (stmt,), container is whole_fn_body and len(whole_fn_body) == 1, (matched_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
+                return None
+            if ((_tail := container[index + 1:]) or fallthrough_returns) and _always_terminates(stmt.body) and _has_any_return(stmt.body) and (not _has_break_or_continue(stmt.body)) and ((fallback := (_trivial_pure_return(_tail) if _tail else fallthrough_returns[0])) is not None):
+                hit_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[fallback]),) if suffix_expr is not None else tuple(stmt.body)
+                arm_body, default_body = _polarity_bodies(matched_test.negated, hit_body, (fallback,))
+                return PrefixGuardedAndReturningDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=tuple(container[index:]) if _tail else (stmt,), guard_expr=guard_expr, fallback_return=fallback)
+            if _tail and _always_terminates(_tail) and (_always_terminates(stmt.body) or _has_any_return(stmt.body)) and (not _has_break_or_continue(stmt.body)) and (not _has_break_or_continue(_tail)) and _is_pure_subject(matched_test.subject) and (_subject_root_name(matched_test.subject) is not None) and all((_is_pure_independent_guard(val, matched_test.subject) for val in prefix_values)):
+                other_values = [*prefix_values, *suffix_values]
+                other_expr = other_values[0] if len(other_values) == 1 else ast.BoolOp(op=ast.And(), values=other_values)
+                cond_body = (ast.If(test=other_expr, body=list(stmt.body), orelse=[]), *_tail)
+                arm_body, default_body = _polarity_bodies(matched_test.negated, cond_body, tuple(_tail))
+                return _build_statement_site(matched_test, (matched_test.arm(arm_body),), default_body, tuple(container[index:]), container is whole_fn_body and index == 0, (matched_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
+            if _has_any_return(stmt.body) or _has_loop_escape(stmt.body): return None
+            hit_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),) if suffix_expr is not None else tuple(stmt.body)
+            arm_body, default_body = _polarity_bodies(matched_test.negated, hit_body, (ast.Pass(),))
+            return PrefixGuardedStatementDispatchSite(subject=matched_test.subject, kind=matched_test.kind, arms=(matched_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched_test.test_node,), replaced_nodes=(stmt,), guard_expr=guard_expr)
+        rest_values = test_expr.values[1:]
+        rest_expr: ast.expr = rest_values[0] if len(rest_values) == 1 else ast.BoolOp(op=test_expr.op, values=rest_values)
+        if isinstance(test_expr.op, ast.And):
+            _tail = container[index + 1:]
+            if stmt.orelse:
+                hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=list(stmt.orelse)),)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, hit_body, tuple(stmt.orelse))
+                _is_whole = container is whole_fn_body and len(whole_fn_body) == 1
+                return _build_statement_site(_first_test, (_first_test.arm(arm_body),), default_body, (stmt,), _is_whole, (_first_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
+            if _tail and _always_terminates(_tail) and (_always_terminates(stmt.body) or _has_any_return(stmt.body)) and (not _has_break_or_continue(stmt.body)) and (not _has_break_or_continue(_tail)):
+                tail_tuple = tuple(_tail)
+                if not _first_test.negated and names_stored_in(stmt.body).isdisjoint(names_loaded_in(tail_tuple)):
+                    return ReturningStatementDispatchSite(subject=_first_test.subject, kind=_first_test.kind, arms=(_first_test.arm((ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),), _first_test.exact, falls_through_to_default=True),), default_body=tail_tuple, is_whole_function=container is whole_fn_body and index == 0, test_nodes=(_first_test.test_node,), replaced_nodes=tuple(container[index:]))
+                hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *_tail)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, hit_body, tail_tuple)
+                return _build_statement_site(_first_test, (TypeTestArm(_first_test.tested_exprs, arm_body),), default_body, tuple(container[index:]), container is whole_fn_body and index == 0, (_first_test.test_node,))
+            if container is whole_fn_body and _tail and _always_void_terminates(stmt.body) and (not _has_value_return(_tail)):
+                hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *_tail)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, hit_body, tuple(_tail))
+                return StatementDispatchSite(subject=_first_test.subject, kind=_first_test.kind, arms=(_first_test.arm(arm_body),), default_body=default_body, is_whole_function=index == 0, test_nodes=(_first_test.test_node,), replaced_nodes=tuple(container[index:]))
+            if in_loop_body and _tail and _ends_with_continue_only(stmt.body) and (not _has_non_continue_loop_escape(_tail)):
+                _rewritten_tail = _rewrite_loop_continues_to_returns(_tail)
+                hit_body = (ast.If(test=rest_expr, body=list(_strip_trailing_continue(stmt.body)), orelse=list(_rewritten_tail)),)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, hit_body, _rewritten_tail)
+                return StatementDispatchSite(subject=_first_test.subject, kind=_first_test.kind, arms=(_first_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(_first_test.test_node,), replaced_nodes=tuple(container[index:]))
+            if not _has_any_return(stmt.body) and (not _has_loop_escape(stmt.body)):
+                hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, hit_body, (ast.Pass(),))
+                _is_whole = container is whole_fn_body and len(whole_fn_body) == 1
+                return StatementDispatchSite(subject=_first_test.subject, kind=_first_test.kind, arms=(_first_test.arm(arm_body),), default_body=default_body, is_whole_function=_is_whole, test_nodes=(_first_test.test_node,), replaced_nodes=(stmt,))
+            return None
+        if isinstance(test_expr.op, ast.Or):
+            _tail = container[index + 1:]
+            if stmt.orelse:
+                miss_body: tuple[ast.stmt, ...] = (ast.If(test=rest_expr, body=list(stmt.body), orelse=list(stmt.orelse)),)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, tuple(stmt.body), miss_body)
+                _is_whole = container is whole_fn_body and len(whole_fn_body) == 1
+                return _build_statement_site(_first_test, (_first_test.arm(arm_body),), default_body, (stmt,), _is_whole, (_first_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
+            if _tail and _always_terminates(_tail) and (_always_terminates(stmt.body) or _has_any_return(stmt.body)):
+                miss_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *_tail)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, tuple(stmt.body), miss_body)
+                return _build_statement_site(_first_test, (_first_test.arm(arm_body),), default_body, tuple(container[index:]), container is whole_fn_body and index == 0, (_first_test.test_node,), container=container, index=index, whole_fn_body=whole_fn_body)
+            if container is whole_fn_body and _tail and _always_void_terminates(stmt.body) and (not _has_value_return(_tail)):
+                miss_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *_tail)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, _strip_trailing_bare_return(stmt.body), miss_body)
+                return StatementDispatchSite(subject=_first_test.subject, kind=_first_test.kind, arms=(_first_test.arm(arm_body),), default_body=default_body, is_whole_function=index == 0, test_nodes=(_first_test.test_node,), replaced_nodes=tuple(container[index:]))
+            if in_loop_body and _tail and _ends_with_continue_only(stmt.body) and (not _has_non_continue_loop_escape(_tail)):
+                _rewritten_tail = _rewrite_loop_continues_to_returns(_tail)
+                miss_body = (ast.If(test=rest_expr, body=list(_strip_trailing_continue(stmt.body)), orelse=list(_rewritten_tail)),)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, _strip_trailing_continue(stmt.body), miss_body)
+                return StatementDispatchSite(subject=_first_test.subject, kind=_first_test.kind, arms=(_first_test.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(_first_test.test_node,), replaced_nodes=tuple(container[index:]))
+            if not _has_any_return(stmt.body) and (not _has_loop_escape(stmt.body)):
+                miss_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),)
+                arm_body, default_body = _polarity_bodies(_first_test.negated, tuple(stmt.body), miss_body)
+                _is_whole = container is whole_fn_body and len(whole_fn_body) == 1
+                return StatementDispatchSite(subject=_first_test.subject, kind=_first_test.kind, arms=(_first_test.arm(arm_body),), default_body=default_body, is_whole_function=_is_whole, test_nodes=(_first_test.test_node,), replaced_nodes=(stmt,))
+            return None
+        return None
     if not _matches_preferred_tested(first_test, preferred_tested_names): return None
     subject_dump = ast.dump(first_test.subject)
     replaced: tuple[ast.stmt, ...]
@@ -1042,9 +923,7 @@ def _extract_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_
             if _contains_type_test_on(branch, subject_dump): return None
             break
         if branch_test.negated: return None
-        same_subject = ast.dump(branch_test.subject) == subject_dump
-        same_kind = type(branch_test.kind) is type(first_test.kind)
-        if not (same_subject and same_kind):
+        if not (ast.dump(branch_test.subject) == subject_dump and type(branch_test.kind) is type(first_test.kind)):
             if _contains_type_test_on(branch, subject_dump): return None
             break
         arms_list.append(branch_test.arm(tuple(branch.body)))
@@ -1158,18 +1037,13 @@ def _extract_match_pattern_classes(pattern: ast.pattern) -> _ExtractedMatchClass
 def _is_pass_only(statements: Sequence[ast.stmt]) -> bool: return len(statements) == 1 and isinstance(statements[0], ast.Pass)
 def _is_dispatchable_match_subject(expr: ast.expr) -> bool: return all((not isinstance(node, (ast.Yield, ast.YieldFrom, ast.NamedExpr, ast.Lambda)) for node in ast.walk(expr)))
 
-def _expr_occurs_in_nodes(expr_dump: str, nodes: Sequence[ast.AST]) -> bool:
-    for root in nodes:
-        for node in ast.walk(root):
-            if isinstance(node, ast.expr) and ast.dump(node) == expr_dump: return True
-    return False
+def _expr_occurs_in_nodes(expr_dump: str, nodes: Sequence[ast.AST]) -> bool: return any((isinstance(node, ast.expr) and ast.dump(node) == expr_dump for root in nodes for node in ast.walk(root)))
 
 def _build_match_arm_body(subject: ast.expr, extracted: _ExtractedMatchClassCase, guard: ast.expr | None, case_body: tuple[ast.stmt, ...], fallback_body: tuple[ast.stmt, ...]) -> tuple[ast.stmt, ...]:
     if not extracted.has_subpatterns:
         binding_stmts: tuple[ast.stmt, ...] = tuple((ast.Assign(targets=[ast.Name(id=cast(str, cast(ast.MatchAs, pat).name), ctx=ast.Store())], value=ast.Attribute(value=copy.deepcopy(subject), attr=attr, ctx=ast.Load())) for attr, pat in zip(extracted.kwd_attrs, extracted.kwd_patterns, strict=True)))
         if guard is None: return (*binding_stmts, *case_body)
-        orelse = [] if _is_pass_only(fallback_body) else list(fallback_body)
-        return (*binding_stmts, ast.If(test=copy.deepcopy(guard), body=list(case_body), orelse=orelse))
+        return (*binding_stmts, ast.If(test=copy.deepcopy(guard), body=list(case_body), orelse=[] if _is_pass_only(fallback_body) else list(fallback_body)))
     if len((attr_exprs := [ast.Attribute(value=copy.deepcopy(subject), attr=attr, ctx=ast.Load()) for attr in extracted.kwd_attrs])) == 1:
         inner_subject: ast.expr = attr_exprs[0]
         inner_pattern: ast.pattern = copy.deepcopy(extracted.kwd_patterns[0])
@@ -1219,7 +1093,6 @@ def _extract_match_site(container: list[ast.stmt], index: int, stmt: ast.Match, 
     return finalize(tuple(tail), tuple(container[index:]), container is whole_fn_body and index == 0, include_container=True) if tail and _always_terminates(tail) and (all((_always_terminates(body) for _ex, _g, body in raw_arms)) or any((_has_any_return(body) for _ex, _g, body in raw_arms))) else finalize(tuple(tail), tuple(container[index:]), index == 0, strip_bare_return=True) if container is whole_fn_body and tail and all((_always_void_terminates(body) for _ex, _g, body in raw_arms)) and (not _has_value_return(tail)) else finalize(_rewrite_loop_continues_to_returns(tail), tuple(container[index:]), False, strip_continue=True) if in_loop_body and tail and all((_ends_with_continue_only(body) for _ex, _g, body in raw_arms)) and (not _has_non_continue_loop_escape(tail)) else finalize(fallthrough_returns, (stmt,), False) if not tail and fallthrough_returns and all((_always_terminates(body) for _ex, _g, body in raw_arms)) and any((_has_any_return(body) for _ex, _g, body in raw_arms)) else finalize((ast.Pass(),), (stmt,), container is whole_fn_body and len(whole_fn_body) == 1) if not any((_has_any_return(body) for _ex, _g, body in raw_arms)) else None
 
 def _is_pure_short_circuit_expr(expr: ast.expr) -> bool:
-    """Whether `expr` is a side-effect-free literal or pure name/attribute chain safe to retain at an `IfExp` guard."""
     match expr:
         case ast.Constant() | ast.Tuple(elts=[]) | ast.List(elts=[]) | ast.Set(elts=[]) | ast.Dict(keys=[]): return True
     return _is_pure_subject(expr)
@@ -1238,8 +1111,7 @@ def _extract_ternary_site(node: ast.IfExp, is_whole_return: bool, test_line: int
     match_idx: int | None = None
     matched: ParsedTypeTest | None = None
     for idx, value in enumerate(node.test.values):
-        if test_line is not None and (not value.lineno <= test_line <= (value.end_lineno or value.lineno)): continue
-        if (candidate := parse_test(value)) is not None and _matches_preferred_tested(candidate, preferred_tested_names):
+        if not (test_line is not None and (not value.lineno <= test_line <= (value.end_lineno or value.lineno))) and (candidate := parse_test(value)) is not None and _matches_preferred_tested(candidate, preferred_tested_names):
             match_idx = idx
             matched = candidate
             break
@@ -1268,7 +1140,6 @@ def _extract_ternary_site(node: ast.IfExp, is_whole_return: bool, test_line: int
     return None
 
 def _extract_multi_test_boolop_site(expr: ast.BoolOp, is_whole_return: bool, test_line: int | None=None) -> BooleanPredicateDispatchSite | None:
-    """Extract multi-arm same-subject `BoolOp` chains (`T1 or (T2 and C)`, `not T1 or T2`, `T1 and not T2`, `not T1 and not T2`) into one polymorphic predicate dispatch."""
     values = expr.values
     is_or = isinstance(expr.op, ast.Or)
     for start_idx, first_val in enumerate(values):
@@ -1346,7 +1217,6 @@ def _extract_multi_test_boolop_site(expr: ast.BoolOp, is_whole_return: bool, tes
     return None
 
 def _extract_boolean_expr_site(expr: ast.expr, is_whole_return: bool, test_line: int | None=None, preferred_tested_names: frozenset[str]=frozenset(), parse_test: Callable[[ast.expr], ParsedTypeTest | None]=_parse_type_test, allow_bare: bool=True, allow_multi: bool=True) -> BooleanPredicateDispatchSite | None:
-    """Extract bare `isinstance(x, Sub)` or compound `[PREFIX and/or] isinstance(x, Sub) [and/or REST]`."""
     if (parsed := (parse_test(expr) if allow_bare else None)) is not None:
         if not _matches_preferred_tested(parsed, preferred_tested_names): return None
         true_val = not parsed.negated
@@ -1357,8 +1227,7 @@ def _extract_boolean_expr_site(expr: ast.expr, is_whole_return: bool, test_line:
     match_idx: int | None = None
     matched: ParsedTypeTest | None = None
     for idx, value in enumerate(expr.values):
-        if test_line is not None and (not value.lineno <= test_line <= (value.end_lineno or value.lineno)): continue
-        if (candidate := parse_test(value)) is not None and _matches_preferred_tested(candidate, preferred_tested_names):
+        if not (test_line is not None and (not value.lineno <= test_line <= (value.end_lineno or value.lineno))) and (candidate := parse_test(value)) is not None and _matches_preferred_tested(candidate, preferred_tested_names):
             match_idx = idx
             matched = candidate
             break
@@ -1409,8 +1278,7 @@ def _find_dispatch_site_pass(function: FunctionNode, test_line: int, preferred_t
         if isinstance(node, CONDITIONAL_BRANCH_NODES):
             branch_tests.add(id(node.test))
             excluded_bare_tests.add(id(node.test))
-            if isinstance(node.test, ast.BoolOp):
-                for val in node.test.values: excluded_bare_tests.add(id(val))
+            if isinstance(node.test, ast.BoolOp): excluded_bare_tests.update((id(val) for val in node.test.values))
         elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and (_parse_type_test(node) is not None): excluded_bare_tests.add(id(node.operand))
     for node in ast.walk(function):
         if isinstance(node, ast.IfExp) and node.test.lineno <= test_line <= (node.test.end_lineno or node.test.lineno) and ((extracted := _extract_ternary_site(node, is_whole_return=False, test_line=test_line, preferred_tested_names=preferred_tested_names)) is not None) and extracted.has_single_evaluation_subject():
@@ -1424,11 +1292,9 @@ def _find_dispatch_site_pass(function: FunctionNode, test_line: int, preferred_t
     return None
 
 def find_dispatch_site(function: FunctionNode, test_line: int, *, preferred_tested_names: frozenset[str]=frozenset()) -> DispatchSite | None:
-    """Locate the normalized type-test dispatch in `function` whose test sits on `test_line`."""
     return found if (found := _find_dispatch_site_pass(function, test_line, preferred_tested_names)) is not None or not preferred_tested_names else _find_dispatch_site_pass(function, test_line, frozenset())
 
 def _function_declared_outer_scope_names(function: FunctionNode) -> tuple[frozenset[str], frozenset[str]]:
-    """Return `(global_names, nonlocal_names)` declared directly in `function`'s own scope."""
     global_names: set[str] = set()
     nonlocal_names: set[str] = set()
     stack: list[ast.AST] = list(function.body)
@@ -1441,7 +1307,6 @@ def _function_declared_outer_scope_names(function: FunctionNode) -> tuple[frozen
     return (frozenset(global_names), frozenset(nonlocal_names))
 
 def _body_mutated_names(body: Sequence[ast.stmt]) -> frozenset[str]:
-    """Names bound, augmented, or deleted directly in `body` (without crossing nested scopes)."""
     names: set[str] = set()
     stack: list[ast.AST] = list(body)
     while stack:
@@ -1451,16 +1316,13 @@ def _body_mutated_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                 continue
             case ast.Lambda(): continue
             case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
-                for child in ast.walk(node):
-                    if isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name): names.add(child.target.id)
+                names.update((child.target.id for child in ast.walk(node) if isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name)))
                 continue
             case ast.Name(id=name, ctx=ast.Store() | ast.Del()): names.add(name)
             case ast.AugAssign(target=ast.Name(id=name)): names.add(name)
             case ast.ExceptHandler(name=str() as name): names.add(name)
             case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name) | ast.MatchMapping(rest=str() as name): names.add(name)
-            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
-                for alias in aliases:
-                    if (bound := (alias.asname or alias.name.partition('.')[0])) != '*': names.add(bound)
+            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases): names.update((bound for alias in aliases if (bound := (alias.asname or alias.name.partition('.')[0])) != '*'))
             case ast.TypeAlias(name=ast.Name(id=name)): names.add(name)
         stack.extend(ast.iter_child_nodes(node))
     return frozenset(names)
@@ -1476,7 +1338,6 @@ CapturedArgument = declare_record('CapturedArgument', [('call_expr', 'str'), ('p
 OuterReceiverAlias = declare_record('OuterReceiverAlias', [('source_name', 'str'), ('param_name', 'str')])
 
 def _site_comprehension_locals(function: FunctionNode, site: DispatchSite) -> frozenset[str]:
-    """Target names bound by comprehensions enclosing `site.test_nodes` inside `function`."""
     if not site.test_nodes: return frozenset()
     target_ids = frozenset((id(node) for node in site.test_nodes))
     names: set[str] = set()
@@ -1484,18 +1345,14 @@ def _site_comprehension_locals(function: FunctionNode, site: DispatchSite) -> fr
         match node:
             case ast.ListComp(generators=gens) | ast.SetComp(generators=gens) | ast.DictComp(generators=gens) | ast.GeneratorExp(generators=gens):
                 if any((id(sub) in target_ids for sub in ast.walk(node))):
-                    for gen in gens:
-                        for target_node in ast.walk(gen.target):
-                            if isinstance(target_node, ast.Name) and isinstance(target_node.ctx, ast.Store): names.add(target_node.id)
+                    for gen in gens: names.update((target_node.id for target_node in ast.walk(gen.target) if isinstance(target_node, ast.Name) and isinstance(target_node.ctx, ast.Store)))
     return frozenset(names)
 
 def _outer_receiver_aliases(function: FunctionNode, site: DispatchSite, raw_bodies: Sequence[tuple[ast.stmt, ...]], enclosing_locals: frozenset[str]=frozenset()) -> tuple[OuterReceiverAlias, ...]:
-    """Fresh parameter names for outer `self`/`cls` locals referenced independently of `site.subject`."""
     receiver = site.kind.receiver
     subject_name = site.subject.id if isinstance(site.subject, ast.Name) else None
     fn_locals = _function_local_names(function) | enclosing_locals | _site_comprehension_locals(function, site)
-    opposite = 'cls' if receiver == 'self' else 'self'
-    if not (candidates := tuple((src for src in (receiver, opposite) if src in fn_locals and src != subject_name))): return ()
+    if not (candidates := tuple((src for src in (receiver, 'cls' if receiver == 'self' else 'self') if src in fn_locals and src != subject_name))): return ()
     subject_dump = ast.dump(site.subject)
     referenced: set[str] = set()
     def scan(node: ast.AST) -> None:
@@ -1509,9 +1366,7 @@ def _outer_receiver_aliases(function: FunctionNode, site: DispatchSite, raw_bodi
     if not referenced: return ()
     used_names = set(fn_locals)
     for body in raw_bodies:
-        for stmt in body:
-            for node in ast.walk(stmt):
-                if isinstance(node, ast.Name): used_names.add(node.id)
+        for stmt in body: used_names.update((node.id for node in ast.walk(stmt) if isinstance(node, ast.Name)))
     aliases: list[OuterReceiverAlias] = []
     for src in candidates:
         if src not in referenced: continue
@@ -1534,7 +1389,6 @@ def _rewrite_subject_to_receiver(statements: tuple[ast.stmt, ...], subject: ast.
     return tuple((cast(ast.stmt, rewriter.visit(copy.deepcopy(stmt))) for stmt in statements))
 
 def _iter_arm_scope_nodes(body: Sequence[ast.stmt]) -> list[tuple[ast.AST, bool]]:
-    """Walk statements in an arm's own function scope without descending into nested function/class/lambda/generator-expression bodies, tracking enclosing inner loops."""
     result: list[tuple[ast.AST, bool]] = []
     stack: list[tuple[ast.AST, bool]] = [(stmt, False) for stmt in reversed(body)]
     while stack:
@@ -1542,25 +1396,22 @@ def _iter_arm_scope_nodes(body: Sequence[ast.stmt]) -> list[tuple[ast.AST, bool]
         result.append((node, in_loop))
         match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef():
-                for child in (*node.decorator_list, *node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)): stack.append((child, in_loop))
+                stack.extend(((child, in_loop) for child in (*node.decorator_list, *node.args.defaults, *(d for d in node.args.kw_defaults if d is not None))))
                 if node.returns is not None: stack.append((node.returns, in_loop))
-            case ast.ClassDef():
-                for child in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)): stack.append((child, in_loop))
-            case ast.Lambda():
-                for child in (*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)): stack.append((child, in_loop))
+            case ast.ClassDef(): stack.extend(((child, in_loop) for child in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords))))
+            case ast.Lambda(): stack.extend(((child, in_loop) for child in (*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None))))
             case ast.GeneratorExp():
                 if node.generators: stack.append((node.generators[0].iter, in_loop))
             case ast.For() | ast.AsyncFor():
-                for child in reversed(node.orelse): stack.append((child, in_loop))
-                for child in reversed(node.body): stack.append((child, True))
+                stack.extend(((child, in_loop) for child in reversed(node.orelse)))
+                stack.extend(((child, True) for child in reversed(node.body)))
                 stack.append((node.iter, in_loop))
                 stack.append((node.target, in_loop))
             case ast.While():
-                for child in reversed(node.orelse): stack.append((child, in_loop))
-                for child in reversed(node.body): stack.append((child, True))
+                stack.extend(((child, in_loop) for child in reversed(node.orelse)))
+                stack.extend(((child, True) for child in reversed(node.body)))
                 stack.append((node.test, in_loop))
-            case _:
-                for child in reversed(list(ast.iter_child_nodes(node))): stack.append((child, in_loop))
+            case _: stack.extend(((child, in_loop) for child in reversed(list(ast.iter_child_nodes(node)))))
     return result
 
 def _has_top_level_yield(body: Sequence[ast.stmt]) -> bool: return any((isinstance(node, YIELD_EXPRESSION_NODES) for node, _in_loop in _iter_arm_scope_nodes(body)))
@@ -1571,7 +1422,6 @@ def _ensure_generator_body(body: tuple[ast.stmt, ...]) -> tuple[ast.stmt, ...]:
     return (empty_yield,) if len(body) == 1 and isinstance(body[0], ast.Pass) else (*body, empty_yield)
 
 def _analyze_arm_bodies(function: FunctionNode, site: DispatchSite, rewritten_bodies: Sequence[tuple[ast.stmt, ...]], outer_receiver_aliases: tuple[OuterReceiverAlias, ...]=(), enclosing_locals: frozenset[str]=frozenset()) -> tuple[tuple[CapturedArgument, ...], bool]:
-    """Validate purity of rewritten bodies and return `(captured_args, is_async)`."""
     fn_locals = _function_local_names(function) | enclosing_locals | _site_comprehension_locals(function, site)
     global_names, nonlocal_names = _function_declared_outer_scope_names(function)
     declared_outer_scope = global_names | nonlocal_names
@@ -1626,7 +1476,6 @@ def _unpack_union_annotations(expr: ast.expr) -> tuple[ast.expr, ...]:
     return (expr,)
 
 class FunctionEnclosure(ABC):
-    """Whether a consumer function is module-level, a class method, or nested in a function."""
     @abstractmethod
     def body_statements(self, module: ast.Module) -> list[ast.stmt]: raise NotImplementedError
     def receiver_symbol(self, snapshot: CodemodSourceSnapshot) -> str | None: return None
@@ -1635,14 +1484,9 @@ class FunctionEnclosure(ABC):
     def enclosing_function_chain(self) -> tuple[FunctionNode, ...]: return ()
     def enclosing_receiver_annotation(self, function: FunctionNode, receiver: str) -> ast.expr | None: return None
     def enclosing_type_param_names(self) -> frozenset[str]: return frozenset()
-    def class_receiver_symbol(self, snapshot):
-        """Return enclosing class symbol for ClassEnclosure or None."""
-        return None
-    def declaring_class_symbol(self, snapshot: CodemodSourceSnapshot) -> str | None:
-        """Return enclosing class symbol for any method (including `@staticmethod`), or None."""
-        return None
+    def class_receiver_symbol(self, snapshot): return None
+    def declaring_class_symbol(self, snapshot: CodemodSourceSnapshot) -> str | None: return None
     def dispatch_kind_for_receiver(self, subject, first_param, function, source_path, snapshot):
-        """Return dispatch kind if subject is this class enclosure's receiver."""
         if isinstance((declared := ProbeOwnerResolver.of(snapshot.parsed_module_for_source_path(source_path)).builder.path_of(subject).declared(snapshot.declared_receiver_typing)), DeclaredClassObject):
             return ClassDispatchKind()
         if isinstance(declared, DeclaredInstance): return InstanceDispatchKind()
@@ -1658,7 +1502,6 @@ StaticMethodEnclosure = declare_record('StaticMethodEnclosure', [('owner', 'Reso
 
 @dataclass(frozen=True)
 class ClassEnclosure(StaticMethodEnclosure):
-    """Instance or class method declared directly on a scanned class."""
     def receiver_symbol(self, snapshot: CodemodSourceSnapshot) -> str | None: return self.owner.required_symbol(snapshot)
     def field_annotation(self, field_name: str) -> ast.expr | None:
         for statement in self.owner.node.body:
@@ -1668,14 +1511,16 @@ class ClassEnclosure(StaticMethodEnclosure):
     def class_receiver_symbol(self, snapshot): return self.receiver_symbol(snapshot)
     def enclosing_receiver_annotation(self, function: FunctionNode, receiver: str) -> ast.expr | None:
         if not (positional := (*function.args.posonlyargs, *function.args.args)) or positional[0].arg != receiver: return None
-        owner_expr = _qualname_expr(self.owner.qualname)
+        parts = [part for part in self.owner.qualname.split('.') if part]
+        expr: ast.expr = ast.Name(id=parts[0], ctx=ast.Load())
+        for part in parts[1:]: expr = ast.Attribute(value=expr, attr=part, ctx=ast.Load())
+        owner_expr = expr
         return ast.Subscript(value=ast.Name(id='type', ctx=ast.Load()), slice=owner_expr, ctx=ast.Load()) if any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in function.decorator_list)) else owner_expr
     def dispatch_kind_for_receiver(self, subject, first_param, function, source_path, snapshot):
         return (ClassDispatchKind() if any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in function.decorator_list)) else InstanceDispatchKind()) if isinstance(subject, ast.Name) and subject.id == first_param else super().dispatch_kind_for_receiver(subject, first_param, function, source_path, snapshot)
 
 @dataclass(frozen=True)
 class NestedFunctionEnclosure(FunctionEnclosure):
-    """Function nested inside one or more enclosing functions (optionally inside a class)."""
     enclosing_functions: tuple[FunctionNode, ...]
     enclosing_class: StaticMethodEnclosure | None = None
     def body_statements(self, module: ast.Module) -> list[ast.stmt]: return self.enclosing_functions[-1].body
@@ -1688,19 +1533,10 @@ class NestedFunctionEnclosure(FunctionEnclosure):
         return frozenset(names)
 
 def _find_child_function(statements: list[ast.stmt], name: str, *, test_line: int | None=None, search_nested_blocks: bool=False) -> FunctionNode | None:
-    """Locate `def name` in `statements` (optionally inside compound blocks, never crossing inner defs/classes)."""
     candidates: list[FunctionNode] = []
-    if search_nested_blocks:
-        for _container, _idx, stmt, _in_loop in _statement_list_children(statements):
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == name: candidates.append(stmt)
-    else:
-        for stmt in statements:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == name: candidates.append(stmt)
+    if search_nested_blocks: candidates.extend((stmt for _container, _idx, stmt, _in_loop in _statement_list_children(statements) if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == name))
+    else: candidates.extend((stmt for stmt in statements if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == name))
     return None if not candidates else candidates[0] if len(candidates) == 1 else containing[0] if test_line is not None and len((containing := [fn for fn in candidates if fn.lineno <= test_line <= (fn.end_lineno or fn.lineno)])) == 1 else None
-
-def _format_receiver_call(subject: ast.expr, method_name: str, call_args: str) -> str:
-    subject_source = ast.unparse(subject)
-    return f'{subject_source}.{method_name}({call_args})' if isinstance(subject, RECEIVER_EXPRESSION_NODES) else f'({subject_source}).{method_name}({call_args})'
 
 def _declared_subject_annotation(subject: ast.expr, first_param: str | None, positional: tuple[ast.arg, ...], kwonlyargs: Sequence[ast.arg], enclosure: FunctionEnclosure) -> ast.expr | None:
     match subject:
@@ -1710,7 +1546,6 @@ def _declared_subject_annotation(subject: ast.expr, first_param: str | None, pos
     return None
 
 class _SequenceSubscriptKind(Family, ABC, root=True, affix='Subscript'):
-    """Sequence-container annotation subscript kind yielding element annotations."""
     @classmethod
     @abstractmethod
     def element_annotations(cls, slice_node: ast.expr) -> tuple[ast.expr, ...] | None: raise NotImplementedError
@@ -1737,7 +1572,6 @@ _SequenceSubscript = declare_member('_SequenceSubscript', (_HomogeneousSequenceS
 _MutableSequenceSubscript = declare_member('_MutableSequenceSubscript', (_HomogeneousSequenceSubscriptKind,), _kwds={'name': 'MutableSequence'})
 
 def _subscript_element_annotations(container_annotation: ast.expr) -> tuple[ast.expr, ...]:
-    """Element annotations yielded by indexing a declared tuple, list, or sequence."""
     elements: list[ast.expr] = []
     for branch in _unpack_union_annotations(container_annotation):
         if not isinstance(branch, ast.Subscript) or (base_name := (branch.value.id if isinstance(branch.value, ast.Name) else branch.value.attr if isinstance(branch.value, ast.Attribute) else None)) is None or (extracted := _SequenceSubscriptKind.extract(base_name, branch.slice)) is None:
@@ -1746,7 +1580,6 @@ def _subscript_element_annotations(container_annotation: ast.expr) -> tuple[ast.
     return tuple(elements)
 
 def _resolve_subject_roots(snapshot: CodemodSourceSnapshot, resolver: AnsweredMethod, enclosure: FunctionEnclosure, function: FunctionNode, site: DispatchSite, parents: AstParentIndex, source_path: str) -> tuple[tuple[str, ...], ...]:
-    """Union branches of conjunctive scanned root classes every value of `site.subject` inhabits."""
     positional = (*function.args.posonlyargs, *function.args.args)
     first_param = positional[0].arg if positional else None
     annotations: tuple[ast.expr, ...] = ()
@@ -1810,11 +1643,10 @@ def _resolve_subject_roots(snapshot: CodemodSourceSnapshot, resolver: AnsweredMe
                                     if cls_sym not in classes_by_symbol:
                                         resolved_all_calls = False
                                         break
-                                    attr_type = DeclaredInstance((cls_sym,)).attribute(typing_ctx, attr_name)
-                                    if not (attr_syms := tuple((sym for sym in attr_type.class_symbols() if sym in classes_by_symbol))):
+                                    if not (attr_syms := tuple((sym for sym in DeclaredInstance((cls_sym,)).attribute(typing_ctx, attr_name).class_symbols() if sym in classes_by_symbol))):
                                         resolved_all_calls = False
                                         break
-                                    for sym in attr_syms: fallback_branches.append((sym,))
+                                    fallback_branches.extend(((sym,) for sym in attr_syms))
                                 if not resolved_all_calls:
                                     fallback_branches.clear()
                                     break
@@ -1835,12 +1667,9 @@ def _nearest_shared_ancestor(snapshot: CodemodSourceSnapshot, branches: Sequence
     index = snapshot.required_class_family_index
     if not branches: return None
     covered_per_branch = [frozenset().union(*(frozenset((sym, *index.ancestor_symbols(sym))) for sym in branch if sym in index.classes_by_symbol)) for branch in branches]
-    if any((not covered for covered in covered_per_branch)): return None
-    common = frozenset.intersection(*covered_per_branch)
-    return None if not (scanned := [sym for sym in common if sym in index.classes_by_symbol]) else max(scanned, key=lambda sym: (len(index.ancestor_symbols(sym)), sym))
+    return None if any((not covered for covered in covered_per_branch)) else None if not (scanned := [sym for sym in frozenset.intersection(*covered_per_branch) if sym in index.classes_by_symbol]) else max(scanned, key=lambda sym: (len(index.ancestor_symbols(sym)), sym))
 
 def _module_binds_top_level(module: ast.Module, attr_name: str) -> bool:
-    """Whether `attr_name` is directly bound at top level of `module`."""
     for stmt in module.body:
         match stmt:
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name) if name == attr_name: return True
@@ -1854,7 +1683,6 @@ def _module_binds_top_level(module: ast.Module, attr_name: str) -> bool:
     return False
 
 def _import_source_for_binding(snapshot: CodemodSourceSnapshot, source_module: ParsedModule, destination_file_path: str, name: str, expected: ModuleNominalBindingWitness, scanned_module_names: frozenset[str]) -> str | None:
-    """Resolve the acyclic import statement that binds `name` to `expected` in `destination_file_path`, preserving module imports and `as` aliases."""
     import_graph = snapshot.module_import_graph
     if len((targets := snapshot.source_index.targets_matching_repository_symbol(expected.qualified_name))) == 1:
         target = targets[0]
@@ -1863,7 +1691,6 @@ def _import_source_for_binding(snapshot: CodemodSourceSnapshot, source_module: P
     return import_graph.required_import_source(importing_file_path=destination_file_path, imported_file_path=imported_file.file_path, imported_name=attr_name, bound_name=name) if sep and module_name in scanned_module_names and attr_name.isidentifier() and ((imported_file := import_graph.unique_source_file_for_module_name(module_name)) is not None) and _module_binds_top_level(snapshot.parsed_module_for_source_path(imported_file.file_path).module, attr_name) else _external_import_source_for_name(source_module.module, name, scanned_module_names)
 
 def _imported_file_for_binding(snapshot: CodemodSourceSnapshot, expected: ModuleNominalBindingWitness, scanned_module_names: frozenset[str]) -> str | None:
-    """Return the scanned source file a cross-module import of `expected` would read."""
     import_graph = snapshot.module_import_graph
     if len((targets := snapshot.source_index.targets_matching_repository_symbol(expected.qualified_name))) == 1:
         return target.file_path if (target := targets[0]).node_kind is AstTargetNodeKind.MODULE or '.' not in target.qualname else None
@@ -1871,7 +1698,6 @@ def _imported_file_for_binding(snapshot: CodemodSourceSnapshot, expected: Module
     return imported_file.file_path if sep and module_name in scanned_module_names and attr_name.isidentifier() and ((imported_file := import_graph.unique_source_file_for_module_name(module_name)) is not None) and _module_binds_top_level(snapshot.parsed_module_for_source_path(imported_file.file_path).module, attr_name) else None
 
 def _annotation_loaded_names(body: tuple[ast.stmt, ...]) -> frozenset[str]:
-    """Return loaded `ast.Name` identifiers appearing inside type annotations in `body`."""
     names: set[str] = set()
     for stmt in body:
         for node in ast.walk(stmt):
@@ -1884,11 +1710,6 @@ def _annotation_loaded_names(body: tuple[ast.stmt, ...]) -> frozenset[str]:
     return frozenset(names)
 
 def _strip_cyclic_local_annotations(body: tuple[ast.stmt, ...], cyclic_names: frozenset[str]) -> tuple[ast.stmt, ...]:
-    """Drop local-variable annotations referencing `cyclic_names` inside a pushed method body.
-
-    Local variable annotations inside function bodies have zero runtime effect (PEP 526);
-    stripping a cyclic annotation preserves exact runtime semantics without adding a cycle.
-    """
     if not cyclic_names: return body
     class _LocalAnnotationStripper(ast.NodeTransformer):
         def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST: return node
@@ -1902,7 +1723,6 @@ MAX_CYCLE_BREAKING_FORWARDED_GLOBALS = 2
 MAX_DISPATCH_CAPTURED_ARGS = 5
 
 def _forward_unimportable_consumer_globals(snapshot: CodemodSourceSnapshot, source_module: ParsedModule, source_line: int, function: FunctionNode, receiver: str, enclosing_locals: frozenset[str], captured_args: tuple[CapturedArgument, ...], targets_and_bodies: Sequence[tuple[ResolvedClassTarget, tuple[ast.stmt, ...]]], *, forward_unindexed_module_globals: bool=False) -> tuple[tuple[CapturedArgument, ...], frozenset[str]]:
-    """Find unshadowed, non-mutated consumer globals whose import into a destination module would create a cycle (or, when enabled, unindexed top-level module globals) and return the updated `captured_args` plus the cyclic/unimportable names for annotation stripping."""
     bindings = snapshot.module_binding_proof
     import_graph = snapshot.module_import_graph
     scanned_module_names = frozenset(import_graph.source_files_by_module_name)
@@ -1938,26 +1758,16 @@ def _forward_unimportable_consumer_globals(snapshot: CodemodSourceSnapshot, sour
     remaining_loads = frozenset().union(*(names_loaded_in(body) for body in stripped_bodies))
     extra_captures = tuple((CapturedArgument.passthrough(name) for name in sorted(forwarded_names) if name in remaining_loads and name not in existing_params and (name not in all_body_bound) and (name not in function_locals) and (name not in remaining_annotations)))
     if (forbidden_injected := tuple((arg.param_name for arg in extra_captures if arg.param_name in forbidden_forwarded_names))):
-        names_text = ', '.join(forbidden_injected)
-        raise NeedsInput(f'pushing `{function.name}` would forward class or private module binding(s) ({names_text}) as positional parameters to work around an import cycle; break the module cycle or move the consumer helper onto its owner instead', NeededInput.SOURCE_CHANGE)
+        raise NeedsInput(f"pushing `{function.name}` would forward class or private module binding(s) ({', '.join(forbidden_injected)}) as positional parameters to work around an import cycle; break the module cycle or move the consumer helper onto its owner instead", NeededInput.SOURCE_CHANGE)
     if len(extra_captures) > MAX_CYCLE_BREAKING_FORWARDED_GLOBALS:
-        injected = ', '.join((arg.param_name for arg in extra_captures))
-        raise NeedsInput(f'pushing `{function.name}` would inject {len(extra_captures)} cycle-breaking foreign bindings ({injected}) as positional parameters (limit {MAX_CYCLE_BREAKING_FORWARDED_GLOBALS}); break the module cycle first', NeededInput.SOURCE_CHANGE)
+        raise NeedsInput(f"pushing `{function.name}` would inject {len(extra_captures)} cycle-breaking foreign bindings ({', '.join((arg.param_name for arg in extra_captures))}) as positional parameters (limit {MAX_CYCLE_BREAKING_FORWARDED_GLOBALS}); break the module cycle first", NeededInput.SOURCE_CHANGE)
     return ((*captured_args, *extra_captures), frozen_forwarded)
 
 def _cycle_breaking_global_captures(snapshot: CodemodSourceSnapshot, source_module: ParsedModule, source_line: int, function: FunctionNode, receiver: str, enclosing_locals: frozenset[str], captured_args: tuple[CapturedArgument, ...], base: ResolvedClassTarget, mro_plan: _MroDispatchPlan, rewritten_arms: list[ResolvedTargetArm], rewritten_default: tuple[ast.stmt, ...]) -> tuple[tuple[CapturedArgument, ...], list[ResolvedTargetArm], tuple[ast.stmt, ...]]:
-    """Forward cycle-causing consumer-module globals as explicit parameters on pushed methods.
-
-    When pushing a dispatch from a higher-layer consumer module onto a lower-layer class
-    family, importing a consumer-module helper/class back into the lower layer would close
-    an import cycle. Passing that unshadowed module-level value from the consumer call site
-    eliminates the cycle while preserving exact runtime behavior.
-    """
     updated_args, frozen_cyclic = _forward_unimportable_consumer_globals(snapshot, source_module, source_line, function, receiver, enclosing_locals, captured_args, [(base, mro_plan.base_body_for(rewritten_arms, rewritten_default)), *((target_cls, resolved_arm.body) for arm_idx, resolved_arm in enumerate(rewritten_arms) for target_cls in mro_plan.arm_override_targets(arm_idx, resolved_arm, base)), *((target_cls, rewritten_default) for target_cls in mro_plan.default_override_targets)])
     return (captured_args, rewritten_arms, rewritten_default) if not frozen_cyclic else (updated_args, [replace(arm, body=_strip_cyclic_local_annotations(arm.body, frozen_cyclic)) for arm in rewritten_arms], _strip_cyclic_local_annotations(rewritten_default, frozen_cyclic))
 
 def _cross_module_imports_for_body(snapshot: CodemodSourceSnapshot, source_module: ParsedModule, source_line: int, destination: ResolvedClassTarget, body: tuple[ast.stmt, ...], local_exclusions: frozenset[str], rationale: str) -> tuple[ModuleImportMutation, ...]:
-    """Import free module-level names referenced by `body` into `destination.file_path`."""
     if source_module.file_path == destination.file_path: return ()
     bindings = snapshot.module_binding_proof
     import_graph = snapshot.module_import_graph
@@ -1983,14 +1793,7 @@ def _cross_module_imports_for_body(snapshot: CodemodSourceSnapshot, source_modul
         imports.append(ModuleImportMutation.from_source(file_path=destination.file_path, import_source=import_source, rationale=rationale))
     return tuple(imports)
 
-def _qualname_expr(qualname: str) -> ast.expr:
-    parts = [part for part in qualname.split('.') if part]
-    expr: ast.expr = ast.Name(id=parts[0], ctx=ast.Load())
-    for part in parts[1:]: expr = ast.Attribute(value=expr, attr=part, ctx=ast.Load())
-    return expr
-
 def _is_bound_before_line(module: ast.Module, name: str, line: int) -> bool:
-    """Whether `name` is unconditionally bound at top-level of `module` strictly before `line`."""
     for stmt in module.body:
         if stmt.lineno >= line: break
         match stmt:
@@ -2006,7 +1809,6 @@ def _is_bound_before_line(module: ast.Module, name: str, line: int) -> bool:
     return False
 
 def _module_typevar_names(module: ast.Module) -> frozenset[str]:
-    """Top-level names bound to `TypeVar`, `ParamSpec`, or `TypeVarTuple`."""
     typevar_ctors = frozenset(('TypeVar', 'ParamSpec', 'TypeVarTuple'))
     names: set[str] = set()
     for stmt in module.body:
@@ -2025,7 +1827,6 @@ def _module_typevar_names(module: ast.Module) -> frozenset[str]:
     return frozenset(names)
 
 def _contains_forward_ref_string(expr: ast.expr) -> bool:
-    """Whether `expr` contains a string literal outside `Literal[...]`."""
     match expr:
         case ast.Constant(value=str()): return True
         case ast.Subscript(value=ast.Name(id='Literal') | ast.Attribute(attr='Literal')): return False
@@ -2040,7 +1841,6 @@ def _function_has_yield(function: FunctionNode) -> bool:
     return False
 
 def _external_import_source_for_name(module: ast.Module, name: str, scanned_module_names: frozenset[str]) -> str | None:
-    """Return an import statement for `name` from `module` when it targets a non-scanned module."""
     for stmt in module.body:
         match stmt:
             case ast.Import(names=aliases):
@@ -2056,7 +1856,6 @@ def _external_import_source_for_name(module: ast.Module, name: str, scanned_modu
     return None
 
 def _parameter_annotation_in_scope(function: FunctionNode, enclosing_functions: tuple[FunctionNode, ...], name: str) -> ast.expr | None:
-    """Find the declared annotation for parameter or annotated local `name` in lexical scope."""
     for fn in (function, *reversed(enclosing_functions)):
         for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
             if arg.arg == name: return arg.annotation
@@ -2075,25 +1874,21 @@ def _parameter_annotation_in_scope(function: FunctionNode, enclosing_functions: 
 
 @dataclass(frozen=True)
 class ResolvedMethodAnnotations:
-    """Sound parameter and return annotations resolved across every destination class."""
     param_annotations: tuple[tuple[str, ast.expr], ...] = ()
     return_annotation: ast.expr | None = None
     import_edits: tuple[ModuleImportMutation, ...] = ()
     type_parameters: tuple[ast.type_param, ...] = ()
     def preserving_tuple_item(self, parameters: tuple[str, ...], bodies: Sequence[tuple[ast.stmt, ...]]) -> ResolvedMethodAnnotations:
-        """Keep the input type when every branch returns that item or an empty tuple."""
         if self.return_annotation is not None: return self
         returned_names: set[str] = set()
         for body in bodies:
             returns = tuple(ReturnStatement.within(body))
-            if len(body) != 1 or len(returns) != 1: return self
-            if (elements := LiteralSequence.decoded(returns[0].value).tuple_elements) is None: return self
+            if len(body) != 1 or len(returns) != 1 or (elements := LiteralSequence.decoded(returns[0].value).tuple_elements) is None: return self
             if not elements: continue
             names = tuple(NameExpression.within(elements))
             if len(elements) != 1 or len(names) != 1: return self
             returned_names.add(names[0].id)
-        if len(returned_names) != 1: return self
-        if (item_name := returned_names.pop()) not in parameters: return self
+        if len(returned_names) != 1 or (item_name := returned_names.pop()) not in parameters: return self
         annotations = self.param_map
         type_parameters = self.type_parameters
         if item_name not in annotations:
@@ -2105,8 +1900,7 @@ class ResolvedMethodAnnotations:
                 type_name = f'Item{suffix}'
             annotations[item_name] = ast.Name(id=type_name, ctx=ast.Load())
             type_parameters = (ast.TypeVar(name=type_name, bound=None),)
-        item_type = ast.unparse(annotations[item_name])
-        return replace(self, param_annotations=tuple(annotations.items()), return_annotation=ast.parse(f'tuple[{item_type}, ...]', mode='eval').body, type_parameters=type_parameters)
+        return replace(self, param_annotations=tuple(annotations.items()), return_annotation=ast.parse(f'tuple[{ast.unparse(annotations[item_name])}, ...]', mode='eval').body, type_parameters=type_parameters)
     @property
     def param_map(self) -> dict[str, ast.expr]: return dict(self.param_annotations)
     def annotation_nodes(self) -> tuple[ast.expr, ...]:
@@ -2164,26 +1958,21 @@ class ResolvedMethodAnnotations:
         return cls(param_annotations=tuple(resolved_params), return_annotation=resolved_return, import_edits=tuple(all_imports.values()))
 
 def _function_signature_param_names(args: ast.arguments) -> tuple[str, ...]:
-    """Every parameter name declared on `args` (excluding the first receiver param)."""
-    positional = (*args.posonlyargs, *args.args)
-    names: list[str] = [arg.arg for arg in positional[1:]]
-    for var in variadic_parameters(args): names.append(var.arg)
-    for kw in args.kwonlyargs: names.append(kw.arg)
+    names: list[str] = [arg.arg for arg in (*args.posonlyargs, *args.args)[1:]]
+    names.extend((var.arg for var in variadic_parameters(args)))
+    names.extend((kw.arg for kw in args.kwonlyargs))
     return tuple(names)
 
 def _function_signature_default_exprs(args: ast.arguments) -> tuple[ast.expr, ...]: return (*args.defaults, *(d for d in args.kw_defaults if isinstance(d, ast.expr)))
 
 def _forward_call_arguments(args: ast.arguments) -> tuple[list[ast.expr], list[ast.keyword]]:
-    """Build call `(args, keywords)` forwarding every non-receiver parameter of `args`."""
-    positional = (*args.posonlyargs, *args.args)
-    call_args: list[ast.expr] = [ast.Name(id=arg.arg, ctx=ast.Load()) for arg in positional[1:]]
-    for vararg in vararg_parameters(args): call_args.append(ast.Starred(value=ast.Name(id=vararg.arg, ctx=ast.Load()), ctx=ast.Load()))
+    call_args: list[ast.expr] = [ast.Name(id=arg.arg, ctx=ast.Load()) for arg in (*args.posonlyargs, *args.args)[1:]]
+    call_args.extend((ast.Starred(value=ast.Name(id=vararg.arg, ctx=ast.Load()), ctx=ast.Load()) for vararg in vararg_parameters(args)))
     call_keywords: list[ast.keyword] = [ast.keyword(arg=kw.arg, value=ast.Name(id=kw.arg, ctx=ast.Load())) for kw in args.kwonlyargs]
-    for kwarg in kwarg_parameters(args): call_keywords.append(ast.keyword(arg=None, value=ast.Name(id=kwarg.arg, ctx=ast.Load())))
+    call_keywords.extend((ast.keyword(arg=None, value=ast.Name(id=kwarg.arg, ctx=ast.Load())) for kwarg in kwarg_parameters(args)))
     return (call_args, call_keywords)
 
 def _render_method_with_signature(decorators: Sequence[str], receiver: str, method_name: str, fn_args: ast.arguments, body: tuple[ast.stmt, ...], *, is_async: bool, param_annotations: Mapping[str, ast.expr]={}, return_annotation: ast.expr | None=None) -> str:
-    """Render an override method preserving `fn_args` (defaults, kwonly, *args, **kwargs)."""
     if (positional := (*(cloned := copy.deepcopy(fn_args)).posonlyargs, *cloned.args)):
         positional[0].arg = receiver
         positional[0].annotation = None
@@ -2202,12 +1991,10 @@ def _render_method(kind: DispatchKind, method_name: str, params: tuple[str, ...]
     ret_suffix = '' if return_annotation is None else f' -> {ast.unparse(return_annotation)}'
     lines: list[str] = [*kind.decorators, f"{('async def' if is_async else 'def')} {method_name}{type_suffix}({sig_params}){ret_suffix}:"]
     if docstring: lines.append(f'    """{docstring}"""')
-    for stmt in body:
-        for raw_line in ast.unparse(ast.fix_missing_locations(stmt)).splitlines(): lines.append(f'    {raw_line}' if raw_line else '')
+    for stmt in body: lines.extend((f'    {raw_line}' if raw_line else '' for raw_line in ast.unparse(ast.fix_missing_locations(stmt)).splitlines()))
     return '\n'.join(lines)
 
 def _class_append_span(geometry: SourceTextGeometry, node: ast.ClassDef, member_source: str) -> tuple[int, int, str]:
-    """Append `member_source` onto `node`, replacing a bare `pass` body cleanly."""
     last = node.body[-1]
     indent = ' ' * last.col_offset
     if len(node.body) == 1 and isinstance(last, ast.Pass):
@@ -2220,7 +2007,6 @@ def _class_append_span(geometry: SourceTextGeometry, node: ast.ClassDef, member_
     return (end, end, ''.join((f'\n{indent}{line}' if line else '\n' for line in ('', *member_source.splitlines()))))
 
 def _class_append_edits(file_path: str, geometry: SourceTextGeometry, node: ast.ClassDef, member_source: str, *, member_names: tuple[str, ...], rationale: str) -> tuple[PhysicalSourceEdit, ...]:
-    """Emit commutative class-member insertion edits for appending `member_source` onto `node`."""
     last = node.body[-1]
     _start, end = geometry.required_node_offsets(last)
     last_end_line = geometry.line_number_for_offset(max(0, end - 1))
@@ -2241,7 +2027,6 @@ def _class_append_edits(file_path: str, geometry: SourceTextGeometry, node: ast.
 ResolvedTargetArm = declare_record('ResolvedTargetArm', [('targets', 'tuple[ResolvedClassTarget, ...]'), ('symbols', 'tuple[str, ...]'), ('body', 'tuple[ast.stmt, ...]'), ('exact', 'bool')])
 
 class TargetBaseSelection(ABC):
-    """How the base class receiving the pushed dispatch method is chosen."""
     def preferred_tested_names(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]: return frozenset()
     @abstractmethod
     def resolver_class(self, snapshot: CodemodSourceSnapshot) -> ResolvedClassTarget: raise NotImplementedError
@@ -2250,23 +2035,20 @@ class TargetBaseSelection(ABC):
 
 @dataclass(frozen=True)
 class ExplicitBaseSelection(TargetBaseSelection):
-    """Base class explicitly named on `PushTypeTestDispatchOperation`."""
     target: SourceRewriteTarget
     def preferred_tested_names(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]:
         try: symbol = self.resolver_class(snapshot).required_symbol(snapshot)
         except ValueError: return frozenset()
         index = snapshot.required_class_family_index
         family = (symbol, *index.descendant_symbols(symbol))
-        related = (*family, *(ancestor for member in family for ancestor in index.ancestor_symbols(member)))
-        return frozenset((item.rsplit('.', 1)[-1] for item in related))
+        return frozenset((item.rsplit('.', 1)[-1] for item in (*family, *(ancestor for member in family for ancestor in index.ancestor_symbols(member)))))
     def resolver_class(self, snapshot: CodemodSourceSnapshot) -> ResolvedClassTarget: return ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
     def select_base(self, snapshot: CodemodSourceSnapshot, subject_roots: tuple[tuple[str, ...], ...], arms: Sequence[TypeTestArm], resolved_arm_symbols: Sequence[tuple[str, ...]], spelled_subject: str) -> tuple[ResolvedClassTarget, str]: return ((resolved := self.resolver_class(snapshot)), resolved.required_symbol(snapshot))
 
 @dataclass(frozen=True)
 class SharedAncestorBaseSelection(TargetBaseSelection):
-    """Nearest scanned ancestor shared by the subject's family and every tested class, or the unique default base of a closed scanned union whose other branches are completely covered by the tested arms."""
     def resolver_class(self, snapshot: CodemodSourceSnapshot) -> ResolvedClassTarget:
-        if (first_symbol := next(iter((classes_by_symbol := snapshot.required_class_family_index.classes_by_symbol)), None)) is None: raise NeedsInput('scan has no declared classes', NeededInput.SOURCE_CHANGE)
+        first_symbol = NeedsInput.require_some(next(iter((classes_by_symbol := snapshot.required_class_family_index.classes_by_symbol)), None), 'scan has no declared classes', NeededInput.SOURCE_CHANGE)
         return ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=(decl := classes_by_symbol[first_symbol]).file_path, qualname=decl.qualname))
     def select_base(self, snapshot: CodemodSourceSnapshot, subject_roots: tuple[tuple[str, ...], ...], arms: Sequence[TypeTestArm], resolved_arm_symbols: Sequence[tuple[str, ...]], spelled_subject: str) -> tuple[ResolvedClassTarget, str]:
         tested_symbols = tuple((symbol for arm_syms in resolved_arm_symbols for symbol in arm_syms))
@@ -2280,7 +2062,7 @@ class SharedAncestorBaseSelection(TargetBaseSelection):
             subject_family = frozenset().union(*branch_families)
             if all((any((tested in (member, *index.ancestor_symbols(member)) for member in subject_family)) for tested in tested_symbols)) and (uncovered_roots := [branch for branch, members in zip(subject_roots, branch_families, strict=True) if not all((any((member in arm_syms if arm.exact else any((tested in (member, *index.ancestor_symbols(member)) for tested in arm_syms)) for arm, arm_syms in zip(arms, resolved_arm_symbols, strict=True))) for member in members))]):
                 shared_base = _nearest_shared_ancestor(snapshot, uncovered_roots)
-        if shared_base is None: raise NeedsInput(f'`{spelled_subject}` and its tested classes share no scanned base class', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(shared_base is None, f'`{spelled_subject}` and its tested classes share no scanned base class', NeededInput.SOURCE_CHANGE)
         return (ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=(decl := snapshot.required_class_family_index.classes_by_symbol[shared_base]).file_path, qualname=decl.qualname)), shared_base)
 
 BaseReorderPlan = declare_record('BaseReorderPlan', [('target', 'ResolvedClassTarget'), ('symbol', 'str'), ('new_base_order', 'tuple[int, ...]')])
@@ -2316,20 +2098,13 @@ def _super_precedence_statement(winner_name: str, receiver: str, method_name: st
     return ast.Expr(value=call) if is_void else ast.Return(value=call)
 
 class _AlphaRenameParameters(_LocalScopeNodeTransformer):
-    """Alpha-rename free parameter references without entering nested scopes."""
     def __init__(self, rename_map: dict[str, str]) -> None: self.rename_map = rename_map
     def visit_Name(self, node: ast.Name) -> ast.AST: return node if (mapped := self.rename_map.get(node.id)) is None else ast.copy_location(ast.Name(id=mapped, ctx=node.ctx), node)
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST: return node
 
 def _statements_without_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]: return tuple(body[1:]) if len(body) > 1 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str) else tuple(body)
 
-def _body_shadows_parameter(body: Sequence[ast.stmt], param_names: frozenset[str]) -> bool:
-    for stmt in body:
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.comprehension):
-                for target_node in ast.walk(node.target):
-                    if isinstance(target_node, ast.Name) and target_node.id in param_names: return True
-    return False
+def _body_shadows_parameter(body: Sequence[ast.stmt], param_names: frozenset[str]) -> bool: return any((isinstance(target_node, ast.Name) and target_node.id in param_names for stmt in body for node in ast.walk(stmt) if isinstance(node, ast.comprehension) for target_node in ast.walk(node.target)))
 
 def _normalized_body_dumps(body: Sequence[ast.stmt], param_names: Sequence[str]) -> tuple[str, ...] | None:
     if _body_shadows_parameter((stripped := _statements_without_docstring(body)), frozenset(param_names)): return None
@@ -2337,7 +2112,6 @@ def _normalized_body_dumps(body: Sequence[ast.stmt], param_names: Sequence[str])
     return tuple((ast.dump(transformer.visit(copy.deepcopy(stmt)), include_attributes=False) for stmt in stripped))
 
 def _free_module_bindings_match(snapshot: CodemodSourceSnapshot, source_module: ParsedModule, source_line: int, dest_module: ParsedModule, dest_line: int, expected_body: tuple[ast.stmt, ...], local_exclusions: frozenset[str]) -> bool:
-    """Whether every free module-level name in `expected_body` resolves identically in `dest_module`."""
     if source_module.file_path == dest_module.file_path: return True
     bindings = snapshot.module_binding_proof
     excluded = local_exclusions | body_bound_names(expected_body)
@@ -2351,12 +2125,9 @@ def _free_module_bindings_match(snapshot: CodemodSourceSnapshot, source_module: 
     return True
 
 def _class_method_def(snapshot: CodemodSourceSnapshot, decl: CompactIndexedClass, method_name: str) -> tuple[ParsedModule, FunctionNode] | None:
-    if decl.file_path not in snapshot.sources_by_file_path: return None
-    target = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=decl.file_path, qualname=decl.qualname))
-    return None if len((matches := [stmt for stmt in target.node.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name])) != 1 else (snapshot.parsed_module_for_source_path(decl.file_path), matches[0])
+    return None if decl.file_path not in snapshot.sources_by_file_path else None if len((matches := [stmt for stmt in ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=decl.file_path, qualname=decl.qualname)).node.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name])) != 1 else (snapshot.parsed_module_for_source_path(decl.file_path), matches[0])
 
 def _matching_existing_dispatch_methods(snapshot: CodemodSourceSnapshot, source_module: ParsedModule, test_line: int, subject_family: frozenset[str], base: ResolvedClassTarget, base_symbol: str, checked_arms: tuple[TypeTestArm, ...], checked_arm_symbols: list[tuple[str, ...]], kind: DispatchKind, rewritten_default: tuple[ast.stmt, ...], rewritten_arm_bodies: Sequence[tuple[ast.stmt, ...]], captured_args: tuple[CapturedArgument, ...], is_async: bool, site_is_yielding: bool=False) -> tuple[str, ...]:
-    """Find non-dunder methods already declared on `base` whose family-wide C3 dispatch matches the exact generated bodies for every member of `subject_family`."""
     param_names = tuple((arg.param_name for arg in captured_args))
     generated_params = (kind.receiver, *param_names)
     local_exclusions = frozenset(generated_params)
@@ -2368,34 +2139,21 @@ def _matching_existing_dispatch_methods(snapshot: CodemodSourceSnapshot, source_
         arm_full_bodies.append(full_body)
         arm_full_dumps.append(_normalized_body_dumps(full_body, generated_params))
     if any((dumps is None for dumps in arm_full_dumps)): return ()
-    candidate_names: list[str] = []
-    for stmt in FunctionDefinition.within(base.node.body):
-        if stmt.name.startswith('__') and stmt.name.endswith('__') or isinstance(stmt, ast.AsyncFunctionDef) != is_async or (not kind.matches_method_decorators(stmt.decorator_list)) or (args := stmt.args).posonlyargs or args.kwonlyargs or variadic_parameters(args) or args.defaults or (len(args.args) != len(generated_params)):
-            continue
-        candidate_names.append(stmt.name)
+    candidate_names: list[str] = [stmt.name for stmt in FunctionDefinition.within(base.node.body) if not (stmt.name.startswith('__') and stmt.name.endswith('__') or isinstance(stmt, ast.AsyncFunctionDef) != is_async or (not kind.matches_method_decorators(stmt.decorator_list)) or (args := stmt.args).posonlyargs or args.kwonlyargs or variadic_parameters(args) or args.defaults or (len(args.args) != len(generated_params)))]
     if not candidate_names: return ()
     authority = snapshot.compact_class_index.declared_mro_authority
     family_mros: list[tuple[str, tuple[CompactIndexedClass, ...], int | None]] = []
     for symbol in sorted(subject_family):
         if (mro := authority.resolve(symbol).mro_type) is None: return ()
         order = tuple((decl.symbol for decl in mro.declarations))
-        expected_arm: int | None = None
-        for arm_idx, (arm, arm_syms) in enumerate(zip(checked_arms, checked_arm_symbols, strict=True)):
-            if symbol in arm_syms if arm.exact else any((tested in order for tested in arm_syms)):
-                expected_arm = arm_idx
-                break
+        expected_arm: int | None = next((arm_idx for arm_idx, (arm, arm_syms) in enumerate(zip(checked_arms, checked_arm_symbols, strict=True)) if (symbol in arm_syms if arm.exact else any((tested in order for tested in arm_syms)))), None)
         family_mros.append((symbol, mro.declarations, expected_arm))
     method_cache: dict[tuple[str, str], tuple[ParsedModule, FunctionNode] | None] = {}
     matched_names: list[str] = []
     for cand in candidate_names:
         ok = True
         for _symbol, declarations, expected_arm in family_mros:
-            winner_idx: int | None = None
-            for idx, decl in enumerate(declarations):
-                if cand in decl.member_binding_names:
-                    winner_idx = idx
-                    break
-            if winner_idx is None:
+            if (winner_idx := next((idx for idx, decl in enumerate(declarations) if cand in decl.member_binding_names), None)) is None:
                 ok = False
                 break
             if (cache_key := ((winner_decl := declarations[winner_idx]).symbol, cand)) not in method_cache: method_cache[cache_key] = _class_method_def(snapshot, winner_decl, cand)
@@ -2423,12 +2181,7 @@ def _matching_existing_dispatch_methods(snapshot: CodemodSourceSnapshot, source_
                 arm_dump = arm_full_dumps[expected_arm]
                 assert arm_dump is not None
                 if checked_arms[expected_arm].falls_through_to_default:
-                    next_decl_sym: str | None = None
-                    for later in declarations[winner_idx + 1:]:
-                        if cand in later.member_binding_names:
-                            next_decl_sym = later.symbol
-                            break
-                    if next_decl_sym == base_symbol:
+                    if next((later.symbol for later in declarations[winner_idx + 1:] if cand in later.member_binding_names), None) == base_symbol:
                         super_dump = _normalized_body_dumps((*rewritten_arm_bodies[expected_arm], _super_fallback_return(cand, param_names, is_async=is_async, is_yielding=site_is_yielding)), generated_params)
                         expected_options = (arm_dump, super_dump) if super_dump is not None else (arm_dump,)
                     else: expected_options = (arm_dump,)
@@ -2446,30 +2199,27 @@ _ProofT = TypeVar('_ProofT', contravariant=True)
 
 @dataclass(frozen=True)
 class ProofMethodTargetABC(Generic[_ProofT], ABC):
-    """Target method specification owning the rationale for a proved branch push."""
     method_name: str
     @abstractmethod
     def rationale(self, proof: _ProofT) -> str: raise NotImplementedError
 
 @dataclass(frozen=True)
 class DispatchMethodTarget(ProofMethodTargetABC['TypeTestDispatchProof']):
-    """Whether a type-test push adds a new polymorphic method family or reuses an exact existing one."""
     docstring = ConstantProperty[str | None](None)
     def consumer_replacement(self, proof: TypeTestDispatchProof, line_indent: str) -> str:
         call_args = ', '.join((arg.call_expr for arg in proof.captured_args))
-        call = _format_receiver_call(proof.site.subject, self.method_name, call_args)
+        subject, method_name = (proof.site.subject, self.method_name)
+        subject_source = ast.unparse(subject)
+        call = f'{subject_source}.{method_name}({call_args})' if isinstance(subject, RECEIVER_EXPRESSION_NODES) else f'({subject_source}).{method_name}({call_args})'
         if proof.is_async: call = f'await {call}'
         return proof.site.render_call_replacement(call, line_indent)
     @abstractmethod
-    def member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
-        """Return `(extra_edits, retained_names_in_source)` beyond the consumer call replacement."""
-        raise NotImplementedError
+    def member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]: raise NotImplementedError
 
 ExistingDispatchMethod = declare_record('ExistingDispatchMethod', _bases=(DispatchMethodTarget,), namespace={'member_and_import_edits': lambda self, proof, snapshot, geometry, param_names, rationale: ((), frozenset()), 'rationale': lambda self, proof: f'Reuses existing `{proof.base.qualname}.{self.method_name}` for the type test in `{proof.function.name}`.'})
 
 @dataclass(frozen=True)
 class NewDispatchMethod(DispatchMethodTarget):
-    """Append a newly factored polymorphic method onto the base and tested classes."""
     _docstring: str | None = None
     docstring = AliasProperty[str | None]('_docstring')
     def member_and_import_edits(
@@ -2690,8 +2440,6 @@ class NewDispatchMethod(DispatchMethodTarget):
 
 @dataclass(frozen=True)
 class InPlaceBaseDispatchMethod(DispatchMethodTarget):
-    """Split an existing whole-method `self`/`cls` type test on `base` in place:
-    keep `default_body` in `base`'s own method and push overrides onto each tested class."""
     override_decorators: tuple[str, ...] = ()
     def consumer_replacement(self, proof: TypeTestDispatchProof, line_indent: str) -> str:
         rendered = proof.site.render_in_place_default(proof.default_body, line_indent)
@@ -2868,7 +2616,6 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
     def rationale(self, proof: TypeTestDispatchProof) -> str: return f"Splits `{proof.base.qualname}.{self.method_name}` in place with overrides on {', '.join((f'`{cls.qualname}`' for arm in proof.arms for cls in arm.targets))}."
 
 def _rewrite_body_for_assigning_targets(body: tuple[ast.stmt, ...], target_names: tuple[str, ...], *, allow_target_store: bool, allow_bare_return_rewrite: bool=False) -> tuple[ast.stmt, ...] | None:
-    """Transform one arm/default body to return the computed or preserved `target_names`."""
     target_set = frozenset(target_names)
     if _is_pass_only(body): return (ast.Return(value=_assigning_return_expr(target_names)),)
     if _has_any_return(body):
@@ -2877,7 +2624,6 @@ def _rewrite_body_for_assigning_targets(body: tuple[ast.stmt, ...], target_names
     return (None if not allow_target_store and bool(target_set & names_stored_in(body)) else body) if _always_terminates(body) else (*body[:-1], ast.Return(value=body[-1].value)) if len(target_names) == 1 and body and isinstance(body[-1], ast.Assign) and (len(body[-1].targets) == 1) and isinstance(body[-1].targets[0], ast.Name) and (body[-1].targets[0].id == target_names[0]) and (target_names[0] not in names_stored_in(body[:-1])) else None if not allow_target_store else (*body, ast.Return(value=_assigning_return_expr(target_names)))
 
 def _upgrade_dispatch_site_to_assigning(function: FunctionNode, site: DispatchSite, escaping: Sequence[str]) -> DispatchSite | None:
-    """Promote a void type-test branch assigning escaping locals into `a, b = x.method(...)`."""
     if not escaping: return None
     target_names = tuple(escaping)
     if not (replaced := site.replaced_ast_nodes()) or any((arm.embeds_default or arm.falls_through_to_default for arm in site.arms)) or (not (is_single_subject := (len(target_names) == 1 and isinstance(site.subject, ast.Name) and (site.subject.id == target_names[0]))) and any((name in ('self', 'cls') for name in target_names))) or any((isinstance(node, SCOPE_DECLARATION_NODES) and any((name in node.names for name in target_names)) for node in ast.walk(function))):
@@ -2907,7 +2653,6 @@ def _expr_call(node: ast.AST) -> ast.Call | None: return as_ast(node, ast.Call)
 def _is_none_const_expr(node: ast.AST) -> bool: return _church_none_probe(node)
 
 class _SynthesizedChurchStmtProbe(ShallowAstNodeProbe):
-    """Classify one synthesized arm statement using the shared `ChurchDispatchRole` family."""
     def __init__(self, param_names: frozenset[str], allowed_call_args: frozenset[str]) -> None:
         self._param_names = param_names
         self._allowed_call_args = allowed_call_args
@@ -2935,7 +2680,6 @@ class _SynthesizedChurchStmtProbe(ShallowAstNodeProbe):
     def classified(self) -> tuple[type[ChurchDispatchRole], str] | None: return None if self.role is None else (self.role, self.parameter)
 
 def _church_body_role(statements: tuple[ast.stmt, ...], param_names: frozenset[str], receiver: str) -> tuple[type[ChurchDispatchRole], str] | None:
-    """Classify a candidate arm body using `ChurchDispatchRole`."""
     if not (effective := effective_method_statements(list(statements), param_names)): return (NoOpChurchRole, '')
     if len(effective) != 1: return None
     probe = _SynthesizedChurchStmtProbe(param_names, param_names | {receiver})
@@ -2953,27 +2697,21 @@ def _called_captured_param_collector(_roots: Iterable[ast.AST], param_names: fro
     return called
 
 def _selective_callback_trampoline_reason(base_qualname: str, arm_bodies: tuple[tuple[ast.stmt, ...], ...], param_names: frozenset[str]) -> str | None:
-    """Refuse when a captured callable/thunk parameter is invoked only in some arms (Pattern 81)."""
     if not param_names or len(arm_bodies) < 2: return None
     called_per_arm: list[frozenset[str]] = [frozenset(_called_captured_param_collector(body, param_names)) for body in arm_bodies]
-    all_called = frozenset().union(*called_per_arm)
-    selective = sorted((name for name in all_called if any((name not in arm_called for arm_called in called_per_arm))))
+    selective = sorted((name for name in frozenset().union(*called_per_arm) if any((name not in arm_called for arm_called in called_per_arm))))
     return None if not selective else f"pushing this branch onto `{base_qualname}` would synthesize a Church-encoded callback trampoline invoking {', '.join((f'`{name}`' for name in selective))} only in selected subtypes (Pattern 81); move the actual domain behavior or value onto `{base_qualname}` and its subtypes instead"
 
 def _require_non_church_dispatch(base_qualname: str, arm_bodies: tuple[tuple[ast.stmt, ...], ...], param_names: frozenset[str], receiver: str) -> None:
-    """Refuse Church-encoded callback or selector trampolines (Pattern 81)."""
     if (selective_reason := _selective_callback_trampoline_reason(base_qualname, arm_bodies, param_names)) is not None: raise NeedsInput(selective_reason, NeededInput.SOURCE_CHANGE)
     if (church_reason := _church_encoded_dispatch_reason(base_qualname, arm_bodies, param_names, receiver)) is not None: raise NeedsInput(church_reason, NeededInput.SOURCE_CHANGE)
 
 def require_non_trampoline_dispatch(base_qualname: str, arm_bodies: tuple[tuple[ast.stmt, ...], ...], captured_args: tuple[CapturedArgument, ...], receiver: str, *, check_church: bool=True) -> None:
-    """Refuse giant parameter-bag trampolines and Church-encoded callback/selector dispatch."""
     if len(captured_args) > MAX_DISPATCH_CAPTURED_ARGS:
-        names_text = ', '.join((arg.param_name for arg in captured_args))
-        raise NeedsInput(f'pushing this branch onto `{base_qualname}` would synthesize a {len(captured_args)}-parameter trampoline ({names_text}; limit {MAX_DISPATCH_CAPTURED_ARGS}); move the owning state onto `{base_qualname}` or split the consumer helper first', NeededInput.SOURCE_CHANGE)
+        raise NeedsInput(f"pushing this branch onto `{base_qualname}` would synthesize a {len(captured_args)}-parameter trampoline ({', '.join((arg.param_name for arg in captured_args))}; limit {MAX_DISPATCH_CAPTURED_ARGS}); move the owning state onto `{base_qualname}` or split the consumer helper first", NeededInput.SOURCE_CHANGE)
     if check_church: _require_non_church_dispatch(base_qualname, arm_bodies, frozenset((arg.param_name for arg in captured_args)), receiver)
 
 def _church_encoded_dispatch_reason(base_qualname: str, arm_bodies: tuple[tuple[ast.stmt, ...], ...], param_names: frozenset[str], receiver: str) -> str | None:
-    """Return a refusal reason when pushing `arm_bodies` onto `base_qualname` synthesizes Pattern 81."""
     if not param_names or len(arm_bodies) < 2: return None
     summary = ChurchFamilySummary()
     for body in arm_bodies:
@@ -2985,7 +2723,6 @@ def _church_encoded_dispatch_reason(base_qualname: str, arm_bodies: tuple[tuple[
 EnclosedFunctionMixin = declare_record('EnclosedFunctionMixin', [('function', 'FunctionNode'), ('enclosure', 'FunctionEnclosure', ModuleEnclosure())], kw_only=True, namespace={'is_non_dunder_identifier': staticmethod(lambda name: False if not name.isidentifier() or keyword_module.iskeyword(name) else not (name.startswith('__') and name.endswith('__')))})
 
 class SourceEditProofABC(ABC):
-    """Proved refactor carrying its own rationale and materialized source edits."""
     @abstractmethod
     def rationale(self) -> str: raise NotImplementedError
     @abstractmethod
@@ -2997,7 +2734,6 @@ MethodTargetProofABC = declare_record('MethodTargetProofABC', _bases=(ConsumerBr
 
 @dataclass(frozen=True, kw_only=True)
 class TypeTestDispatchProof(MethodTargetProofABC):
-    """A type test proved safe to push onto a closed scanned class family."""
     site: DispatchSite
     base: ResolvedClassTarget
     base_symbol: str
@@ -3030,8 +2766,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
                 raise NeedsInput(f"`{qualname}` is nested inside non-class `{'.'.join(owner_parts)}`", NeededInput.SOURCE_CHANGE)
             enclosing_functions.append(outer_fn)
             current_body = outer_fn.body
-        if (function := _find_child_function(current_body, parts[-1], test_line=test_line, search_nested_blocks=bool(enclosing_functions))) is None:
-            raise NeedsInput(f'`{qualname}` is not a top-level function or method in `{source_path}`', NeededInput.SOURCE_CHANGE)
+        function = NeedsInput.require_some(_find_child_function(current_body, parts[-1], test_line=test_line, search_nested_blocks=bool(enclosing_functions)), f'`{qualname}` is not a top-level function or method in `{source_path}`', NeededInput.SOURCE_CHANGE)
         if enclosing_functions:
             nested_class: StaticMethodEnclosure | None = StaticMethodEnclosure(enclosing_class.owner) if enclosing_class is not None and _is_staticmethod(enclosing_functions[0]) else enclosing_class
             enclosure: FunctionEnclosure = NestedFunctionEnclosure(enclosing_functions=tuple(enclosing_functions), enclosing_class=nested_class)
@@ -3039,10 +2774,9 @@ class TypeTestDispatchProof(MethodTargetProofABC):
         return (source_path, enclosure, function)
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, test_line: int, base_selection: TargetBaseSelection, method_name: str, docstring: str | None=None, *, required_tested_symbols: Sequence[str]=()) -> TypeTestDispatchProof:
-        if not cls.is_non_dunder_identifier(method_name): raise NeedsInput(f'`{method_name}` is not a valid non-dunder method name', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(not cls.is_non_dunder_identifier(method_name), f'`{method_name}` is not a valid non-dunder method name', NeededInput.OWNER_PICK)
         source_path, enclosure, function = cls.locate_function(snapshot, target, test_line=test_line)
-        if (site := find_dispatch_site(function, test_line, preferred_tested_names=frozenset((symbol.rsplit('.', 1)[-1] for symbol in required_tested_symbols)) if required_tested_symbols else base_selection.preferred_tested_names(snapshot))) is None:
-            raise NeedsInput(f'type test at {source_path}:{test_line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE)
+        site = NeedsInput.require_some(find_dispatch_site(function, test_line, preferred_tested_names=frozenset((symbol.rsplit('.', 1)[-1] for symbol in required_tested_symbols)) if required_tested_symbols else base_selection.preferred_tested_names(snapshot)), f'type test at {source_path}:{test_line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE)
         parsed_module = snapshot.parsed_module_for_source_path(source_path)
         parents = parsed_module.fact(ModuleNodeIndex).parents
         index = snapshot.required_class_family_index
@@ -3058,8 +2792,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
                 symbols_for_arm.append(symbol)
                 all_tested_symbols.append(symbol)
             resolved_arm_symbols.append(tuple(symbols_for_arm))
-        if required_tested_symbols and (not frozenset(required_tested_symbols).issubset(all_tested_symbols)):
-            raise NeedsInput(f'type test at {source_path}:{test_line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(required_tested_symbols and (not frozenset(required_tested_symbols).issubset(all_tested_symbols)), f'type test at {source_path}:{test_line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE)
         subject_roots = _resolve_subject_roots(snapshot, resolver, enclosure, function, site, parents, source_path)
         subject_family = frozenset().union(*(frozenset.intersection(*(frozenset((symbol, *index.descendant_symbols(symbol))) for symbol in branch)) for branch in subject_roots))
         base, base_symbol = base_selection.select_base(snapshot, subject_roots, site.arms, resolved_arm_symbols, ast.unparse(site.subject))
@@ -3079,8 +2812,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
         rewritten_arms: list[ResolvedTargetArm] = []
         if folds_onto_base: rewritten_default = _rewrite_subject_to_receiver(site.arms[0].body, site.subject, receiver, alias=site.arms[0].alias, outer_receiver_aliases=outer_receiver_aliases)
         else:
-            for arm, arm_symbols in zip(site.arms, resolved_arm_symbols):
-                rewritten_arms.append(ResolvedTargetArm(targets=tuple((ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(classes_by_symbol[sym].file_path, classes_by_symbol[sym].qualname)) for sym in arm_symbols)), symbols=arm_symbols, body=_rewrite_subject_to_receiver(arm.body, site.subject, receiver, alias=arm.alias, outer_receiver_aliases=outer_receiver_aliases), exact=arm.exact))
+            rewritten_arms.extend((ResolvedTargetArm(targets=tuple((ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(classes_by_symbol[sym].file_path, classes_by_symbol[sym].qualname)) for sym in arm_symbols)), symbols=arm_symbols, body=_rewrite_subject_to_receiver(arm.body, site.subject, receiver, alias=arm.alias, outer_receiver_aliases=outer_receiver_aliases), exact=arm.exact) for arm, arm_symbols in zip(site.arms, resolved_arm_symbols)))
             rewritten_default = _rewrite_subject_to_receiver(site.default_body, site.subject, receiver, outer_receiver_aliases=outer_receiver_aliases)
         captured_args, is_async = _analyze_arm_bodies(function, site, (*(arm.body for arm in rewritten_arms), rewritten_default), outer_receiver_aliases=outer_receiver_aliases, enclosing_locals=enclosing_locals)
         if method_name in (matching_existing := _matching_existing_dispatch_methods(snapshot, parsed_module, test_line, subject_family, base, base_symbol, checked_arms, checked_arm_symbols, site.kind, rewritten_default, tuple((arm.body for arm in rewritten_arms)), captured_args, is_async, site.is_yielding)):
@@ -3113,11 +2845,9 @@ class TypeTestDispatchProof(MethodTargetProofABC):
                 finalized_arms.append(ResolvedTargetArm(targets=resolved_arm.targets, symbols=resolved_arm.symbols, body=(*resolved_arm.body, *fallback_stmts), exact=resolved_arm.exact))
             rewritten_arms = finalized_arms
         if not folds_onto_base:
-            if has_numbered_declaration_suffix(method_name): raise NeedsInput(f'method name `{method_name}` uses a numbered suffix; choose a domain method name', NeededInput.OWNER_PICK)
+            NeedsInput.fail_if(has_numbered_declaration_suffix(method_name), f'method name `{method_name}` uses a numbered suffix; choose a domain method name', NeededInput.OWNER_PICK)
             arm_bodies = (*(arm.body for arm in rewritten_arms), rewritten_default)
-            if is_in_place_base_method:
-                in_place_params = frozenset((p for p in _function_signature_param_names(function.args) if p != receiver))
-                _require_non_church_dispatch(base.qualname, arm_bodies, in_place_params, receiver)
+            if is_in_place_base_method: _require_non_church_dispatch(base.qualname, arm_bodies, frozenset((p for p in _function_signature_param_names(function.args) if p != receiver)), receiver)
             else: require_non_trampoline_dispatch(base.qualname, arm_bodies, captured_args, receiver)
         if is_in_place_base_method:
             local_exclusions = frozenset((receiver, *_function_signature_param_names(function.args)))
@@ -3173,9 +2903,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
                 return False
             old_decls = old_mro.declarations
             new_decls = new_mro.declarations
-            all_names: set[str] = set()
-            for decl in old_decls: all_names.update(decl.member_binding_names)
-            for name in all_names:
+            for name in {_item for decl in old_decls for _item in decl.member_binding_names}:
                 if name == '__slots__':
                     old_seq = tuple((d.symbol for d in old_decls if nonempty_slots(d)))
                     new_seq = tuple((d.symbol for d in new_decls if nonempty_slots(d)))
@@ -3209,7 +2937,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
         if exact_base_arm_idx is not None:
             default_member_decls: dict[str, tuple[CompactIndexedClass, ...]] = {}
             for symbol in sorted(subject_family):
-                if (mro := authority.resolve(symbol).mro_type) is None: raise NeedsInput(f'`{symbol}` has an open MRO, so dispatch of `{method_name}` cannot be proved', NeededInput.PROOF)
+                mro = NeedsInput.require_some(authority.resolve(symbol).mro_type, f'`{symbol}` has an open MRO, so dispatch of `{method_name}` cannot be proved', NeededInput.PROOF)
                 if expected_arm_for(symbol, (order := tuple((decl.symbol for decl in mro.declarations)))) is None: default_member_decls[symbol] = mro.declarations
             default_member_set = frozenset(default_member_decls)
             for symbol in sorted(default_member_decls):
@@ -3223,7 +2951,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
             evaluated: list[tuple[str, tuple[CompactIndexedClass, ...], str, int | None]] = []
             mismatches: dict[str, tuple[str, int | None, tuple[CompactIndexedClass, ...]]] = {}
             for symbol in sorted(subject_family):
-                if (mro := active_authority.resolve(symbol).mro_type) is None: raise NeedsInput(f'`{symbol}` has an open MRO, so dispatch of `{method_name}` cannot be proved', NeededInput.PROOF)
+                mro = NeedsInput.require_some(active_authority.resolve(symbol).mro_type, f'`{symbol}` has an open MRO, so dispatch of `{method_name}` cannot be proved', NeededInput.PROOF)
                 order = tuple((decl.symbol for decl in mro.declarations))
                 expected_arm = expected_arm_for(symbol, order)
                 winner_symbol: str | None = None
@@ -3290,12 +3018,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
                     tier2_plans[sym] = PrecedenceOverridePlan(target=target_cls, symbol=sym, winner_target=winner_target, winner_symbol=winner_symbol, expected_arm=expected_arm, import_source=import_source)
                 updated_evaluated: list[tuple[str, tuple[CompactIndexedClass, ...], str, int | None]] = []
                 for symbol, decls, winner_symbol, expected_arm in evaluated:
-                    first_hook: str | None = None
-                    for decl in decls:
-                        if decl.symbol in tier2_set or decl.symbol in owner_arm:
-                            first_hook = decl.symbol
-                            break
-                    if first_hook in tier2_plans:
+                    if (first_hook := next((decl.symbol for decl in decls if decl.symbol in tier2_set or decl.symbol in owner_arm), None)) in tier2_plans:
                         plan = tier2_plans[first_hook]
                         seen_winner = False
                         delegated_owner: str | None = None
@@ -3328,11 +3051,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
         added_override_symbols = frozenset((*(sym for sym, _target in arm_targets), *(sym for sym, _target in default_override_targets), *(po.symbol for po in precedence_overrides)))
         po_by_symbol = {po.symbol: po for po in precedence_overrides}
         for symbol, declarations, winner_symbol in resolved_mros:
-            active_po: PrecedenceOverridePlan | None = None
-            for decl in declarations:
-                if decl.symbol in po_by_symbol:
-                    active_po = po_by_symbol[decl.symbol]
-                    break
+            active_po: PrecedenceOverridePlan | None = next((po_by_symbol[decl.symbol] for decl in declarations if decl.symbol in po_by_symbol), None)
             skipping_po_span = False
             for decl in declarations:
                 if decl.symbol == winner_symbol: break
@@ -3384,21 +3103,17 @@ class TypeTestDispatchProof(MethodTargetProofABC):
         return (*tuple((geometry(file_path).nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=s, end_offset=e, replacement_source=text) for s, e, text in spans)), rationale=rationale) for file_path, spans in replacements_by_file.items())), *extra_edits)
 
 def _enclosing_comprehension_locals(node: ast.AST, function: FunctionNode, parents: AstParentIndex) -> frozenset[str]:
-    """Target names bound by comprehensions enclosing `node` inside `function`."""
     names: set[str] = set()
     cur = parents.get(node)
     while cur is not None and cur is not function:
         match cur:
             case ast.ListComp(generators=gens) | ast.SetComp(generators=gens) | ast.DictComp(generators=gens) | ast.GeneratorExp(generators=gens):
-                for gen in gens:
-                    for child in ast.walk(gen.target):
-                        if isinstance(child, ast.Name): names.add(child.id)
+                for gen in gens: names.update((child.id for child in ast.walk(gen.target) if isinstance(child, ast.Name)))
         cur = parents.get(cur)
     return frozenset(names)
 
 @dataclass(frozen=True)
 class TautologicalTypeTestProof:
-    """A single-arm non-exact type test proved unconditionally true on every member of its subject family."""
     source_path: str
     function_name: str
     tested_qualname: str
@@ -3419,21 +3134,18 @@ class TautologicalTypeTestProof:
         index = snapshot.required_class_family_index
         classes_by_symbol = index.classes_by_symbol
         resolver = AnsweredMethod(snapshot, SharedAncestorBaseSelection().resolver_class(snapshot), function)
-        all_tested_exprs = (*arm.tested_exprs, *site.extra_conjunctive_tested_exprs)
         tested_symbols: list[str] = []
-        for tested_expr in all_tested_exprs:
+        for tested_expr in (*arm.tested_exprs, *site.extra_conjunctive_tested_exprs):
             if (resolved_symbol := resolver.class_symbol(source_path, tested_expr, cast(dict[ast.AST, ast.AST], parents))) is None or resolved_symbol not in classes_by_symbol:
                 raise NeedsInput(f'`{ast.unparse(tested_expr)}` is not a class declared in the scan', NeededInput.SOURCE_CHANGE)
             tested_symbols.append(resolved_symbol)
-        if required_tested_symbols and (not frozenset(required_tested_symbols).issubset(tested_symbols)):
-            raise NeedsInput(f'type test at {source_path}:{test_line} does not match required tested class', NeededInput.PROOF)
+        NeedsInput.fail_if(required_tested_symbols and (not frozenset(required_tested_symbols).issubset(tested_symbols)), f'type test at {source_path}:{test_line} does not match required tested class', NeededInput.PROOF)
         subject_roots = _resolve_subject_roots(snapshot, resolver, enclosure, function, site, parents, source_path)
         subject_family = frozenset().union(*(frozenset.intersection(*(frozenset((symbol, *index.descendant_symbols(symbol))) for symbol in branch)) for branch in subject_roots))
         for tested_symbol in tested_symbols:
             if not subject_family or not all((tested_symbol in (member, *index.ancestor_symbols(member)) for member in subject_family)):
                 raise NeedsInput(f'`{ast.unparse(site.subject)}` is not proved to inhabit `{classes_by_symbol[tested_symbol].qualname}`', NeededInput.PROOF)
-        if (unwrap := site.tautological_unwrap_edit(SourceTextGeometry(snapshot.sources_by_file_path[source_path]))) is None:
-            raise NeedsInput(f'tautological type test at {source_path}:{test_line} cannot be unwrapped cleanly', NeededInput.PROOF)
+        unwrap = NeedsInput.require_some(site.tautological_unwrap_edit(SourceTextGeometry(snapshot.sources_by_file_path[source_path])), f'tautological type test at {source_path}:{test_line} cannot be unwrapped cleanly', NeededInput.PROOF)
         replace_start, replace_end, replacement_text, obsolete_nodes = unwrap
         return cls(source_path=source_path, function_name=function.name, tested_qualname=classes_by_symbol[tested_symbols[0]].qualname, replace_start=replace_start, replace_end=replace_end, replacement_text=replacement_text, obsolete_nodes=obsolete_nodes)
     @classmethod
@@ -3449,7 +3161,6 @@ class TautologicalTypeTestProof:
 
 @dataclass(frozen=True, kw_only=True)
 class EliminateTautologicalTypeTestOperation(RepositorySourceReprovedOperation):
-    """Remove a type test proved unconditionally true on its scanned subject family."""
     test_line: int
     def __post_init__(self) -> None:
         if self.test_line < 1: raise ValueError('test_line must be a positive line number')
@@ -3457,7 +3168,6 @@ class EliminateTautologicalTypeTestOperation(RepositorySourceReprovedOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class PushTypeTestDispatchOperation(RepositorySourceReprovedOperation):
-    """Push one consumer type test on a scanned class family onto a method of that family."""
     test_line: int
     base: SourceRewriteTarget
     method_name: str
@@ -3469,7 +3179,6 @@ class PushTypeTestDispatchOperation(RepositorySourceReprovedOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class PushInferredTypeTestDispatchOperation(RepositorySourceReprovedOperation):
-    """Push one consumer isinstance/type-test switch onto its tested class family, auto-resolving base and method when omitted."""
     test_line: int
     base_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default='')
     base_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default='')
@@ -3497,7 +3206,6 @@ class PushInferredTypeTestDispatchOperation(RepositorySourceReprovedOperation):
         return (proof := TypeTestDispatchProof.proved(snapshot, self.target, self.test_line, self._explicit_base(probe.base.file_path, probe.base.qualname), resolved_method, resolved_doc)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 class OwnTypeTestFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin, TypeTestDispatchConcept):
-    """Push an `OWN_TYPE_TEST` site onto its tested class family when proved safe."""
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence: return self.rejected_evaluation('pushing a type test onto its class family needs source context and evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()

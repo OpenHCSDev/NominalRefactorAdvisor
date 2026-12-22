@@ -1,10 +1,3 @@
-"""Memory-admitted keyed baseline diagnostics owned by the heavy-run zygote.
-
-Matching requests share immutable baseline errors, not a mutable compiler graph.
-Every distinct head gets a fresh native build. A seed child exits and is reaped
-before its errors are published; no baseline AST server stays resident.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import fcntl
@@ -45,7 +38,6 @@ logger = logging.getLogger(__name__)
 _WARM_IDLE_SECONDS = 600.0
 
 def repository_common_root(directory: str) -> str:
-    """Shared git common directory across all worktrees of one repository."""
     for candidate in (Path(directory), *Path(directory).parents):
         if (dot_git := (candidate / '.git')).is_dir(): return str(dot_git.resolve())
         if dot_git.is_file():
@@ -67,7 +59,6 @@ ForkPointIdentity = declare_record('ForkPointIdentity', [('repo_root', 'str')], 
 
 @dataclass(frozen=True)
 class ForkPointKey(ForkPointIdentity):
-    """The lineage and exact native compiler inputs, including its import directory."""
     working_directory: Path
     base_sources: str
     mypy_options: str
@@ -78,41 +69,22 @@ class ForkPointKey(ForkPointIdentity):
         state = base.state
         relative_state = tuple(((_repo_relative_path(path, resolved_root), module_name, text) for path, module_name, text in state))
         overridden = frozenset((path for path, _name, _text in state))
-        active_inputs = PythonModuleInputs.current() if baseline_inputs is None else baseline_inputs
-        sources = hashlib.blake2s(pickle.dumps((relative_state, tuple(((_repo_relative_path(str(path), resolved_root), content, observed) for path, content, observed in active_inputs.compiler_sources() if str(path) not in overridden)))), digest_size=16)
-        digest = hashlib.blake2s(repr(sorted(cls._normalized_mypy_options_snapshot().items())).encode(), digest_size=16)
-        return cls(repo_root=repo_root, fork_point=fork_point, code=code, working_directory=ExecutionWorkingDirectory.current(), base_sources=sources.hexdigest(), mypy_options=digest.hexdigest())
+        sources = hashlib.blake2s(pickle.dumps((relative_state, tuple(((_repo_relative_path(str(path), resolved_root), content, observed) for path, content, observed in (PythonModuleInputs.current() if baseline_inputs is None else baseline_inputs).compiler_sources() if str(path) not in overridden)))), digest_size=16)
+        return cls(repo_root=repo_root, fork_point=fork_point, code=code, working_directory=ExecutionWorkingDirectory.current(), base_sources=sources.hexdigest(), mypy_options=hashlib.blake2s(repr(sorted(cls._normalized_mypy_options_snapshot().items())).encode(), digest_size=16).hexdigest())
     _SEMANTIC_ENV_KEYS: ClassVar[tuple[str, ...]] = ('implementation_name', 'python_version', 'sys_platform', 'platform_machine')
     @staticmethod
     @functools.lru_cache(maxsize=8)
     def _semantic_runtime_environment_digest(environment_path: Path, package_name: str, fallback_sha256: str) -> str:
-        """Hash installed third-party packages and Python ABI without ephemeral runtime paths.
-
-            `environment.json` is `pip inspect` output whose `metadata_location` embeds
-            `runtimes/<hash>/lib/...`, so hashing the raw file (`environment_sha256`)
-            changes on every `nra install` even when every dependency version is identical.
-            """
         try:
             raw = json.loads(environment_path.read_text(encoding='utf-8'))
             env = raw['environment']
-            installed = raw['installed']
             own_package = re.sub('[-_.]+', '-', package_name).lower()
-            packages = sorted(((re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower(), str(entry['metadata']['version'])) for entry in installed if re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower() != own_package))
+            packages = sorted(((re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower(), str(entry['metadata']['version'])) for entry in raw['installed'] if re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower() != own_package))
             env_values = [env.get(key) for key in ForkPointKey._SEMANTIC_ENV_KEYS]
         except (OSError, ValueError, TypeError, KeyError, AttributeError): return fallback_sha256
         return hashlib.sha256(json.dumps({'environment': env_values, 'packages': packages}, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
     @staticmethod
     def _normalized_mypy_options_snapshot() -> dict[str, object]:
-        """Snapshot `TypeErrors.options()` without ephemeral managed-runtime paths.
-
-                Every managed `nra install` creates a fresh `/runtimes/<hash>/bin/python` path
-                and writes `metadata_location` paths inside `environment.json` that embed that
-                directory even when third-party dependency versions and mypy are unchanged.
-                Replacing `python_executable` with a path-independent digest of the runtime's
-                installed third-party packages preserves exact dependency sensitivity while
-                stopping NRA code installs from busting every repository's persisted mypy
-                baseline cache and seed lineage.
-                """
         options = dict(TypeErrors.options().snapshot())
         if (runtime := RuntimeRef.running()).manifest_path.is_file() and options.get('python_executable') in {str(runtime.python), sys.executable, str(Path(sys.executable).resolve())}:
             manifest = runtime.manifest
@@ -120,45 +92,28 @@ class ForkPointKey(ForkPointIdentity):
         return options
     @staticmethod
     @functools.cache
-    def _diagnostic_producer_digest() -> str:
-        """Fingerprint the compiler producer without checkout or runtime paths."""
-        return hashlib.blake2s(Path(inspect.getfile(TypeErrors)).read_bytes(), digest_size=16).hexdigest()
+    def _diagnostic_producer_digest() -> str: return hashlib.blake2s(Path(inspect.getfile(TypeErrors)).read_bytes(), digest_size=16).hexdigest()
     @property
-    def lineage_scope(self) -> str:
-        """Repo/compiler-scoped virtual namespace shared across fork-point commits and worktrees."""
-        mypy_version = importlib.import_module('mypy.version').__version__
-        return hashlib.blake2s(pickle.dumps((self._diagnostic_producer_digest(), repository_common_root(self.repo_root), self.mypy_options, PythonVersion.running(), mypy_version)), digest_size=16).hexdigest()
+    def lineage_scope(self) -> str: return hashlib.blake2s(pickle.dumps((self._diagnostic_producer_digest(), repository_common_root(self.repo_root), self.mypy_options, PythonVersion.running(), importlib.import_module('mypy.version').__version__)), digest_size=16).hexdigest()
     @property
-    def cache_digest(self) -> str:
-        """Content-addressed 32-hex identifier for the persisted baseline diagnostics & DB.
-
-            Independent of the broad NRA `code` identity, checkout path,
-            `working_directory` and `fork_point` SHA. The diagnostic producer's own
-            source participates separately, so unrelated changes retain shared baselines.
-            """
-        mypy_version = importlib.import_module('mypy.version').__version__
-        return hashlib.blake2s(pickle.dumps((self._diagnostic_producer_digest(), repository_common_root(self.repo_root), self.base_sources, self.mypy_options, PythonVersion.running(), mypy_version)), digest_size=16).hexdigest()
+    def cache_digest(self) -> str: return hashlib.blake2s(pickle.dumps((self._diagnostic_producer_digest(), repository_common_root(self.repo_root), self.base_sources, self.mypy_options, PythonVersion.running(), importlib.import_module('mypy.version').__version__)), digest_size=16).hexdigest()
 
 _PersistedBaselineRecord = declare_record('_PersistedBaselineRecord', [('digest', 'str'), ('rel_errors', 'dict[str, tuple[str, ...]]'), ('db_path', 'str'), ('anchor_meta', 'AnchorBaselineMeta | None', None)], namespace={'usable_anchor': lambda self: None if (anchor := self.anchor_meta) is None or not anchor.has_existing_db() else anchor})
 
 @dataclass(frozen=True)
 class StoredForkPointBaseline:
-    """An immutable persisted baseline SQLite cache and its exact baseline errors."""
     key: ForkPointKey
     base_errors: TypeErrors
     db_path: Path
     anchor_meta: AnchorBaselineMeta | None = None
     def _usable_anchor(self) -> AnchorBaselineMeta | None: return None if (anchor := self.anchor_meta) is None else anchor if anchor.has_existing_db() else None
     def incremental_head(self, head: SourceState, base: SourceState) -> TypeErrors:
-        """Build `head` incrementally in-process from the shared anchor or baseline DB."""
         anchor = self._usable_anchor()
         return TypeErrors.incremental_from_anchor(head, base, Path(self.key.repo_root), anchor, base_errors=self.base_errors) if anchor is not None else TypeErrors.incremental_from_baseline(head, base, self.db_path, namespace_scope=self.key.lineage_scope, base_errors=self.base_errors)
     def start_incremental_head(self, head: SourceState, base: SourceState) -> PendingTypeErrorsChild | TypeErrors:
-        """Start an isolated child build of `head` from the shared anchor or baseline DB."""
         anchor = self._usable_anchor()
         return TypeErrors.start_child_from_anchor(head, base, Path(self.key.repo_root), anchor, base_errors=self.base_errors) if anchor is not None else TypeErrors.start_child_incremental(head, base, self.db_path, namespace_scope=self.key.lineage_scope, base_errors=self.base_errors)
     def head_errors(self, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> TypeErrors:
-        """Build `head` incrementally against `db_path` (or shared anchor), rebuilding if evicted."""
         if head.state == base.state: return self.base_errors
         db_path = self.db_path
         anchor = self._usable_anchor()
@@ -172,7 +127,6 @@ class StoredForkPointBaseline:
 
 @dataclass(frozen=True)
 class ForkPointBaselineCache:
-    """Persistent disk cache of immutable `ForkPointKey` baseline errors and SQLite mypy DB."""
     key: ForkPointKey
     root: Path
     @classmethod
@@ -198,7 +152,6 @@ class ForkPointBaselineCache:
             return lock
     @contextmanager
     def _locked_lineage(self) -> Iterator[None]:
-        """Single-flight lock across both resident threads and sibling processes per repo lineage."""
         lock_path = self.root / 'seeds' / f'{self.key.lineage_scope}.lock'
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         with self._in_process_lineage_lock(self.key.lineage_scope), lock_path.open('a+b') as handle:
@@ -246,8 +199,8 @@ class ForkPointBaselineCache:
                 non_seed_candidates.append((mtime, db_file))
             non_seed_candidates.sort(reverse=True)
             for mtime, stale_db in non_seed_candidates[self._KEEP_RECENT_NON_SEED_DBS:]:
-                if now - mtime < self._PRUNE_MIN_AGE_SECONDS: continue
-                for target in (stale_db, Path(f'{stale_db}-wal'), Path(f'{stale_db}-shm'), stale_db.with_suffix('.errors.pickle')): target.unlink(missing_ok=True)
+                if not now - mtime < self._PRUNE_MIN_AGE_SECONDS:
+                    for target in (stale_db, Path(f'{stale_db}-wal'), Path(f'{stale_db}-shm'), stale_db.with_suffix('.errors.pickle')): target.unlink(missing_ok=True)
         except OSError: pass
     def _unlink_unlocked_seed_lock(self, lock_path: Path, now: float) -> None:
         try:
@@ -291,13 +244,12 @@ class ForkPointBaselineCache:
                 active_scopes.add(scope)
             else: self._unlink_stale_seed_scope(seeds_dir, scope, now)
         for anchor_file in seeds_dir.glob('*.anchor.pickle'):
-            if (scope := anchor_file.name.removesuffix('.anchor.pickle')) in active_scopes: continue
-            try:
-                if now - anchor_file.stat().st_mtime >= self._SEED_PRUNE_MIN_AGE_SECONDS: anchor_file.unlink(missing_ok=True)
-            except OSError: pass
+            if (scope := anchor_file.name.removesuffix('.anchor.pickle')) not in active_scopes:
+                try:
+                    if now - anchor_file.stat().st_mtime >= self._SEED_PRUNE_MIN_AGE_SECONDS: anchor_file.unlink(missing_ok=True)
+                except OSError: pass
         for lock_file in seeds_dir.glob('*.lock'):
-            if lock_file.stem in active_scopes: continue
-            self._unlink_unlocked_seed_lock(lock_file, now)
+            if lock_file.stem not in active_scopes: self._unlink_unlocked_seed_lock(lock_file, now)
         return active_seeds
     @staticmethod
     def load_errors_from(key: ForkPointKey, errors_path: Path) -> TypeErrors:
@@ -318,7 +270,6 @@ class ForkPointBaselineCache:
         except OSError: pass
         return StoredForkPointBaseline(self.key, _remap_rel_errors_to_repo(record.rel_errors, Path(self.key.repo_root)), db_path, anchor_meta=record.usable_anchor())
     def ensure_in_process(self, base: SourceState) -> StoredForkPointBaseline:
-        """Load, fine-grained-advance from the lineage anchor, or build the baseline DB."""
         if (cached := self.load()) is not None: return cached
         with self._locked_lineage():
             if (cached := self.load()) is not None: return cached
@@ -332,7 +283,6 @@ class ForkPointBaselineCache:
             self._update_seed_link()
             return StoredForkPointBaseline(self.key, base_errors, self.db_path, anchor_meta=fresh_anchor)
     def ensure_in_child(self, base: SourceState) -> StoredForkPointBaseline:
-        """Load, fine-grained-advance in a child, or build the baseline DB in an isolated child."""
         if (cached := self.load()) is not None: return cached
         with self._locked_lineage():
             if (cached := self.load()) is not None: return cached
@@ -359,9 +309,7 @@ class ForkPointBaselineCache:
         return StoredForkPointBaseline(self.key, advanced, anchor_db, anchor_meta=anchor)
     def _write_errors(self, base_errors: TypeErrors, *, db_path: Path | None=None, anchor_meta: AnchorBaselineMeta | None=None) -> None:
         self.errors_path.parent.mkdir(parents=True, exist_ok=True)
-        resolved_db = self.db_path if db_path is None else db_path
-        rel_errors = _errors_to_rel_map(base_errors, Path(self.key.repo_root))
-        payload = _PersistedBaselineRecord(digest=self.digest, rel_errors=rel_errors, db_path=str(resolved_db), anchor_meta=anchor_meta)
+        payload = _PersistedBaselineRecord(digest=self.digest, rel_errors=_errors_to_rel_map(base_errors, Path(self.key.repo_root)), db_path=str(self.db_path if db_path is None else db_path), anchor_meta=anchor_meta)
         tmp = self.errors_path.with_name(f'.{self.errors_path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
         try:
             tmp.write_bytes(pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL))
@@ -373,7 +321,6 @@ class ForkPointBaselineCache:
 ForkPointSeed = declare_record('ForkPointSeed', [('key', 'ForkPointKey'), ('base', 'TextState'), ('inputs', 'PythonModuleInputs')])
 
 class _SeedOutcome(ABC):
-    """The seed child's one reply on its readiness pipe."""
     @abstractmethod
     def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild: """Reap the child and publish its result."""
 
@@ -397,12 +344,10 @@ class _SeedFailed(_SeedOutcome):
         return FailedWarmBuild(self.detail)
 
 def _say(message: str) -> None:
-    """Tell the requester and the server's log."""
     print(f'nra: type errors: {message}', file=sys.stderr, flush=True)
     logger.info('type errors: %s', message)
 
 def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
-    """Build or load the baseline SQLite cache once; the caller exits immediately after."""
     signal.signal(signal.SIGTERM, lambda _sig, _frame: os._exit(0))
     try:
         os.chdir(seed.key.working_directory)
@@ -423,26 +368,19 @@ def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
     finally: ready_writer.close()
 
 class PendingTypeComparison:
-    """An in-flight `(head_errors, base_errors)` comparison overlapping with detectors."""
     _terminate_fn: Callable[[], None] | None = None
     def __init__(self, wait_fn: Callable[[], tuple[TypeErrors, TypeErrors]], terminate_fn: Callable[[], None] | None=None, *, ready_fn: Callable[[], bool]) -> None:
         self._wait_fn = wait_fn
         self._terminate_fn = terminate_fn
         self._ready_fn = ready_fn
-    def ready(self) -> bool:
-        """Whether this comparison can be collected without waiting or starting work."""
-        return self._ready_fn()
-    def wait(self) -> tuple[TypeErrors, TypeErrors]:
-        """Collect `(head_errors, base_errors)` and release any borrowed baseline slot."""
-        return self._wait_fn()
+    def ready(self) -> bool: return self._ready_fn()
+    def wait(self) -> tuple[TypeErrors, TypeErrors]: return self._wait_fn()
     def terminate(self) -> None:
-        """Terminate any running child and release borrowed resources on early abort."""
         if self._terminate_fn is not None: self._terminate_fn()
 
 ReadyTypeComparison = declare_record('ReadyTypeComparison', [('head_errors', 'TypeErrors'), ('base_errors', 'TypeErrors')], _bases=(PendingTypeComparison,), namespace={'ready': lambda self: True, 'wait': lambda self: (self.head_errors, self.base_errors)})
 
 class PendingIncrementalComparison(PendingTypeComparison):
-    """Incremental head build running in an isolated child against a warm baseline DB."""
     def __init__(self, child: PendingTypeErrorsChild, base_errors: TypeErrors, *, on_finish: Callable[[], None] | None=None, say_label: str | None=None) -> None:
         self._child = child
         self._base_errors = base_errors
@@ -468,7 +406,6 @@ class PendingIncrementalComparison(PendingTypeComparison):
         finally: self._release()
 
 def _child_fork_point_compared(key: ForkPointKey, head_state: tuple[tuple[str, str, str], ...], base_state: tuple[tuple[str, str, str], ...], baseline_inputs: PythonModuleInputs | None) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
-    """Build or load the disk baseline and compare head inside one isolated child."""
     base = TextState(base_state)
     head = TextState(head_state)
     if baseline_inputs is not None:
@@ -479,17 +416,13 @@ def _child_fork_point_compared(key: ForkPointKey, head_state: tuple[tuple[str, s
 _FORK_POINT_COMPARED_CHILD = f'import os, pickle, sys; from {__name__} import {_child_fork_point_compared.__name__}; sys.stdout.buffer.write(pickle.dumps({_child_fork_point_compared.__name__}(*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)'
 
 class ForkPointBuild(ABC):
-    """What this process holds of a baseline's diagnostics."""
     needs_seed: ClassVar[bool] = False
     def progress(self, key: ForkPointKey) -> HeavyRunProgress: return WaitingOnSeedProgress(key.fork_point)
     def memory_kib(self) -> int: return 0
-    def reply_to(self, send: Callable[[object], None]) -> bool:
-        """Publish a usable build, or keep the worker's request pending."""
-        return False
+    def reply_to(self, send: Callable[[object], None]) -> bool: return False
     @abstractmethod
     def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: """Fresh head errors and baseline errors under the exact build key."""
     def start_compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison:
-        """Launch comparison asynchronously when supported; default runs synchronously."""
         try:
             head_errors, base_errors, _ = self.compared(key, head, base, baseline_inputs=baseline_inputs)
             return ReadyTypeComparison(head_errors, base_errors)
@@ -497,18 +430,14 @@ class ForkPointBuild(ABC):
             if on_finish is not None: on_finish()
     def seeded_for(self, seed: ForkPointSeed, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self
     def start_seeding(self, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self
-    def resolve_brokered(self, key: ForkPointKey, head: SourceState, base: SourceState, request_seed: Callable[[], ForkPointBuild], *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
-        """Use this build directly; a miss reply overrides to supply the seed once."""
-        return self.compared(key, head, base, baseline_inputs=baseline_inputs)
+    def resolve_brokered(self, key: ForkPointKey, head: SourceState, base: SourceState, request_seed: Callable[[], ForkPointBuild], *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: return self.compared(key, head, base, baseline_inputs=baseline_inputs)
     def resolve_brokered_start(self, key: ForkPointKey, head: SourceState, base: SourceState, start_seed: Callable[[], Callable[[], ForkPointBuild]], *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison:
-        """Start this build directly; a miss reply overrides to launch seeding without blocking."""
         return self.start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish)
     def append_waitable(self, waitables: list[Connection]) -> None: """Append the seed's readiness pipe while serving."""
     def advance_ready(self) -> ForkPointBuild: return self
     def dropped(self, why: str) -> ForkPointBuild: return self
 
 class NeverWarm(ForkPointBuild):
-    """Outside the zygote: reuse or populate the disk baseline cache and build head incrementally."""
     def start_compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison:
         if (stored := ForkPointBaselineCache.for_key(key).load()) is not None:
             if isinstance((started := stored.start_incremental_head(head, base)), TypeErrors):
@@ -529,7 +458,6 @@ class NeverWarm(ForkPointBuild):
         return (stored.head_errors(head, base, baseline_inputs=baseline_inputs), stored.base_errors, None)
 
 class FailedWarmBuild(ForkPointBuild):
-    """A failed seed delivers its original failure to every waiting worker."""
     def __init__(self, detail: str) -> None: self.detail = detail
     def progress(self, key: ForkPointKey) -> HeavyRunProgress: return FailedSeedProgress(key.fork_point, self.detail)
     def reply_to(self, send: Callable[[object], None]) -> bool:
@@ -538,18 +466,15 @@ class FailedWarmBuild(ForkPointBuild):
     def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: raise RuntimeError(f'Fork-point build {key.fork_point} failed: {self.detail}')
 
 class NoWarmBuild(ForkPointBuild):
-    """A baseline waiting for its admitted users' seed dependency."""
     needs_seed = True
     def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: raise RuntimeError('An unseeded fork point cannot answer a type comparison')
     def seeded_for(self, seed: ForkPointSeed, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return SeedingWarmBuild.start(seed, close_in_child)
 
 class PendingWarmBuild(NoWarmBuild):
-    """Holds the seed payload only until the seed child forks, then releases it."""
     def __init__(self, seed: ForkPointSeed) -> None: self.seed = seed
     def start_seeding(self, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self.seeded_for(self.seed, close_in_child)
 
 class WarmBuildSeedRequired(ForkPointBuild):
-    """Zygote reply indicating neither memory nor disk cache holds this fork point yet."""
     needs_seed = True
     def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: raise RuntimeError('A seed-required reply must supply its seed before comparison')
     def resolve_brokered(self, key: ForkPointKey, head: SourceState, base: SourceState, request_seed: Callable[[], ForkPointBuild], *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: return request_seed().compared(key, head, base, baseline_inputs=baseline_inputs)
@@ -569,7 +494,6 @@ class WarmBuildSeedRequired(ForkPointBuild):
         return PendingTypeComparison(_wait, _release_once, ready_fn=lambda: False)
 
 class SeedingWarmBuild(ForkPointBuild):
-    """An owned seed child, retained only until its result is received and reaped."""
     def __init__(self, key: ForkPointKey, pid: int, ready_pipe: Connection, started: float) -> None:
         self.key = key
         self.pid = pid
@@ -614,7 +538,6 @@ class SeedingWarmBuild(ForkPointBuild):
         return NoWarmBuild()
 
 class ReadyWarmBuild(ForkPointBuild):
-    """Immutable baseline diagnostics and persisted SQLite mypy cache; seed child reaped."""
     def __init__(self, key: ForkPointKey, base_errors: TypeErrors | None, baseline_db: Path | None=None, errors_path: Path | None=None, *, anchor_meta: AnchorBaselineMeta | None=None) -> None:
         self.key = key
         self._base_errors = base_errors
@@ -662,7 +585,6 @@ class ReadyWarmBuild(ForkPointBuild):
 
 @dataclass
 class WarmBuildSlot:
-    """One keyed baseline and its active borrowers; no eviction while borrowed."""
     key: ForkPointKey
     build: ForkPointBuild = field(default_factory=NoWarmBuild)
     users: dict[int, Callable[[object], None]] = field(default_factory=dict)
@@ -677,7 +599,6 @@ class WarmBuildSlot:
         del self.users[pid]
         self.last_used = monotonic()
     def deliver(self) -> tuple[int, ...]:
-        """Answer ready borrowers; report disconnected workers to the process owner."""
         disconnected: list[int] = []
         for pid in tuple(self.waiting):
             try: sent = self.build.reply_to(self.users[pid])
@@ -691,10 +612,8 @@ class WarmBuildSlot:
 
 @dataclass
 class WarmBuildPool:
-    """The zygote's keyed diagnostics under its users' whole-job reservations."""
     slots: dict[ForkPointKey, WarmBuildSlot] = field(default_factory=dict)
     def lookup(self, key: ForkPointKey, pid: int, send: Callable[[object], None]) -> WarmBuildSlot | None:
-        """Attach to an existing in-memory slot or persisted disk baseline without sending seed bytes."""
         if (slot := self.slots.get(key)) is None:
             if (stored := (cache := ForkPointBaselineCache.for_key(key)).load()) is None: return None
             slot = WarmBuildSlot(key, ReadyWarmBuild(key, stored.base_errors, stored.db_path, cache.errors_path, anchor_meta=stored.anchor_meta))
@@ -726,7 +645,6 @@ class WarmBuildPool:
         self.slots.clear()
 
 class ForkPointTypes:
-    """The comparison provider selected before the worker executes its request."""
     _build: ClassVar[ForkPointBuild] = NeverWarm()
     _scoped_build: ClassVar[ContextVar[ForkPointBuild | None]] = ContextVar('nra_fork_point_build', default=None)
     @classmethod

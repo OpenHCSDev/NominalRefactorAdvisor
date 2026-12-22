@@ -1,6 +1,5 @@
-"""Collapse dataclass converter chains while preserving their declared constructors."""
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.ast_projection import visit_children, ComprehensionVisitor, ForLoopVisitor, LoadContextProbe, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC
@@ -12,7 +11,6 @@ from functools import singledispatch
 import os
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import alias_names, capture_names, declared_annotations, end_line_numbers, import_modules, optional_values
-from nominal_refactor_advisor.ast_projection import ComprehensionVisitor, ForLoopVisitor, LoadContextProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassHeader, NotStandardDataclass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -25,7 +23,6 @@ from nominal_refactor_advisor.refactors.module_move_registration_wiring import _
 from nominal_refactor_advisor.refactors.sibling_override_block import _method_binding_kind
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 _DC_FIELD_FN_NAME: str = dataclasses.field.__name__
 _DC_DEFAULT_KW: str = dataclasses.Field.default.__name__  # type: ignore[misc,union-attr]
 _DC_FACTORY_KW: str = dataclasses.Field.default_factory.__name__  # type: ignore[misc,union-attr]
@@ -55,9 +52,7 @@ def extract_pure_attr_chain(node: ast.AST) -> tuple[str, ...]:
         case _: return ()
 
 @singledispatch
-def extract_field_projection(node: ast.AST) -> tuple[tuple[str, ...], str, bool] | None:
-    """Return `(source_parts, field_name, is_subscript)` for pure `src.f` or `src['f']`."""
-    return (parts[:-1], parts[-1], False) if len((parts := extract_pure_attr_chain(node))) >= 2 else None
+def extract_field_projection(node: ast.AST) -> tuple[tuple[str, ...], str, bool] | None: return (parts[:-1], parts[-1], False) if len((parts := extract_pure_attr_chain(node))) >= 2 else None
 
 @extract_field_projection.register
 def _proj_subscript(node: ast.Subscript) -> tuple[tuple[str, ...], str, bool] | None:
@@ -106,14 +101,9 @@ def extract_annotation_base(node: ast.AST) -> tuple[str, ...]:
 def extract_iterable_element_type(node: ast.AST) -> tuple[str, ...]:
     match node:
         case ast.Constant(): return () if (parsed := _parse_string_type_expr(node)) is None else extract_iterable_element_type(parsed)
-        case ast.BinOp():
-            if not _is_bitor_op(node.op): return ()
-            return extract_iterable_element_type(non_none[0]) if len((non_none := [s for s in (node.left, node.right) if not _is_none_type_expr(s)])) == 1 else ()
+        case ast.BinOp(): return () if not _is_bitor_op(node.op) else extract_iterable_element_type(non_none[0]) if len((non_none := [s for s in (node.left, node.right) if not _is_none_type_expr(s)])) == 1 else ()
         case ast.Subscript():
-            if not (head := extract_pure_attr_chain(node.value)): return ()
-            if (tail := head[-1]) in _UNWRAP_FIRST_ARG_WRAPPERS: return extract_iterable_element_type(elts[0] if (elts := _tuple_elts(node.slice)) else node.slice)
-            if tail in _UNION_WRAPPERS: return extract_iterable_element_type(non_none[0]) if len((non_none := [e for e in _tuple_elts(node.slice) if not _is_none_type_expr(e)])) == 1 else ()
-            return (() if _tuple_elts(node.slice) else extract_annotation_base(node.slice)) if tail in _SINGLE_ARG_ITERABLE_HEADS else extract_annotation_base(elts[0]) if tail in _TUPLE_HEADS and len((elts := _tuple_elts(node.slice))) == 2 and _is_ellipsis(elts[1]) else ()
+            return () if not (head := extract_pure_attr_chain(node.value)) else extract_iterable_element_type(elts[0] if (elts := _tuple_elts(node.slice)) else node.slice) if (tail := head[-1]) in _UNWRAP_FIRST_ARG_WRAPPERS else (extract_iterable_element_type(non_none[0]) if len((non_none := [e for e in _tuple_elts(node.slice) if not _is_none_type_expr(e)])) == 1 else ()) if tail in _UNION_WRAPPERS else (() if _tuple_elts(node.slice) else extract_annotation_base(node.slice)) if tail in _SINGLE_ARG_ITERABLE_HEADS else extract_annotation_base(elts[0]) if tail in _TUPLE_HEADS and len((elts := _tuple_elts(node.slice))) == 2 and _is_ellipsis(elts[1]) else ()
         case _: return ()
 
 @singledispatch
@@ -123,7 +113,6 @@ def _extract_call_callee(node: ast.AST) -> tuple[str, ...]: return ()
 def _extract_call_callee_node(node: ast.Call) -> tuple[str, ...]: return extract_pure_attr_chain(node.func)
 
 def _unwrap_for_iter(node: ast.AST) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return `(direct_iter_parts, enumerate_iter_parts)`."""
     match node:
         case ast.Call():
             if (callee := extract_pure_attr_chain(node.func)) in (('iter',), ('reversed',)): return (extract_pure_attr_chain(node.args[0]) if len(node.args) == 1 and (not node.keywords) else (), ())
@@ -167,19 +156,18 @@ def _collect_walrus_targets(node: ast.AST) -> set[str]:
     for child in ast.walk(node): _record_walrus_target(child, names)
     return names
 
-def _record_nonlocal_or_global(node: ast.AST, out: set[str]) -> None:
-    match node:
-        case ast.Nonlocal() | ast.Global(): out.update(node.names)
-        case _:
-            del node, out
-
 def _collect_rebound_ast(node: ast.AST, out: set[str]) -> None:
     match node:
         case ast.Name():
             if not _is_load_ctx(node.ctx): out.add(node.id)
         case ast.FunctionDef() | ast.AsyncFunctionDef():
             out.add(node.name)
-            for child in ast.walk(node): _record_nonlocal_or_global(child, out)
+            for child in ast.walk(node):
+                _node, _out = (child, out)
+                match _node:
+                    case ast.Nonlocal() | ast.Global(): _out.update(_node.names)
+                    case _:
+                        del _node, _out
         case ast.ClassDef(): out.add(node.name)
         case ast.Lambda(): _collect_rebound_ast(node.body, out)
         case ast.ListComp() | ast.SetComp() | ast.GeneratorExp(): _collect_comp_walrus(node.generators, out, node.elt)
@@ -218,7 +206,6 @@ def _zip_call_input_arguments(node: ast.Call) -> tuple[ast.expr, ...] | None: re
 _ComprehensionVisitor = declare_member('_ComprehensionVisitor', (ComprehensionVisitor, ast.NodeVisitor, ABC))
 
 class _ComprehensionBodyFacts(_ComprehensionVisitor, _CallsProbe):
-    """Calls and binding effects in a comprehension's result and filters."""
     def __init__(self) -> None:
         super().__init__()
         self.scope_preserved = True
@@ -236,12 +223,9 @@ class _ComprehensionBodyFacts(_ComprehensionVisitor, _CallsProbe):
             self.visit(generator.iter)
             for condition in generator.ifs: self.visit(condition)
         for payload in payloads: self.visit(payload)
-    def known_generator(self, generators: Sequence[ast.comprehension]) -> ast.comprehension | None:
-        if not self.scope_preserved or len(generators) != 1: return None
-        return None if (generator := generators[0]).is_async else generator
+    def known_generator(self, generators: Sequence[ast.comprehension]) -> ast.comprehension | None: return None if not self.scope_preserved or len(generators) != 1 else None if (generator := generators[0]).is_async else generator
 
 class _LocalBindingCollector(FunctionDefVisitorMixin, ForLoopVisitor, _ComprehensionVisitor):
-    """Collect local variable annotations, constructor bindings, and `for` loop element types."""
     def __init__(self, *, module_context: _CachedModuleDefaultContext, shadowed_names: frozenset[str], param_iterable_elems: Mapping[str, tuple[str, ...]]={}, self_param: str='', self_field_iterable_elems: Mapping[str, tuple[str, ...]]={}) -> None:
         self._module_context = module_context
         self.shadowed_names = shadowed_names
@@ -363,21 +347,15 @@ def _validate_pure_default_expr(node: ast.AST, free_names: list[str]) -> bool:
             return False if _has_kw_splat(node.keywords) or not _validate_pure_default_expr(node.func, free_names) else False if not all((_validate_pure_default_expr(arg, free_names) for arg in node.args)) else all((_validate_pure_default_expr(kw.value, free_names) for _name, kw in _iter_named_keywords(node.keywords)))
         case _: return False
 
-def _format_validated_expr(expr: ast.expr) -> tuple[str, tuple[str, ...]] | None:
-    if not _validate_pure_default_expr(expr, (names := [])): return None
-    return None if not (rendered := ast.unparse(expr)) or len(rendered) > 80 or '\n' in rendered else (rendered, tuple(dict.fromkeys(names)))
+def _format_validated_expr(expr: ast.expr) -> tuple[str, tuple[str, ...]] | None: return None if not _validate_pure_default_expr(expr, (names := [])) else None if not (rendered := ast.unparse(expr)) or len(rendered) > 80 or '\n' in rendered else (rendered, tuple(dict.fromkeys(names)))
 
 def _is_dataclasses_field_callee(callee: tuple[str, ...], top_imports: Mapping[str, tuple[str, str]]) -> bool:
-    if not callee or callee[-1] != _DC_FIELD_FN_NAME: return False
-    if len(callee) == 1: return (imp := top_imports.get(_DC_FIELD_FN_NAME)) is not None and imp[0] == f'dataclasses.{_DC_FIELD_FN_NAME}'
-    if len(callee) == 2: return (imp := top_imports.get(callee[0])) is not None and imp[0] == 'dataclasses'
-    return False
+    return False if not callee or callee[-1] != _DC_FIELD_FN_NAME else (imp := top_imports.get(_DC_FIELD_FN_NAME)) is not None and imp[0] == f'dataclasses.{_DC_FIELD_FN_NAME}' if len(callee) == 1 else (imp := top_imports.get(callee[0])) is not None and imp[0] == 'dataclasses' if len(callee) == 2 else False
 
 def _is_unshadowed_module_symbol(ident: str, top_imports: Mapping[str, tuple[str, str]], top_defs: frozenset[str], cls_locals: frozenset[str]) -> bool: return False if ident in cls_locals or '*' in top_imports else ident not in top_imports and ident not in top_defs
 
 def _extract_plain_rhs_default(rhs: ast.expr) -> tuple[tuple[str, tuple[str, ...]] | None, str]:
-    if (callee_tail := _extract_call_callee(rhs)) and callee_tail[-1].lower() == _DC_FIELD_FN_NAME: return (None, f'non-standard field helper `{callee_tail[-1]}`')
-    return (None, 'default is not a pure inlineable expression') if (formatted := _format_validated_expr(rhs)) is None else (formatted, '')
+    return (None, f'non-standard field helper `{callee_tail[-1]}`') if (callee_tail := _extract_call_callee(rhs)) and callee_tail[-1].lower() == _DC_FIELD_FN_NAME else (None, 'default is not a pure inlineable expression') if (formatted := _format_validated_expr(rhs)) is None else (formatted, '')
 
 @singledispatch
 def _extract_rhs_default_source(rhs: ast.AST, *, top_imports: Mapping[str, tuple[str, str]], top_defs: frozenset[str], cls_locals: frozenset[str]) -> tuple[tuple[str, tuple[str, ...]] | None, str]: return (None, 'default is not a pure inlineable expression')
@@ -401,8 +379,7 @@ _MODULE_DEFAULT_CTX_CACHE: dict[tuple[str, str, int, int], _CachedModuleDefaultC
 
 def _resolve_relative_import_module(current_module: str, *, is_package_init: bool, level: int, rel_module: str) -> str:
     if level <= 0: return rel_module
-    pkg_parts = current_module.split('.') if is_package_init else current_module.split('.')[:-1]
-    if (up := (level - 1)) > len(pkg_parts): return ''
+    if (up := (level - 1)) > len((pkg_parts := (current_module.split('.') if is_package_init else current_module.split('.')[:-1]))): return ''
     base_parts = pkg_parts[:len(pkg_parts) - up]
     if rel_module: base_parts = [*base_parts, *rel_module.split('.')]
     return '.'.join((p for p in base_parts if p))
@@ -416,9 +393,7 @@ def _record_module_top_stmt(stmt: ast.AST, *, module_name: str, is_pkg: bool, to
 def _record_top_named_decl(stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, *, module_name: str, is_pkg: bool, top_defs: set[str], top_imports: dict[str, tuple[str, str]]) -> None: top_defs.add(stmt.name)
 
 @_record_module_top_stmt.register
-def _record_top_assign(stmt: ast.Assign, *, module_name: str, is_pkg: bool, top_defs: set[str], top_imports: dict[str, tuple[str, str]]) -> None:
-    for tgt in stmt.targets:
-        if len((parts := extract_pure_attr_chain(tgt))) == 1: top_defs.add(parts[0])
+def _record_top_assign(stmt: ast.Assign, *, module_name: str, is_pkg: bool, top_defs: set[str], top_imports: dict[str, tuple[str, str]]) -> None: top_defs.update((parts[0] for tgt in stmt.targets if len((parts := extract_pure_attr_chain(tgt))) == 1))
 
 @_record_module_top_stmt.register
 def _record_top_ann_assign(stmt: ast.AnnAssign, *, module_name: str, is_pkg: bool, top_defs: set[str], top_imports: dict[str, tuple[str, str]]) -> None:
@@ -489,8 +464,7 @@ def resolve_omitted_dataclass_field_defaults(omitted_fields: Sequence[tuple[str,
                 if existing is not None or name in target_top_defs: return (None, f'default symbol `{name}` conflicts with an existing binding in target module')
                 needed_imports.append(import_stmt)
             elif name in ctx.top_defs:
-                canonical_fqn = f'{ctx.module_name}.{name}'
-                if (existing := target_runtime_bindings.get(name)) == canonical_fqn: continue
+                if (existing := target_runtime_bindings.get(name)) == (canonical_fqn := f'{ctx.module_name}.{name}'): continue
                 if existing is not None or name in target_top_defs: return (None, f'default symbol `{name}` conflicts with an existing binding in target module')
                 needed_imports.append(f'from {ctx.module_name} import {name}')
             else:
@@ -581,8 +555,7 @@ def _resolve_symbol_from_parts(parts: tuple[str, ...], parsed: ParsedModule, cla
     if not parts: return None
     if len(parts) == 1:
         ident = parts[0]
-        if (rec := class_index.class_for(f'{parsed.module_name}.{ident}')) is not None: return rec
-        return _lookup_class_or_installed(class_index, imported) if (imported := import_bindings.get(ident)) is not None else None
+        return rec if (rec := class_index.class_for(f'{parsed.module_name}.{ident}')) is not None else _lookup_class_or_installed(class_index, imported) if (imported := import_bindings.get(ident)) is not None else None
     if (imported_root := import_bindings.get(parts[0])) is not None and (rec := _lookup_class_or_installed(class_index, '.'.join((imported_root, *parts[1:])))) is not None: return rec
     dotted = '.'.join(parts)
     return rec if (rec := _lookup_class_or_installed(class_index, dotted)) is not None else class_index.class_for(f'{parsed.module_name}.{dotted}')
@@ -598,8 +571,7 @@ def _is_non_field_subscript(expr: ast.Subscript) -> bool: return bool((parts := 
 def _is_explicit_non_init_field_call(rhs: ast.AST, top_imports: Mapping[str, tuple[str, str]]) -> bool:
     match rhs:
         case ast.Call():
-            if not _is_dataclasses_field_callee(extract_pure_attr_chain(rhs.func), top_imports): return False
-            return _DC_INIT_KW in (kw_map := {k: kw.value for k, kw in _iter_named_keywords(rhs.keywords)}) and ast.unparse(kw_map[_DC_INIT_KW]).strip() != 'True'
+            return False if not _is_dataclasses_field_callee(extract_pure_attr_chain(rhs.func), top_imports) else _DC_INIT_KW in (kw_map := {k: kw.value for k, kw in _iter_named_keywords(rhs.keywords)}) and ast.unparse(kw_map[_DC_INIT_KW]).strip() != 'True'
         case _: return False
 
 def _init_and_all_dataclass_fields(class_index: CompactClassFamilyIndex, cls_rec: CompactIndexedClass) -> tuple[tuple[frozenset[str], frozenset[str], tuple[tuple[str, str], ...]] | None, str]:
@@ -659,32 +631,27 @@ def _parse_projector_spec(raw: str) -> tuple[str, str]:
     mod_name, sep, fn_name = raw.partition(':')
     mod_name = mod_name.strip()
     fn_name = fn_name.strip()
-    if not sep or not mod_name: raise NeedsInput(f'invalid `--projector` {raw!r}; expected `module.path:function_name`', NeededInput.OPERATION)
-    if not fn_name or not fn_name.isidentifier(): raise NeedsInput(f'invalid `--projector` {raw!r}; expected `module.path:function_name`', NeededInput.OPERATION)
+    NeedsInput.fail_if(not sep or not mod_name, f'invalid `--projector` {raw!r}; expected `module.path:function_name`', NeededInput.OPERATION)
+    NeedsInput.fail_if(not fn_name or not fn_name.isidentifier(), f'invalid `--projector` {raw!r}; expected `module.path:function_name`', NeededInput.OPERATION)
     return (mod_name, fn_name)
 
 _ProvedConverterCall = declare_record('_ProvedConverterCall', [('call_node', 'ast.Call'), ('target_expr_src', 'str'), ('source_expr_src', 'str'), ('target_cls', 'CompactIndexedClass'), ('source_cls', 'CompactIndexedClass'), ('copied_fields', 'tuple[str, ...]'), ('override_keywords', 'tuple[ast.keyword, ...]'), ('preserved_defaults', 'tuple[ResolvedFieldDefault, ...]'), ('projector_module', 'str'), ('projector_name', 'str')])
 def _is_instance_method(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return not _method_binding_kind(fn).decorator_lines()
 
-def _classmethod_param_name(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    if not (binding := _method_binding_kind(fn)).decorator_lines(): return ''
-    return binding.receiver_from_params(pos_args) if (pos_args := tuple((arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args)))) else ''
+def _classmethod_param_name(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str: return '' if not (binding := _method_binding_kind(fn)).decorator_lines() else binding.receiver_from_params(pos_args) if (pos_args := tuple((arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args)))) else ''
 
 def _collect_class_mro_iterable_field_elems(cls_rec: CompactIndexedClass, snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex) -> dict[str, tuple[str, ...]]:
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
     result: dict[str, tuple[str, ...]] = {}
     for anc_sym in reversed((cls_rec.symbol, *class_index.ancestor_symbols(cls_rec.symbol))):
-        if (anc := class_index.class_for(anc_sym)) is None or (anc_parsed := parsed_by_path.get(anc.file_path)) is None or (cls_node := _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)) is None:
-            continue
-        result.update(collect_class_body_field_facts(cls_node).field_iterable_elems)
+        if not ((anc := class_index.class_for(anc_sym)) is None or (anc_parsed := parsed_by_path.get(anc.file_path)) is None or (cls_node := _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)) is None):
+            result.update(collect_class_body_field_facts(cls_node).field_iterable_elems)
     return result
 
 def _resolve_field_type_on_class(cls_rec: CompactIndexedClass, attr_name: str, snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex) -> CompactIndexedClass | None:
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
     for anc_sym in (cls_rec.symbol, *class_index.ancestor_symbols(cls_rec.symbol)):
-        if (anc := class_index.class_for(anc_sym)) is None or (anc_parsed := parsed_by_path.get(anc.file_path)) is None or (cls_node := _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)) is None:
-            continue
-        if (ann_parts := collect_class_body_field_facts(cls_node).field_types.get(attr_name)):
+        if not ((anc := class_index.class_for(anc_sym)) is None or (anc_parsed := parsed_by_path.get(anc.file_path)) is None or (cls_node := _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)) is None) and (ann_parts := collect_class_body_field_facts(cls_node).field_types.get(attr_name)):
             return _resolve_symbol_from_parts(ann_parts, anc_parsed, class_index, dict((*(anc_header := CompactModuleClassHeader.from_module(anc_parsed)).type_checking_import_aliases, *anc_header.import_aliases)))
     return None
 
@@ -714,7 +681,7 @@ def _resolve_source_dataclass(src_parts: tuple[str, ...], *, call_node: ast.Call
 def _format_replacement_call(source_text: str, proved: _ProvedConverterCall) -> str:
     call_node = proved.call_node
     override_parts: list[str] = [f'{kw.arg}={ast.get_source_segment(source_text, kw.value) or ast.unparse(kw.value)}' for kw in proved.override_keywords]
-    for preserved in proved.preserved_defaults: override_parts.append(f'{preserved.field_name}={preserved.expr_source}')
+    override_parts.extend((f'{preserved.field_name}={preserved.expr_source}' for preserved in proved.preserved_defaults))
     all_args = [proved.target_expr_src, proved.source_expr_src, *override_parts]
     one_line = f"{proved.projector_name}({', '.join(all_args)})"
     if not _node_end_line(call_node) > call_node.lineno or len(one_line) <= 88: return one_line
@@ -816,11 +783,9 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
         if omitted_set:
             ordered_omitted_specs: list[tuple[str, str, str, str]] = []
             for fname, owner_sym in target_field_owners:
-                if fname not in omitted_set: continue
-                if (owner_rec := class_index.class_for(owner_sym)) is None: ordered_omitted_specs.append((fname, '', '', ''))
-                else:
-                    owner_mod = owner_rec.symbol.removesuffix(f'.{owner_rec.qualname}')
-                    ordered_omitted_specs.append((fname, owner_rec.file_path, owner_mod, owner_rec.qualname))
+                if fname in omitted_set:
+                    if (owner_rec := class_index.class_for(owner_sym)) is None: ordered_omitted_specs.append((fname, '', '', ''))
+                    else: ordered_omitted_specs.append((fname, owner_rec.file_path, owner_rec.symbol.removesuffix(f'.{owner_rec.qualname}'), owner_rec.qualname))
             resolved_defs, def_reason = resolve_omitted_dataclass_field_defaults(ordered_omitted_specs, copied_count=len(copied_names), min_copied_fields=min_copied_fields, target_file_path=parsed.file_path, target_runtime_bindings=runtime_bindings, target_top_defs=target_mod_ctx.top_defs, local_shadowed=local_shadowed, parsed_trees_by_path=parsed_trees_by_path)
             if resolved_defs is None:
                 reasons.append(f"line {call.lineno}: omitted field(s) {', '.join(sorted(omitted_set))} cannot preserve defaults ({def_reason})")
@@ -837,8 +802,7 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
             reasons.append(f'line {call.lineno}: `{proj_fn}` is shadowed by a local variable/parameter')
             continue
         existing_binding = runtime_bindings.get(proj_fn)
-        expected_fqn = f'{proj_mod}.{proj_fn}'
-        if existing_binding is not None and existing_binding != expected_fqn:
+        if existing_binding is not None and existing_binding != f'{proj_mod}.{proj_fn}':
             reasons.append(f'line {call.lineno}: `{proj_fn}` is already bound to `{existing_binding}` in module scope')
             continue
         proved_calls.append(_ProvedConverterCall(call_node=call, target_expr_src=ast.get_source_segment(parsed.source, call.func) or '.'.join(callee_parts), source_expr_src='.'.join(src_parts), target_cls=target_cls, source_cls=source_cls, copied_fields=tuple(sorted(copied_names)), override_keywords=override_kws, preserved_defaults=preserved_defaults, projector_module=proj_mod, projector_name=proj_fn))
@@ -846,12 +810,11 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
-    """Collapse dataclass field projections without changing their target constructors."""
     min_copied_fields: int = 3
     projector: str | None = None
     call_line: int | None = None
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if not self.target.file_path: raise NeedsInput('collapse-converter-chain requires a target file path', NeededInput.OPERATION)
+        NeedsInput.fail_if(not self.target.file_path, 'collapse-converter-chain requires a target file path', NeededInput.OPERATION)
         parsed = snapshot.parsed_module_for_source_path(self.target.file_path)
         active_line = self.call_line if self.call_line is not None else 0
         if not (targets := _function_target_locator(parsed.module, self.target.qualname or '', active_line)):
@@ -867,8 +830,7 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
             proved_calls.extend(fn_proved)
             reasons.extend(fn_reasons)
         if not proved_calls:
-            detail = '; '.join(reasons[:3]) if reasons else 'no proved >=3-field dataclass copy calls found'
-            raise NeedsInput(f'no collapsible converter chain in `{self.target.qualname or self.target.file_path}`: {detail}', NeededInput.PROOF)
+            raise NeedsInput(f"no collapsible converter chain in `{self.target.qualname or self.target.file_path}`: {('; '.join(reasons[:3]) if reasons else 'no proved >=3-field dataclass copy calls found')}", NeededInput.PROOF)
         lines = tuple(parsed.source.splitlines(keepends=True))
         line_starts = _compute_line_starts(lines)
         raw_spans: list[tuple[int, int, SourceByteSpan, _ProvedConverterCall]] = []
@@ -879,19 +841,17 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
         raw_spans.sort(key=lambda entry: (entry[0], -entry[1]))
         selected: list[tuple[int, int, SourceByteSpan, _ProvedConverterCall]] = []
         for start_off, end_off, span, item in raw_spans:
-            if selected and start_off < selected[-1][1]: continue
-            selected.append((start_off, end_off, span, item))
+            if not (selected and start_off < selected[-1][1]): selected.append((start_off, end_off, span, item))
         total_copied = sum((len(item.copied_fields) for _, _, _, item in selected))
         rationale = self.rationale_text(f'Collapse {len(selected)} hand-copied dataclass projection call(s) ({total_copied} copied fields) onto declared dataclass projection.')
-        span_edits = tuple((MultilineAstSpanEdit(span=span, replacement=_format_replacement_call(parsed.source, item)) for _, _, span, item in selected))
-        edits: list[NominalSourceEdit] = list(coalesce_multiline_span_edits(parsed.file_path, parsed.source, span_edits, rationale))
+        edits: list[NominalSourceEdit] = list(coalesce_multiline_span_edits(parsed.file_path, parsed.source, tuple((MultilineAstSpanEdit(span=span, replacement=_format_replacement_call(parsed.source, item)) for _, _, span, item in selected)), rationale))
         import_bindings = dict(CompactModuleClassHeader.from_module(parsed).import_aliases)
         needed_import_sources: dict[str, None] = {}
         for _, _, _, item in selected:
             if import_bindings.get(item.projector_name) != f'{item.projector_module}.{item.projector_name}': needed_import_sources[f'from {item.projector_module} import {item.projector_name}'] = None
             for preserved in item.preserved_defaults:
                 for imp_src in preserved.needed_imports: needed_import_sources[imp_src] = None
-        for imp_src in needed_import_sources: edits.append(ModuleImportMutation.from_source(file_path=parsed.file_path, import_source=imp_src, rationale=rationale))
+        edits.extend((ModuleImportMutation.from_source(file_path=parsed.file_path, import_source=imp_src, rationale=rationale) for imp_src in needed_import_sources))
         return tuple(edits)
 
 __all__ = ('ClassBodyFieldFacts', 'CollapseConverterChainOperation', 'MultilineAstSpanEdit', 'ResolvedFieldDefault', 'coalesce_multiline_span_edits', 'collect_class_body_field_facts', 'extract_annotation_base', 'extract_field_projection', 'extract_iterable_element_type', 'extract_pure_attr_chain', 'resolve_omitted_dataclass_field_defaults')

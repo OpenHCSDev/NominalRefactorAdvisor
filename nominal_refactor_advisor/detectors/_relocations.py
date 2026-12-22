@@ -1,12 +1,3 @@
-"""Relocated probes: the shapes an absence or kind branch takes after its probe is removed.
-
-A count of `x is None` probes drops when the probe moves behind a family
-member's constant answer, a frozen record's derived bool, a fold over
-call-site lambdas, a 0/1 tuple or an `X | None` parameter; the branch stays. Each detector here names one of those
-spellings with the fact it restates, the owner, and the factoring. No codemod
-performs these factorings yet, so every finding carries the prescription.
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 from abc import abstractmethod
@@ -27,10 +18,10 @@ from nominal_refactor_advisor.hidden_imports import HiddenImportModuleFamily
 from nominal_refactor_advisor.models import ConstantSubtypeAnswerMetrics, EmptyFindingMetrics, FindingMetrics, OwnStateBranchAnswerMetrics, RefactorFinding, ThreadedAbsenceMetrics, ZeroOneTupleMetrics
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
-from nominal_refactor_advisor.refactors.constant_subtype_answer import ConstantSubtypeAnswerFindingRecipeSynthesizer, DeleteConstantSubtypeAnswerOperation, PushConstantSubtypeAnswerOperation
-from nominal_refactor_advisor.refactors.own_state_branch_answer import OwnStateBranchAnswerOperation
-from nominal_refactor_advisor.refactors.threaded_absence import ThreadedAbsenceToFamilyOperation
-from nominal_refactor_advisor.refactors.zero_one_tuple import ZeroOneTupleToFamilyOperation
+from nominal_refactor_advisor.refactors.constant_subtype_answer import ConstantSubtypeAnswerFindingRecipeSynthesizer, DeleteConstantSubtypeAnswerOperation, PushConstantSubtypeAnswerOperation, find_answer_dispatch_site
+from nominal_refactor_advisor.refactors.own_state_branch_answer import OwnStateBranchAnswerOperation, OwnStateBranchAnswerProof
+from nominal_refactor_advisor.refactors.threaded_absence import ThreadedAbsenceToFamilyOperation, ThreadedAbsenceProof
+from nominal_refactor_advisor.refactors.zero_one_tuple import ZeroOneTupleToFamilyOperation, ZeroOneTupleProof
 from nominal_refactor_advisor.relocation_observations import BranchRead, ChurchDispatchRole, ChurchDispatchSiteFamily, ChurchFamilySummary, ClassShape, ClassShapeFamily, ConstantAnswerSiteFamily, ConsumerShapeFamily, ConsumerShapesModule, IteratedAbsenceSiteFamily, LambdaCall, LambdaFoldSiteFamily, MemberUse, OptionalFieldTrampolineSiteFamily, OwnStateBoolSiteFamily, RestatingSiteFamily, RestatingSiteModule, ThreadedAbsenceSiteFamily, ZeroOneIterableClassFamily, ZeroOneIterableClassInfo, ZeroOneIterableModule, ZeroOneTupleSiteFamily
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -38,45 +29,25 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._restated_facts import EVIDENCED_CONSUMERS, JoinedRestatedFactDetector, RestatedFact, SingleFamilyRestatedFactDetector, _family_class_symbols_from_index, _listed, family_class_symbols
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.type_test_dispatch import InstanceDispatchKind
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.needed_input import NeedsInput
-from nominal_refactor_advisor.refactors.own_state_branch_answer import OwnStateBranchAnswerProof
-from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.refactors.type_test_dispatch import InstanceDispatchKind, TypeTestDispatchProof
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry
-from nominal_refactor_advisor.refactors.type_test_dispatch import TypeTestDispatchProof
 import ast
-from nominal_refactor_advisor.refactors.constant_subtype_answer import find_answer_dispatch_site
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
-from nominal_refactor_advisor.refactors.threaded_absence import ThreadedAbsenceProof
-from nominal_refactor_advisor.refactors.zero_one_tuple import ZeroOneTupleProof
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation
 UseT = TypeVar('UseT', bound=MemberUse)
 
 @dataclass(frozen=True)
 class ReachingUses(Generic[UseT]):
-    """The uses of one member that reach its family, and the ones shown but not counted.
-
-    `counted` read the member off a receiver declared as a class whose
-    declarations of it are the family. `uncounted` read it off a receiver no
-    declaration resolves to a closed class, or one declared as a metaclass, in a
-    file holding a counted use or one of the family's declarations: shown as
-    detail, never admitting a finding.
-    """
     counted: tuple[UseT, ...]
     uncounted: tuple[UseT, ...]
-    def locations(self) -> tuple[SourceLocation, ...]:
-        """Where the first counted uses stand: the finding's consumer evidence."""
-        return tuple((SourceLocation(use.file_path, use.lineno, use.symbol) for use in self.counted[:EVIDENCED_CONSUMERS]))
+    def locations(self) -> tuple[SourceLocation, ...]: return tuple((SourceLocation(use.file_path, use.lineno, use.symbol) for use in self.counted[:EVIDENCED_CONSUMERS]))
     def text(self, what: str) -> str:
-        """The counted uses as `what`, then the uncounted ones as detail."""
         if not self.counted: return f'no scanned {what}.'
         located = _listed((f'{use.file_path}:{use.lineno}' for use in self.counted))
         shown = ' Not counted, their receiver resolves to no closed class: ' + _listed((f'{use.file_path}:{use.lineno}' for use in self.uncounted)) + '.' if self.uncounted else ''
@@ -84,14 +55,6 @@ class ReachingUses(Generic[UseT]):
 
 @dataclass
 class MemberFamilies:
-    """Which declarations of one member answer the same question.
-
-    The class graph is the compact class index's: each class's bases as
-    `resolved_base_symbols`, never a spelled name. A declaration's family is the
-    set of its topmost declaring ancestors. A class whose own or an ancestor's
-    base references are incomplete is open: it stays alone, never joined by a
-    guess.
-    """
     class_index: CompactClassFamilyIndex
     shapes: dict[str, ClassShape]
     _open_cache: dict[str, bool] = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -105,11 +68,6 @@ class MemberFamilies:
         self._open_cache[symbol] = result
         return result
     def creates_classes(self, symbol: str) -> bool:
-        """Whether `symbol` is a metaclass: its lineage has a base naming one Python provides.
-
-            An object declared as a metaclass is a class that metaclass creates,
-            and no declaration names which one.
-            """
         if (cached := self._creates_classes_cache.get(symbol)) is not None: return cached
         classes = self.class_index.classes_by_symbol
         result = any((reference.builtin_qualified_name in NATIVE_METACLASS_BASES for lineage in (symbol, *self.class_index.ancestor_symbols(symbol)) if lineage in classes for reference in classes[lineage].base_references))
@@ -117,7 +75,6 @@ class MemberFamilies:
         return result
     def declares(self, symbol: str, member: str) -> bool: return symbol in self.shapes and member in self.shapes[symbol].declared
     def family(self, symbol: str, member: str) -> str:
-        """The topmost declarations of `member` above `symbol`, as one key."""
         if (cached := self._family_cache.get((key := (symbol, member)))) is not None: return cached
         if self.is_open(symbol): result = f'open {symbol}'
         else:
@@ -138,11 +95,8 @@ class MemberFamilies:
             by_family = dict(grouped)
             self._computed_by_member_cache[member] = by_family
         return by_family.get(family, [])
-    def non_church_computed_in_family(self, family: str, member: str) -> list[str]:
-        """Members of `family` whose implementation of `member` computes real work rather than acting as a pure Church-encoded branch selector or no-op."""
-        return [symbol for symbol in self.computed_in_family(family, member) if (shape := self.shapes.get(symbol)) is None or member not in shape.church_methods]
+    def non_church_computed_in_family(self, family: str, member: str) -> list[str]: return [symbol for symbol in self.computed_in_family(family, member) if (shape := self.shapes.get(symbol)) is None or member not in shape.church_methods]
     def all_church_in_family(self, sites: Sequence[RestatingSite]) -> bool:
-        """Whether every member declaring `sites[0].group` in this family is a pure Church-encoded dispatch override (owned by `ChurchEncodedDispatchDetector`)."""
         member = sites[0].group
         return False if self.non_church_computed_in_family(self.family(sites[0].detail[0], member), member) else all(((shape := self.shapes.get(site.detail[0])) is not None and member in shape.church_methods for site in sites))
     @cached_property
@@ -154,7 +108,6 @@ class MemberFamilies:
 
 @dataclass
 class RelocationIndex:
-    """The scan's member families and the consumers that use members."""
     families: MemberFamilies
     branch_reads: dict[str, list[BranchRead]]
     lambda_calls: dict[str, list[LambdaCall]]
@@ -162,7 +115,6 @@ class RelocationIndex:
     imported_modules: Mapping[str, tuple[str, ...]]
     "Each scanned module's top-level imports."
     def imports_reach(self, source: str, target: str) -> bool:
-        """Whether importing `source` loads `target`, through scanned top-level imports."""
         seen: set[str] = set()
         pending = [source]
         while pending:
@@ -172,21 +124,9 @@ class RelocationIndex:
                 pending.extend(self.imported_modules.get(module, ()))
         return False
     def movable(self, read: BranchRead, sites: Sequence[RestatingSite]) -> bool:
-        """Whether `read`'s branches can move onto the modules declaring the sites. A branch drawing on a module that loads one of them would make that module import its own consumer: the branch is pinned there, and the member it tests is that consumer's declaration, not a restated subtype."""
         homes = {indexed.module_name for site in sites if (indexed := self.families.class_index.classes_by_symbol.get(site.detail[0])) is not None}
         return not any((source not in homes and self.imports_reach(source, home) for source in read.body_sources for home in homes))
     def reaching(self, uses: Iterable[UseT], sites: Sequence[RestatingSite]) -> ReachingUses[UseT]:
-        """The uses of the sites' member whose receiver is declared as a class of their family.
-
-        A use links by the class its receiver is declared as
-        (`MemberUse.receiver`), never by the member's name: the sites' own
-        class counts it, open or not, since the receiver is that class; a
-        closed class whose declarations of the member are the sites' family
-        (`MemberFamilies.family`) counts it; any other class excludes it. An
-        unresolved receiver, an open class, or a metaclass
-        (`MemberFamilies.creates_classes`: the receiver is a class it creates,
-        not itself) only shows it, uncounted.
-        """
         member = sites[0].group
         family = self.families.family(sites[0].detail[0], member)
         counted: list[UseT] = []
@@ -233,7 +173,6 @@ def _top_level_imported_modules_by_name(modules: ParsedModuleSet) -> dict[str, t
         return result
 
 class RelocationDetector(JoinedRestatedFactDetector[RelocationIndex, RestatingSite]):
-    """A relocation joined with the scan's class families and branch consumers."""
     compact_shared_group_context_builder = staticmethod(_relocation_index)
     focused_site_family: ClassVar[type[RestatingSiteFamily[RestatingSiteModule]] | None] = None
     focused_min_sites_per_member: ClassVar[int] = 1
@@ -255,9 +194,7 @@ class RelocationDetector(JoinedRestatedFactDetector[RelocationIndex, RestatingSi
                 if member in local_members: by_member[member].append(symbol)
         if not (surviving_members := frozenset((member for member in local_members if max(len(by_member.get(member, ())), local_site_counts.get(member, 0)) >= cls.focused_min_sites_per_member))): return {}
         declaring_mods = set(scope_context.target_module_names)
-        for member in surviving_members:
-            for sym in by_member.get(member, ()):
-                if (declaring_cls := classes.get(sym)) is not None: declaring_mods.add(declaring_cls.module_name)
+        for member in surviving_members: declaring_mods.update((declaring_cls.module_name for sym in by_member.get(member, ()) if (declaring_cls := classes.get(sym)) is not None))
         consumer_pattern = re.compile('\\.\\s*(?:' + '|'.join((re.escape(member) for member in sorted(surviving_members))) + ')\\b')
         consumer_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():
@@ -267,9 +204,7 @@ class RelocationDetector(JoinedRestatedFactDetector[RelocationIndex, RestatingSi
         if cls.focused_needs_imported_modules: result[HiddenImportModuleFamily] = None
         return result
     @abstractmethod
-    def group_of(self, site: RestatingSite, context: RelocationIndex) -> tuple[str, str, str]:
-        """The (file, symbol, group) one finding covers."""
-        raise NotImplementedError
+    def group_of(self, site: RestatingSite, context: RelocationIndex) -> tuple[str, str, str]: raise NotImplementedError
     def metrics_for(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> FindingMetrics: return EmptyFindingMetrics()
     def findings_from_sites(self, sites: Iterable[RestatingSite], context: RelocationIndex) -> list[RefactorFinding]:
         groups: dict[tuple[str, str, str], list[RestatingSite]] = defaultdict(list)
@@ -279,7 +214,6 @@ class RelocationDetector(JoinedRestatedFactDetector[RelocationIndex, RestatingSi
 FamilyMemberRelocationDetector = declare_member('FamilyMemberRelocationDetector', (RelocationDetector,), group_of=lambda self, site, context: (context.families.family(site.detail[0], site.group), site.group, ''), owner=lambda self, sites, context: f'{self.restated.owner} Declared first by: {context.families.family(sites[0].detail[0], sites[0].group)}.')
 
 class ConstantSubtypeAnswerDetector(FamilyMemberRelocationDetector, ConstantSubtypeAnswerFindingRecipeSynthesizer):
-    """Every member of a family answers one zero-argument question with a constant."""
     module_projection_families = (ConstantAnswerSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily, HiddenImportModuleFamily)
     supports_focused_report_scope = True
     focused_site_family = ConstantAnswerSiteFamily
@@ -290,8 +224,7 @@ class ConstantSubtypeAnswerDetector(FamilyMemberRelocationDetector, ConstantSubt
     def metrics_for(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> FindingMetrics:
         member = sites[0].group
         family = context.families.family(sites[0].detail[0], member)
-        counted = self.consumers(sites, context).counted
-        consumer_locations = tuple((SourceLocation(use.file_path, use.lineno, use.symbol) for use in counted))
+        consumer_locations = tuple((SourceLocation(use.file_path, use.lineno, use.symbol) for use in self.consumers(sites, context).counted))
         return ConstantSubtypeAnswerMetrics(member_name=member, declaring_family=family, consumer_symbol=consumer_locations[0].symbol if len(consumer_locations) == 1 else family.rsplit('.', 1)[-1], consumer_locations=consumer_locations)
     def computed_elsewhere(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> list[str]:
         member = sites[0].group
@@ -301,12 +234,10 @@ class ConstantSubtypeAnswerDetector(FamilyMemberRelocationDetector, ConstantSubt
         reaching = context.reaching(context.branch_reads.get(sites[0].group, ()), sites)
         return ReachingUses(tuple((read for read in reaching.counted if context.movable(read, sites))), reaching.uncounted)
     def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str:
-        answers = _listed((f"{site.detail[0].rsplit('.', 1)[-1]}={site.detail[1]}" for site in sites))
-        return f"`{sites[0].group}` is answered by a constant in {len(sites)} members of one family ({answers}); {self.consumers(sites, context).text('branch test(s) read the name')}"
+        return f"""`{sites[0].group}` is answered by a constant in {len(sites)} members of one family ({_listed((f"{site.detail[0].rsplit('.', 1)[-1]}={site.detail[1]}" for site in sites))}); {self.consumers(sites, context).text('branch test(s) read the name')}"""
     def evidence(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> tuple[SourceLocation, ...]: return (*super().evidence(sites, context), *self.consumers(sites, context).locations())
 
 class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
-    """A frozen record's `-> bool` derived from its own state, and branches on it."""
     module_projection_families = (OwnStateBoolSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily)
     supports_focused_report_scope = True
     focused_site_family = OwnStateBoolSiteFamily
@@ -315,10 +246,7 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
     finding_spec = restated.spec(PatternId.OWN_STATE_BRANCH_ANSWER, "A frozen record's derived bool selects its callers' branches", "the record's states declared as subtypes, with each caller's branch body as a method on them", "a `-> bool` property or zero-argument method of a frozen dataclass or NamedTuple whose single return probes one of the record's own fields for absence or a kind and calls only pure builtins, read by name in a branch test", (CapabilityTag.CLOSED_FAMILY_DISPATCH,), (ObservationTag.BRANCH_DISPATCH, ObservationTag.ATTRIBUTE_PROBE))
     def metrics_for(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> FindingMetrics:
         site = sites[0]
-        record_symbol = site.detail[0]
-        record_qualname = site.symbol.rpartition('.')[0]
-        counted = self.consumers(sites, context).counted
-        return OwnStateBranchAnswerMetrics(record_symbol=record_symbol, record_qualname=record_qualname, member_name=site.group, accessed_as=site.detail[1], consumer_locations=tuple((SourceLocation(use.file_path, use.lineno, use.symbol) for use in counted)))
+        return OwnStateBranchAnswerMetrics(record_symbol=site.detail[0], record_qualname=site.symbol.rpartition('.')[0], member_name=site.group, accessed_as=site.detail[1], consumer_locations=tuple((SourceLocation(use.file_path, use.lineno, use.symbol) for use in self.consumers(sites, context).counted)))
     def group_of(self, site: RestatingSite, context: RelocationIndex) -> tuple[str, str, str]: return (site.file_path, site.symbol, site.group)
     def consumers(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> ReachingUses[BranchRead]:
         called = sites[0].detail[1] == 'method'
@@ -349,8 +277,8 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
             rep_start, rep_end = raw_site.dispatch.replaced_offsets(span_geom)
             if (span_key := (consumer.file_path, rep_start, rep_end)) in seen_spans: continue
             seen_spans.add(span_key)
-            is_dunder = function.name.startswith('__') and function.name.endswith('__')
-            if raw_site.dispatch.is_whole_function and (not is_dunder): consumer_entries.append((consumer_target, consumer.line, function.name, ast.get_docstring(function)))
+            if raw_site.dispatch.is_whole_function and (not (function.name.startswith('__') and function.name.endswith('__'))):
+                consumer_entries.append((consumer_target, consumer.line, function.name, ast.get_docstring(function)))
             else:
                 embedded_indices.append(len(consumer_entries))
                 consumer_entries.append((consumer_target, consumer.line, None, None))
@@ -363,8 +291,7 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
         used_method_names: set[str] = set(record_indexed.member_binding_names)
         for desc_symbol in snapshot.overlap_class_index.descendant_symbols(metrics.record_symbol):
             if (desc := classes.get(desc_symbol)) is not None: used_method_names.update(desc.member_binding_names)
-        for _t, _l, c_name, _d in consumer_entries:
-            if c_name is not None: used_method_names.add(c_name)
+        used_method_names.update((c_name for _t, _l, c_name, _d in consumer_entries if c_name is not None))
         def _allocate_embedded_name(base_name: str) -> str:
             candidate = require_fresh_declaration_name(base_name, used_method_names, kind='method')
             used_method_names.add(candidate)
@@ -380,7 +307,6 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
         return self.executable_evaluation(recipe)
 
 class LambdaFoldDetector(FamilyMemberRelocationDetector):
-    """Each override calls exactly one callable parameter and callers pass lambdas."""
     module_projection_families = (LambdaFoldSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily)
     supports_focused_report_scope = True
     focused_site_family = LambdaFoldSiteFamily
@@ -398,7 +324,6 @@ class LambdaFoldDetector(FamilyMemberRelocationDetector):
 
 @dataclass(frozen=True)
 class _ZeroOneOverrideContext:
-    """Overriding-hierarchy lookup for suppressing plural-contract leaf overrides."""
     index: CompactClassFamilyIndex
     shapes_by_symbol: dict[str, ClassShape]
     module_name_by_file_path: dict[str, str]
@@ -417,7 +342,6 @@ class _ZeroOneOverrideContext:
             for ext_base in external_base_qualified_names(decl, index): by_ext[ext_base].append(sym)
         return cls(index=index, shapes_by_symbol=shapes_by_symbol, module_name_by_file_path=module_name_by_file_path, siblings_by_external_base={k: tuple(v) for k, v in by_ext.items()}, unscanned=CompactRepositoryPublicExposureIndex(tuple(projections)))
     def overrides_plural_contract(self, site: RestatingSite) -> bool:
-        """Whether ``site`` overrides a base method whose family has plural returns."""
         if '.' not in site.symbol or (module_name := self.module_name_by_file_path.get(site.file_path)) is None: return False
         class_qualname, method_name = site.symbol.rsplit('.', 1)
         class_symbol = f'{module_name}.{class_qualname}'
@@ -433,12 +357,10 @@ class _ZeroOneOverrideContext:
                 if not ancestry.may_declare(method_name) and (not ancestry.dispatches(method_name)): continue
                 if external_method_declares_plural_return(ext_base, method_name, self.unscanned): return True
             for sibling_symbol in self.siblings_by_external_base.get(ext_base, ()):
-                if sibling_symbol == class_symbol: continue
-                if (shape := self.shapes_by_symbol.get(sibling_symbol)) is not None and method_name in shape.computed and (method_name not in shape.zero_one_methods): return True
+                if sibling_symbol != class_symbol and (shape := self.shapes_by_symbol.get(sibling_symbol)) is not None and (method_name in shape.computed) and (method_name not in shape.zero_one_methods): return True
         return False
 
 class ZeroOneTupleDetector(JoinedRestatedFactDetector[_ZeroOneOverrideContext, RestatingSite], FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
-    """A function whose returns are all `()` or `(x,)`, with both."""
     module_projection_families = (ZeroOneTupleSiteFamily, ClassShapeFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(_ZeroOneOverrideContext.from_projection_groups)
@@ -456,18 +378,13 @@ class ZeroOneTupleDetector(JoinedRestatedFactDetector[_ZeroOneOverrideContext, R
             class_symbol = f'{module_name}.{class_qualname}'
             for ancestor in class_index.ancestor_symbols(class_symbol):
                 if (anc_cls := classes.get(ancestor)) is not None: needed_mods.add(anc_cls.module_name)
-                for desc in class_index.descendant_symbols(ancestor):
-                    if (desc_cls := classes.get(desc)) is not None: needed_mods.add(desc_cls.module_name)
+                needed_mods.update((desc_cls.module_name for desc in class_index.descendant_symbols(ancestor) if (desc_cls := classes.get(desc)) is not None))
             if (class_decl := classes.get(class_symbol)) is not None: needed_ext_bases.update(external_base_qualified_names(class_decl, class_index))
-        if needed_ext_bases:
-            for decl in classes.values():
-                if external_base_qualified_names(decl, class_index) & needed_ext_bases: needed_mods.add(decl.module_name)
+        if needed_ext_bases: needed_mods.update((decl.module_name for decl in classes.values() if external_base_qualified_names(decl, class_index) & needed_ext_bases))
         return {ZeroOneTupleSiteFamily: scope_context.target_module_names, ClassShapeFamily: frozenset(needed_mods)}
     restated = RestatedFact(fact='Returning `()` or a one-element tuple spells present and absent as a collection, so each caller that iterates it branches on absence without naming it.', owner='The owner is a family with a present member and an absent member (or a null member) that the function returns instead.', factoring='Return a member of a present/absent family instead of the tuple, and move each `for x in ...:` consumer body onto the present member as a method the absent member answers with nothing.', operations=(ZeroOneTupleToFamilyOperation,))
     finding_spec = restated.spec(PatternId.ZERO_ONE_TUPLE, 'A 0/1 tuple stands for presence and absence', 'a present/absent family returned instead of the tuple', 'a function whose every return is `()` or a one-element tuple, with both', (), (ObservationTag.BRANCH_DISPATCH,))
-    def restates(self, site: RestatingSite, context: _ZeroOneOverrideContext) -> bool:
-        """Suppress leaf overrides fulfilling a plural base contract (paper1 Thm 6.1)."""
-        return not context.overrides_plural_contract(site)
+    def restates(self, site: RestatingSite, context: _ZeroOneOverrideContext) -> bool: return not context.overrides_plural_contract(site)
     def finding_context(self, sites: Sequence[RestatingSite], context: _ZeroOneOverrideContext) -> dict[str, object]: return {'metrics': ZeroOneTupleMetrics(function_symbol=sites[0].symbol)}
     def describe(self, sites: Sequence[RestatingSite], context: _ZeroOneOverrideContext) -> str: return f'`{sites[0].symbol}` encodes absence as a 0/1 tuple: it returns `()` on one path and `(x,)` on another.'
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
@@ -492,7 +409,6 @@ class ZeroOneTupleDetector(JoinedRestatedFactDetector[_ZeroOneOverrideContext, R
         return self.executable_evaluation(recipe)
 
 class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], RestatingSite], FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
-    """An undefaulted `X | None` parameter compared with None in its own body, or the `None` default its private callees are passed."""
     module_projection_families = (ThreadedAbsenceSiteFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(family_class_symbols)
@@ -501,15 +417,11 @@ class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], Restati
         return [] if not local_sites else self.findings_from_sites(local_sites, _family_class_symbols_from_index(CompactClassFamilyIndex.from_modules(tuple(modules))) if any((site.detail[1] for site in local_sites)) else frozenset())
     restated = RestatedFact(fact='The caller already knows whether the value is there, yet passes it as `X | None` and the callee asks again, so absence is restated at every function the value is threaded through.', owner="The owner is the caller's contract or the value's type: narrow `X | None` to `X` if all callers pass non-optional values, split literal-`None` callers into two non-optional methods, or use a holding family when genuine runtime optionality must cross boundaries.", factoring='First check whether all callers live in an upper-layer package (relocate the optional parameter/field to that consumer layer), or whether callers already pass non-optional `X` (narrow the parameter to `X`) or pass literal `None` (split into two non-optional methods, or read the default from its owner). Only when genuine runtime absence crosses boundaries, pass a member of a held/absent family instead of `X | None` so the callee calls one method on it and deletes the `is None` probes.', operations=(ThreadedAbsenceToFamilyOperation,))
     finding_spec = restated.spec(PatternId.THREADED_ABSENCE, 'Absence is threaded through a parameter and asked again', "check if callers already pass non-optional `X` or literal `None` -> narrow the parameter or split methods first; otherwise pass a held/absent family instead of `X | None` with the callee's branches as its methods", "a parameter annotated `X | None` or `Optional[X]` without a default, compared with None in the function's own body other than to choose between itself and a replacement", (), (ObservationTag.ATTRIBUTE_PROBE,))
-    def restates(self, site: RestatingSite, context: frozenset[str]) -> bool:
-        """A probe whose None branch answers with a family class is that family's decoder."""
-        return site.detail[1] not in context
+    def restates(self, site: RestatingSite, context: frozenset[str]) -> bool: return site.detail[1] not in context
     def finding_context(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> dict[str, object]:
         primary = sites[0]
         return {'metrics': ThreadedAbsenceMetrics(function_symbol=primary.symbol, parameter_name=primary.group, probe_lines=tuple(sorted({site.lineno for site in sites})))}
-    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
-        probes = _listed((f'line {site.lineno} `{site.group} {site.detail[0]}`' for site in sites))
-        return f'{sites[0].symbol} takes `{sites[0].group}` as `X | None` and probes it {len(sites)} time(s): {probes}.'
+    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str: return f"{sites[0].symbol} takes `{sites[0].group}` as `X | None` and probes it {len(sites)} time(s): {_listed((f'line {site.lineno} `{site.group} {site.detail[0]}`' for site in sites))}."
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence: return self.rejected_evaluation('threaded-absence refactoring requires source context and finding evidence', (NeededInput.PROOF,))
         if not isinstance(finding.metrics, ThreadedAbsenceMetrics): return self.rejected_evaluation('threaded-absence finding is missing structured metrics', (NeededInput.PROOF,))
@@ -534,7 +446,6 @@ class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], Restati
         return self.executable_evaluation(recipe)
 
 class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
-    """A class family's overrides only select/call caller parameters or no-op."""
     module_projection_families = (ChurchDispatchSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily)
     supports_focused_report_scope = True
     @classmethod
@@ -547,14 +458,12 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
         for site in target_sites:
             if (pair := ((class_sym := site.detail[0]), (member := site.group))) in seen_pairs: continue
             seen_pairs.add(pair)
-            lineage = (class_sym, *class_index.ancestor_symbols(class_sym))
-            for anc in [anc for anc in lineage if anc in classes and member in classes[anc].member_binding_names]:
+            for anc in [anc for anc in (class_sym, *class_index.ancestor_symbols(class_sym)) if anc in classes and member in classes[anc].member_binding_names]:
                 needed_mods.add(classes[anc].module_name)
                 for desc in class_index.descendant_symbols(anc):
                     if (desc_cls := classes.get(desc)) is not None and member in desc_cls.member_binding_names:
                         needed_mods.add(desc_cls.module_name)
-                        for desc_anc in class_index.ancestor_symbols(desc):
-                            if (desc_anc_cls := classes.get(desc_anc)) is not None and member in desc_anc_cls.member_binding_names: needed_mods.add(desc_anc_cls.module_name)
+                        needed_mods.update((desc_anc_cls.module_name for desc_anc in class_index.ancestor_symbols(desc) if (desc_anc_cls := classes.get(desc_anc)) is not None and member in desc_anc_cls.member_binding_names))
         needed_frozen = frozenset(needed_mods)
         return {ChurchDispatchSiteFamily: needed_frozen, ClassShapeFamily: needed_frozen, ConsumerShapeFamily: frozenset()}
     restated = RestatedFact(fact='The method Church-encodes an `isinstance` branch across the family (`select_*(a, b)` or `when_<Subclass>(action)`): overrides never read receiver state and only pick or invoke caller-supplied branch arguments, so every caller still owns both branches outside the lattice.', owner='The owner is the class family: one domain method per consumer operation, with each subclass owning its actual work instead of selecting caller arguments.', factoring="Delete the branch-selector or `when_<Subclass>` hook and move the caller's domain operation onto the family base and overriding subclasses directly.")
@@ -566,12 +475,9 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
         summary = ChurchFamilySummary()
         for site in sites: ChurchDispatchRole.__registry__[site.detail[1]].record_in(summary, site.detail[2])
         return summary.is_church_encoded()
-    def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str:
-        overrides = _listed((ChurchDispatchRole.__registry__[site.detail[1]].describe(site.detail[0].rsplit('.', 1)[-1], site.detail[2]) for site in sites))
-        return f'`{sites[0].group}` Church-encodes dispatch across {len(sites)} members of one family ({overrides}).'
+    def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str: return f"`{sites[0].group}` Church-encodes dispatch across {len(sites)} members of one family ({_listed((ChurchDispatchRole.__registry__[site.detail[1]].describe(site.detail[0].rsplit('.', 1)[-1], site.detail[2]) for site in sites))})."
 
 class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
-    """An instance method probing `self.<attr> is [not] None` solely to call a parameter callback."""
     module_projection_family = OptionalFieldTrampolineSiteFamily
     restated = RestatedFact(fact='The class still stores a flat `T | None` attribute and hides the absence check behind a caller-supplied callback parameter (`resolve_*(cb)` / `with_*(fn)` / `render_content(on_a=..., on_b=...)`), relocating the `None` probe without splitting the state.', owner="The owner is either the upper-layer package that exclusively consumes the optional attribute (relocate the field there) or the class's nominal state family (separate present and absent subclasses decided once at construction).", factoring="First check who reads the optional attribute(s): if all external callers live in upper-layer package(s), relocate the field and method there instead of dressing up the lower-layer record. Otherwise split the flat `T | None` class into explicit nominal state subclasses, move the caller's domain operation onto those subclasses as a polymorphic method, and delete the callback trampoline.")
     finding_spec = restated.spec(PatternId.OPTIONAL_FIELD_TRAMPOLINE, 'A flat `T | None` class hides an absence check behind a callback trampoline', 'relocate upper-layer-only fields to their consumer package, or split into explicit present/absent state subclasses owning the domain operation directly', 'an instance method that tests `self.<attr> is [not] None` solely to invoke caller-supplied callback parameters or forward `self.<attr>` to a callback parameter', (CapabilityTag.CLOSED_FAMILY_DISPATCH,), (ObservationTag.ATTRIBUTE_PROBE, ObservationTag.BRANCH_DISPATCH))
@@ -599,7 +505,6 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
 
 @dataclass(frozen=True)
 class _IteratedAbsenceContext:
-    """Resolved 0/1-iterable absence wrapper classes, factories, and returning callables."""
     wrapper_classes: frozenset[str]
     wrapper_factories: frozenset[tuple[str, str]]
     wrapper_producers: dict[str, str]
@@ -629,10 +534,8 @@ class _IteratedAbsenceContext:
                 if family_arities != {0, 1}: continue
                 if not has_domain_methods: wrapper_classes.update(family_members)
                 for member in family_members:
-                    if (member_info := info_by_symbol.get(member)) is None: continue
-                    for factory_name in member_info.none_factories: wrapper_factories.add((member, factory_name))
-        wrapper_producers = {fn_symbol: target for fn_symbol, target in return_types.items() if target in wrapper_classes}
-        return cls(wrapper_classes=frozenset(wrapper_classes), wrapper_factories=frozenset(wrapper_factories), wrapper_producers=wrapper_producers)
+                    if (member_info := info_by_symbol.get(member)) is not None: wrapper_factories.update(((member, factory_name) for factory_name in member_info.none_factories))
+        return cls(wrapper_classes=frozenset(wrapper_classes), wrapper_factories=frozenset(wrapper_factories), wrapper_producers={fn_symbol: target for fn_symbol, target in return_types.items() if target in wrapper_classes})
     def matches(self, site: RestatingSite) -> bool:
         callee_symbol, method_name, iter_kind, _display, _loop_kind = site.detail
         return (callee_symbol, method_name) in self.wrapper_factories or callee_symbol in self.wrapper_classes if iter_kind == 'factory' else callee_symbol in self.wrapper_classes or callee_symbol in self.wrapper_producers
@@ -640,7 +543,6 @@ class _IteratedAbsenceContext:
 class IteratedAbsenceWrapperDetector(
     JoinedRestatedFactDetector[_IteratedAbsenceContext, RestatingSite]
 ):
-    """A `for` loop or comprehension iterating over a 0/1-yielding absence wrapper."""
     module_projection_families = (IteratedAbsenceSiteFamily, ZeroOneIterableClassFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(_IteratedAbsenceContext.from_projection_groups)

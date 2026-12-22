@@ -1,10 +1,3 @@
-"""Detect empty literal target collections passed to scanned policy contexts (PatternId 103).
-
-Entering `with policy.active((), device):` or `with scope.method([], ...):` when
-`method` is declared in the scanned repository and sibling call sites pass real
-targets silently turns the policy scope into a no-op (`IMPL-10`).
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -31,21 +24,15 @@ def _empty_collection_probe(node: ast.AST):
 def _with_call_arg_probe(node: ast.AST):
     if (node := as_ast(node, ast.Call)) is None: return (None, '', False)
     _r_call: ast.Call | None = None
-    _r_method_name = ''
-    _r_first_arg_empty = False
-    if not node.args: return (_r_call, _r_method_name, _r_first_arg_empty)
-    if not (projection := ExpressionReference.decoded(node.func).attribute_projection): return (_r_call, _r_method_name, _r_first_arg_empty)
-    return (node, projection[1], _empty_collection_probe(node.args[0]))
+    return (_r_call, '', False) if not node.args or not (projection := ExpressionReference.decoded(node.func).attribute_projection) else (node, projection[1], _empty_collection_probe(node.args[0]))
 
 class _TargetContextVisitor(ast.NodeVisitor):
-    """Collect declared methods, non-empty `with` target calls, and empty `with` target calls."""
     def __init__(self) -> None:
         self.declared: set[str] = set()
         self.nonempty: set[str] = set()
         self.empty_calls: list[tuple[ast.Call, str]] = []
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for fn in FunctionDefinition.within(node.body):
-            if not fn.name.startswith('_'): self.declared.add(fn.name)
+        self.declared.update((fn.name for fn in FunctionDefinition.within(node.body) if not fn.name.startswith('_')))
         self.generic_visit(node)
     def _inspect_with(self, node: ast.With | ast.AsyncWith) -> None:
         for item in node.items:
@@ -58,7 +45,6 @@ class _TargetContextVisitor(ast.NodeVisitor):
     def visit_AsyncWith(self, node: ast.AsyncWith) -> None: self._inspect_with(node)
 
 class EmptyLiteralTargetCallSiteFamily(ScanSiteFamily[RestatingSite, TargetContextFacts]):
-    """Collect `with <obj>.<method>((), ...)` calls and non-empty sibling call sites."""
     item_type = ScanModule
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> TargetContextFacts:
@@ -74,7 +60,6 @@ class EmptyLiteralTargetCallSiteFamily(ScanSiteFamily[RestatingSite, TargetConte
         for call_node, method_name in visitor.empty_calls: yield cls.site(parsed_module, call_node, method_name, method_name, (ast.unparse(call_node),))
 
 class EmptyLiteralTargetCallDetector(GroupMembershipEscapeDetector[TargetContextFacts]):
-    """Context-manager method called with empty `()`/`[]` where sibling callers pass targets."""
     module_projection_family = EmptyLiteralTargetCallSiteFamily
     supports_focused_report_scope = True
     @classmethod
@@ -94,8 +79,5 @@ class EmptyLiteralTargetCallDetector(GroupMembershipEscapeDetector[TargetContext
         return frozenset(declared & nonempty)
     restated = RestatedFact(fact='This `with` call passes an empty literal `()` or `[]` as the target collection to a policy/context method whose sibling callers pass real target objects, silently turning the scope into a no-op (IMPL-10).', owner='The target objects (or their target-slot capability mixin) belong in the first argument, and the policy should reject empty targets at entry.', factoring='Pass the owned target module(s)/object(s) to the context manager and inherit the required target-slot capability mixin on the target class. Template: `class TargetModel(ProvidesCompileTargetSlots, BaseModel): ...` and `with policy.active((model,), device): ...`.')
     finding_spec = restated.spec(PatternId.EMPTY_LITERAL_TARGET_CALL, 'Empty literal target collection passed to policy context', 'owned target objects passed to the context manager with target-slot capability inherited', '`with obj.method((), ...)` passes empty collection literal where sibling call sites pass non-empty targets', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.BUILDER_CALL))
-    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
-        calls = _listed((f'`{site.detail[0]}`' for site in sites))
-        return f'{len(sites)} `with` scope(s) pass an empty literal target collection ({calls}) where sibling callers pass real targets — silently disabling the policy.'
-
+    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str: return f"{len(sites)} `with` scope(s) pass an empty literal target collection ({_listed((f'`{site.detail[0]}`' for site in sites))}) where sibling callers pass real targets — silently disabling the policy."
 __all__ = ['EmptyLiteralTargetCallDetector', 'EmptyLiteralTargetCallSiteFamily', 'TargetContextFacts']

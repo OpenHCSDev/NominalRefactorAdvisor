@@ -1,13 +1,3 @@
-"""Warm pure-stdlib JSON-RPC 2.0 stdio MCP server for NRA (`nra-mcp`).
-
-Exposes four cohesive, low-cognitive-load tools on the same shelf as `read_file`
-and `edit_file` covering the complete inspect -> edit -> verify/refactor loop:
-- `nra_query`: warm single/batch static compiler query (<15ms, zero import tax)
-- `nra_query_batch`: heterogeneous multi-verb query batch in ONE warm round-trip
-- `nra_codemod`: proof-checked repo-wide structural surgery (dry-run by default)
-- `nra_check`: warm --diff-base / --class-complete / --class --expect-zero /
-  --raw-findings / --codemod-synthesize-plan verification & auto-refactor gate
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import contextlib
@@ -43,14 +33,12 @@ _JSONRPC_INVALID_PARAMS = -32602
 _JSONRPC_INTERNAL_ERROR = -32603
 
 class _McpOutputFormat(ABC, metaclass=AutoRegisterMeta):
-    """Nominal output renderer for `nra_query` / `nra_query_batch` MCP tool responses."""
     __registry__: ClassVar[dict[str, type[_McpOutputFormat]]]
     __registry_key__: ClassVar[str] = 'format_name'
     format_name: ClassVar[str]
     @classmethod
     def decode(cls, raw_name: str) -> type[_McpOutputFormat]:
-        normalized = raw_name.strip().lower() or _TextOutputFormat.format_name
-        if (chosen := cls.__registry__.get(normalized)) is None: raise ValueError(f"Parameter 'format' must be one of: {', '.join(sorted(cls.__registry__))}")
+        if (chosen := cls.__registry__.get(raw_name.strip().lower() or _TextOutputFormat.format_name)) is None: raise ValueError(f"Parameter 'format' must be one of: {', '.join(sorted(cls.__registry__))}")
         return chosen
     @classmethod
     @abstractmethod
@@ -73,7 +61,6 @@ _JsonOutputFormat = declare_member('_JsonOutputFormat', (_McpOutputFormat,), for
 
 @dataclass(frozen=True)
 class _QueryOptionSpec(ABC):
-    """Single declaration of one `nra_query` option owning JSON schema, decoding, and CLI argv."""
     key: str
     flag: str
     description: str
@@ -125,9 +112,7 @@ class _NraQueryToolArgs:
     flag_argv: tuple[str, ...]
     output_format: type[_McpOutputFormat]
     def to_argv(self) -> list[str]:
-        if (verb_cls := (verbs := registered_query_verbs()).get(self.verb)) is None:
-            known = ', '.join(sorted(verbs))
-            raise ValueError(f'Unknown nra_query verb {self.verb!r}; expected one of: {known}')
+        if (verb_cls := (verbs := registered_query_verbs()).get(self.verb)) is None: raise ValueError(f"Unknown nra_query verb {self.verb!r}; expected one of: {', '.join(sorted(verbs))}")
         return [*verb_cls.build_mcp_argv(targets=self.targets, root=self.root), *self.flag_argv]
 
 def _optional_bool(params: Mapping[str, object], key: str, default: bool=False) -> bool: return _JsonValueAdapter.decode(params.get(key)).as_optional_bool(key, default)
@@ -151,7 +136,7 @@ def _decode_query_args(raw: Mapping[str, object], *, default_root: str='.', defa
 
 def _query_item_properties(verb_names: Sequence[str], format_names: Sequence[str]) -> dict[str, object]:
     props: dict[str, object] = {'verb': {'type': 'string', 'enum': list(verb_names), 'description': 'Query verb: leverage, mro, symbol, field, family-keys, file-context, deps, external-deps, slice, producers, calls, sinks, parallel-paths, argv-builders, adoption-matrix.'}, 'targets': {'type': 'array', 'items': {'type': 'string'}, 'description': 'One or more targets (class names, Class.member, bare methods, field names, file paths, or dotted module names).'}, 'root': {'type': 'string', 'default': '.', 'description': 'Repository root path to query.'}, 'include_tests': {'type': 'boolean', 'default': False, 'description': 'Include tests/ and test_*.py modules.'}}
-    for spec in _QUERY_OPTION_SPECS: props[spec.key] = spec.schema()
+    props.update({spec.key: spec.schema() for spec in _QUERY_OPTION_SPECS})
     props['with_roots'] = {'type': 'array', 'items': {'type': 'string'}, 'description': "Sibling repository roots: also report the named declarations' subclasses, constructions, keyword arguments and typed member calls inside each one."}
     props['format'] = {'type': 'string', 'enum': list(format_names), 'default': _TextOutputFormat.format_name, 'description': 'Render output as compact text or JSON.'}
     return props
@@ -159,7 +144,6 @@ _ALLOWED_QUERY_ITEM_KEYS: frozenset[str] = frozenset(_query_item_properties((), 
 _ALLOWED_QUERY_BATCH_KEYS: frozenset[str] = frozenset({'root', 'include_tests', 'with_roots', 'format', 'queries'})
 
 class _McpToolHandler(ABC, metaclass=AutoRegisterMeta):
-    """Nominal family of tools exposed by `nra-mcp`."""
     __registry__: ClassVar[dict[str, type[_McpToolHandler]]]
     __registry_key__: ClassVar[str] = 'tool_name'
     command_prefix: ClassVar[tuple[str, ...]] = ('nra', 'mcp')
@@ -186,7 +170,6 @@ _NraCheckToolHandler = declare_member('_NraCheckToolHandler', (_McpToolHandler,)
 _NraFixToolHandler = declare_member('_NraFixToolHandler', (_McpToolHandler,), tool_name='nra_fix', descriptor=classmethod(lambda cls: {'name': cls.tool_name, 'description': 'Synthesize and optionally apply the proved 1-command global refactor for a specific NRA finding (`nra fix FILE:LINE [--apply]`) or the top multi-finding refactor frontier slice (`nra fix --frontier [--apply]`). Dry-run by default; set apply=true to rewrite all affected sites across the repo in one pass.', 'inputSchema': {'type': 'object', 'properties': {'frontier': {'type': 'boolean', 'default': False, 'description': 'When true, synthesize/apply the top multi-finding refactor frontier plan across root (`nra fix --frontier [--apply]`) instead of a single FILE:LINE target.'}, 'target': {'type': 'string', 'description': "FILE:LINE anchor from an NRA finding (e.g. 'pkg/mod.py:42')."}, 'root': {'type': 'string', 'default': '.', 'description': 'Repository root directory to run from.'}, 'apply': {'type': 'boolean', 'default': False, 'description': 'Apply the proved global refactor to disk (default false = preview).'}, 'pick': {'type': 'string', 'description': 'Optional JSON payload for --pick (owner/name/judgement for OWNER_PICK findings).'}, 'with_roots': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional sibling repository roots to include via --with.'}, 'format': {'type': 'string', 'enum': sorted(_McpOutputFormat.__registry__), 'default': _TextOutputFormat.format_name, 'description': 'Render output as text or JSON.'}}}}), execute=classmethod(lambda cls, raw_args, server: server.execute_nra_fix(raw_args)))
 
 class _McpMethodHandler(ABC, metaclass=AutoRegisterMeta):
-    """Nominal family of JSON-RPC 2.0 MCP method handlers."""
     __registry__: ClassVar[dict[str, type[_McpMethodHandler]]]
     __registry_key__: ClassVar[str] = 'method_name'
     method_name: ClassVar[str]
@@ -203,15 +186,12 @@ class _ToolsCallMethodHandler(_McpMethodHandler):
     @classmethod
     def handle(cls, params: Mapping[str, object], server: NraMcpServer) -> dict[str, object]:
         tool_name = _optional_str(params, 'name').strip()
-        if (handler_cls := _McpToolHandler.__registry__.get(tool_name)) is None:
-            known = ', '.join(sorted(_McpToolHandler.__registry__))
-            raise ValueError(f'Unknown tool {tool_name!r}; expected one of: {known}')
+        if (handler_cls := _McpToolHandler.__registry__.get(tool_name)) is None: raise ValueError(f"Unknown tool {tool_name!r}; expected one of: {', '.join(sorted(_McpToolHandler.__registry__))}")
         arg_map = _JsonValueAdapter.decode(params.get('arguments')).as_optional_mapping("Tool 'arguments'")
         record_ghost_hit(f'nra:mcp:{handler_cls.tool_name}', repo='NominalRefactorAdvisor')
         return handler_cls.execute(arg_map, server)
 
 class NraMcpServer:
-    """Warm stdio MCP server exposing `nra_query`, `nra_query_batch`, `nra_codemod`, and `nra_check`."""
     def __init__(self) -> None:
         self.runtime = RuntimeRef.running()
         if not (package := ChildSearchPath.package_directory()).is_relative_to(self.runtime.root): raise RuntimeError(f'MCP worker imported {package} outside its pinned runtime {self.runtime.root}')
@@ -227,8 +207,7 @@ class NraMcpServer:
             tool_args = _decode_query_args(raw_args)
             result, warm_hit, module_count = self._run_one_query(tool_args)
         except ValueError as exc: return {'content': [{'type': 'text', 'text': f'nra_query error: {exc}'}], 'isError': True}
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return {'content': [{'type': 'text', 'text': tool_args.output_format.render(result)}], 'isError': result.exit_code != 0, '_meta': {'warm_index_hit': warm_hit, 'elapsed_ms': round(elapsed_ms, 2), 'module_count': module_count, 'exit_code': result.exit_code}}
+        return {'content': [{'type': 'text', 'text': tool_args.output_format.render(result)}], 'isError': result.exit_code != 0, '_meta': {'warm_index_hit': warm_hit, 'elapsed_ms': round((time.perf_counter() - t0) * 1000.0, 2), 'module_count': module_count, 'exit_code': result.exit_code}}
     def execute_nra_query_batch(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         t0 = time.perf_counter()
         try:
@@ -255,8 +234,7 @@ class NraMcpServer:
         t0 = time.perf_counter()
         try:
             if (verb := _optional_str(raw_args, 'verb').strip()) not in (known_verbs := _registered_codemod_verbs()):
-                known = ', '.join(sorted(known_verbs))
-                raise ValueError(f'Unknown nra_codemod verb {verb!r}; expected one of: {known}')
+                raise ValueError(f"Unknown nra_codemod verb {verb!r}; expected one of: {', '.join(sorted(known_verbs))}")
             extra_args = _optional_str_tuple(raw_args, 'args')
             roots = _optional_str_tuple(raw_args, 'roots')
             single_root = _optional_str(raw_args, 'root', '').strip()
@@ -380,8 +358,7 @@ class NraMcpServer:
     max_entries: ClassVar[int] = 4
     def get(self, root: Path, *, include_tests: bool) -> tuple[RepositoryQueryIndex, bool]:
         resolved = root.resolve()
-        key = (str(resolved), include_tests)
-        if (cached := self._entries.get(key)) is not None and (not cached.is_stale()):
+        if (cached := self._entries.get((key := (str(resolved), include_tests)))) is not None and (not cached.is_stale()):
             self._entries.move_to_end(key)
             return (cached, True)
         self._evict_under_pressure(keep_key=key)
@@ -409,7 +386,5 @@ class NraMcpServer:
             self._entries.clear()
             gc.collect()
 
-def main() -> int:
-    """Entry point for the version-pinned `nra-mcp-worker`."""
-    return NraMcpServer().serve_stdio()
+def main() -> int: return NraMcpServer().serve_stdio()
 if __name__ == '__main__': raise SystemExit(main())

@@ -1,13 +1,3 @@
-"""Stage 0b structural slop detectors (PR #94624).
-
-Four targeted single-module detectors addressing real bugs missed by existing queries:
-1. Pseudo-abstract methods (`raise NotImplementedError` without `ABC` + `@abstractmethod`).
-2. Silent field-stripping in same-type `@dataclass` factory/transform methods.
-3. Intra-class near-duplicate sibling methods executing the same multi-step body.
-4. Split-predicate / feature-envy invariant checks pulling multiple scalar bounds out of
-   one owner object and re-implementing the same compound comparison across callers.
-"""
-
 from __future__ import annotations
 import ast
 import dataclasses
@@ -47,9 +37,8 @@ def _leaf_name(node: ast.AST) -> str:
 def _is_docstring_stmt(_stmt: ast.stmt) -> bool: return False
 
 @_is_docstring_stmt.register
-def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool: return _is_str_constant(stmt.value)
-
-def _is_str_constant(expr: ast.expr) -> bool:
+def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool:
+    expr = stmt.value
     match expr:
         case ast.Constant(): return _is_str_value(expr.value)
     return False
@@ -96,7 +85,6 @@ def _class_has_abc_contract(cls_node: ast.ClassDef) -> bool:
 def _make_site(file_path: str, lineno: int, symbol: str, group: str, detail: tuple[str, ...]) -> RestatingSite: return RestatingSite(file_path=file_path, lineno=lineno, symbol=symbol, group=group, detail=detail)
 
 class PseudoAbstractMethodSiteFamily(RestatingSiteFamily):
-    """Collect methods raising `NotImplementedError` without an enforced `ABC` + `@abstractmethod`."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'NotImplementedError' not in parsed_module.source: return
@@ -112,7 +100,6 @@ class PseudoAbstractMethodSiteFamily(RestatingSiteFamily):
                 yield _make_site(parsed_module.file_path, method.lineno, f'{qual}.{method.name}', reason, (f'{qual}.{method.name}: {reason}',))
 
 class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
-    """Method raises `NotImplementedError` without enforced `ABC` + `@abstractmethod`."""
     module_projection_family = PseudoAbstractMethodSiteFamily
     restated = RestatedFact(fact='This method raises `NotImplementedError` without an enforced `ABC` + `@abstractmethod` contract: concrete subclasses that forget to override it instantiate cleanly and only crash later at runtime.', owner='Inherit from `abc.ABC` (or `metaclass=ABCMeta`) and decorate the abstract method with `@abstractmethod` so missing overrides fail immediately on instantiation.', factoring='Add `ABC` to the base class list and `@abstractmethod` on the method declaration (keeping `@property` / `@classmethod` / `@staticmethod` outermost).')
     finding_spec = restated.spec(PatternId.PSEUDO_ABSTRACT_METHOD, 'Pseudo-abstract method without enforced ABC + @abstractmethod', 'enforced `ABC` base with `@abstractmethod`', 'method body only raises `NotImplementedError` without `ABC` + `@abstractmethod`', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
@@ -168,7 +155,6 @@ def _collect_same_type_calls(node: ast.AST, cls_name: str, out: list[ast.Call]) 
             for child in ast.iter_child_nodes(node): _collect_same_type_calls(child, cls_name, out)
 
 class DataclassFactoryOmitsDefaultedFieldSiteFamily(RestatingSiteFamily):
-    """Collect same-type dataclass factories/transforms that silently omit defaulted fields."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'dataclass' not in parsed_module.source: return
@@ -186,11 +172,10 @@ class DataclassFactoryOmitsDefaultedFieldSiteFamily(RestatingSiteFamily):
                 calls: list[ast.Call] = []
                 for stmt in method.body: _collect_same_type_calls(stmt, cls_node.name, calls)
                 for call in calls:
-                    if call.args or not all((kw.arg for kw in call.keywords)) or (not (provided := {kw.arg for kw in call.keywords if kw.arg})) or (not (omitted := sorted(defaulted_set - provided))): continue
-                    yield _make_site(parsed_module.file_path, call.lineno, f'{qual}.{method.name}', ', '.join(omitted), (f"omits {', '.join(omitted)}",))
+                    if not (call.args or not all((kw.arg for kw in call.keywords)) or (not (provided := {kw.arg for kw in call.keywords if kw.arg})) or (not (omitted := sorted(defaulted_set - provided)))):
+                        yield _make_site(parsed_module.file_path, call.lineno, f'{qual}.{method.name}', ', '.join(omitted), (f"omits {', '.join(omitted)}",))
 
 class DataclassFactoryOmitsDefaultedFieldDetector(SingleFamilyRestatedFactDetector):
-    """Same-type dataclass factory/transform omits declared defaulted fields."""
     module_projection_family = DataclassFactoryOmitsDefaultedFieldSiteFamily
     restated = RestatedFact(fact='This same-type `@dataclass` factory or transform constructs the class by keyword arguments while silently omitting one or more declared defaulted fields, reverting them to defaults and risking invariant drift.', owner='Same-type dataclass builders and transforms should explicitly pass every declared field or derive from `self` via `dataclasses.replace(self, ...)`.', factoring='Pass the omitted defaulted field(s) explicitly in the `cls(...)` / `Class(...)` call, or use `dataclasses.replace(self, ...)` for instance transforms.')
     finding_spec = restated.spec(PatternId.DATACLASS_FACTORY_OMITS_DEFAULTED_FIELD, 'Same-type dataclass factory silently omits defaulted field(s)', 'explicit forwarding of all dataclass fields or `dataclasses.replace(...)`', 'same-type keyword constructor omits declared defaulted field(s)', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.AUTHORITATIVE_DISPATCH), (ObservationTag.PARTIAL_VIEW,))
@@ -219,12 +204,10 @@ def _method_statement_count(method: _FunctionNode) -> int:
     for stmt in method.body:
         if _is_docstring_stmt(stmt): continue
         count += 1
-        for child in ast.walk(stmt):
-            if _is_counted_stmt(child): count += 1
+        count += sum((1 for child in ast.walk(stmt) if _is_counted_stmt(child)))
     return count
 
 class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
-    """Collect pairs of substantial sibling methods on the same class with near-identical bodies."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path): return
@@ -238,13 +221,11 @@ class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
                     shared = len(sh_a & sh_b)
                     jaccard = shared / union_len
                     min_len = min(len(sh_a), len(sh_b))
-                    overlap_min = shared / min_len if min_len else 0.0
-                    if shared >= _MIN_SIBLING_SHARED_SHINGLES and jaccard >= _MIN_SIBLING_JACCARD or (shared >= 12 and jaccard >= 0.48 and (overlap_min >= 0.65)):
+                    if shared >= _MIN_SIBLING_SHARED_SHINGLES and jaccard >= _MIN_SIBLING_JACCARD or (shared >= 12 and jaccard >= 0.48 and ((shared / min_len if min_len else 0.0) >= 0.65)):
                         pct = round(jaccard * 100)
                         yield _make_site(parsed_module.file_path, m_a.lineno, f'{qual}.{m_a.name}', f'{m_b.name} ({pct}% structural overlap)', (f'matches {m_b.name} ({pct}%)',))
 
 class IntraClassNearDuplicateSiblingDetector(SingleFamilyRestatedFactDetector):
-    """Sibling methods on the same class duplicate the same multi-step state machine."""
     module_projection_family = IntraClassNearDuplicateSiblingSiteFamily
     restated = RestatedFact(fact='These sibling methods on the same class execute near-identical multi-step control flow and attribute operations, so fixes to one branch silently drift from the other.', owner='Parameterize the shared state machine into one private helper on the class and let each sibling supply only the varying step or input adapter.', factoring='Extract the shared multi-step body into one helper method on the class and delegate both sibling methods to it.')
     finding_spec = restated.spec(PatternId.INTRA_CLASS_NEAR_DUPLICATE_SIBLING_METHODS, 'Intra-class near-duplicate sibling methods', 'single parameterized helper method on the class', 'two substantial sibling methods share >=72% structural AST shape', (CapabilityTag.AUTHORITATIVE_DISPATCH, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
@@ -309,8 +290,7 @@ def _collect_compound_predicates(node: ast.AST, bindings: dict[str, tuple[str, s
             if len((order_branches := [val for val in node.values if _contains_order_compare(val, order_aliases)])) >= 2:
                 by_recv: dict[str, set[str]] = defaultdict(set)
                 for branch_expr in order_branches: _collect_bound_sources_in_expr(branch_expr, bindings, order_aliases, by_recv)
-                for recv, attrs in by_recv.items():
-                    if len(attrs) >= 2: out.append((node.lineno, recv, tuple(sorted(attrs))))
+                out.extend(((node.lineno, recv, tuple(sorted(attrs))) for recv, attrs in by_recv.items() if len(attrs) >= 2))
             for child in ast.iter_child_nodes(node): _collect_compound_predicates(child, bindings, order_aliases, out)
         case _:
             for child in ast.iter_child_nodes(node): _collect_compound_predicates(child, bindings, order_aliases, out)
@@ -326,7 +306,6 @@ def _iter_module_functions(module: ast.Module) -> Iterator[tuple[str, _FunctionN
         for method in _class_methods(cls_node): yield (f'{qual}.{method.name}', method)
 
 class SplitPredicateFeatureEnvySiteFamily(RestatingSiteFamily):
-    """Collect repeated inline compound bound checks pulling >=2 scalar bounds from one owner."""
     item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -358,7 +337,6 @@ class SplitPredicateFeatureEnvySiteFamily(RestatingSiteFamily):
                 )
 
 class SplitPredicateFeatureEnvyDetector(SingleFamilyRestatedFactDetector):
-    """Multiple callers extract >=2 bounds from one owner and re-implement the same check inline."""
     module_projection_family = SplitPredicateFeatureEnvySiteFamily
     restated = RestatedFact(fact='Multiple callers pull the same scalar bounds out of one owner object and re-implement the same compound comparison inline instead of asking the owner via one predicate.', owner='Move the compound bound check into a single predicate method on the owner type so new invariants (such as a second cap dimension) apply everywhere automatically.', factoring='Add one predicate method on the owner object (e.g. `caps.exceeds(...)` / `caps.fits(...)`) and replace each inline compound comparison across callers with a call to it.')
     finding_spec = restated.spec(PatternId.SPLIT_PREDICATE_FEATURE_ENVY, 'Split-predicate / feature-envy invariant check across callers', 'single predicate method on the bound-owning object', 'multiple callers extract >=2 scalar bounds from one receiver and re-implement compound comparison', (CapabilityTag.AUTHORITATIVE_DISPATCH, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))

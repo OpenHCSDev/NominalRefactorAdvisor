@@ -1,16 +1,6 @@
-"""Detect standalone single-field methodless `*Mixin` bags (PatternId 95).
-
-A zero-base, zero-method `*Mixin` class declaring only a single instance field
-(e.g., `QuestionFieldMixin`, `AnswerFieldMixin`, `ModeMixin`) shreds cohesive
-record schemas into one-field micro-mixins instead of sharing a domain record
-base or declaring the field directly on its owner (Paper 1 Theorem 4.6; IMPL-12).
-Genuine zero-field capability marker mixins (`class MutatesSession: pass`),
-descriptor-binding mixins (`AliasProperty`), and behavior-bearing mixins
-(`>= 1` method) are unaffected.
-"""
 from __future__ import annotations
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Sequence, Iterable
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
@@ -22,7 +12,6 @@ from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFam
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from collections.abc import Iterable
 _NEUTRAL_BASES = frozenset({'object', 'ABC', 'Generic', 'Protocol'})
 
 def _mixin_body_summary_probe(_roots: Iterable[ast.AST]):
@@ -37,7 +26,6 @@ def _mixin_body_summary_probe(_roots: Iterable[ast.AST]):
     return (has_assign, instance_fields)
 
 class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    """Per-module collector for zero-base, zero-method, single-field `*Mixin` classes."""
     focused_report_local_only = True
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -50,7 +38,6 @@ class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule])
             yield cls.site(parsed_module, node, cls_symbol, cls_symbol, (_body_probe_instance_fields[0],))
 
 class SingleFieldMarkerMixinDetector(SingleFamilyRestatedFactDetector, ClassTargetFindingRecipeSynthesizer):
-    """A zero-base, zero-method `*Mixin` declaring only a single instance field."""
     module_projection_family = SingleFieldMarkerMixinSiteFamily
     recipe_reason = 'Fold single-field marker mixin into its sole concrete owner.'
     restated = RestatedFact(fact='The `*Mixin` carries zero behavior and only a single field, shredding a cohesive record schema into one-field micro-mixins that add base-list noise without factoring shared behavior or cohesive field groups.', owner='The owner is either a cohesive domain base record grouping fields that evolve together (or carrying shared behavior over those fields), or the concrete record class declaring the field directly.', factoring='Fold single-field `*Mixin` bags into the cohesive domain record base (or attach the shared behavior operating on that field to the mixin) and delete empty one-field field-shredding mixins.', operations=(CollapseSingleConsumerMixinOperation,))

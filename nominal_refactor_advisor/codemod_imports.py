@@ -1,4 +1,3 @@
-"""Canonical import syntax for codemod source mutations."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -11,7 +10,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import end_column_offsets
-from nominal_refactor_advisor.ast_projection import ast_line_span
+from nominal_refactor_advisor.ast_projection import ast_line_span, FunctionDefVisitorMixin, iter_ast_preorder
 from nominal_refactor_advisor.codemod_import_scopes import ImportStatement, ModuleImportScope, TypeCheckingGuardProjection
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import KeyedSourceEditCoalescence, PhysicalSourceEdit, PhysicalSourceEditConflictError, SingleFileNominalSourceEditABC, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceSpanReplacement, SourceTextGeometry, SourceTextSpan
@@ -19,66 +18,43 @@ from nominal_refactor_advisor.codemod_spacing import DestinationInsertionSpacing
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.lexical_bindings import ImportAlias as ImportAlias, ImportBoundNameProjection, ImportDeclarationABC, ImportFromModuleName as ImportFromModuleName
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
-from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 class ImportBlockInsertionPointABC(ABC):
-    """Shared insertion geometry for one contiguous Python import block."""
     file_path: str
     @property
     @abstractmethod
-    def scope(self) -> ModuleImportScope:
-        """Return the execution scope governing this import block."""
-        raise NotImplementedError
+    def scope(self) -> ModuleImportScope: raise NotImplementedError
     @property
     @abstractmethod
-    def initial_line_number(self) -> int:
-        """Return the source line preceding the first possible insertion."""
-        raise NotImplementedError
+    def initial_line_number(self) -> int: raise NotImplementedError
     @property
     @abstractmethod
-    def leading_import_statements(self) -> tuple[ImportStatement, ...]:
-        """Return the imports governed by this insertion point, in source order."""
-        raise NotImplementedError
+    def leading_import_statements(self) -> tuple[ImportStatement, ...]: raise NotImplementedError
     @property
-    def line_number(self) -> int:
-        """Return the source anchor following the final governed import."""
-        if (imports := self.leading_import_statements): return ((final_import := imports[-1]).end_lineno or final_import.lineno) + 1
-        return self.initial_line_number
-    def starts_separated_import_section(self, index: int) -> bool:
-        """Return whether `index` opens a post-bootstrap import section."""
-        return False
-    def insertion_index_for(self, addition: RequestedImportStatement) -> int:
-        """Locate the addition among existing canonical import families."""
-        return self._insertion_index_from(addition, start_index=0)
+    def line_number(self) -> int: return ((final_import := imports[-1]).end_lineno or final_import.lineno) + 1 if (imports := self.leading_import_statements) else self.initial_line_number
+    def starts_separated_import_section(self, index: int) -> bool: return False
+    def insertion_index_for(self, addition: RequestedImportStatement) -> int: return self._insertion_index_from(addition, start_index=0)
     def _insertion_index_from(self, addition: RequestedImportStatement, *, start_index: int) -> int:
         imports = self.leading_import_statements
         return next((index for index in range(start_index, len(imports)) if RequestedImportStatement(imports[index], scope=self.scope).family_key_in(self.file_path) > addition.family_key_in(self.file_path)), len(imports))
     @property
-    def previous_import_statement(self) -> ImportStatement | None:
-        """Return the final governed import, when one exists."""
-        return imports[-1] if (imports := self.leading_import_statements) else None
+    def previous_import_statement(self) -> ImportStatement | None: return imports[-1] if (imports := self.leading_import_statements) else None
     def source_for_insertion(self, *, source: str, slot: ImportInsertionSlot, additions: tuple[RequestedImportStatement, ...]) -> str:
-        """Render additions with any required following group boundary."""
         existing_imports = self.leading_import_statements
         inserted_source = RequestedImportBlock(additions, self.file_path).source_after(slot.previous_statement(self))
         if slot.index < len(existing_imports) and additions[-1].source_group_in(self.file_path) is not RequestedImportStatement(existing_imports[slot.index]).source_group_in(self.file_path):
             inserted_source += '\n' * max(0, 1 - DestinationInsertionSpacing.from_source(source, slot.line_number(self), inserted_source_is_import_block=True).following_blank_line_count)
         return inserted_source
     def grouped_additions(self, additions: tuple[RequestedImportStatement, ...]) -> tuple[tuple[ImportInsertionSlot, tuple[RequestedImportStatement, ...]], ...]:
-        """Group additions by the slot each lands in, in source order."""
         additions_by_slot: dict[ImportInsertionSlot, list[RequestedImportStatement]] = defaultdict(list)
-        for addition in additions:
-            slot = ImportInsertionSlot.of(self, self.insertion_index_for(addition), addition)
-            additions_by_slot[slot].append(addition)
+        for addition in additions: additions_by_slot[ImportInsertionSlot.of(self, self.insertion_index_for(addition), addition)].append(addition)
         return tuple(((slot, tuple(additions_by_slot[slot])) for slot in sorted(additions_by_slot, key=lambda slot: slot.line_number(self))))
 
 @dataclass(frozen=True)
 class ImportInsertionSlot(ABC):
-    """Where one group of additions lands in an import block: before the existing import at ``index``, the first whose family sorts after them, either ending the preceding import's family or starting the next import's."""
     index: int
     @staticmethod
     def of(point: ImportBlockInsertionPointABC, index: int, addition: RequestedImportStatement) -> ImportInsertionSlot:
@@ -89,28 +65,19 @@ class ImportInsertionSlot(ABC):
     @abstractmethod
     def previous_statement(self, point: ImportBlockInsertionPointABC) -> ImportStatement | None: """Return the import the additions follow, for their leading group boundary."""
 
-class AfterPreviousImport(ImportInsertionSlot):
-    """After the preceding import: the additions end its family or open their own."""
-    def line_number(self, point: ImportBlockInsertionPointABC) -> int:
-        if self.index == 0: return point.initial_line_number
-        return ((previous := point.leading_import_statements[self.index - 1]).end_lineno or previous.lineno) + 1
-    def previous_statement(self, point: ImportBlockInsertionPointABC) -> ImportStatement | None: return point.leading_import_statements[self.index - 1] if self.index else None
+AfterPreviousImport = declare_member('AfterPreviousImport', (ImportInsertionSlot,), line_number=lambda self, point: point.initial_line_number if self.index == 0 else ((previous := point.leading_import_statements[self.index - 1]).end_lineno or previous.lineno) + 1, previous_statement=lambda self, point: point.leading_import_statements[self.index - 1] if self.index else None)
 
 StartOfNextFamily = declare_member('StartOfNextFamily', (ImportInsertionSlot,), line_number=lambda self, point: point.leading_import_statements[self.index].lineno, previous_statement=lambda self, point: None)
 
 @dataclass(frozen=True)
 class ModuleImportInsertionPoint(ImportBlockInsertionPointABC):
-    """Insertion line after a module docstring and leading import block."""
     source: str
     file_path: str
     module_node: ast.Module | None = None
     @property
-    def scope(self) -> ModuleImportScope:
-        """Return the runtime scope governed by a module import block."""
-        return ModuleImportScope.RUNTIME
+    def scope(self) -> ModuleImportScope: return ModuleImportScope.RUNTIME
     @property
     def initial_line_number(self) -> int:
-        """Return the first import anchor after any module docstring and the blank lines that separate it."""
         if not (body := self.module.body): return 1
         if self._first_statement_index_after_docstring(body):
             docstring = body[0]
@@ -138,14 +105,11 @@ class ModuleImportInsertionPoint(ImportBlockInsertionPointABC):
 
 @dataclass(frozen=True)
 class TypeCheckingGuardImportInsertionPoint(ImportBlockInsertionPointABC):
-    """Insertion geometry derived from one existing type-checking guard."""
     source: str
     guard: ast.If
     file_path: str
     @property
-    def scope(self) -> ModuleImportScope:
-        """Return the guarded scope governed by this import block."""
-        return ModuleImportScope.TYPE_CHECKING
+    def scope(self) -> ModuleImportScope: return ModuleImportScope.TYPE_CHECKING
     @property
     def leading_import_statements(self) -> tuple[ImportStatement, ...]:
         imports: list[ImportStatement] = []
@@ -154,9 +118,7 @@ class TypeCheckingGuardImportInsertionPoint(ImportBlockInsertionPointABC):
             imports.append(statement)
         return tuple(imports)
     @property
-    def initial_line_number(self) -> int:
-        """Return the first statement line inside the type-checking guard."""
-        return self.guard.body[0].lineno
+    def initial_line_number(self) -> int: return self.guard.body[0].lineno
     @property
     def indentation(self) -> str: return _line_indentation(self.source, self.guard.body[0].lineno)
 
@@ -165,13 +127,6 @@ def _indent_source(source: str, indentation: str) -> str: return ''.join((f'{ind
 def _indented_source_for_statement(source: str, statement: ast.stmt, replacement_source: str) -> str: return _indent_source(replacement_source, _line_indentation(source, statement.lineno))
 
 def _statement_comment(source: str, statement: ast.stmt) -> tuple[str, bool] | None:
-    """Return `(comment, on_opening_line)` when `statement` has a single statement-level comment.
-
-    Single-line statements match a trailing comment after the statement's end column.
-    Multi-line parenthesized statements (`from pkg import (  # ...`) match when the
-    statement contains exactly one comment token and it sits on the opening or closing
-    line rather than inside the alias list.
-    """
     if statement.lineno == statement.end_lineno:
         for end_column in end_column_offsets(statement): return (tail, True) if (tail := source.splitlines()[statement.lineno - 1].encode()[end_column:].decode().strip()).startswith('#') else None
         return None
@@ -179,16 +134,13 @@ def _statement_comment(source: str, statement: ast.stmt) -> tuple[str, bool] | N
     if len((comments := [token for token in SourceTextGeometry(source).tokens if token.type == tokenize.COMMENT and statement.lineno <= token.start[0] <= end_lineno])) != 1: return None
     return (comment_token.string.strip(), True) if (comment_token := comments[0]).start[0] == statement.lineno else (comment_token.string.strip(), False) if comment_token.start[0] == end_lineno else None
 
-def node_contains_comment(source: str, node: ast.AST) -> bool:
-    if (span := ast_line_span(node)) is None: return False
-    return SourceTextSpan(start_offset=0, end_offset=len((fragment := SourceLineSpan(start_line=span[0], end_line=span[1]).source_from(source)))).contains_comment(fragment)
+def node_contains_comment(source: str, node: ast.AST) -> bool: return False if (span := ast_line_span(node)) is None else SourceTextSpan(start_offset=0, end_offset=len((fragment := SourceLineSpan(start_line=span[0], end_line=span[1]).source_from(source)))).contains_comment(fragment)
 
 ImportNameRemoval = declare_record('ImportNameRemoval', [('module_name', 'ImportFromModuleName'), ('names', 'tuple[str, ...]'), ('scope', 'ModuleImportScope', ModuleImportScope.RUNTIME)])
 ImportBoundNameRemoval = declare_record('ImportBoundNameRemoval', [('name', 'str'), ('scope', 'ModuleImportScope', ModuleImportScope.RUNTIME)])
 type _AstNodeSpan = tuple[int, int, int, int]
 
 class _TopLevelImportSectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Partition top-level imports before the first def/class into pre- and post-bootstrap."""
     def __init__(self, guard_ids: frozenset[int]) -> None:
         self.guard_ids = guard_ids
         self.pre_bootstrap: list[ImportStatement] = []
@@ -212,9 +164,7 @@ def _obsolete_name_partitioner(root: ast.AST, replaced_spans: tuple[_AstNodeSpan
     _r_outside_names: set[str] = set()
     for node in iter_ast_nodes(root, ast.Name):
         span = _located_span(node)
-        in_replaced = any((_ast_span_contains(outer, span) for outer in replaced_spans))
-        in_kept = any((_ast_span_contains(outer, span) for outer in kept_capture_spans))
-        if in_replaced and (not in_kept): _r_removed_names.add(node.id)
+        if any((_ast_span_contains(outer, span) for outer in replaced_spans)) and (not any((_ast_span_contains(outer, span) for outer in kept_capture_spans))): _r_removed_names.add(node.id)
         else: _r_outside_names.add(node.id)
     return (_r_removed_names, _r_outside_names)
 
@@ -261,7 +211,6 @@ def _obsolete_names_in_tree(root: ast.AST, replaced_spans: tuple[_AstNodeSpan, .
 
 @dataclass(frozen=True, kw_only=True)
 class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEditABC):
-    """Typed additions and removals resolved once across module import scopes."""
     additions: tuple[RequestedImportStatement, ...] = ()
     removals: tuple[ImportNameRemoval, ...] = ()
     bound_name_removals: tuple[ImportBoundNameRemoval, ...] = ()
@@ -275,12 +224,9 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
     def remove_names(cls, *, file_path: str, module_name: str, names: Iterable[str], scope: ModuleImportScope=ModuleImportScope.RUNTIME, rationale: str='') -> ModuleImportMutation:
         return cls(file_path=file_path, removals=(ImportNameRemoval(module_name=ImportFromModuleName(module_name), names=tuple(dict.fromkeys(names)), scope=scope),), rationale=rationale)
     @classmethod
-    def remove_bound_names(cls, *, file_path: str, names: Iterable[str], scope: ModuleImportScope=ModuleImportScope.RUNTIME, rationale: str='') -> ModuleImportMutation:
-        """Remove exact import bindings after current-source resolution."""
-        return cls(file_path=file_path, bound_name_removals=tuple((ImportBoundNameRemoval(name=name, scope=scope) for name in dict.fromkeys(names))), rationale=rationale)
+    def remove_bound_names(cls, *, file_path: str, names: Iterable[str], scope: ModuleImportScope=ModuleImportScope.RUNTIME, rationale: str='') -> ModuleImportMutation: return cls(file_path=file_path, bound_name_removals=tuple((ImportBoundNameRemoval(name=name, scope=scope) for name in dict.fromkeys(names))), rationale=rationale)
     @classmethod
     def prune_for_expression_replacements(cls, *, file_path: str, replaced_spans: tuple[_AstNodeSpan, ...], kept_capture_spans: tuple[_AstNodeSpan, ...], introduced_names: frozenset[str], rationale: str='') -> ModuleImportMutation:
-        """Defer unused-import pruning until all peer mutations in the batch coalesce."""
         return cls(file_path=file_path, deferred_expression_prunes=(DeferredExpressionImportPrune(replaced_spans=replaced_spans, kept_capture_spans=kept_capture_spans, introduced_names=introduced_names),), rationale=rationale)
     @classmethod
     def _coalesced_group(cls, mutations: tuple[ModuleImportMutation, ...]) -> ModuleImportMutation:
@@ -295,14 +241,6 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         return replace(first, additions=additions, removals=removals, bound_name_removals=bound_name_removals, deferred_expression_prunes=tuple((prune for mutation in mutations for prune in mutation.deferred_expression_prunes)))
     @classmethod
     def composed_sequence(cls, mutations: Iterable[ModuleImportMutation], *, rationale: str='') -> ModuleImportMutation | None:
-        """Compose import mutations applied sequentially to one file into one
-                        equivalent mutation against the initial source state.
-
-                        An addition cancelled by a later removal in the same sequence drops out
-                        (for example, relocating a guarded import and then promoting it leaves a
-                        single removal of the old guarded import and addition of the new runtime
-                        import). Returns ``None`` when any step uses bound-name removals that
-                        cannot be cancelled syntactically without resolving the original AST."""
         if not (ordered := tuple(mutations)): return None
         file_path = ordered[0].file_path
         if any((mutation.file_path != file_path or mutation.bound_name_removals or mutation.deferred_expression_prunes for mutation in ordered)): return None
@@ -355,7 +293,6 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         return tuple((ImportNameRemoval(module_name=module_name, names=tuple(sorted(names)), scope=scope) for (scope, module_name), names in sorted(names_by_module.items(), key=lambda item: (item[0][0].canonical_rank, item[0][1].source))))
     @staticmethod
     def _drop_unread_guard_flag(module: ast.Module, guard_projection: TypeCheckingGuardProjection, deletable_guards: frozenset[int], import_from_statements: tuple[ast.ImportFrom, ...], scope_by_statement_id: dict[int, ModuleImportScope], aliases_by_statement: dict[int, list[ImportAlias]]) -> None:
-        """This mutation adds `from typing import TYPE_CHECKING` for a guard it writes; when the guards it deletes held the module's last reads of that flag, the binding goes with them, or the module keeps an import nothing reads."""
         deleted_reads = frozenset((id(node) for guard in guard_projection.guards if id(guard) in deletable_guards for node in ast.walk(guard.test)))
         flag = ImportAlias('TYPE_CHECKING')
         if not deleted_reads or any((isinstance(node, ast.Name) and node.id == flag.name and (id(node) not in deleted_reads) for node in ast.walk(module))): return
@@ -372,9 +309,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
             if not any((_ast_span_contains(fn_span, span) for span in replaced_spans)) or not (obsolete_local := _obsolete_names_in_tree(fn, replaced_spans, kept_capture_spans, introduced_names)): continue
             for stmt, block_len in _direct_local_import_collector(fn):
                 if node_contains_comment(source, stmt): continue
-                if stmt.lineno == (end_line := (stmt.end_lineno or stmt.lineno)):
-                    raw_line = source_lines[stmt.lineno - 1].strip()
-                    if (seg := ast.get_source_segment(source, stmt)) is not None and raw_line != seg.strip(): continue
+                if stmt.lineno == (end_line := (stmt.end_lineno or stmt.lineno)) and (seg := ast.get_source_segment(source, stmt)) is not None and (source_lines[stmt.lineno - 1].strip() != seg.strip()): continue
                 requested = RequestedImportStatement(stmt, scope=ModuleImportScope.RUNTIME)
                 original_aliases = tuple((ImportAlias.from_alias(a) for a in stmt.names))
                 if (retained := tuple((alias for alias in original_aliases if not frozenset(alias.bound_names_in(requested.declaration)) & obsolete_local))) == original_aliases: continue
@@ -399,13 +334,10 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         deferred_bound_removals: set[ImportBoundNameRemoval] = set()
         if self.deferred_expression_prunes:
             all_replaced_spans = tuple((span for prune in self.deferred_expression_prunes for span in prune.replaced_spans))
-            all_kept_spans = tuple((span for prune in self.deferred_expression_prunes for span in prune.kept_capture_spans))
-            all_introduced = frozenset().union(*(prune.introduced_names for prune in self.deferred_expression_prunes), *(addition.bound_names for addition in additions))
-            if (obsolete_module := _obsolete_names_in_tree(module, all_replaced_spans, all_kept_spans, all_introduced)):
+            if (obsolete_module := _obsolete_names_in_tree(module, all_replaced_spans, (all_kept_spans := tuple((span for prune in self.deferred_expression_prunes for span in prune.kept_capture_spans))), (all_introduced := frozenset().union(*(prune.introduced_names for prune in self.deferred_expression_prunes), *(addition.bound_names for addition in additions))))):
                 for scope, names in ModuleImportScope.bound_in(module, obsolete_module):
                     added_in_scope = frozenset().union(*(addition.bound_names for addition in additions if addition.scope is scope))
-                    for name in names:
-                        if name not in added_in_scope: deferred_bound_removals.add(ImportBoundNameRemoval(name=name, scope=scope))
+                    deferred_bound_removals.update((ImportBoundNameRemoval(name=name, scope=scope) for name in names if name not in added_in_scope))
             local_prune_edits = self._prune_function_local_imports(source=source, module=module, replaced_spans=all_replaced_spans, kept_capture_spans=all_kept_spans, introduced_names=all_introduced)
         requested_bound_name_removals = frozenset((*self.bound_name_removals, *deferred_bound_removals))
         import_statements = tuple((statement for scope in ModuleImportScope for statement in scope.import_statements(module)))
@@ -434,7 +366,6 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         importing_file = context.module_import_graph.source_file_for_path(self.file_path)
         package = '' if importing_file is None else '.'.join(importing_file.module_path_identity.package_parts)
         def imported_module(name: ImportFromModuleName) -> str:
-            """The module a from-import names, whether spelled absolute or relative."""
             try: return name.resolve_from_package(lambda: package)
             except ValueError: return name.source
         pending_additions: list[RequestedImportStatement] = []
@@ -453,8 +384,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
             aliases = aliases_by_statement[id(target_statement)]
             existing_aliases = tuple((alias for statement in matching_from_statements for alias in aliases_by_statement[id(statement)]))
             for alias in addition.aliases:
-                if alias in existing_aliases: continue
-                if alias not in aliases: aliases.append(alias)
+                if alias not in existing_aliases and alias not in aliases: aliases.append(alias)
             aliases_by_statement[id(target_statement)] = list(sorted_tuple(aliases, key=lambda alias: alias.canonical_key))
         replacements: list[PhysicalSourceEdit] = []
         guard_by_statement_id = {id(statement): guard for guard in guard_projection.guards for statement in guard.body if isinstance(statement, (ast.Import, ast.ImportFrom))}
@@ -465,8 +395,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         replacements.extend((SourceSpanDeletion.for_statement_span(file_path=self.file_path, source=source, statement_span=SourceLineSpan(guard.lineno, guard.end_lineno or guard.lineno), rationale=self.rationale or f'Remove empty type-checking import guard in {self.file_path!r}.') for guard in guard_projection.guards if id(guard) in deletable_guards))
         for statement in import_statements:
             if (guard := guard_by_statement_id.get(id(statement))) is not None and id(guard) in deletable_guards: continue
-            original_aliases = tuple((ImportAlias.from_alias(alias) for alias in statement.names))
-            if (aliases := tuple(aliases_by_statement[id(statement)])) == original_aliases: continue
+            if (aliases := tuple(aliases_by_statement[id(statement)])) == tuple((ImportAlias.from_alias(alias) for alias in statement.names)): continue
             scope = scope_by_statement_id[id(statement)]
             if not aliases and id(statement) not in preserved_empty_guard_statement_ids:
                 replacements.append(self._span_deletion(SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno), self.rationale or f'Remove import bindings in {self.file_path!r}.'))
@@ -520,12 +449,10 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         guarded_source = RequestedImportBlock(guarded_additions, self.file_path).source_after(None)
         inserted_source = f"{runtime_source}{('\n' if runtime_source or insertion_point.previous_import_statement is not None else '')}if {reference_source}:\n{_indent_source(guarded_source, '    ')}"
         insertion_line = insertion_point.line_number
-        spacing = DestinationInsertionSpacing.from_source(source, insertion_line, inserted_source_is_import_block=False)
-        return (*self._runtime_import_insertions(source, module, preceding_runtime_additions), SourceInsertion(file_path=self.file_path, insertion_line=insertion_line, layer=SourceInsertionLayer.IMPORTS, inserted_lines=SourceTextGeometry(source).generated_lines(inserted_source.rstrip('\n') + spacing.trailing_separator), rationale=self.rationale or f'Ensure type-checking imports exist in {self.file_path!r}.', contributors=self.contributors, origins=self.origins))
+        return (*self._runtime_import_insertions(source, module, preceding_runtime_additions), SourceInsertion(file_path=self.file_path, insertion_line=insertion_line, layer=SourceInsertionLayer.IMPORTS, inserted_lines=SourceTextGeometry(source).generated_lines(inserted_source.rstrip('\n') + DestinationInsertionSpacing.from_source(source, insertion_line, inserted_source_is_import_block=False).trailing_separator), rationale=self.rationale or f'Ensure type-checking imports exist in {self.file_path!r}.', contributors=self.contributors, origins=self.origins))
     def classify_edit(self, import_mutations_by_file, non_import_files): import_mutations_by_file.setdefault(self.file_path, []).append(self)
 
 class ImportSourceGroup(AttributedStrEnum):
-    """Canonical Python import group derived from an import declaration."""
     FUTURE = ('future', 0, lambda reference, first_party: False)
     STANDARD_LIBRARY = ('standard_library', 1, lambda reference, first_party: not reference.is_relative and reference.root_module_name in sys.stdlib_module_names and (reference.root_module_name not in first_party))
     THIRD_PARTY = ('third_party', 2, lambda reference, first_party: not reference.is_relative and reference.root_module_name not in sys.stdlib_module_names and (reference.root_module_name not in first_party))
@@ -535,23 +462,16 @@ class ImportSourceGroup(AttributedStrEnum):
     def stays_before_bootstrap(self) -> bool: return self.canonical_rank <= 1
     _canonical_rank: int
     _reference_matcher: Callable[[ImportFromModuleName, frozenset[str]], bool]
-    @property
-    def canonical_rank(self) -> int:
-        """Return deterministic import-block source order, not dispatch priority."""
-        return self._canonical_rank
+    canonical_rank = AliasProperty('_canonical_rank')
     @classmethod
-    def from_declaration(cls, declaration: ImportDeclarationABC, first_party: frozenset[str]) -> tuple[ImportSourceGroup, ...]:
-        """`first_party` is the importing repository's own top-level modules (`DeclaredRoot.first_party_for`): they sort after third-party imports."""
-        return (cls.FUTURE,) if declaration.is_future_import else tuple(dict.fromkeys((cls.from_module_reference(reference, first_party) for reference in declaration.module_references)))
+    def from_declaration(cls, declaration: ImportDeclarationABC, first_party: frozenset[str]) -> tuple[ImportSourceGroup, ...]: return (cls.FUTURE,) if declaration.is_future_import else tuple(dict.fromkeys((cls.from_module_reference(reference, first_party) for reference in declaration.module_references)))
     @classmethod
     def from_module_reference(cls, reference: ImportFromModuleName, first_party: frozenset[str]) -> ImportSourceGroup:
-        """Require one declaration-owned match, independent of source-order rank."""
         if len((matches := tuple((group for group in cls if group._reference_matcher(reference, first_party))))) != 1: raise ValueError(f'Import reference has no unique canonical source group: {reference.source!r}')
         return matches[0]
 
 @dataclass(frozen=True)
 class RequestedImportStatement:
-    """AST-normalized import requirement for idempotent import insertion."""
     statement: ast.Import | ast.ImportFrom
     scope: ModuleImportScope = ModuleImportScope.RUNTIME
     @cached_property
@@ -561,9 +481,7 @@ class RequestedImportStatement:
         module = ast.parse(source, filename='<requested-import>')
         return () if not all((isinstance(statement, (ast.Import, ast.ImportFrom)) for statement in module.body)) else tuple((requirement for statement in module.body for requirement in cls.from_statement(statement, scope=scope)))
     @classmethod
-    def from_statement(cls, statement: ImportStatement, *, scope: ModuleImportScope=ModuleImportScope.RUNTIME) -> tuple[RequestedImportStatement, ...]:
-        """Normalize a direct import to one source group per requirement."""
-        return (cls(statement, scope=scope),) if isinstance(statement, ast.ImportFrom) else tuple((cls(ast.Import(names=[alias]), scope=scope) for alias in statement.names))
+    def from_statement(cls, statement: ImportStatement, *, scope: ModuleImportScope=ModuleImportScope.RUNTIME) -> tuple[RequestedImportStatement, ...]: return (cls(statement, scope=scope),) if isinstance(statement, ast.ImportFrom) else tuple((cls(ast.Import(names=[alias]), scope=scope) for alias in statement.names))
     aliases = AliasProperty[tuple[ImportAlias, ...]]('declaration.aliases')
     @property
     def module_name(self) -> ImportFromModuleName | None: return None if not isinstance(self.statement, ast.ImportFrom) else ImportFromModuleName.from_node(self.statement)
@@ -571,25 +489,18 @@ class RequestedImportStatement:
         group = self.source_group_in(file_path)
         return (self.scope, group, ast.Import, 0, None) if isinstance(self.statement, ast.Import) else (self.scope, group, ast.ImportFrom, self.statement.level, self.statement.module)
     def family_key_in(self, file_path: str) -> tuple[int, int, str, int, str]:
-        """This statement's place in `file_path`'s import order."""
         group = self.source_group_in(file_path)
         return (self.scope.canonical_rank, group.canonical_rank, type(self.statement).__name__, 0, '') if isinstance(self.statement, ast.Import) else (self.scope.canonical_rank, group.canonical_rank, type(self.statement).__name__, self.statement.level, self.statement.module or '')
     is_future_import = AliasProperty[bool]('declaration.is_future_import')
-    def source_groups_in(self, file_path: str) -> tuple[ImportSourceGroup, ...]:
-        """The groups this statement's declaration falls in, written into `file_path`: that repository's own modules are first party."""
-        return ImportSourceGroup.from_declaration(self.declaration, DeclaredRoot.first_party_for(Path(file_path)))
+    def source_groups_in(self, file_path: str) -> tuple[ImportSourceGroup, ...]: return ImportSourceGroup.from_declaration(self.declaration, DeclaredRoot.first_party_for(Path(file_path)))
     def source_group_in(self, file_path: str) -> ImportSourceGroup:
-        """The one group this statement falls in, written into `file_path`."""
         if len((groups := self.source_groups_in(file_path))) != 1: raise ValueError(f'One import statement spans multiple canonical source groups: {ast.unparse(self.statement)!r}')
         return groups[0]
     @property
     def bound_names(self) -> tuple[str, ...]: return self.declaration.names()
-    def source_in(self, file_path: str) -> str:
-        """This import as written into `file_path`, fitted to its line length."""
-        return self._rendered(ImportLayout.of(self.statement, file_path))
+    def source_in(self, file_path: str) -> str: return self._rendered(ImportLayout.of(self.statement, file_path))
     @property
     def one_name_source(self) -> str:
-        """The source of an import of exactly one name, which every layout writes on one line, so no file's line length decides it."""
         if len(self.statement.names) != 1: raise ValueError(f"An import of {len(self.statement.names)} names needs its file's layout: {ast.unparse(self.statement)!r}")
         return self._rendered(OneLineImportLayout())
     def _rendered(self, layout: ImportLayout) -> str:
@@ -600,7 +511,6 @@ class RequestedImportStatement:
 
 @dataclass(frozen=True)
 class RequestedImportBlock:
-    """Canonical source for a group of requested import statements."""
     statements: tuple[RequestedImportStatement, ...]
     file_path: str
     def source_after(self, previous_statement: ast.Import | ast.ImportFrom | None) -> str:
@@ -613,11 +523,7 @@ class RequestedImportBlock:
         return ''.join(source_parts)
 
 class ImportLayout(ABC):
-    """How a rendered from-import is laid out. A rewrite keeps the layout of the
-    import it rewrites, so a move changes names, not shapes."""
-    def render(self, head: str, alias_sources: tuple[str, ...]) -> str:
-        """The import `head` (``from x import ``) of these aliases."""
-        return line if self.fits_one_line((line := self.one_line(head, alias_sources)), alias_sources) else self.column(head, alias_sources)
+    def render(self, head: str, alias_sources: tuple[str, ...]) -> str: return line if self.fits_one_line((line := self.one_line(head, alias_sources)), alias_sources) else self.column(head, alias_sources)
     @abstractmethod
     def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool: """Whether this layout keeps `line` on one line instead of wrapping to a column."""
     @staticmethod
@@ -626,8 +532,6 @@ class ImportLayout(ABC):
     def column(head: str, alias_sources: tuple[str, ...]) -> str: return f"{head}(\n{''.join((f'    {alias_source},\n' for alias_source in alias_sources))})\n"
     @classmethod
     def of(cls, statement: ast.Import | ast.ImportFrom, file_path: str) -> ImportLayout:
-        """The layout of `statement` as written in `file_path`: a parenthesised
-        import stays a column, a one-line import stays one line while it fits."""
         match statement:
             case ast.ImportFrom(lineno=int(start), end_lineno=int(end)) if end != start: return ColumnImportLayout()
             case ast.ImportFrom(col_offset=int(indent)):
@@ -637,13 +541,9 @@ class ImportLayout(ABC):
         # Built in code, not written anywhere: a new import, fitted to the file.
         return cls.fitted(file_path)
     @classmethod
-    def fitted(cls, file_path: str) -> ImportLayout:
-        """A new import in `file_path`: one line while it fits the file's limit."""
-        return FittedImportLayout(DeclaredRoot.line_length_for(Path(file_path)))
+    def fitted(cls, file_path: str) -> ImportLayout: return FittedImportLayout(DeclaredRoot.line_length_for(Path(file_path)))
     @classmethod
-    def in_string(cls) -> ImportLayout:
-        """An import written inside a string literal, which keeps it on one line."""
-        return OneLineImportLayout()
+    def in_string(cls) -> ImportLayout: return OneLineImportLayout()
 
 OneLineImportLayout = declare_member('OneLineImportLayout', (ImportLayout,), fits_one_line=lambda self, line, alias_sources: True)
 FittedImportLayout = declare_record('FittedImportLayout', [('line_length', 'int')], _bases=(ImportLayout,), namespace={'fits_one_line': lambda self, line, alias_sources: len(alias_sources) == 1 or len(line) - 1 <= self.line_length})

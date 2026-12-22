@@ -1,8 +1,3 @@
-"""Value consumers a representation-changing class conversion must preserve.
-
-Constructor agreement does not establish serialized layout or nominal identity.
-Project value observations once, then join their declared classes to each plan.
-"""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -25,18 +20,7 @@ _SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict
 _SCHEMA_ATTRIBUTES = frozenset({'__dict__', '__class__', '__dataclass_fields__', '__dataclass_params__', '__match_args__', '__slots__'})
 _DATACLASS_DEFAULTS = {name: parameter.default for name, parameter in signature(dataclass).parameters.items()}
 
-@dataclass(frozen=True)
-class RecordContractObservation(ABC):
-    file_path: str
-    line: int
-    values: tuple[ReceiverPath, ...]
-    def carried_symbols(self, typing: DeclaredReceiverTyping) -> frozenset[str]: return frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
-    def constructor_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]: return ()
-    def unprojected_symbols(self, typing: DeclaredReceiverTyping) -> frozenset[str]:
-        """An unknown collection read cannot erase its known input components."""
-        return frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
-    @abstractmethod
-    def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None: ...
+RecordContractObservation = declare_record('RecordContractObservation', [('file_path', 'str'), ('line', 'int'), ('values', 'tuple[ReceiverPath, ...]')], _bases=(ABC,), namespace={'carried_symbols': lambda self, typing: frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols())), 'constructor_symbols': lambda self, typing: (), 'unprojected_symbols': lambda self, typing: frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols())), 'require_boundary_preserved': abstractmethod(lambda self, typing: None)})
 RecordCallable = declare_record('RecordCallable', [('path', 'ReceiverPath')], namespace={'qualified_native': lambda self, typing: ''})
 ImportedRecordCallable = declare_record('ImportedRecordCallable', _bases=(RecordCallable,), namespace={'qualified_native': lambda self, typing: self.path.qualified_reference(typing)})
 
@@ -46,8 +30,7 @@ class RecordCallObservation(RecordContractObservation):
     def constructor_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]: return self.callee.path.declared(typing).class_symbols()
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
         if (qualified := self.callee.qualified_native(typing)) == native_identity(isinstance): return
-        if qualified in _SCHEMA_FUNCTIONS:
-            raise NeedsInput(f'`{self.file_path}:{self.line}` observes the original record through `{qualified}`; changing its representation alters layout or nominal identity.', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(qualified in _SCHEMA_FUNCTIONS, f'`{self.file_path}:{self.line}` observes the original record through `{qualified}`; changing its representation alters layout or nominal identity.', NeededInput.SOURCE_CHANGE)
         raise NeedsInput(f'`{self.file_path}:{self.line}` hands an affected record to a callable; constructor agreement does not prove its wire or identity observations unchanged. Supply the complete value-consumer proof.', NeededInput.PROOF)
 
 @dataclass(frozen=True)
@@ -69,15 +52,12 @@ class RecordDecoratorObservation(RecordContractObservation):
     unprojected_options: tuple[str, ...]
     def carried_symbols(self, typing: DeclaredReceiverTyping) -> frozenset[str]: return frozenset({self.class_symbol})
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
-        if self.callee.qualified_native(typing) != native_identity(dataclass):
-            raise NeedsInput(f'`{self.file_path}:{self.line}` has an uncaptured class decorator; its constructor and record protocols must be preserved before tagging.', NeededInput.PROOF)
-        if self.callee.path.reference_name() != dataclass.__name__ or self.positional_count:
-            raise NeedsInput(f'`{self.file_path}:{self.line}` needs normalized dataclass constructor/decorator binding before tagging.', NeededInput.PROOF)
-        if self.changed_options: raise NeedsInput(f'The owner renderer drops dataclass options {self.changed_options}; keep the variants until those declared protocols are preserved.', NeededInput.SOURCE_CHANGE)
-        if self.unprojected_options: raise NeedsInput(f'Dataclass options {self.unprojected_options} need their actual declared values before tagging.', NeededInput.PROOF)
+        NeedsInput.fail_if(self.callee.qualified_native(typing) != native_identity(dataclass), f'`{self.file_path}:{self.line}` has an uncaptured class decorator; its constructor and record protocols must be preserved before tagging.', NeededInput.PROOF)
+        NeedsInput.fail_if(self.callee.path.reference_name() != dataclass.__name__ or self.positional_count, f'`{self.file_path}:{self.line}` needs normalized dataclass constructor/decorator binding before tagging.', NeededInput.PROOF)
+        NeedsInput.fail_if(self.changed_options, f'The owner renderer drops dataclass options {self.changed_options}; keep the variants until those declared protocols are preserved.', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(self.unprojected_options, f'Dataclass options {self.unprojected_options} need their actual declared values before tagging.', NeededInput.PROOF)
 
 class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
-    """The AST boundary; receiver/class semantics remain on their existing owners."""
     uncertain_globals: frozenset[str]
     def __init__(self, parsed: ParsedModule) -> None:
         aliases = module_import_aliases(parsed)
@@ -163,7 +143,6 @@ class RecordContractObservationFamily(AstFreeCollectedFamily[RecordContractObser
 
 @dataclass(frozen=True)
 class RecordContractIndex:
-    """One snapshot's typed observer edges, not a rescan for every candidate."""
     typing: DeclaredReceiverTyping
     by_class: Mapping[str, tuple[RecordContractObservation, ...]]
     constructors_by_class: Mapping[str, tuple[RecordContractObservation, ...]]

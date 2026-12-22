@@ -1,9 +1,3 @@
-"""Adapter for Lean-side advisor exports.
-
-Lean owns proof-environment extraction; Python owns common advisor reporting.
-This module keeps that boundary explicit by converting the Lean JSON schema into
-the same ``RefactorFinding`` records emitted by Python detectors.
-"""
 from __future__ import annotations
 from abc import ABC, abstractmethod
 import json
@@ -18,7 +12,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.json_reports import JsonObject
 LEAN_EXPORT_SCHEMA = 'nominal_refactor_advisor.lean_export.v1'
 
-class LeanExportError(ValueError): """Raised when a Lean advisor export violates the expected JSON schema."""
+class LeanExportError(ValueError): pass
 
 def _object(value: object, context: str) -> JsonObject:
     if isinstance(value, Mapping): return JsonObject(value)
@@ -45,7 +39,6 @@ def _evidence(row: JsonObject) -> tuple[SourceLocation, ...]:
 _LEAN_REPEATED_STRUCTURAL_SIGNATURE_SPEC = high_confidence_spec(PatternId.NOMINAL_INTERFACE_WITNESS, 'Repeated Lean declaration signature should use a semantic abstraction', 'Exact Lean signature orbits indicate proof declarations are structurally confusable without a named semantic owner.', 'named Lean structure, typeclass, theorem schema, or bridge object that owns the repeated signature', 'Lean environment declaration-signature orbit', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.NORMALIZED_AST,))
 
 class LeanFindingAdapter(ABC, metaclass=AutoRegisterMeta):
-    """Nominal adapter root for one Lean detector family."""
     __registry__: ClassVar[dict[str, type[LeanFindingAdapter]]] = {}
     __registry_key__ = 'detector_id'
     __skip_if_no_key__ = True
@@ -53,10 +46,9 @@ class LeanFindingAdapter(ABC, metaclass=AutoRegisterMeta):
     finding_spec: ClassVar[FindingSpec]
     @classmethod
     @abstractmethod
-    def build_finding(cls, row: JsonObject) -> RefactorFinding: """Convert one Lean finding object into a Python advisor finding."""
+    def build_finding(cls, row: JsonObject) -> RefactorFinding: pass
 
 class LeanRepeatedStructuralSignatureAdapter(LeanFindingAdapter):
-    """Adapter for exact Lean declaration-signature orbits."""
     detector_id = 'lean_repeated_structural_signature'
     finding_spec = _LEAN_REPEATED_STRUCTURAL_SIGNATURE_SPEC
     @classmethod
@@ -69,11 +61,8 @@ def _adapter_for_detector(detector_id: str) -> type[LeanFindingAdapter]:
     except KeyError as error: raise LeanExportError(f'Unknown Lean finding detector_id: {detector_id!r}') from error
 
 def findings_from_lean_export_payload(payload: JsonObject) -> list[RefactorFinding]:
-    """Convert a parsed Lean advisor export into standard advisor findings."""
     if (schema := _required_string(payload, 'schema')) != LEAN_EXPORT_SCHEMA: raise LeanExportError(f'Unsupported Lean advisor export schema: {schema!r}')
     if 'findings' not in payload: raise LeanExportError("Lean export is missing 'findings'")
     return sorted([_adapter_for_detector(_required_string(row, 'detector_id')).build_finding(row) for row in _object_items(payload['findings'], 'findings')], key=lambda finding: (finding.pattern_id, finding.title, finding.summary))
 
-def findings_from_lean_export_path(path: Path) -> list[RefactorFinding]:
-    """Load a Lean advisor export JSON file and return standard findings."""
-    return findings_from_lean_export_payload(_object(json.loads(path.read_text()), 'Lean advisor export'))
+def findings_from_lean_export_path(path: Path) -> list[RefactorFinding]: return findings_from_lean_export_payload(_object(json.loads(path.read_text()), 'Lean advisor export'))

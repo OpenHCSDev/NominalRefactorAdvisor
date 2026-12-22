@@ -30,21 +30,6 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 _ENSURED_SHARD_DIRS: set[Path] = set()
 def _sharded_cache_path(directory: Path, bucket: str, cache_key: str) -> Path: return directory / bucket / cache_key[:2] / f'{cache_key}.pkl'
 
-def _write_pickle_atomic(path: Path, payload: object, ensured_dirs: set[Path] | None=None) -> None:
-    parent = path.parent
-    if ensured_dirs is None or parent not in ensured_dirs:
-        parent.mkdir(parents=True, exist_ok=True)
-        if ensured_dirs is not None: ensured_dirs.add(parent)
-    raw = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
-    temporary = tempfile.NamedTemporaryFile(dir=parent, prefix=path.name, suffix='.tmp', delete=False)
-    tmp_path = Path(temporary.name)
-    try:
-        with temporary: temporary.write(raw)
-        os.replace(tmp_path, path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
 DB_FILENAME: str = 'summaries.sqlite3'
 _COMPRESSED_MAGIC: bytes = b'NRAZ'
 _CHUNK_SIZE: int = 500
@@ -77,12 +62,11 @@ def _prune_stale_dbs(directory: Path, current_name: str) -> None:
             candidates.append((mtime, entry))
         candidates.sort(reverse=True)
         for mtime, stale in candidates[_KEEP_RECENT_DBS - 1:]:
-            if now - mtime < _PRUNE_MIN_AGE_SECONDS: continue
-            for suffix in ('', '-wal', '-shm'): Path(f'{stale}{suffix}').unlink(missing_ok=True)
+            if not now - mtime < _PRUNE_MIN_AGE_SECONDS:
+                for suffix in ('', '-wal', '-shm'): Path(f'{stale}{suffix}').unlink(missing_ok=True)
     except OSError: pass
 
 def close_all() -> None:
-    """Close cached connections in this process before `fork()` so children never inherit WAL FDs."""
     pid = os.getpid()
     for key in tuple(_conns):
         if key[0] != pid: continue
@@ -92,7 +76,6 @@ def close_all() -> None:
         except sqlite3.Error: pass
 
 def _discard_inherited_state() -> None:
-    """Drop parent-PID handles after `os.fork()`."""
     pid = os.getpid()
     for key in [k for k in _conns if k[0] != pid]: _conns.pop(key, None)
     for key in [k for k in _initialized_dbs if k[0] != pid]: _initialized_dbs.discard(key)
@@ -152,8 +135,7 @@ def _connect(directory: Path, *, create: bool, _retry_on_corruption: bool=True) 
     except OSError: return None
 
 def load_many(directory: Path, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], bytes]:
-    if not keys: return {}
-    if (conn := _connect(directory, create=False)) is None: return {}
+    if not keys or (conn := _connect(directory, create=False)) is None: return {}
     by_bucket: dict[str, list[str]] = defaultdict(list)
     for bucket, cache_key in keys: by_bucket[bucket].append(cache_key)
     found: dict[tuple[str, str], bytes] = {}
@@ -217,7 +199,6 @@ def store_many(directory: Path, rows: Sequence[tuple[str, str, bytes]]) -> bool:
 if hasattr(os, 'register_at_fork'): os.register_at_fork(before=close_all, after_in_child=_discard_inherited_state)
 
 class _ModuleSummaries:
-    """One compilation authority, also used when persistence is disabled."""
     def __init__(self) -> None:
         self.hit_count = 0
         self.compiled_count = 0
@@ -227,23 +208,17 @@ class _ModuleSummaries:
     def get(self, inputs: SummaryInput) -> ModuleSummary | None: return None
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None: return source.compile()
     def external_classes_batch(self, sources: Sequence[ExternalModuleSource]) -> dict[str, ExternalModuleClasses]: return {source.inputs.identity.import_name: compiled for source in sources if (compiled := self.external_classes(source)) is not None}
-    def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
-        """Recover the original positioned syntax only when context changes."""
-        return self._syntax[inputs.cache_key]
+    def syntax_for(self, inputs: QuerySyntaxInput) -> bytes: return self._syntax[inputs.cache_key]
     _MAX_RETAINED_TREES: ClassVar[int] = 64
     def tree_for(self, snapshot: QuerySourceSnapshot) -> ast.Module:
-        """Retain a bounded LRU window of syntax trees requested for rendering or inspection."""
-        key = snapshot.syntax_input.cache_key
-        if (tree := self._trees.get(key)) is not None:
+        if (tree := self._trees.get((key := snapshot.syntax_input.cache_key))) is not None:
             self._trees.move_to_end(key)
             return tree
         tree = snapshot.recover_snapshot_tree(self.syntax_for)
         self._trees[key] = tree
         if len(self._trees) > self._MAX_RETAINED_TREES: self._trees.popitem(last=False)
         return tree
-    def clear_transient_trees(self) -> None:
-        """Drop cached ASTs so resident summary authorities do not retain bulk parse pools."""
-        self._trees.clear()
+    def clear_transient_trees(self) -> None: self._trees.clear()
     def source_inputs_for(self, identity: PythonModulePathIdentity, roots: frozenset[str], *, source_digest: str) -> SourceSummaryInput: return SourceSummaryInput.from_source(identity, roots, source_digest=source_digest, producer_revision=query_cache_revision(_summarize_module.__module__))
     def inputs_for(self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str], *, source_digest: str) -> ModuleSummaryInput: return ModuleSummaryInput.from_digest(identity, syntax_digest, roots, source_digest=source_digest, producer_revision=query_cache_revision(_summarize_module.__module__))
     def prepare_tree(self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str], *, source_text: QuerySourceText) -> tuple[ModuleSummaryInput, ModuleSummaryPreparation]:
@@ -259,14 +234,11 @@ class _ModuleSummaries:
     def before_parallel_compile(self) -> None: """Hook before forking worker processes for independent module compilation."""
     def flush_published(self) -> None: """Persist any staged compiled records."""
     def complete(self, preparations: Sequence[ModuleSummaryPreparation]) -> tuple[ModuleSummary, ...]:
-        """Only misses enter the bounded worker plan; publish in one batched transaction."""
         compiled, _skipped = self.complete_with_skips(preparations)
         return tuple((preparation.finish(compiled) for preparation in preparations))
     def complete_with_skips(self, preparations: Sequence[ModuleSummaryPreparation]) -> tuple[dict[SummaryInput, ModuleSummary], tuple[ForeignSyntaxSkip, ...]]:
-        """Compile pending misses, recording non-Python-3 foreign syntax files cleanly."""
         requests = {request.inputs: request for preparation in preparations for request in preparation.pending()}
-        scope_hint = ' (for a known file, pass --root <file.py> to compile 1 module)' if len(preparations) > 1 and len(requests) >= 50 else ''
-        CliProgress.phase(f'Summaries: {len(preparations)} modules; {len(requests)} need compilation{scope_hint}')
+        CliProgress.phase(f"Summaries: {len(preparations)} modules; {len(requests)} need compilation{(' (for a known file, pass --root <file.py> to compile 1 module)' if len(preparations) > 1 and len(requests) >= 50 else '')}")
         if not requests: return ({}, ())
         self.before_parallel_compile()
         results = ReceivingAnalysisWorkerPlan(0, len(requests), minimum_auto_work_items=32, max_auto_worker_count=min(6, max(1, len(requests) // 24))).map(self.worker_compiler(), requests.values())
@@ -354,7 +326,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
                 self._backfill_rows = []
     def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
         if ResidentRepoStore.is_enabled(): ResidentRepoStore.put_query_record(summary.inputs.cache_bucket_name, summary.inputs.cache_key, summary.inputs, summary.source_text.digest, summary)
-        for bucket, cache_key, payload in summary.inputs.cache_records(summary, syntax): self._pending_store_rows.append((bucket, cache_key, pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)))
+        self._pending_store_rows.extend(((bucket, cache_key, pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)) for bucket, cache_key, payload in summary.inputs.cache_records(summary, syntax)))
     def flush_published(self) -> None:
         if self._pending_store_rows:
             store_many(self.directory, self._pending_store_rows)
@@ -364,8 +336,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         if not sources: return {}
         unique_sources: dict[str, ExternalModuleSource] = {}
         for source in sources: unique_sources.setdefault(source.inputs.cache_token, source)
-        keys = tuple((('external-v2', token) for token in unique_sources))
-        blobs = load_many(self.directory, keys)
+        blobs = load_many(self.directory, tuple((('external-v2', token) for token in unique_sources)))
         results: dict[str, ExternalModuleClasses] = {}
         pending_store: list[tuple[str, str, bytes]] = []
         evict_keys: list[tuple[str, str]] = []
@@ -403,7 +374,20 @@ class _CachedModuleSummaries(_ModuleSummaries):
         return raw
     def save_root_stamps(self, root: Path, include_tests: bool, stamps: _RootSyntaxStamps) -> None:
         CliProgress.phase(f'Publishing root cache: {root}')
-        _write_pickle_atomic(self._root_path(root, include_tests), stamps, _ENSURED_SHARD_DIRS)
+        path, payload, ensured_dirs = (self._root_path(root, include_tests), stamps, _ENSURED_SHARD_DIRS)
+        parent = path.parent
+        if ensured_dirs is None or parent not in ensured_dirs:
+            parent.mkdir(parents=True, exist_ok=True)
+            if ensured_dirs is not None: ensured_dirs.add(parent)
+        raw = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
+        temporary = tempfile.NamedTemporaryFile(dir=parent, prefix=path.name, suffix='.tmp', delete=False)
+        tmp_path = Path(temporary.name)
+        try:
+            with temporary: temporary.write(raw)
+            os.replace(tmp_path, path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
     report_interval: ClassVar[float] = 1.0
     def observe(self, path: Path, started: float) -> None:
         now = time.perf_counter()
@@ -423,9 +407,7 @@ class _QuerySource(ABC):
         self.identity = identity
         self.source_path = source_path
         self._prefetched_cache: tuple[frozenset[str], SourceSummaryInput] | None = None
-    def prefetched_inputs(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> SummaryInput | None:
-        """Return the likely cache key ahead of `prepare_summary` for batched SQLite lookup."""
-        return None
+    def prefetched_inputs(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> SummaryInput | None: return None
     @abstractmethod
     def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation: """Authenticate this source before independent compilation starts."""
     mtime_ns = ConstantProperty[int](0)
@@ -442,9 +424,7 @@ class _DiskQuerySource(_QuerySource):
         super().__init__(identity, identity.resolved_file_path)
         self.stamps = stamps
     @cached_property
-    def source_stat(self) -> os.stat_result:
-        """One disk reader's observed stamp, shared by authentication and binding."""
-        return self.identity.path.stat()
+    def source_stat(self) -> os.stat_result: return self.identity.path.stat()
     mtime_ns = AliasProperty[int]('source_stat.st_mtime_ns')
     byte_size = AliasProperty[int]('source_stat.st_size')
     @cached_property
@@ -452,8 +432,7 @@ class _DiskQuerySource(_QuerySource):
     def prefetched_inputs(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> SummaryInput | None:
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
-        digest = stamp.source_digest if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size) else self._disk_source_text.digest
-        inputs = summaries.source_inputs_for(self.identity, roots, source_digest=digest)
+        inputs = summaries.source_inputs_for(self.identity, roots, source_digest=stamp.source_digest if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size) else self._disk_source_text.digest)
         self._prefetched_cache = (roots, inputs)
         return inputs
     def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
@@ -461,15 +440,12 @@ class _DiskQuerySource(_QuerySource):
             if (summary := summaries.get((inputs := cached[1]))) is not None: return summary
             if (source_text := self._disk_source_text).digest == inputs.source_digest: return SourceModuleSummaryRequest(inputs=inputs, source_text=source_text, source_path=self.source_path)
         stat = self.source_stat
-        if ((stamp := self.stamps.sources.get(self.source_path)) is not None and stamp.matches(stat.st_mtime_ns, stat.st_size)) and (summary := summaries.get(summaries.source_inputs_for(self.identity, roots, source_digest=stamp.source_digest))) is not None:
-            return summary
-        return self._prepare_source_text(summaries, roots, self._disk_source_text)
+        return summary if ((stamp := self.stamps.sources.get(self.source_path)) is not None and stamp.matches(stat.st_mtime_ns, stat.st_size)) and (summary := summaries.get(summaries.source_inputs_for(self.identity, roots, source_digest=stamp.source_digest))) is not None else self._prepare_source_text(summaries, roots, self._disk_source_text)
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
         self.stamps.sources[self.source_path] = _SourceSyntaxStamp(self.mtime_ns, self.byte_size, summary.inputs.source_digest)
         return super().bind(summary)
 
 class _CapturedSourceTextBase(_QuerySource):
-    """Shared identity and size handling for in-memory captured modules."""
     def __init__(self, module: SourceModule | ParsedModule) -> None:
         if not module.path.is_absolute(): raise ValueError(f"Captured source identity must be absolute: {module.path}")
         # The capture owner already fixed this logical identity. Resolving it
@@ -490,12 +466,6 @@ class _CapturedQuerySource(_CapturedSourceTextBase):
         return summary
 
 class CapturedSourceQuerySource(_CapturedSourceTextBase):
-    """A captured module whose AST is uniquely fixed by its immutable source text.
-
-    `(source_digest, interpreter)` fixes its AST uniquely, so it shares the
-    `SourceSummaryInput` (`context-v2`) cache with disk readers without parsing
-    or pickling AST syntax certificates on warm lookups.
-    """
     @cached_property
     def _query_source_text(self) -> QuerySourceText: return QuerySourceText(self._source_text)
     def prefetched_inputs(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> SummaryInput | None:
@@ -509,7 +479,6 @@ class CapturedSourceQuerySource(_CapturedSourceTextBase):
         return self._prepare_source_text(summaries, roots, self._query_source_text)
 
 class _RecordedQuerySource(_QuerySource):
-    """An existing reader retains its syntax certificate for context changes."""
     def __init__(self, record: QueryModuleRecord, summary: ModuleSummary) -> None:
         super().__init__(PythonModulePathIdentity(Path(record.source_path), record.import_name), record.source_path)
         self.record = record

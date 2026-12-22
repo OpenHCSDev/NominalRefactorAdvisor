@@ -1,4 +1,3 @@
-"""The one lexical owner: each node's enclosing scope, the names each scope binds and the nodes that declare them, and what a spelling is bound to, all read from one walk of the AST."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -13,10 +12,6 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 type Scope = ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
 
 class ScopeNames(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Each node's enclosing class and function names, dotted, through the AST's own dispatch,
-    with the scope each module, class and function opens, the names each node binds where it
-    stands and the nodes that declare them: a class or function, an import alias, an annotated
-    name. A star import binds ``*``."""
     def __init__(self) -> None:
         self.found: dict[ast.AST, str] = {}
         self.opens: dict[ast.AST, str] = {}
@@ -32,14 +27,11 @@ class ScopeNames(FunctionDefVisitorMixin, ast.NodeVisitor):
         return names
     @cached_property
     def scoped(self) -> dict[str, dict[str, list[ast.AST]]]:
-        """Every binding of each name, grouped by the lexical scope it stands in, in walk order."""
         found: dict[str, dict[str, list[ast.AST]]] = {}
         for node, names in self.binds.items():
             for name in names: found.setdefault(self.found[node], {}).setdefault(name, []).append(node)
         return found
-    def bindings(self, scope: str) -> dict[str, list[ast.AST]]:
-        """Every binding of each name in one lexical scope, in walk order."""
-        return self.scoped.get(scope, {})
+    def bindings(self, scope: str) -> dict[str, list[ast.AST]]: return self.scoped.get(scope, {})
     def generic_visit(self, node: ast.AST) -> None:
         self.found[node] = self.scope
         super().generic_visit(node)
@@ -90,7 +82,6 @@ class ScopeNames(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.binds[node] = tuple(node.names)
         self.generic_visit(node)
     def visit_arg(self, node: ast.arg) -> None:
-        """A parameter binds in the function whose signature declares it; a lambda opens no scope here, so its parameters bind nothing."""
         self.binds[node] = () if self.lambdas else (node.arg,)
         self.generic_visit(node)
     def visit_Lambda(self, node: ast.Lambda) -> None:
@@ -100,54 +91,28 @@ class ScopeNames(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self.visit_named(node)
     def visit_ClassDef(self, node: ast.ClassDef) -> None: self.visit_named(node)
 
-class NominalProof(ABC):
-    """What an expression's resolved owners prove it is; only two proved identities with the same owners and structure are the same."""
-    @abstractmethod
-    def same(self, other: NominalProof) -> bool: ...
-    @abstractmethod
-    def matches(self, key: str) -> bool: ...
-    @abstractmethod
-    def keys(self) -> tuple[str, ...]: """The keys an index of proved identities files this under: none when unproved."""
-
+NominalProof = declare_member('NominalProof', (ABC,), same=abstractmethod(lambda self, other: None), matches=abstractmethod(lambda self, key: None), keys=abstractmethod(lambda self: None))
 UnprovedIdentity = declare_member('UnprovedIdentity', (NominalProof,), same=lambda self, other: False, matches=lambda self, key: False, keys=lambda self: ())
 ProvedIdentity = declare_record('ProvedIdentity', [('key', 'str')], _bases=(NominalProof,), namespace={'same': lambda self, other: other.matches(self.key), 'matches': lambda self, key: key == self.key, 'keys': lambda self: (self.key,)})
 
 @dataclass(frozen=True, eq=False)
 class ModuleScope:
-    """One module's lexical facts, from one walk of its tree: the module it imports as, the names each of its scopes binds and declares, and what a spelling read in one of its scopes is bound to."""
     tree: ast.Module
     path: str
     @cached_property
     def names(self) -> ScopeNames: return ScopeNames.of(self.tree)
     @cached_property
-    def module(self) -> tuple[str, ...]:
-        """The dotted module the source path imports as; ``src`` is the import root."""
-        return parts[1:] if (parts := Path(self.path).with_suffix('').parts)[:1] == ('src',) else parts
-    def scope(self, node: Scope) -> str:
-        """The dotted scope the module, class or function opens."""
-        return self.names.opens[node]
-    def bindings(self, scope: Scope) -> dict[str, list[ast.AST]]:
-        """Every binding of each name in that scope; bindings inside nested functions and classes are theirs, not this scope's."""
-        return self.names.bindings(self.scope(scope))
+    def module(self) -> tuple[str, ...]: return parts[1:] if (parts := Path(self.path).with_suffix('').parts)[:1] == ('src',) else parts
+    def scope(self, node: Scope) -> str: return self.names.opens[node]
+    def bindings(self, scope: Scope) -> dict[str, list[ast.AST]]: return self.names.bindings(self.scope(scope))
     def declarations(self, scope: ast.Module | ast.ClassDef, excluding: frozenset[ast.AST]=frozenset()) -> dict[str, tuple[ast.AST, ast.stmt]]:
-        """Each name the scope binds exactly once, by a declaring node that is one of its body's
-        statements or such a statement's direct child, with that statement. A star import
-        leaves no name proved. Bindings by ``excluding`` do not count, as a def's own name is
-        not yet bound when its decorators run."""
         bindings = {name: kept for name, nodes in self.bindings(scope).items() if (kept := [node for node in nodes if node not in excluding])}
         if '*' in bindings: return {}
         owners = {child: statement for statement in scope.body for child in (statement, *ast.iter_child_nodes(statement))}
         return {name: (node, owners[node]) for name, (node, *others) in bindings.items() if not others and node in self.names.declares and (node in owners)}
     @cached_property
-    def declared(self) -> dict[str, tuple[ast.AST, ast.stmt]]:
-        """The module scope's own declarations."""
-        return self.declarations(self.tree)
+    def declared(self) -> dict[str, tuple[ast.AST, ast.stmt]]: return self.declarations(self.tree)
     def identity(self, scope: Scope, expression: ast.expr) -> NominalProof:
-        """The expression with every name and attribute reference replaced by the module and
-            name that own it, as evaluated in ``scope``: an imported name is its source module's
-            export, a declared class its own module's, a builtin one the module never binds. A name
-            the scope itself binds, or any reference these declarations cannot resolve, proves
-            nothing."""
         package = self.module[:-1]
         bound = self.bindings(self.tree)
         enclosing = self.bindings(scope)
@@ -166,23 +131,15 @@ class ModuleScope:
                 match ast.unparse(node).split('.'):
                     case [root, *attributes] if root.isidentifier() and all(map(str.isidentifier, attributes)): return ast.Name(id='.'.join((owner(root), *attributes)))
                 return self.generic_visit(node)
-        owned = Owned().visit(copy.deepcopy(expression))
-        return UnprovedIdentity() if unresolved else ProvedIdentity(ast.dump(owned))
+        return UnprovedIdentity() if unresolved else ProvedIdentity(ast.dump(Owned().visit(copy.deepcopy(expression))))
 
 @dataclass(frozen=True)
 class DecoratorBinding:
-    """The spellings one module binds to a declared name (a decorator, a field factory, a
-    class), read from its module-level imports and declarations.
-
-    A name of the same spelling declared or imported from anywhere else marks nothing, and
-    neither does a spelling the module binds twice, conditionally or by star import.
-    """
     names: frozenset[str]
     @classmethod
     def of(cls, decorator: typing.Callable[..., object], module: ModuleScope, excluding: frozenset[ast.AST]=frozenset()) -> DecoratorBinding: return cls.named(decorator.__module__, decorator.__name__, module, excluding)
     @classmethod
     def named(cls, owner: str, name: str, module: ModuleScope, excluding: frozenset[ast.AST]=frozenset()) -> DecoratorBinding:
-        """The spellings binding ``owner.name`` at the module's top level, not counting the bindings ``excluding`` makes."""
         package = module.module[:-1]
         names: set[str] = set()
         for bound, (declaration, statement) in (module.declarations(module.tree, excluding) if excluding else module.declared).items():
@@ -196,7 +153,6 @@ class DecoratorBinding:
                     if resolved == owner and imported == name: names.add(bound)
         return cls(frozenset(names))
     def seen_from(self, module: ModuleScope, scope: Scope, excluding: frozenset[ast.AST]=frozenset()) -> DecoratorBinding:
-        """The spellings that still bind it as read from ``scope``: one whose root that scope rebinds, other than by ``excluding``, names something else there."""
         hidden = {name for name, nodes in module.bindings(scope).items() if any((node not in excluding for node in nodes))}
         return DecoratorBinding(frozenset((spelling for spelling in self.names if spelling.split('.')[0] not in hidden)))
     def marks(self, decorator: ast.expr) -> bool: return ast.unparse(decorator) in self.names

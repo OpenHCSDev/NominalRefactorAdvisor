@@ -1,15 +1,3 @@
-"""Split classes in place: named members move onto new subclasses declared right after them.
-
-A wire declaration and the class that serves it are one class until the serving members move
-down. This operation does that move for a whole family at once, each served class beside its
-declaration; relocating the declarations to their own module afterwards is ordinary relocation,
-which owns imports, consumers and cycles.
-
-A family is served in one operation because its members call each other: a leaf's apply calls
-super().apply on its base, so serving the base alone leaves the plain leaf reading a member that
-moved, and serving the leaf alone leaves it under its base's abstract declaration. Only the
-whole move keeps every plain class instantiable and every plain read answered."""
-
 from __future__ import annotations
 import ast
 import builtins
@@ -33,7 +21,6 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True, kw_only=True)
 class ServedClass(CodemodPayloadRecord):
-    """One declaration, the header of the class that serves it, and the members that move."""
     target: SourceRewriteTarget
     served_header: str
     member_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
@@ -47,13 +34,10 @@ class ServedClass(CodemodPayloadRecord):
         if (node := module.body[0]).decorator_list: raise ValueError('Served header carries decorators; write them on the class body')
         return node
     @property
-    def header_source(self) -> str:
-        """The served header as NRA renders every class header, wrapped when long."""
-        return ''.join(ClassHeaderSpanSourceAuthority(node=(node := self.header), source=f'{self.served_header}:\n    pass\n').header_lines(tuple((ast.unparse(base) for base in node.bases)), ''))
+    def header_source(self) -> str: return ''.join(ClassHeaderSpanSourceAuthority(node=(node := self.header), source=f'{self.served_header}:\n    pass\n').header_lines(tuple((ast.unparse(base) for base in node.bases)), ''))
     served_name = AliasProperty[str]('header.name')
     @property
     def header_reads(self) -> frozenset[str]:
-        """Module-level names the header reads: its bases and keywords, minus its own type parameters and builtins."""
         node = self.header
         parameters = frozenset((parameter.name for parameter in node.type_params))
         return frozenset((name.id for part in (*node.bases, *(keyword.value for keyword in node.keywords)) for name in ast.walk(part) if isinstance(name, ast.Name) and name.id not in parameters and (not hasattr(builtins, name.id))))
@@ -61,7 +45,6 @@ class ServedClass(CodemodPayloadRecord):
 
 @dataclass(frozen=True)
 class ResolvedServedClass:
-    """A served class against current source: its declaration and the statements that move."""
     request: ServedClass
     source_class: ResolvedClassTarget
     members: tuple[ClassMemberPromotionStatement, ...]
@@ -102,10 +85,6 @@ class ResolvedServedClass:
 
 @dataclass(frozen=True)
 class ServedHeaderBindings:
-    """Every name a served header reads is bound where the served class is declared: by its
-    module, by a served class this operation declares earlier in that module, or by a served
-    class it declares in a module this one may import without closing a cycle, which the
-    operation then imports."""
     snapshot: CodemodSourceSnapshot
     served: tuple[ResolvedServedClass, ...]
     @cached_property
@@ -142,11 +121,10 @@ def subclass_keywords_require_given(snapshot: CodemodSourceSnapshot, _wrapper_se
         symbol = served.source_class.required_symbol(snapshot)
         given = frozenset((keyword.arg for keyword in served.request.header.keywords))
         for member in (symbol, *index.ancestor_symbols(symbol)):
-            if (declaration := index.classes_by_symbol.get(member)) is None: continue
-            for statement in _class_node(snapshot, declaration.file_path, declaration.qualname).body:
-                if isinstance(statement, ast.FunctionDef) and statement.name == '__init_subclass__':
-                    required = sorted((argument.arg for argument, default in zip(statement.args.kwonlyargs, statement.args.kw_defaults, strict=True) if default is None and argument.arg not in given))
-                    failures.extend((f'{served.request.served_name!r} must pass {name!r}, which {declaration.qualname}.__init_subclass__ requires' for name in required))
+            if (declaration := index.classes_by_symbol.get(member)) is not None:
+                for statement in _class_node(snapshot, declaration.file_path, declaration.qualname).body:
+                    if isinstance(statement, ast.FunctionDef) and statement.name == '__init_subclass__':
+                        failures.extend((f'{served.request.served_name!r} must pass {name!r}, which {declaration.qualname}.__init_subclass__ requires' for name in sorted((argument.arg for argument, default in zip(statement.args.kwonlyargs, statement.args.kw_defaults, strict=True) if default is None and argument.arg not in given))))
     if failures: raise ValueError('Served headers are missing class keywords: ' + '; '.join(failures))
 
 def served_member_scope_require_safe(source_class: ResolvedClassTarget, moved: frozenset[str], members: tuple[ClassMemberPromotionStatement, ...], context: ClassMemberMoveProofContext) -> None:
@@ -162,7 +140,6 @@ def served_member_scope_require_safe(source_class: ResolvedClassTarget, moved: f
 def _private_names(statement: ast.stmt) -> frozenset[str]: return frozenset((found for node in ast.walk(statement) if (found := (node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else '')).startswith('__') and (not found.endswith('__'))))
 
 def _class_scope_reads(statement: ast.stmt) -> frozenset[str]:
-    """Names a member reads while the class body runs: a method's decorators, defaults and annotations, or a class attribute's whole statement. Method bodies run later and cannot see class scope."""
     if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
         arguments = statement.args
         evaluated: tuple[ast.AST, ...] = (*statement.decorator_list, *arguments.defaults, *(default for default in arguments.kw_defaults if default is not None), *(argument.annotation for argument in ParameterAnnotations.of((*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *((arguments.vararg,) if arguments.vararg else ()), *((arguments.kwarg,) if arguments.kwarg else ()))).annotated), *declared_annotations(statement))
@@ -171,10 +148,6 @@ def _class_scope_reads(statement: ast.stmt) -> frozenset[str]:
 
 @dataclass(frozen=True)
 class FamilyMemberReads:
-    """Each served class's family, read for the members that leave it: a class that stays plain
-    must not read them through its own receiver, and an ancestor's abstract declaration of one
-    would leave the declaration uninstantiable once the concrete member leaves. Statements this
-    operation moves are not plain, so a chain served together answers its own super() calls."""
     snapshot: CodemodSourceSnapshot
     served: tuple[ResolvedServedClass, ...]
     def require_none(self) -> None:
@@ -198,7 +171,6 @@ class FamilyMemberReads:
         if failures: raise ValueError('Members cannot leave the declaration: ' + '; '.join(sorted(set(failures))))
     @cached_property
     def remaining_inheritance(self) -> DirectedGraph[str]:
-        """The repository's class graph once every moved base leaves its declaration."""
         index = self.snapshot.required_class_family_index
         removed: set[tuple[str, str]] = set()
         for served in self.served:
@@ -212,12 +184,10 @@ class FamilyMemberReads:
         return DirectedGraph({symbol: tuple((base for base in bases if (symbol, base) not in removed)) for symbol, bases in index.inheritance_graph.neighbors.items()})
     def ancestors_after(self, symbol: str) -> frozenset[str]: return frozenset(self.remaining_inheritance.reachable_from(symbol))
     def _bound_names(self, symbols: frozenset[str]) -> frozenset[str]:
-        """What these classes' bodies bind: a declaration that stops inheriting them loses it."""
         index = self.snapshot.required_class_family_index
         return frozenset().union(*(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(_class_node(self.snapshot, index.classes_by_symbol[symbol].file_path, index.classes_by_symbol[symbol].qualname).body) for symbol in symbols))
 
 def _class_node(snapshot: CodemodSourceSnapshot, file_path: str, qualname: str) -> ast.ClassDef:
-    """The class statement a family-index declaration names."""
     scope: ast.AST = snapshot.module_nodes_by_file_path[file_path]
     for part in qualname.split("."):
         scope = next(
@@ -231,11 +201,6 @@ def _names_abstractmethod(decorator: ast.expr) -> bool: return isinstance(decora
 
 @dataclass(frozen=True, kw_only=True)
 class ServeClassMembersOperation(RepositorySourceReprovedOperation):
-    """Serve a family: for each declaration, move its named direct members onto a new subclass
-    declared right after it with the given header. Plain instances lose those members, so every
-    class that stays plain must not read them; readers outside the family must receive served
-    instances, which the served header's metaclass owns (a ServesDeclaration member takes the
-    declaration's slot wherever its module is imported)."""
     classes: tuple[ServedClass, ...]
     def __post_init__(self) -> None:
         if not self.classes: raise ValueError('Serving requires at least one class')

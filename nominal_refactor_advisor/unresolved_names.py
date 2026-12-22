@@ -1,18 +1,3 @@
-"""Names a diff writes that nothing binds: ruff's F821 and F823, gated against the base.
-
-Python resolves a free name when the line runs, so a function calling a class its module never
-imports, or reading a local before the assignment that makes it local, imports cleanly and
-passes every test that skips the line (personal-model `_HeldOutUnit.group` calling `ChoiceMenu`;
-a local `row_source` shadowing the module function `row_source()`). ruff's scope analysis
-answers both exactly; NRA runs those two rules in isolated mode, so a repository's ruff
-configuration cannot switch them off, over the changed files at head and at the base. A
-diagnostic counts as this diff's when the base copy of the file lacks the same diagnostic on a
-line with the same text.
-
-ruff is a dependency of NRA, run as `python -m ruff` in NRA's own interpreter; if it is missing
-the run raises, rather than passing the gate.
-"""
-
 from __future__ import annotations
 from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
@@ -41,11 +26,9 @@ ExplicitRuffTargetVersion = declare_record('ExplicitRuffTargetVersion', [('versi
 
 @dataclass(frozen=True)
 class RuffInvocation:
-    """Ruff's interpreter and project directory for settings and isolated diagnostics."""
     root: Path
     def run(self, *arguments: str) -> subprocess.CompletedProcess[str]: return subprocess.run((sys.executable, '-I', '-m', 'ruff', *arguments), cwd=self.root, capture_output=True, text=True, check=True)
     def target_version(self, relative_path: str) -> RuffTargetVersion:
-        """Let Ruff interpret the source project's requires-python in an isolated project."""
         requirement: str | None = None
         if (project := DeclaredRoot.nearest_pyproject(self.root / relative_path)) is not None:
             match tomllib.loads(project.read_text()):
@@ -65,7 +48,6 @@ class RuffInvocation:
         return RuffTargetVersion() if versions[0] == 'none' else ExplicitRuffTargetVersion('py' + versions[0].replace('.', ''))
 
 def ruff_unresolved_names(root: Path, relative_paths: Sequence[str], *, target_version: RuffTargetVersion) -> list[RuffNameSite]:
-    """F821/F823 with isolated rules and the source project's resolved language target."""
     if not relative_paths: return []
     completed = RuffInvocation(root).run('check', '--isolated', *target_version.arguments, '--no-cache', '--exit-zero', '--select', ','.join(UNRESOLVED_NAME_RULES), '--output-format', 'concise', *relative_paths)
     lines = {path: (root / path).read_text().splitlines() for path in relative_paths}
@@ -74,11 +56,6 @@ def ruff_unresolved_names(root: Path, relative_paths: Sequence[str], *, target_v
 UnresolvedNameWritten = declare_record('UnresolvedNameWritten', [('diagnostic', 'RuffNameSite'), ('pattern_id', 'ClassVar[PatternId]', PatternId.UNRESOLVED_NAME_WRITTEN)], _bases=(DiffGateFinding,), namespace={'detector_id': 'unresolved_name_written', 'title': 'Diff writes a name nothing binds', 'why': 'Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).', 'capability_gap': 'import the name, or rename the local that shadows it', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS,), 'observation_tags': (ObservationTag.PARTIAL_VIEW,), 'relation': ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy'), 'summary': property(lambda self: f'{self.diagnostic.message}: `{self.diagnostic.line_text}`. It imports cleanly and fails when this line runs.'), 'evidence': property(lambda self: (SourceLocation(self.diagnostic.path, self.diagnostic.line, self.diagnostic.line_text),))})
 
 def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]) -> tuple[UnresolvedNameWritten, ...]:
-    """New F821/F823 diagnostics under each source project's current language policy.
-
-    The same policy checks head and base text; the base snapshot must not accidentally
-    acquire Ruff's default target when it loses its original project directory.
-    """
     head_paths = frozenset((path for path in changed_files if path.endswith('.py') and (repo_root / path).is_file()))
     projects: dict[Path | None, list[str]] = {}
     for path in sorted(head_paths | base_sources.keys()): projects.setdefault(DeclaredRoot.nearest_pyproject(repo_root / path), []).append(path)

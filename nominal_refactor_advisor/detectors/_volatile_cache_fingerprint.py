@@ -1,14 +1,3 @@
-"""Detect filesystem mtime hashed into cache keys (PatternId 100).
-
-A file's `st_mtime*` answers when it was last written, not what it holds: a copy or restore
-changes it while the content stays, so unchanged work is recomputed, and `cp -p`, a checkout
-within one clock tick or a clock skew keeps it while the content changes, so stale entries are
-served (IDEN-7). A content digest answers the question asked.
-
-A digest of source text is not flagged. It is the derivation a hand-bumped `SCHEMA_VERSION` only
-approximates: editing a comment costs one recompute, while forgetting a bump serves stale entries
-forever (pattern 132, `hand_bumped_revision`).
-"""
 from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
@@ -26,7 +15,6 @@ _MTIME_FINGERPRINT_NAME_TOKENS = ('fingerprint', 'checksum', 'cache_key', 'stat_
 _MTIME_SAFE_NAME_TOKENS = ('manifest', 'evict', 'prune', 'gc', 'stat_index', 'digest_index', 'digest_resolver', 'file_size_and_digest', 'source_mtimes', 'mtimes')
 
 class _VolatileKeyProbe(ast.NodeVisitor):
-    """Inspect one function body for mtime reads and the names it calls."""
     def __init__(self) -> None:
         self.mtime_nodes: list[tuple[ast.Attribute, str]] = []
         self.called_names: list[tuple[ast.Call, str]] = []
@@ -42,7 +30,6 @@ def _name_has_any(name: str, tokens: tuple[str, ...]) -> bool:
     return any((token in lowered for token in tokens))
 
 class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
-    """Collect cache/fingerprint functions hashing volatile source text or mtime metadata."""
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or ('st_mtime' not in (source := parsed_module.source) and 'st_ctime' not in source): return
@@ -56,8 +43,7 @@ class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
             probes.append((definition.qualname, definition.node.name, probe))
             if probe.mtime_nodes and (not _name_has_any(definition.qualname, _MTIME_SAFE_NAME_TOKENS)): mtime_helpers[definition.node.name] = probe.mtime_nodes[0][1]
         for symbol, fn_name, probe in probes:
-            if _name_has_any(symbol, _MTIME_SAFE_NAME_TOKENS): continue
-            if _name_has_any(fn_name, _MTIME_FINGERPRINT_NAME_TOKENS):
+            if not _name_has_any(symbol, _MTIME_SAFE_NAME_TOKENS) and _name_has_any(fn_name, _MTIME_FINGERPRINT_NAME_TOKENS):
                 if probe.mtime_nodes:
                     node, label = probe.mtime_nodes[0]
                     yield cls.site(parsed_module, node, symbol, fn_name, (label,))
@@ -68,7 +54,6 @@ class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
                         break
 
 class VolatileCacheFingerprintDetector(SingleFamilyRestatedFactDetector):
-    """Cache key hashes filesystem `st_mtime*`."""
     module_projection_family = VolatileCacheFingerprintSiteFamily
     restated = RestatedFact(fact='This cache key hashes filesystem mtime (`st_mtime*`): a copy or restore changes it while the content stays (unchanged work recomputed), and `cp -p` or a checkout within one clock tick keeps it while the content changes (stale entries served) (IDEN-7).', owner="Cache identity belongs to content digests: of the inputs, and of the code that produces the value (its source, or its import closure's), never to filesystem timestamps or a hand-bumped version.", factoring="Replace `st_mtime*` in the fingerprint with a content digest. Template: `key = digest_json({'producer': producer_source_digest, 'inputs': input_content_digests})` (for large files, index `(path -> size, mtime_ns, content_blake2b)` in a local stat-index cache and feed ONLY `content_blake2b` into the key).")
     finding_spec = restated.spec(PatternId.VOLATILE_CACHE_FINGERPRINT, 'Cache fingerprint hashes filesystem mtime', 'cache identity keyed on content digests of the inputs and of the producing code', 'cache or fingerprint function hashes `st_mtime*`', (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))

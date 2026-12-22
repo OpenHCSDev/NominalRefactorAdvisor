@@ -1,13 +1,3 @@
-"""Whole-family shared-work analysis across functions, methods, loops, and `@singledispatch` matrices.
-
-Implements:
-- Pure literal-data callable suppression (82149 negative fixture: training-example tables).
-- Recursive AST statement-region matching with dense-window trimming, live-ins, live-outs, and
-  divergent branches (82758: nested loop region matching; 82149: whole-family metadata).
-- `@singledispatch` operation x receiver-type matrix clustering including foreign receiver types
-  (82264: grouping repeated DynamicLayer / LinearAttentionLayer handlers).
-"""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -35,7 +25,6 @@ _NON_LITERAL_SENTINEL = ast.Pass()
 # ---------------------------------------------------------------------------
 
 def is_pure_literal_expr(node: ast.AST) -> bool:
-    """True when `node` is built exclusively from constant literals and literal containers."""
     match node:
         case ast.Constant(): return True
         case ast.Tuple() | ast.List() | ast.Set(): return all((is_pure_literal_expr(elt) for elt in node.elts))
@@ -59,13 +48,9 @@ def _is_pure_literal_stmt(stmt: ast.AST) -> bool:
         case ast.AnnAssign(): return bool((vals := optional_values(stmt))) and is_pure_literal_expr(vals[0])
         case _: return False
 
-def is_pure_literal_data_body(stmts: Sequence[ast.stmt]) -> bool:
-    """True when `stmts` (after docstring) only constructs/returns literal constant tables."""
-    return False if not (core := _strip_docstring(stmts)) else all((_is_pure_literal_stmt(stmt) for stmt in core))
+def is_pure_literal_data_body(stmts: Sequence[ast.stmt]) -> bool: return False if not (core := _strip_docstring(stmts)) else all((_is_pure_literal_stmt(stmt) for stmt in core))
 
-def is_pure_literal_data_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """True when a function or method body is a static constant-literal table."""
-    return is_pure_literal_data_body(node.body)
+def is_pure_literal_data_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return is_pure_literal_data_body(node.body)
 
 # ---------------------------------------------------------------------------
 # 2. Statement-region matching with live-ins, live-outs & divergent branches (82758 / 82149)
@@ -134,8 +119,7 @@ def _digest_stmt(stmt: ast.AST) -> _StmtDigest:
             end = max(_node_end_line(stmt), stmt.lineno)
             body_d = _digest_block(stmt.body)
             else_d = _digest_block([*stmt.orelse, *stmt.finalbody])
-            all_ops = frozenset((op for c in (*body_d, *else_d) for op in c.all_ops))
-            return _StmtDigest('Try', stmt.lineno, end, end - stmt.lineno + 1, 'try', frozenset(), all_ops, frozenset(), body_d, else_d)
+            return _StmtDigest('Try', stmt.lineno, end, end - stmt.lineno + 1, 'try', frozenset(), frozenset((op for c in (*body_d, *else_d) for op in c.all_ops)), frozenset(), body_d, else_d)
         case ast.Assign():
             end = max(_node_end_line(stmt), stmt.lineno)
             return _StmtDigest('Assign', stmt.lineno, end, end - stmt.lineno + 1, '', (ops := frozenset(_collect_subtree_ops(stmt.value))), ops, collect_scope_rebindings(stmt.targets))
@@ -169,10 +153,8 @@ _RECEIVER_PARAM_NAMES = frozenset({'self', 'cls'})
 def _class_ancestors(index: RepositoryQueryIndex, cls_fqn: str) -> tuple[str, ...]: return tuple((anc for anc in index.c3_mro(cls_fqn) if anc not in _IGNORED_ANCESTORS))
 
 def _score_stmt_match(a: _StmtDigest, b: _StmtDigest, label_a: str, label_b: str) -> tuple[int, int, tuple[str, ...]]:
-    """Return `(matched_stmts, shared_loc, divergent_notes)` between `a` and `b`."""
     if a.kind in _COMPOUND_KINDS or b.kind in _COMPOUND_KINDS:
-        if a.kind != b.kind: return (0, 0, ())
-        if False if a.kind not in _LOOP_KINDS else not a.all_ops & b.all_ops and (not a.lhs_names & b.lhs_names): return (0, 0, ())
+        if a.kind != b.kind or (False if a.kind not in _LOOP_KINDS else not a.all_ops & b.all_ops and (not a.lhs_names & b.lhs_names)): return (0, 0, ())
         body_stmts, body_loc, body_div, _pairs = _align_digest_sequences(a.body_children, b.body_children, label_a=label_a, label_b=label_b, record_unmatched=a.kind in ('For', 'While'))
         else_stmts, else_loc, else_div, _epairs = _align_digest_sequences(a.else_children, b.else_children, label_a=label_a, label_b=label_b, record_unmatched=False)
         if (total_inner_stmts := (body_stmts + else_stmts)) == 0 and (not a.header_ops & b.header_ops) and (a.header_text != b.header_text): return (0, 0, ())
@@ -183,14 +165,10 @@ def _score_stmt_match(a: _StmtDigest, b: _StmtDigest, label_a: str, label_b: str
         div_list.extend(else_div)
         return (1 + total_inner_stmts, 1 + body_loc + else_loc, tuple(div_list[:6]))
     if not (a.kind == b.kind or (a.kind in _ASSIGN_COMPATIBLE and b.kind in _ASSIGN_COMPATIBLE)): return (0, 0, ())
-    shared_lhs = a.lhs_names & b.lhs_names
-    return (0, 0, ()) if not a.all_ops & b.all_ops and (not shared_lhs) else (1, min(a.span_loc, b.span_loc), ())
+    return (0, 0, ()) if not a.all_ops & b.all_ops and (not a.lhs_names & b.lhs_names) else (1, min(a.span_loc, b.span_loc), ())
 
 def _align_digest_sequences(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_StmtDigest], *, label_a: str, label_b: str, record_unmatched: bool) -> tuple[int, int, tuple[str, ...], tuple[tuple[int, int, int, int, tuple[str, ...]], ...]]:
-    """DP statement-sequence alignment maximizing `shared_loc * 4 + matched_stmts`."""
-    na = len(seq_a)
-    nb = len(seq_b)
-    if na == 0 or nb == 0: return (0, 0, (), ())
+    if (na := len(seq_a)) == 0 or (nb := len(seq_b)) == 0: return (0, 0, (), ())
     pair_cache: dict[tuple[int, int], tuple[int, int, tuple[str, ...]]] = {}
     dp = [[0] * (nb + 1) for _ in range(na + 1)]
     next_step: list[list[tuple[int, int, bool]]] = [[(0, 0, False)] * (nb + 1) for _ in range(na + 1)]
@@ -232,14 +210,11 @@ def _align_digest_sequences(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_StmtD
     if record_unmatched and pairs:
         first_a, last_a = (pairs[0][0], pairs[-1][0])
         first_b, last_b = (pairs[0][1], pairs[-1][1])
-        for ia in range(first_a, last_a + 1):
-            if ia not in matched_a and (seq_a[ia].span_loc >= 3 or seq_a[ia].kind in _COMPOUND_KINDS): div_notes.append(_short_divergent_summary(f'only {label_a}', seq_a[ia]))
-        for jb in range(first_b, last_b + 1):
-            if jb not in matched_b and (seq_b[jb].span_loc >= 3 or seq_b[jb].kind in _COMPOUND_KINDS): div_notes.append(_short_divergent_summary(f'only {label_b}', seq_b[jb]))
+        div_notes.extend((_short_divergent_summary(f'only {label_a}', seq_a[ia]) for ia in range(first_a, last_a + 1) if ia not in matched_a and (seq_a[ia].span_loc >= 3 or seq_a[ia].kind in _COMPOUND_KINDS)))
+        div_notes.extend((_short_divergent_summary(f'only {label_b}', seq_b[jb]) for jb in range(first_b, last_b + 1) if jb not in matched_b and (seq_b[jb].span_loc >= 3 or seq_b[jb].kind in _COMPOUND_KINDS)))
     return (total_stmts, total_loc, tuple(div_notes[:8]), tuple(pairs))
 
 def _select_dense_pair_window(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_StmtDigest], pairs: Sequence[tuple[int, int, int, int, tuple[str, ...]]]) -> Sequence[tuple[int, int, int, int, tuple[str, ...]]]:
-    """Select the contiguous slice of aligned top-level pairs maximizing shared LOC minus huge unmatched gaps."""
     if (n := len(pairs)) <= 1: return pairs
     best_score = -10 ** 9
     best_slice = (0, n)
@@ -254,19 +229,6 @@ def _select_dense_pair_window(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_Stm
                 best_slice = (start, end + 1)
     return pairs[best_slice[0]:best_slice[1]]
 
-def _record_mutated_receiver(node: ast.AST, out: set[str]) -> None:
-    match node:
-        case ast.AugAssign():
-            if (parts := extract_pure_attr_chain(node.target)): out.add(parts[0])
-            else: out.update(collect_loaded_names(node.target))
-        case ast.Assign():
-            for tgt in node.targets:
-                if len((parts := extract_pure_attr_chain(tgt))) != 1: out.update(collect_loaded_names(tgt))
-        case ast.Call():
-            if (rec := _extract_mutated_attr_receiver(node.func)): out.add(rec)
-        case _:
-            del node, out
-
 @singledispatch
 def _extract_subscript_base(node: ast.AST) -> tuple[str, ...]: return ()
 
@@ -277,16 +239,11 @@ def _subscript_base_chain(node: ast.Subscript) -> tuple[str, ...]: return extrac
 def _extract_mutated_attr_receiver(func: ast.AST) -> str: return ''
 
 @_extract_mutated_attr_receiver.register
-def _mutated_attr_receiver(func: ast.Attribute) -> str:
-    if func.attr not in _MUTATING_METHOD_TAILS: return ''
-    if (direct := extract_pure_attr_chain(func.value)): return direct[0]
-    return sub[0] if (sub := _extract_subscript_base(func.value)) else ''
+def _mutated_attr_receiver(func: ast.Attribute) -> str: return '' if func.attr not in _MUTATING_METHOD_TAILS else direct[0] if (direct := extract_pure_attr_chain(func.value)) else sub[0] if (sub := _extract_subscript_base(func.value)) else ''
 
 def _record_top_unconditional_kills(stmt: ast.AST, stmt_loads: frozenset[str], killed: list[str]) -> None:
     match stmt:
-        case ast.Assign():
-            for tgt in stmt.targets:
-                if len((parts := extract_pure_attr_chain(tgt))) == 1 and parts[0] not in stmt_loads: killed.append(parts[0])
+        case ast.Assign(): killed.extend((parts[0] for tgt in stmt.targets if len((parts := extract_pure_attr_chain(tgt))) == 1 and parts[0] not in stmt_loads))
         case ast.AnnAssign():
             if not optional_values(stmt): return
             if len((parts := extract_pure_attr_chain(stmt.target))) == 1 and parts[0] not in stmt_loads: killed.append(parts[0])
@@ -301,43 +258,48 @@ def _record_ast_return_loads(node: ast.Return, out: set[str]) -> None:
     for val in optional_values(node): out.update(collect_loaded_names(val))
 
 def _compute_region_liveness(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, core_stmts: Sequence[ast.stmt], start_idx: int, end_idx: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Compute `(live_ins, live_outs)` for `core_stmts[start_idx:end_idx]` inside `fn_node`."""
     params: list[str] = [*(a.arg for a in fn_node.args.posonlyargs), *(a.arg for a in fn_node.args.args), *(a.arg for a in fn_node.args.kwonlyargs)]
     if fn_node.args.vararg: params.append(fn_node.args.vararg.arg)
     if fn_node.args.kwarg: params.append(fn_node.args.kwarg.arg)
-    before_stmts = core_stmts[:start_idx]
     region_stmts = core_stmts[start_idx:end_idx]
     after_stmts = core_stmts[end_idx:]
-    defined_before = set(params) | set(collect_scope_rebindings(before_stmts))
+    defined_before = set(params) | set(collect_scope_rebindings(core_stmts[:start_idx]))
     overwritten_top: set[str] = set()
     live_in_set: set[str] = set()
     for stmt in region_stmts:
         stmt_loads = collect_loaded_names(stmt)
-        for ident in stmt_loads:
-            if ident in defined_before and ident not in overwritten_top: live_in_set.add(ident)
+        live_in_set.update((ident for ident in stmt_loads if ident in defined_before and ident not in overwritten_top))
         stmt_kills: list[str] = []
         _record_top_unconditional_kills(stmt, stmt_loads, stmt_kills)
         overwritten_top.update(stmt_kills)
     written_in_region = set(collect_scope_rebindings(region_stmts))
     for r_stmt in region_stmts:
-        for child in ast.walk(r_stmt): _record_mutated_receiver(child, written_in_region)
+        for child in ast.walk(r_stmt):
+            node, out = (child, written_in_region)
+            match node:
+                case ast.AugAssign():
+                    if (parts := extract_pure_attr_chain(node.target)): out.add(parts[0])
+                    else: out.update(collect_loaded_names(node.target))
+                case ast.Assign():
+                    for tgt in node.targets:
+                        if len((parts := extract_pure_attr_chain(tgt))) != 1: out.update(collect_loaded_names(tgt))
+                case ast.Call():
+                    if (rec := _extract_mutated_attr_receiver(node.func)): out.add(rec)
+                case _:
+                    del node, out
     written_in_region.discard('self')
     written_in_region.discard('cls')
     read_after = set(collect_loaded_names(*after_stmts)) if after_stmts else set()
     for r_stmt in region_stmts:
         for child in ast.walk(r_stmt): _record_return_loads(child, read_after)
-    ordered_ins = [p for p in params if p in live_in_set] + sorted(live_in_set - set(params))
-    ordered_outs = sorted(written_in_region & read_after)
-    return (tuple(ordered_ins), tuple(ordered_outs))
+    return (tuple([p for p in params if p in live_in_set] + sorted(live_in_set - set(params))), tuple(sorted(written_in_region & read_after)))
 
 class _CallableLocator(ast.NodeVisitor):
-    """Index functions and methods in a module AST by local qualname."""
     def __init__(self) -> None:
         self._stack: list[str] = []
         self.by_qualname: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
     @classmethod
     def from_parsed_module(cls, parsed: ParsedModule) -> _CallableLocator:
-        """Index callables by lexical qualname via statement-only traversal without building syntax_index."""
         locator = cls()
         with parsed.transient_ast() as tree: locator.visit(tree)
         return locator
@@ -349,9 +311,7 @@ class _CallableLocator(ast.NodeVisitor):
         except (OSError, SyntaxError): tree = ast.Module(body=[], type_ignores=[])
         locator.visit(tree)
         return locator
-    def generic_visit(self, node: ast.AST) -> None:
-        """Skip expressions and leaf statements: classes and functions only live in statement suites."""
-        return
+    def generic_visit(self, node: ast.AST) -> None: return
     def _visit_suite(self, stmts: Sequence[ast.stmt]) -> None:
         for stmt in stmts: self.visit(stmt)
     def _visit_body_only(self, node: ast.Module | ast.With | ast.AsyncWith) -> None: self._visit_suite(node.body)
@@ -388,7 +348,6 @@ class _CallableLocator(ast.NodeVisitor):
     visit_AsyncFunctionDef = _visit_fn
 
 def resolve_common_family_owner(index: RepositoryQueryIndex, scope_fqns: Sequence[str]) -> str:
-    """Resolve the tightest common owner (enclosing class, shared MRO base, or module/package)."""
     enclosing_classes: list[str] = []
     modules: list[str] = []
     for fqn in scope_fqns:
@@ -425,7 +384,6 @@ def _split_scope_module_and_qualname(index: RepositoryQueryIndex, scope_fqn: str
 _MAX_LOCATOR_CACHE_ENTRIES = 64
 
 def _store_locator_cache_entry(locator_cache: dict[str, tuple[str, _CallableLocator]], src_path: str, entry: tuple[str, _CallableLocator]) -> None:
-    """Keep cross-cluster callable-AST caches bounded so bulk scans cannot pin whole-repo ASTs."""
     if src_path in locator_cache: locator_cache.pop(src_path, None)
     elif len(locator_cache) >= _MAX_LOCATOR_CACHE_ENTRIES: locator_cache.pop(next(iter(locator_cache)), None)
     locator_cache[src_path] = entry
@@ -441,7 +399,6 @@ def _resolve_scope_ast(index: RepositoryQueryIndex, scope_fqn: str, locator_cach
     return None if (fn_node := locator.by_qualname.get(local_qn)) is None else (rel_file, local_qn, fn_node)
 
 def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqns: Sequence[str], *, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> StatementRegionMatch:
-    """Align the primary shared statement/loop region across `member_scope_fqns`."""
     cache = locator_cache if locator_cache is not None else {}
     resolved: list[tuple[str, str, str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
     for fqn in member_scope_fqns:
@@ -471,8 +428,7 @@ def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqn
     ins_b, outs_b = _compute_region_liveness(fn_b, core_b, jb0, jb1 + 1)
     valid_count = 2
     for _fqn_k, rel_k, qn_k, fn_k in resolved[2:6]:
-        core_k = list(_strip_docstring(fn_k.body))
-        seq_k = tuple((_digest_stmt(s) for s in core_k))
+        seq_k = tuple((_digest_stmt(s) for s in list(_strip_docstring(fn_k.body))))
         _ks, _kl, _kd, pairs_k = _align_digest_sequences(seq_a[ia0:ia1 + 1], seq_k, label_a=label_a, label_b=qn_k.rsplit('.', 1)[-1], record_unmatched=False)
         if (win_k := _select_dense_pair_window(seq_a[ia0:ia1 + 1], seq_k, pairs_k)):
             jk0, jk1 = (win_k[0][1], win_k[-1][1])
@@ -493,8 +449,7 @@ def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqn
         if ia not in matched_ia and (seq_a[ia].span_loc >= 3 or seq_a[ia].kind in _COMPOUND_KINDS) and ((note := _short_divergent_summary(f'only {label_a}', seq_a[ia])) not in div_notes): div_notes.append(note)
     for jb in range(jb0, jb1 + 1):
         if jb not in matched_jb and (seq_b[jb].span_loc >= 3 or seq_b[jb].kind in _COMPOUND_KINDS) and ((note := _short_divergent_summary(f'only {label_b}', seq_b[jb])) not in div_notes): div_notes.append(note)
-    common_owner = resolve_common_family_owner(index, [r[0] for r in resolved])
-    return StatementRegionMatch(matched_statements=matched_stmts, shared_loc=shared_loc, removable_loc=shared_loc * max(valid_count - 1, 1), member_spans=tuple(spans), common_owner=common_owner, live_ins=live_ins, live_outs=live_outs, divergent_branches=tuple(div_notes[:8]))
+    return StatementRegionMatch(matched_statements=matched_stmts, shared_loc=shared_loc, removable_loc=shared_loc * max(valid_count - 1, 1), member_spans=tuple(spans), common_owner=resolve_common_family_owner(index, [r[0] for r in resolved]), live_ins=live_ins, live_outs=live_outs, divergent_branches=tuple(div_notes[:8]))
 
 _STATEMENT_REGION_MEMORY_CACHE_LIMIT = 4096
 _STATEMENT_REGION_MEMORY_CACHE: dict[str, StatementRegionMatch] = {}
@@ -512,10 +467,8 @@ def _callable_source_digests_for_module(index: RepositoryQueryIndex, mod_name: s
     source_lines = index.module_source_snapshot(mod_name).source_text.text.splitlines()
     digests: dict[str, str] = {}
     for local_qn, fn_node in locator.by_qualname.items():
-        start = max(int(fn_node.lineno) - 1, 0)
         end = int(fn_node.end_lineno or fn_node.lineno)
-        segment = '\n'.join(source_lines[start:end])
-        digests[local_qn] = hashlib.blake2b(f'{fn_node.lineno}:{end}:{segment}'.encode('utf-8'), digest_size=12).hexdigest()
+        digests[local_qn] = hashlib.blake2b(f"{fn_node.lineno}:{end}:{'\n'.join(source_lines[max(int(fn_node.lineno) - 1, 0):end])}".encode('utf-8'), digest_size=12).hexdigest()
     if len(_CALLABLE_SOURCE_DIGEST_CACHE) >= _CALLABLE_SOURCE_DIGEST_CACHE_LIMIT: _CALLABLE_SOURCE_DIGEST_CACHE.pop(next(iter(_CALLABLE_SOURCE_DIGEST_CACHE)))
     _CALLABLE_SOURCE_DIGEST_CACHE[cache_id] = digests
     return digests
@@ -545,7 +498,6 @@ def _decode_cached_statement_region(cache_key: str, payload: bytes) -> Statement
     return None if saved_key != cache_key else StatementRegionMatch(matched_statements=int(matched_statements), shared_loc=int(shared_loc), removable_loc=int(removable_loc), member_spans=tuple(member_spans), common_owner=str(common_owner), live_ins=tuple(live_ins), live_outs=tuple(live_outs), divergent_branches=tuple(divergent_branches))
 
 def match_cluster_statement_regions_cached(index: RepositoryQueryIndex, cluster_member_fqns_list: Sequence[Sequence[str]], *, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None, cache_dir: Path | None=None) -> tuple[StatementRegionMatch, ...]:
-    """Batched per-cluster statement-region matching keyed by member module digests."""
     if not cluster_member_fqns_list: return ()
     cache = locator_cache if locator_cache is not None else {}
     keys = [_statement_region_cluster_cache_key(index, fqns, locator_cache=cache) for fqns in cluster_member_fqns_list]
@@ -560,8 +512,7 @@ def match_cluster_statement_regions_cached(index: RepositoryQueryIndex, cluster_
     if disk_lookup_keys and cache_dir is not None:
         blobs = load_many(cache_dir, [(_STATEMENT_REGION_CACHE_BUCKET, key) for key in disk_lookup_keys])
         for key in disk_lookup_keys:
-            if (blob := blobs.get((_STATEMENT_REGION_CACHE_BUCKET, key))) is None: continue
-            if (decoded := _decode_cached_statement_region(key, blob)) is not None:
+            if (blob := blobs.get((_STATEMENT_REGION_CACHE_BUCKET, key))) is not None and (decoded := _decode_cached_statement_region(key, blob)) is not None:
                 _remember_statement_region(key, decoded)
                 resolved[key] = decoded
     rows_to_store: list[tuple[str, str, bytes]] = []
@@ -614,7 +565,6 @@ def _bitor_true(op: ast.BitOr) -> bool: return True
 def _is_singledispatch_decorator(dec: ast.expr) -> bool: return bool((parts := extract_pure_attr_chain(dec))) and parts[-1] in ('singledispatch', 'singledispatchmethod')
 
 def _extract_register_decorator(dec: ast.AST) -> tuple[str, tuple[str, ...]]:
-    """Return `(base_op_name, explicit_type_names)` if `dec` is `@<op>.register` or `@<op>.register(T)`."""
     match dec:
         case ast.Attribute(): return (parts[-2], ()) if len((parts := extract_pure_attr_chain(dec))) >= 2 and parts[-1] == 'register' else ('', ())
         case ast.Call():
@@ -646,7 +596,6 @@ _DispatchHandlerInfo = declare_record('_DispatchHandlerInfo', [('op_name', 'str'
 
 @dataclass(frozen=True)
 class SingledispatchMatrixRow(QueryReportRow):
-    """Cluster of `@singledispatch` operations repeatedly dispatching over shared receiver types."""
     owner_module: str
     rel_file: str
     operations: tuple[str, ...]
@@ -680,22 +629,7 @@ def _coalesce_line_spans(rel_file: str, intervals: Sequence[tuple[int, int]], *,
         else: merged.append((start, end))
     return tuple((f'{rel_file}:{s}-{e}' for s, e in merged))
 
-def _collect_dispatch_candidate_fns(node: ast.AST, out: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
-    match node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append(node)
-        case ast.ClassDef():
-            for member in node.body: _collect_top_only_fn(member, out)
-        case _:
-            del node, out
-
-def _collect_top_only_fn(node: ast.AST, out: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
-    match node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append(node)
-        case _:
-            del node, out
-
 def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence[str]=()) -> list[SingledispatchMatrixRow]:
-    """Discover `@singledispatch` operation x receiver-type clusters across modules."""
     known_short_classes = frozenset((rec.short_name for rec in index.classes_by_fqn.values()))
     callers_by_short_op: dict[str, set[str]] = defaultdict(set)
     for sites in index.call_sites_by_path.values():
@@ -715,7 +649,19 @@ def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence
         base_ops: dict[str, tuple[int, int, int]] = {}
         handlers_by_op: dict[str, list[_DispatchHandlerInfo]] = defaultdict(list)
         fn_nodes: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        for top in tree.body: _collect_dispatch_candidate_fns(top, fn_nodes)
+        for top in tree.body:
+            node, out = (top, fn_nodes)
+            match node:
+                case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append(node)
+                case ast.ClassDef():
+                    for member in node.body:
+                        _node, _out = (member, out)
+                        match _node:
+                            case ast.FunctionDef() | ast.AsyncFunctionDef(): _out.append(_node)
+                            case _:
+                                del _node, _out
+                case _:
+                    del node, out
         for fn_node in fn_nodes:
             if not fn_node.decorator_list: continue
             dec_start = min((d.lineno for d in fn_node.decorator_list), default=fn_node.lineno)
@@ -752,11 +698,11 @@ def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence
                 cur = queue.pop()
                 comp_ops.append(cur)
                 for rt in types_by_op[cur]:
-                    if len(ops_by_type[rt]) < 2: continue
-                    for nxt in ops_by_type[rt]:
-                        if nxt not in visited_ops:
-                            visited_ops.add(nxt)
-                            queue.append(nxt)
+                    if not len(ops_by_type[rt]) < 2:
+                        for nxt in ops_by_type[rt]:
+                            if nxt not in visited_ops:
+                                visited_ops.add(nxt)
+                                queue.append(nxt)
             if len(comp_ops) < 3: continue
             comp_ops.sort(key=lambda op: base_ops[op][0])
             type_freq: dict[str, int] = defaultdict(int)
@@ -783,9 +729,8 @@ def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence
                         if rt not in op_types_seen: op_types_seen.append(rt)
                 matrix_cells.append((op, tuple((rt for rt in ordered_types if rt in op_types_seen))))
                 distinct_callers.update((c for c in callers_by_short_op.get(op, ()) if not c.endswith(f'.{op}')))
-            shared_work_loc = max(int(round(raw_loc * 0.68)), len(comp_ops) * 4)
             spans = _coalesce_line_spans(rel_file, intervals)
             foreign_types = tuple((rt for rt in ordered_types if rt not in known_short_classes))
-            rows.append(SingledispatchMatrixRow(location=f'{rel_file}:{base_ops[comp_ops[0]][0]}', owner_module=mod.import_name, rel_file=rel_file, operations=tuple(comp_ops), receiver_types=ordered_types, foreign_types=foreign_types, matrix_cells=tuple(matrix_cells), source_spans=spans, repeated_statements=repeated_stmts, shared_work_loc=shared_work_loc, caller_count=len(distinct_callers)))
+            rows.append(SingledispatchMatrixRow(location=f'{rel_file}:{base_ops[comp_ops[0]][0]}', owner_module=mod.import_name, rel_file=rel_file, operations=tuple(comp_ops), receiver_types=ordered_types, foreign_types=foreign_types, matrix_cells=tuple(matrix_cells), source_spans=spans, repeated_statements=repeated_stmts, shared_work_loc=max(int(round(raw_loc * 0.68)), len(comp_ops) * 4), caller_count=len(distinct_callers)))
     rows.sort(key=lambda r: (-r.shared_work_loc, -len(r.operations), r.location))
     return rows

@@ -1,4 +1,3 @@
-"""A base another base of the same class already supplies."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -13,7 +12,7 @@ from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.detectors._class_overlap import _focused_header_overlap_state
 from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactProjectionGroups, CrossModuleCandidateDetector, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.needed_input import NeedsInput, NeededInput
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -21,9 +20,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.refactors.restated_bases import DropRestatedBasesOperation
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
@@ -39,14 +36,11 @@ class ClassRestatementDetector[
     CompactModuleProjectionDetectorMixin[CompactProjectionItemT],
     CrossModuleCandidateDetector[RestatementCandidateT],
 ):
-    """Class-anchored evidence, with full repository lookup and suppression context."""
     supports_focused_report_scope = True
     @staticmethod
     def _verdicts(context: CompactClassRepositoryContext) -> ClassOverlapVerdicts: return context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index))
     @abstractmethod
-    def _candidate_for_class(self, verdicts: ClassOverlapVerdicts, indexed: CompactIndexedClass) -> RestatementCandidateT | None:
-        """Evaluate one original class against the complete repository."""
-        raise NotImplementedError
+    def _candidate_for_class(self, verdicts: ClassOverlapVerdicts, indexed: CompactIndexedClass) -> RestatementCandidateT | None: raise NotImplementedError
     def _filter_candidates(self, projections_by_family: CompactProjectionGroups, candidates: tuple[RestatementCandidateT, ...]) -> tuple[RestatementCandidateT, ...]: return candidates
     def detect_focused_report_scope(
         self,
@@ -77,7 +71,6 @@ class ClassRestatementDetector[
         )
 
 class RestatedBaseDetector(ClassRestatementDetector[CompactModuleClassProjection, RestatedBaseCandidate], CompactClassRepositoryCandidateDetector[RestatedBaseCandidate], PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
-    """A class listing a base its other bases already supply."""
     finding_spec = finding_spec_template(PatternId.RESTATED_BASE, 'A class lists a base another of its bases supplies', 'The class names a base that another of its bases already has in its order, and its order is the same without the name: the base list restates an ancestry the other base declares, a second copy that has to be kept in step with it.', 'the base list without the restated base', "a plain-name base that another direct base's C3 order holds, whose removal leaves the class's C3 order unchanged", (CapabilityTag.MRO_ORDERING,), (ObservationTag.CLASS_FAMILY,))
     def _candidate_for_class(self, verdicts: ClassOverlapVerdicts, indexed: CompactIndexedClass) -> RestatedBaseCandidate | None:
         if len(indexed.base_references) < 2 or len(indexed.base_argument_sources) != len(indexed.base_references): return None
@@ -87,8 +80,7 @@ class RestatedBaseDetector(ClassRestatementDetector[CompactModuleClassProjection
         except NeedsInput: return None
         return RestatedBaseCandidate(indexed, tuple(((listed[index], supplier) for index, supplier in restated)))
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[RestatedBaseCandidate, ...]:
-        verdicts = self._verdicts(context)
-        _candidate_for = partial(self._candidate_for_class, verdicts)
+        _candidate_for = partial(self._candidate_for_class, self._verdicts(context))
         if ScanCache.active() is not None and (base_entry := _base_restated_base_slot()[0]) is not None:
             base_projs, base_index, base_by_symbol = base_entry
             base_by_path = {p.file_path: p for p in base_projs}
@@ -114,19 +106,15 @@ class RestatedBaseDetector(ClassRestatementDetector[CompactModuleClassProjection
                 classes = context.class_index.classes_by_symbol
                 by_symbol = {sym: replace(cand, indexed=line_shifted[sym]) if sym in line_shifted else cand for sym, cand in base_by_symbol.items() if sym in classes and sym not in affected}
                 for sym in affected:
-                    if (indexed := classes.get(sym)) is None: continue
-                    if (cand := _candidate_for(indexed)) is not None: by_symbol[sym] = cand
+                    if (indexed := classes.get(sym)) is not None and (cand := _candidate_for(indexed)) is not None: by_symbol[sym] = cand
                 return tuple(sorted(by_symbol.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
-        by_symbol_full: dict[str, RestatedBaseCandidate] = {}
-        for indexed in context.class_index.classes_by_symbol.values():
-            if (cand := _candidate_for(indexed)) is not None: by_symbol_full[indexed.symbol] = cand
+        by_symbol_full: dict[str, RestatedBaseCandidate] = {indexed.symbol: cand for indexed in context.class_index.classes_by_symbol.values() if (cand := _candidate_for(indexed)) is not None}
         if ScanCache.active() is not None and (slot := _base_restated_base_slot())[0] is None: slot[0] = (tuple(context.projections), context.class_index, by_symbol_full)
         return tuple(sorted(by_symbol_full.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
     def _finding_for_candidate(self, candidate: RestatedBaseCandidate) -> RefactorFinding:
         return self.build_finding(f'`{candidate.indexed.qualname}` lists ' + ', '.join((f"`{base.rpartition('.')[2]}`, which `{supplier.rpartition('.')[2]}` already supplies" for base, supplier in candidate.restated)) + ': its order is the same without it.', candidate.evidence)
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        evidence = finding.primary_evidence
-        if context is None or evidence is None: return self.rejected_evaluation('dropping a restated base needs source context and its class', (NeededInput.PROOF,))
+        if context is None or (evidence := finding.primary_evidence) is None: return self.rejected_evaluation('dropping a restated base needs source context and its class', (NeededInput.PROOF,))
         if (indexed := (None if (symbol := (index := context.execution_snapshot().overlap_class_index).symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)) is None else index.classes_by_symbol.get(symbol))) is None:
             return self.rejected_evaluation(f'`{evidence.symbol}` left the source', (NeededInput.PROOF,))
         operation = DropRestatedBasesOperation(target=source_rewrite_target(indexed))
