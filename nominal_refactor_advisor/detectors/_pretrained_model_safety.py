@@ -1,7 +1,6 @@
 from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
-from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
@@ -19,43 +18,27 @@ _HASH_FEED_NAMES = frozenset({'_digest_into', 'update', 'blake2b', 'blake2s', 's
 _ON_DEVICE_REDUCTION_ATTRS = frozenset({'sum', 'vector_norm', 'norm', 'mean', 'amax', 'amin'})
 _EXEMPT_STATE_DICT_HASH_OWNERS = frozenset({'digest_state_dict'})
 
-class _PretrainedLoadVisitor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self._attr_by_id: dict[int, tuple[str, int]] = {}
-        self._pretrained_by_id: dict[int, tuple[ast.Call, str]] = {}
-        self._assigned_pretrained: dict[str, tuple[ast.Call, str]] = {}
-        self.hits: list[tuple[ast.Call, str]] = []
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.generic_visit(node)
-        self._attr_by_id[id(node)] = (node.attr, id(node.value))
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self.generic_visit(node)
-        if not (loaded := self._pretrained_by_id.get(id(node.value))): return
-        for target in node.targets:
-            if (target_id := ExpressionReference.decoded(target).identifier): self._assigned_pretrained[target_id] = loaded
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.generic_visit(node)
-        for value in optional_values(node.value):
-            if not (loaded := self._pretrained_by_id.get(id(value))): return
-            if (target_id := ExpressionReference.decoded(node.target).identifier): self._assigned_pretrained[target_id] = loaded
-    def _record_from_pretrained(self, node: ast.Call, receiver_id: int) -> None:
-        if not (chain := ExpressionReference.decoded(node.func).attribute_chain) or len(chain) < 2 or (not ((loader_name := chain[-2]).startswith(_HF_MODEL_CLASS_PREFIXES) or loader_name.endswith(_HF_MODEL_CLASS_SUFFIXES))):
-            return
-        if not frozenset(CallKeywords.of(node.keywords).names) & _DIRECT_DEVICE_LOAD_KWARGS: self._pretrained_by_id[id(node)] = (node, loader_name)
-    def _record_device_transfer(self, node: ast.Call, receiver_id: int) -> None:
-        if (chained := self._pretrained_by_id.get(receiver_id)):
-            call_node, loader_name = chained
-            self.hits.append((call_node, f'{loader_name}.from_pretrained(...).to(...)'))
-            return
-        if (chain := ExpressionReference.decoded(node.func).attribute_chain) and len(chain) == 2 and (assigned := self._assigned_pretrained.get(chain[0])):
-            call_node, loader_name = assigned
-            self.hits.append((call_node, f'{loader_name}.from_pretrained(...) -> {chain[0]}.to(...)'))
-    def visit_Call(self, node: ast.Call) -> None:
-        self.generic_visit(node)
-        if not (attr_info := self._attr_by_id.get(id(node.func))): return
-        attr_name, receiver_id = attr_info
-        if (handler := _PRETRAINED_CALL_HANDLERS.get(attr_name)) is not None: handler(self, node, receiver_id)
-_PRETRAINED_CALL_HANDLERS = {'from_pretrained': _PretrainedLoadVisitor._record_from_pretrained, 'to': _PretrainedLoadVisitor._record_device_transfer}
+def _find_cpu_staged_pretrained_calls(body: Sequence[ast.stmt]) -> list[tuple[ast.Call, str]]:
+    pretrained_by_id: dict[int, tuple[ast.Call, str]] = {}
+    assigned_pretrained: dict[str, tuple[ast.Call, str]] = {}
+    hits: list[tuple[ast.Call, str]] = []
+    def _walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node): _walk(child)
+        match node:
+            case ast.Assign(targets=targets, value=value) if (loaded := pretrained_by_id.get(id(value))):
+                for target in targets:
+                    if (tid := ExpressionReference.decoded(target).identifier): assigned_pretrained[tid] = loaded
+            case ast.AnnAssign(target=target, value=value) if value is not None and (loaded := pretrained_by_id.get(id(value))):
+                if (tid := ExpressionReference.decoded(target).identifier): assigned_pretrained[tid] = loaded
+            case ast.Call(func=ast.Attribute(value=recv, attr='from_pretrained')):
+                if (chain := ExpressionReference.decoded(node.func).attribute_chain) and len(chain) >= 2 and ((loader := chain[-2]).startswith(_HF_MODEL_CLASS_PREFIXES) or loader.endswith(_HF_MODEL_CLASS_SUFFIXES)) and not (frozenset(CallKeywords.of(node.keywords).names) & _DIRECT_DEVICE_LOAD_KWARGS):
+                    pretrained_by_id[id(node)] = (node, loader)
+            case ast.Call(func=ast.Attribute(value=recv, attr='to')):
+                if (chained := pretrained_by_id.get(id(recv))): hits.append((chained[0], f'{chained[1]}.from_pretrained(...).to(...)'))
+                elif (chain := ExpressionReference.decoded(node.func).attribute_chain) and len(chain) == 2 and (assigned := assigned_pretrained.get(chain[0])):
+                    hits.append((assigned[0], f'{assigned[1]}.from_pretrained(...) -> {chain[0]}.to(...)'))
+    for stmt in body: _walk(stmt)
+    return hits
 
 class CpuStagedPretrainedLoadSiteFamily(RestatingSiteFamily):
     @classmethod
@@ -63,13 +46,11 @@ class CpuStagedPretrainedLoadSiteFamily(RestatingSiteFamily):
         if is_test_module_path(parsed_module.file_path) or 'from_pretrained' not in parsed_module.source: return
         for definition in scoped_definitions(parsed_module):
             if definition.node.name.startswith('test_'): continue
-            visitor = _PretrainedLoadVisitor()
-            for stmt in definition.node.body: visitor.visit(stmt)
             seen_lines: set[int] = set()
-            for call_node, label in visitor.hits:
-                if call_node.lineno in seen_lines: continue
-                seen_lines.add(call_node.lineno)
-                yield cls.site(parsed_module, call_node, definition.qualname, definition.node.name, (label,))
+            for call_node, label in _find_cpu_staged_pretrained_calls(definition.node.body):
+                if call_node.lineno not in seen_lines:
+                    seen_lines.add(call_node.lineno)
+                    yield cls.site(parsed_module, call_node, definition.qualname, definition.node.name, (label,))
 
 class CpuStagedPretrainedLoadDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = CpuStagedPretrainedLoadSiteFamily
@@ -84,30 +65,16 @@ class StateDictCpuHashSiteFamily(RestatingSiteFamily):
         if is_test_module_path(parsed_module.file_path) or 'state_dict' not in parsed_module.source: return
         for definition in scoped_definitions(parsed_module):
             if definition.node.name.startswith('test_') or definition.node.name in _EXEMPT_STATE_DICT_HASH_OWNERS: continue
-            _roots = definition.node.body
             has_hash_builder = False
-            raw_hash_loops: list[tuple[ast.For, str]] = []
-            for _root in _roots:
-                for _node in iter_ast_preorder(_root):
-                    match _node:
-                        case ast.Call():
-                            if (ExpressionReference.decoded(_node.func).terminal_name or '') in _HASH_BUILDER_NAMES: has_hash_builder = True
-                        case ast.For():
-                            if '.state_dict()' in (iter_source := ast.unparse(_node.iter)):
-                                __roots = _node.body
-                                has_hash_feed = False
-                                has_on_device_reduction = False
-                                for __root in __roots:
-                                    for __node in iter_ast_preorder(__root):
-                                        if isinstance(__node, ast.Call):
-                                            if (terminal := (ExpressionReference.decoded(__node.func).terminal_name or '')) in _HASH_FEED_NAMES: has_hash_feed = True
-                                            if terminal in _ON_DEVICE_REDUCTION_ATTRS: has_on_device_reduction = True
-                                _probe_has_hash_feed, _probe_has_on_device_reduction = (has_hash_feed, has_on_device_reduction)
-                                if _probe_has_hash_feed and (not _probe_has_on_device_reduction): raw_hash_loops.append((_node, iter_source))
-            _visitor_has_hash_builder, _visitor_raw_hash_loops = (has_hash_builder, raw_hash_loops)
-            if _visitor_has_hash_builder and _visitor_raw_hash_loops:
-                loop_node, iter_src = _visitor_raw_hash_loops[0]
-                yield cls.site(parsed_module, loop_node, definition.qualname, definition.node.name, (iter_src,))
+            first_raw_loop: tuple[ast.For, str] | None = None
+            for root in definition.node.body:
+                for node in iter_ast_preorder(root):
+                    if isinstance(node, ast.Call) and (ExpressionReference.decoded(node.func).terminal_name or '') in _HASH_BUILDER_NAMES: has_hash_builder = True
+                    elif isinstance(node, ast.For) and first_raw_loop is None and '.state_dict()' in (iter_src := ast.unparse(node.iter)):
+                        terms = {ExpressionReference.decoded(n.func).terminal_name or '' for s in node.body for n in iter_ast_preorder(s) if isinstance(n, ast.Call)}
+                        if terms & _HASH_FEED_NAMES and not (terms & _ON_DEVICE_REDUCTION_ATTRS): first_raw_loop = (node, iter_src)
+            if has_hash_builder and first_raw_loop is not None:
+                yield cls.site(parsed_module, first_raw_loop[0], definition.qualname, definition.node.name, (first_raw_loop[1],))
 
 class StateDictCpuHashDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = StateDictCpuHashSiteFamily

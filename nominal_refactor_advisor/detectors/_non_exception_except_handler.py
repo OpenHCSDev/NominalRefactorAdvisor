@@ -1,89 +1,34 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Mapping, Sequence
 import re
 from nominal_refactor_advisor.ast_field_decoders import exception_types
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._relocation_escapes import GroupMembershipEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
+from nominal_refactor_advisor.semantic_match import base_simple_name
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _KNOWN_NON_EXCEPTION_BASES = frozenset({'object', 'ABC', 'Protocol', 'Generic', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'NamedTuple', 'TypedDict', 'dict', 'list', 'tuple', 'set', 'frozenset', 'str', 'int', 'float', 'bytes'})
 
 def _builtin_exception_names() -> frozenset[str]:
-    names: set[str] = set()
-    stack: list[type[BaseException]] = [BaseException]
+    names, stack = (set(), [BaseException])
     while stack:
-        if (current := stack.pop()).__module__ == 'builtins': names.add(current.__name__)
-        stack.extend(current.__subclasses__())
+        if (cur := stack.pop()).__module__ == 'builtins': names.add(cur.__name__)
+        stack.extend(cur.__subclasses__())
     return frozenset(names)
+
 _BUILTIN_EXCEPTION_NAMES = _builtin_exception_names()
 ClassBaseHierarchyFacts = declare_record('ClassBaseHierarchyFacts', [('class_bases', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 
-def _base_leaf_probe(expr: ast.expr) -> str:
-    leaf = ''
-    def _generic_visit(node: ast.AST) -> None:
-        nonlocal leaf
-        leaf = ExpressionReference.decoded(node).terminal_name or ''
-    _node = expr
-    match _node:
-        case ast.Subscript() as node: leaf = ExpressionReference.decoded(node.value).terminal_name or ''
-        case _: _generic_visit(_node)
-    return leaf
-
-def _caught_names_probe(node: ast.AST) -> list[str]:
-    match node:
-        case ast.Name():
-            _result: list[str] = []
-            _result.append(node.id)
-            return _result
-        case ast.Tuple(): return [name for elt in node.elts if (name := ExpressionReference.decoded(elt).identifier)]
-        case _: return []
-
-def _iter_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
-    stack: list[ast.stmt] = list(reversed(body))
-    while stack:
-        stmt = stack.pop()
-        yield stmt
-        match stmt:
-            case ast.FunctionDef(body=nested) | ast.AsyncFunctionDef(body=nested) | ast.ClassDef(body=nested) | ast.With(body=nested) | ast.AsyncWith(body=nested): stack.extend(reversed(nested))
-            case ast.If(body=nested, orelse=orelse) | ast.For(body=nested, orelse=orelse) | ast.AsyncFor(body=nested, orelse=orelse) | ast.While(body=nested, orelse=orelse):
-                if orelse: stack.extend(reversed(orelse))
-                stack.extend(reversed(nested))
-            case ast.Try(body=nested, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=nested, handlers=handlers, orelse=orelse, finalbody=finalbody):
-                if finalbody: stack.extend(reversed(finalbody))
-                if orelse: stack.extend(reversed(orelse))
-                for handler in reversed(handlers): stack.extend(reversed(handler.body))
-                stack.extend(reversed(nested))
-            case ast.Match(cases=cases):
-                for case in reversed(cases): stack.extend(reversed(case.body))
-
-def _class_bases_in_module(parsed_module: ParsedModule, names: frozenset[str] | None=None) -> list[tuple[str, tuple[str, ...]]]:
-    entries: list[tuple[str, tuple[str, ...]]] = []
-    for stmt in _iter_statements(parsed_module.module.body):
-        match stmt:
-            case ast.ClassDef(name=cls_name, bases=cls_bases) if names is None or cls_name in names:
-                bases = tuple((leaf for base in cls_bases if (leaf := _base_leaf_probe(base))))
-                entries.append((cls_name, bases))
-    return entries
-
-def _except_handlers_in_module(parsed_module: ParsedModule) -> list[tuple[ast.ExceptHandler, str]]:
-    handlers: list[tuple[ast.ExceptHandler, str]] = []
-    for stmt in _iter_statements(parsed_module.module.body):
-        match stmt:
-            case ast.Try(handlers=try_handlers) | ast.TryStar(handlers=try_handlers):
-                for handler in try_handlers:
-                    for exc_expr in exception_types(handler): handlers.extend(((handler, name) for name in tuple(_caught_names_probe(exc_expr))))
-    return handlers
-
 def _provably_non_exception_class_names(all_defs: dict[str, list[tuple[str, ...]]]) -> frozenset[str]:
     cache: dict[str, bool] = {}
-    def is_closed_non_exception(name: str, visiting: frozenset[str]) -> bool:
+    def _is_non_exc(name: str, visiting: frozenset[str]) -> bool:
         if name in cache: return cache[name]
         if name in _BUILTIN_EXCEPTION_NAMES:
             cache[name] = False
@@ -92,62 +37,62 @@ def _provably_non_exception_class_names(all_defs: dict[str, list[tuple[str, ...]
             cache[name] = True
             return True
         if name in visiting or name not in all_defs: return False
-        next_visiting = visiting | {name}
-        for bases in all_defs[name]:
-            if bases:
-                for base in bases:
-                    if not is_closed_non_exception(base, next_visiting):
-                        cache[name] = False
-                        return False
-        cache[name] = True
-        return True
-    return frozenset((name for name in all_defs if is_closed_non_exception(name, frozenset())))
+        nxt = visiting | {name}
+        res = cache[name] = all((_is_non_exc(b, nxt) for bases in all_defs[name] for b in bases))
+        return res
+    return frozenset((name for name in all_defs if _is_non_exc(name, frozenset())))
 
 class NonExceptionExceptHandlerSiteFamily(ScanSiteFamily[RestatingSite, ClassBaseHierarchyFacts]):
     item_type = ScanModule
     @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> ClassBaseHierarchyFacts: return ClassBaseHierarchyFacts(()) if 'class ' not in parsed_module.source else ClassBaseHierarchyFacts(tuple(_class_bases_in_module(parsed_module)))
+    def facts(cls, parsed_module: ParsedModule) -> ClassBaseHierarchyFacts:
+        if 'class ' not in parsed_module.source: return ClassBaseHierarchyFacts(())
+        return ClassBaseHierarchyFacts(tuple(((n.name, tuple((leaf for b in n.bases if (leaf := base_simple_name(b))))) for n in ast.walk(parsed_module.module) if isinstance(n, ast.ClassDef))))
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'except' not in parsed_module.source: return
-        for handler, name in _except_handlers_in_module(parsed_module): yield cls.site(parsed_module, handler, name, name, (name,))
+        for node in ast.walk(parsed_module.module):
+            if not isinstance(node, (ast.Try, ast.TryStar)): continue
+            for h in node.handlers:
+                for exc in exception_types(h):
+                    names = (exc.id,) if isinstance(exc, ast.Name) else tuple((nid for e in exc.elts if (nid := ExpressionReference.decoded(e).identifier))) if isinstance(exc, ast.Tuple) else ()
+                    for name in names: yield cls.site(parsed_module, h, name, name, (name,))
 
 class NonExceptionExceptHandlerDetector(GroupMembershipEscapeDetector[ClassBaseHierarchyFacts]):
     module_projection_family = NonExceptionExceptHandlerSiteFamily
     supports_focused_report_scope = True
+    restated = RestatedFact(fact='This `except` handler catches a scanned class whose closed inheritance hierarchy does not inherit `BaseException`: the first time the guarded block raises, Python crashes with `TypeError: catching classes that do not inherit from BaseException is not allowed` (BOUND-7 / IMPL-10).', owner='Exception classes must inherit `Exception` / `BaseException`, and `except` clauses must catch real exception types rather than plain records or aliases.', factoring='Either inherit `Exception` on the caught class (`class MyError(Exception): ...`) or replace the non-exception class in `except (...):` with the actual `BaseException` subclass raised by the `try` block.')
+    finding_spec = restated.spec(PatternId.NON_EXCEPTION_EXCEPT_HANDLER, 'Except handler catches non-BaseException class', 'every `except` target inherits `BaseException`', '`except` handler names a scanned class with a closed non-`BaseException` hierarchy', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        if not (frontier := {site.group for site in tuple((site for item in scope_context.target_items_by_family.get(NonExceptionExceptHandlerSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites)) if site.group not in _BUILTIN_EXCEPTION_NAMES}):
-            return {}
+        if not (frontier := {s.group for i in scope_context.target_items_by_family.get(NonExceptionExceptHandlerSiteFamily, ()) if isinstance(i, ScanModule) for s in i.sites if s.group not in _BUILTIN_EXCEPTION_NAMES}): return {}
         req_mods = set(scope_context.target_module_names)
-        class_sources = tuple(((mod_name, source) for mod_name, source in scope_context.sources_by_mod.items() if 'class ' in source))
-        classes_by_leaf: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
-        for indexed in scope_context.class_index.classes_by_symbol.values():
-            classes_by_leaf.setdefault(indexed.simple_name, []).append((indexed.module_name, tuple((base.rpartition('.')[2] for base in indexed.declared_base_names))))
+        by_leaf: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+        for idx in scope_context.class_index.classes_by_symbol.values():
+            by_leaf.setdefault(idx.simple_name, []).append((idx.module_name, tuple((b.rpartition('.')[2] for b in idx.declared_base_names))))
         resolved: set[str] = set()
+        skip = _BUILTIN_EXCEPTION_NAMES | _KNOWN_NON_EXCEPTION_BASES
         while frontier:
             resolved.update(frontier)
-            next_frontier: set[str] = set()
+            nxt: set[str] = set()
             for name in frontier:
-                for mod_name, bases in classes_by_leaf.get(name, ()):
-                    req_mods.add(mod_name)
-                    next_frontier.update((base for base in bases if base not in resolved and base not in _BUILTIN_EXCEPTION_NAMES and (base not in _KNOWN_NON_EXCEPTION_BASES)))
-            class_pat = re.compile('\\bclass\\s+(?:' + '|'.join((re.escape(name) for name in sorted(frontier))) + ')\\b(?:\\s*\\(([^:]*)\\))?\\s*:')
-            for mod_name in scope_context.modules_defining_classes(frontier):
-                matched_any = False
-                for match in class_pat.finditer(scope_context.sources_by_mod[mod_name]):
-                    matched_any = True
-                    if (bases_text := match.group(1)):
-                        next_frontier.update((tok for tok in re.findall('[A-Za-z_]\\w*', bases_text) if tok not in resolved and tok not in _BUILTIN_EXCEPTION_NAMES and (tok not in _KNOWN_NON_EXCEPTION_BASES)))
-                if matched_any: req_mods.add(mod_name)
-            frontier = next_frontier
+                for mname, bases in by_leaf.get(name, ()):
+                    req_mods.add(mname)
+                    nxt.update((b for b in bases if b not in resolved and b not in skip))
+            pat = re.compile('\\bclass\\s+(?:' + '|'.join((re.escape(n) for n in sorted(frontier))) + ')\\b(?:\\s*\\(([^:]*)\\))?\\s*:')
+            for mname in scope_context.modules_defining_classes(frontier):
+                matched = False
+                for m in pat.finditer(scope_context.sources_by_mod[mname]):
+                    matched = True
+                    if (bt := m.group(1)): nxt.update((t for t in re.findall('[A-Za-z_]\\w*', bt) if t not in resolved and t not in skip))
+                if matched: req_mods.add(mname)
+            frontier = nxt
         return {NonExceptionExceptHandlerSiteFamily: frozenset(req_mods)}
     def joined(self, modules: Sequence[ScanModule[RestatingSite, ClassBaseHierarchyFacts]]) -> frozenset[str]:
         all_defs: dict[str, list[tuple[str, ...]]] = {}
-        for module in modules:
-            for cls_name, bases in module.facts.class_bases: all_defs.setdefault(cls_name, []).append(bases)
+        for m in modules:
+            for cname, bases in m.facts.class_bases: all_defs.setdefault(cname, []).append(bases)
         return _provably_non_exception_class_names(all_defs)
-    restated = RestatedFact(fact='This `except` handler catches a scanned class whose closed inheritance hierarchy does not inherit `BaseException`: the first time the guarded block raises, Python crashes with `TypeError: catching classes that do not inherit from BaseException is not allowed` (BOUND-7 / IMPL-10).', owner='Exception classes must inherit `Exception` / `BaseException`, and `except` clauses must catch real exception types rather than plain records or aliases.', factoring='Either inherit `Exception` on the caught class (`class MyError(Exception): ...`) or replace the non-exception class in `except (...):` with the actual `BaseException` subclass raised by the `try` block.')
-    finding_spec = restated.spec(PatternId.NON_EXCEPTION_EXCEPT_HANDLER, 'Except handler catches non-BaseException class', 'every `except` target inherits `BaseException`', '`except` handler names a scanned class with a closed non-`BaseException` hierarchy', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
-    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str: return f"{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {_listed((f'`{site.group}`' for site in sites))} — guaranteed `TypeError` crash the first time the `try` block raises."
+    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str: return f"{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {_listed((f'`{s.group}`' for s in sites))} — guaranteed `TypeError` crash the first time the `try` block raises."
+
 __all__ = ['ClassBaseHierarchyFacts', 'NonExceptionExceptHandlerDetector', 'NonExceptionExceptHandlerSiteFamily']

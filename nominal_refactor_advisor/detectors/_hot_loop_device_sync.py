@@ -1,9 +1,9 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Mapping, Sequence
-from nominal_refactor_advisor.ast_tools import CollectedFamily, NonNestedScopeVisitor, ParsedModule
+from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
@@ -11,104 +11,62 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.semantic_match import as_ast, iter_ast_nodes
 _DIRECT_SYNC_ATTRS = frozenset({'item', 'tolist', 'cpu', 'numpy'})
 _DEFERRED_SUFFIXES = ('_tensor', '_tensors', '_deferred')
 SyncSiblingFacts = declare_record('SyncSiblingFacts', [('sibling_map', 'tuple[tuple[str, str], ...]')])
 
-def _attr_receiver_probe(node: ast.AST):
-    if (node := as_ast(node, ast.Attribute)) is None: return ('', '')
-    _r_attr = ''
-    _r_receiver_terminal = ''
-    return (node.attr, ExpressionReference.decoded(node.value).terminal_name or '')
+def _has_backward_call(stmts: Sequence[ast.stmt]) -> bool:
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.For, ast.AsyncFor, ast.While)): continue
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'backward': return True
+        stack.extend(ast.iter_child_nodes(node))
+    return False
 
-def _attribute_call_probe(node: ast.AST) -> list[tuple[ast.Call, str]]:
-    if (node := as_ast(node, ast.Call)) is None: return []
-    _result: list[tuple[ast.Call, str]] = []
-    _attr_probe_attr, _ = _attr_receiver_probe(node.func)
-    if _attr_probe_attr and (not _attr_probe_attr.startswith('_')): _result.append((node, _attr_probe_attr))
-    return _result
-
-class _BackwardCallDetector(NonNestedScopeVisitor):
-    def __init__(self) -> None: self.found = False
-    def visit_For(self, node: ast.For) -> None: del node
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None: del node
-    def visit_While(self, node: ast.While) -> None: del node
-    def visit_Call(self, node: ast.Call) -> None:
-        if self.found: return
-        _probe_attr, _ = _attr_receiver_probe(node.func)
-        if _probe_attr == 'backward':
-            self.found = True
-            return
-        self.generic_visit(node)
-
-def _sync_sibling_collector(root: ast.AST) -> set[tuple[str, str]]:
-    _result: set[tuple[str, str]] = set()
-    for node in iter_ast_nodes(root, ast.ClassDef):
-        methods = {fn.name for fn in FunctionDefinition.within(node.body) if not fn.name.startswith('_')}
-        for name in methods: _result.update(((name, f'{node.name}.{sibling}') for suffix in _DEFERRED_SUFFIXES if (sibling := f'{name}{suffix}') in methods))
-    return _result
-
-def _unconditional_call_collector(_roots, has_backward: bool):
-    (direct_syncs): list[tuple[ast.Call, str]] = []
-    (discarded_calls): list[tuple[ast.Call, str]] = []
-    def _visit(_node):
-        match _node:
-            case ast.If(): pass
-            case ast.For(): pass
-            case ast.AsyncFor(): pass
-            case ast.While(): pass
-            case ast.Expr() as node:
-                if has_backward: discarded_calls.extend(_attribute_call_probe(node.value))
-                _visit(node.value)
-            case ast.Call() as node:
-                _probe_attr, _probe_receiver_terminal = _attr_receiver_probe(node.func)
-                if _probe_attr == 'synchronize' and _probe_receiver_terminal == 'cuda': direct_syncs.append((node, 'cuda.synchronize'))
-                elif has_backward and _probe_attr in _DIRECT_SYNC_ATTRS: direct_syncs.append((node, _probe_attr))
-                visit_children(node, _visit)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
-            case _: visit_children(_node, _visit)
-    for _item in _roots: _visit(_item)
-    return (discarded_calls, direct_syncs)
-
-def _loop_visitor(_root: ast.AST, parsed_module: ParsedModule):
-    _seen_direct: set[tuple[int, str]] = set()
-    _seen_discarded: set[tuple[int, str]] = set()
+def _scan_hot_loops(root: ast.AST, parsed_module: ParsedModule) -> list[RestatingSite]:
+    seen_direct: set[tuple[int, str]] = set()
+    seen_discarded: set[tuple[int, str]] = set()
     sites: list[RestatingSite] = []
-    def _scan_loop(loop: ast.For | ast.AsyncFor | ast.While) -> None:
-        backward = _BackwardCallDetector()
-        for stmt in loop.body:
-            backward.visit(stmt)
-            if backward.found: break
-        _collector_discarded_calls, _collector_direct_syncs = _unconditional_call_collector(loop.body, backward.found)
-        for call_node, attr in _collector_discarded_calls:
-            if (key := (call_node.lineno, attr)) not in _seen_discarded:
-                _seen_discarded.add(key)
-                sites.append(HotLoopDeviceSyncSiteFamily.site(parsed_module, call_node, attr, attr, (ast.unparse(call_node),)))
-        for call_node, attr in _collector_direct_syncs:
-            if (key := (call_node.lineno, attr)) not in _seen_direct:
-                _seen_direct.add(key)
-                sites.append(HotLoopDeviceSyncSiteFamily.site(parsed_module, call_node, attr, '', (ast.unparse(call_node),)))
-        visit_children(loop, _visit)
-    def _visit(_node: ast.AST) -> None:
-        match _node:
-            case ast.For(): _scan_loop(_node)
-            case ast.AsyncFor(): _scan_loop(_node)
-            case ast.While(): _scan_loop(_node)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
+    def _scan_body(stmts: Sequence[ast.stmt], has_backward: bool) -> None:
+        def _walk(node: ast.AST) -> None:
+            match node:
+                case ast.If() | ast.For() | ast.AsyncFor() | ast.While() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
+                case ast.Expr(value=ast.Call(func=ast.Attribute(attr=attr)) as call) if has_backward and not attr.startswith('_'):
+                    if (key := (call.lineno, attr)) not in seen_discarded:
+                        seen_discarded.add(key)
+                        sites.append(HotLoopDeviceSyncSiteFamily.site(parsed_module, call, attr, attr, (ast.unparse(call),)))
+                    _walk(call)
+                case ast.Call(func=ast.Attribute(value=recv, attr=attr)) as call:
+                    tag = 'cuda.synchronize' if attr == 'synchronize' and ExpressionReference.decoded(recv).terminal_name == 'cuda' else attr if has_backward and attr in _DIRECT_SYNC_ATTRS else ''
+                    if tag and (key := (call.lineno, tag)) not in seen_direct:
+                        seen_direct.add(key)
+                        sites.append(HotLoopDeviceSyncSiteFamily.site(parsed_module, call, tag, '', (ast.unparse(call),)))
+                    visit_children(call, _walk)
+                case _: visit_children(node, _walk)
+        for item in stmts: _walk(item)
+    def _visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)): _scan_body(node.body, _has_backward_call(node.body))
+        visit_children(node, _visit)
+    _visit(root)
     return sites
 
 class HotLoopDeviceSyncSiteFamily(ScanSiteFamily[RestatingSite, SyncSiblingFacts]):
     item_type = ScanModule
     @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> SyncSiblingFacts: return SyncSiblingFacts(()) if 'class ' not in (source := parsed_module.source) or not any((suffix in source for suffix in _DEFERRED_SUFFIXES)) else SyncSiblingFacts(tuple(sorted(_sync_sibling_collector(parsed_module.module))))
+    def facts(cls, parsed_module: ParsedModule) -> SyncSiblingFacts:
+        if 'class ' not in (source := parsed_module.source) or not any((suffix in source for suffix in _DEFERRED_SUFFIXES)): return SyncSiblingFacts(())
+        pairs: set[tuple[str, str]] = set()
+        for node in iter_ast_nodes(parsed_module.module, ast.ClassDef):
+            methods = {fn.name for fn in FunctionDefinition.within(node.body) if not fn.name.startswith('_')}
+            for name in methods: pairs.update(((name, f'{node.name}.{sibling}') for suffix in _DEFERRED_SUFFIXES if (sibling := f'{name}{suffix}') in methods))
+        return SyncSiblingFacts(tuple(sorted(pairs)))
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or ('synchronize' not in (source := parsed_module.source) and 'backward' not in source): return
-        visitor = _loop_visitor(parsed_module.module, parsed_module)
-        yield from visitor
+        yield from _scan_hot_loops(parsed_module.module, parsed_module)
 
 class HotLoopDeviceSyncDetector(FileScopedEscapeDetector[RestatingSite, SyncSiblingFacts, dict[str, tuple[str, ...]]]):
     module_projection_family = HotLoopDeviceSyncSiteFamily
@@ -130,9 +88,5 @@ class HotLoopDeviceSyncDetector(FileScopedEscapeDetector[RestatingSite, SyncSibl
     restated = RestatedFact(fact='This training/step loop stalls the accelerator every iteration with an unguarded host-device synchronization (`.item()`, `.tolist()`, `.cpu()`, `.numpy()`, `cuda.synchronize()`, or a discarded sync call whose class already provides a `*_tensor`/`*_deferred` sibling), starving the GPU pipeline (IMPL-13).', owner="Deferred metric accumulation belongs on-device in scalar GPU tensors (or the class's `*_tensor`/`*_deferred` method) with one batched flush on logging cadence or post-step.", factoring='Keep scalar tensors on device inside the hot loop, call the `*_tensor`/`*_deferred` sibling instead of discarding the sync call, and flush once behind the logging cadence. Template: `step_sum = step_sum + loss.detach().float(); grad_norm_t = descent.end_tensor()` inside the loop, then `if step % report_every == 0: vals = torch.stack((step_sum, grad_norm_t)).tolist()`.')
     finding_spec = restated.spec(PatternId.HOT_LOOP_DEVICE_SYNC, 'Unguarded host-device sync inside training or step loop', 'on-device tensor accumulation with cadence-gated host flush', 'training loop calls `.item()`/`.tolist()`/`.cpu()`/`cuda.synchronize()` or discards a sync call with a `*_tensor`/`*_deferred` sibling', (CapabilityTag.PROVENANCE, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
     def describe(self, sites: Sequence[RestatingSite], context: dict[str, tuple[str, ...]]) -> str:
-        labels: list[str] = []
-        for site in sites:
-            if (alts := context.get(site.group, ())[:2]): labels.append(f"`{site.detail[0]}` (use `{'/'.join(alts)}`)")
-            else: labels.append(f'`{site.detail[0]}`')
-        return f'{len(sites)} unguarded host-device sync(s) inside training/step loop: {_listed(labels)} — stalls the GPU every step.'
+        return f"{len(sites)} unguarded host-device sync(s) inside training/step loop: {_listed((f'`{site.detail[0]}` (use `{"/".join(alts)}`)' if (alts := context.get(site.group, ())[:2]) else f'`{site.detail[0]}`' for site in sites))} — stalls the GPU every step."
 __all__ = ['HotLoopDeviceSyncDetector', 'HotLoopDeviceSyncSiteFamily', 'SyncSiblingFacts']

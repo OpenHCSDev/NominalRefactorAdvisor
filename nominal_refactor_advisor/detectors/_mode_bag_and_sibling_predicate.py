@@ -1,7 +1,6 @@
 from __future__ import annotations
 import ast
 from collections import defaultdict
-from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._base import DetectorConfig, PerModuleIssueDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
@@ -11,124 +10,66 @@ from nominal_refactor_advisor.refactors.extract_predicate import narrowing_loss_
 from nominal_refactor_advisor.refactors.sibling_predicate import _ClassBodyCollector, _has_skipped_decorator, _is_bool_literal, _is_dunder, _is_none_literal, _iter_method_predicates, _name_only, _terminal_name
 from nominal_refactor_advisor.relocation_observations import ScopedDefinition, function_nodes, optional_annotation, scoped_definitions
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from collections.abc import Iterable
 _MIN_OPTIONAL_PARAMS = 2
 _MIN_SIBLING_PREDICATE_METHODS = 3
 _RECEIVER_NAMES = frozenset({'self', 'cls'})
 
-def _referenced_names_collector_fn(expr: ast.AST) -> frozenset[str]: return frozenset((expr.id,)) if isinstance(expr, ast.Name) else frozenset()
-
-def _has_bool_default(default_expr: ast.expr | None=None) -> bool: return False if not default_expr else _is_bool_literal(default_expr)
-
-@dataclass(frozen=True, slots=True)
-class _ModeBagSignature:
-    definition: ScopedDefinition
-    bool_params: frozenset[str]
-    optional_params: frozenset[str]
-    @property
-    def is_candidate(self) -> bool: return bool(self.bool_params) and len(self.optional_params) >= _MIN_OPTIONAL_PARAMS
-    @classmethod
-    def from_definition(cls, definition: ScopedDefinition) -> _ModeBagSignature:
-        fn = definition.node
-        defaults: dict[str, ast.expr | None] = {}
-        positional = [*fn.args.posonlyargs, *fn.args.args]
-        pos_pad = len(positional) - len(fn.args.defaults)
-        for _index, _arg in enumerate(positional):
-            default_index = _index - pos_pad
-            defaults[_arg.arg] = fn.args.defaults[default_index] if default_index >= 0 else None
-        defaults.update({_arg.arg: default for _arg, default in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True)})
-        defaults = defaults
-        is_method = isinstance(definition.owner, ast.ClassDef)
-        bool_names: set[str] = set()
-        optional_names: set[str] = set()
-        for index, arg in enumerate([*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]):
-            param_name = arg.arg
-            if is_method and index == 0 and (param_name in _RECEIVER_NAMES): continue
-            if optional_annotation(arg.annotation):
-                optional_names.add(param_name)
-                continue
-            if (False if not arg.annotation else _terminal_name(arg.annotation) == 'bool') or _has_bool_default(defaults.get(param_name)): bool_names.add(param_name)
-        return cls(definition=definition, bool_params=frozenset(bool_names), optional_params=frozenset(optional_names))
-
-def _single_param_is_none_probe(node: ast.AST):
-    return _name_only(node.left) if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Is) and _is_none_literal(node.comparators[0]) else ''
-
-def _single_target_assign_probe(node: ast.AST): return _name_only(node.targets[0]) if isinstance(node, ast.Assign) and len(node.targets) == 1 else ''
-
-def _mode_bag_forward_call_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignature, leaf_mode_bag_names: frozenset[str]):
-    _leaf_names = leaf_mode_bag_names
-    matches: list[tuple[int, str, frozenset[str], frozenset[str]]] = []
-    for _node in _roots:
-        if isinstance(_node, ast.Call):
-            if (callee_name := _terminal_name(_node.func)) not in _leaf_names: continue
-            forwarded: set[str] = {name for arg in _node.args if (name := _name_only(arg))}
-            forwarded.update((name for kw in _node.keywords if (name := _name_only(kw.value))))
-            fwd_bools = frozenset(forwarded & sig.bool_params)
-            fwd_opts = frozenset(forwarded & sig.optional_params)
-            if fwd_bools and len(fwd_opts) >= _MIN_OPTIONAL_PARAMS: matches.append((_node.lineno, callee_name, fwd_bools, fwd_opts))
-    return matches
+def _mode_bag_signature(defn: ScopedDefinition) -> tuple[ScopedDefinition, frozenset[str], frozenset[str]] | None:
+    fn = defn.node
+    pos = (*fn.args.posonlyargs, *fn.args.args)
+    pad = len(pos) - len(fn.args.defaults)
+    defaults = {a.arg: (fn.args.defaults[i - pad] if i >= pad else None) for i, a in enumerate(pos)}
+    defaults.update(zip((a.arg for a in fn.args.kwonlyargs), fn.args.kw_defaults, strict=True))
+    is_method = isinstance(defn.owner, ast.ClassDef)
+    bools, opts = (set(), set())
+    for idx, arg in enumerate((*pos, *fn.args.kwonlyargs)):
+        if is_method and idx == 0 and arg.arg in _RECEIVER_NAMES: continue
+        if optional_annotation(arg.annotation): opts.add(arg.arg)
+        elif (arg.annotation and _terminal_name(arg.annotation) == 'bool') or ((d := defaults.get(arg.arg)) is not None and _is_bool_literal(d)): bools.add(arg.arg)
+    return (defn, frozenset(bools), frozenset(opts)) if bools and len(opts) >= _MIN_OPTIONAL_PARAMS else None
 
 class ModeBagParametersDetector(PerModuleIssueDetector):
     detector_id = 'mode_bag_parameters'
     finding_spec = finding_spec_template(PatternId.MODE_BAG_PARAMETERS, 'Boolean mode switch and multiple optional parameters form a mode bag', 'A function or method taking a `bool` mode switch alongside two or more `X | None` parameters that select execution branches (even when `is not None` checks are inlined at the leaf instead of passed to a helper) restates a polymorphic policy/mode family across its signature and callers (Paper1 Thm 4.6; IMPL-7, IMPL-9).', 'replace the `(bool, X | None, Y | None, ...)` parameter bag with a single polymorphic policy/mode family member', 'a non-dunder function or method with >= 1 `bool` parameter and >= 2 `X | None` parameters where the body branches on both, or a caller forwarding that mode bag into such a callee', (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.BRANCH_DISPATCH, ObservationTag.ATTRIBUTE_PROBE))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if is_test_module_path(module.file_path) or 'def ' not in module.source: return []
-        candidates: list[_ModeBagSignature] = [sig for definition in scoped_definitions(module) if not (_is_dunder(definition.node.name) or _has_skipped_decorator(definition.node)) if (sig := _ModeBagSignature.from_definition(definition)).is_candidate]
-        if not candidates: return []
+        cands = [sig for d in scoped_definitions(module) if not _is_dunder(d.node.name) and not _has_skipped_decorator(d.node) and (sig := _mode_bag_signature(d)) is not None]
+        if not cands: return []
         findings: list[RefactorFinding] = []
-        leaf_names: set[str] = set()
-        leaf_sigs: set[int] = set()
-        for sig in candidates:
-            _roots = function_nodes(sig.definition.node)
-            _sig = sig
-            branched_bools: set[str] = set()
-            branched_optionals: set[str] = set()
-            _branch_lines: set[int] = set()
-            for _node in _roots:
-                match _node:
-                    case ast.If():
-                        test_names = _referenced_names_collector_fn(_node.test)
-                        _hit_bools = test_names & _sig.bool_params
-                        _hit_opts = {opt for opt in test_names & _sig.optional_params if not (False if _node.orelse or len(_node.body) != 1 or _single_param_is_none_probe(_node.test) != opt else _single_target_assign_probe(_node.body[0]) == opt)}
-                        if _hit_bools or _hit_opts:
-                            branched_bools.update(_hit_bools)
-                            branched_optionals.update(_hit_opts)
-                            _branch_lines.add(_node.lineno)
-                    case ast.IfExp():
-                        test_names = _referenced_names_collector_fn(_node.test)
-                        _hit_bools = test_names & _sig.bool_params
-                        _hit_opts = {opt for opt in test_names & _sig.optional_params if not (_name_only(_node.body) == opt or _name_only(_node.orelse) == opt)}
-                        if _hit_bools or _hit_opts:
-                            branched_bools.update(_hit_bools)
-                            branched_optionals.update(_hit_opts)
-                            _branch_lines.add(_node.lineno)
-            _probe_branch_lines, _probe_branched_bools, _probe_branched_optionals = (_branch_lines, branched_bools, branched_optionals)
-            hit_bools, hit_opts, branch_lines = (frozenset(_probe_branched_bools), frozenset(_probe_branched_optionals), tuple(sorted(_probe_branch_lines)))
-            if not hit_bools or len(hit_opts) < _MIN_OPTIONAL_PARAMS: continue
-            leaf_names.add(sig.definition.node.name)
-            leaf_sigs.add(id(sig.definition.node))
-            symbol = f'{module.module_name}.{sig.definition.qualname}'
-            bool_list = ', '.join(sorted(hit_bools))
-            opt_list = ', '.join(sorted(hit_opts))
-            evidence = (SourceLocation(file_path=module.file_path, line=sig.definition.node.lineno, symbol=symbol), *(SourceLocation(file_path=module.file_path, line=line, symbol=symbol) for line in branch_lines[:5]))
-            summary = f'`{symbol}` branches on a mode bag: bool switch ({bool_list}) plus {len(hit_opts)} optional parameters ({opt_list}); replace the parameter bag with a polymorphic policy/mode family instead of inlining `is not None` branches.'
-            findings.append(self.build_finding(summary, evidence))
+        leaf_names, leaf_ids = (set(), set())
+        for defn, bool_params, opt_params in cands:
+            b_hit, o_hit, lines = (set(), set(), set())
+            for node in function_nodes(defn.node):
+                if isinstance(node, (ast.If, ast.IfExp)):
+                    tnames = frozenset((node.test.id,)) if isinstance(node.test, ast.Name) else frozenset()
+                    hb = tnames & bool_params
+                    if isinstance(node, ast.If):
+                        is_default_init = not node.orelse and len(node.body) == 1 and isinstance(node.test, ast.Compare) and len(node.test.ops) == 1 and isinstance(node.test.ops[0], ast.Is) and _is_none_literal(node.test.comparators[0]) and isinstance(node.body[0], ast.Assign) and len(node.body[0].targets) == 1 and _name_only(node.test.left) == _name_only(node.body[0].targets[0])
+                        init_name = _name_only(node.test.left) if is_default_init else ''
+                        ho = {o for o in tnames & opt_params if o != init_name}
+                    else: ho = {o for o in tnames & opt_params if _name_only(node.body) != o and _name_only(node.orelse) != o}
+                    if hb or ho:
+                        b_hit.update(hb)
+                        o_hit.update(ho)
+                        lines.add(node.lineno)
+            if not b_hit or len(o_hit) < _MIN_OPTIONAL_PARAMS: continue
+            leaf_names.add(defn.node.name)
+            leaf_ids.add(id(defn.node))
+            sym = f'{module.module_name}.{defn.qualname}'
+            ev = (SourceLocation(file_path=module.file_path, line=defn.node.lineno, symbol=sym), *(SourceLocation(file_path=module.file_path, line=ln, symbol=sym) for ln in sorted(lines)[:5]))
+            findings.append(self.build_finding(f"`{sym}` branches on a mode bag: bool switch ({', '.join(sorted(b_hit))}) plus {len(o_hit)} optional parameters ({', '.join(sorted(o_hit))}); replace the parameter bag with a polymorphic policy/mode family instead of inlining `is not None` branches.", ev))
         if not leaf_names: return findings
-        frozen_leaf_names = frozenset(leaf_names)
-        for sig in candidates:
-            if id(sig.definition.node) in leaf_sigs or not (forwarded := _mode_bag_forward_call_probe(function_nodes(sig.definition.node), sig, frozen_leaf_names)): continue
-            symbol = f'{module.module_name}.{sig.definition.qualname}'
-            first_line, callee_name, fwd_bools, fwd_opts = forwarded[0]
-            bool_list = ', '.join(sorted(fwd_bools))
-            opt_list = ', '.join(sorted(fwd_opts))
-            fwd_evidence = (SourceLocation(file_path=module.file_path, line=sig.definition.node.lineno, symbol=symbol), SourceLocation(file_path=module.file_path, line=first_line, symbol=symbol))
-            summary = f'`{symbol}` forwards mode bag ({bool_list}; {opt_list}) to `{callee_name}`; pass a single polymorphic policy/mode family member across the call boundary.'
-            findings.append(self.build_finding(summary, fwd_evidence))
+        for defn, bool_params, opt_params in cands:
+            if id(defn.node) in leaf_ids: continue
+            for node in function_nodes(defn.node):
+                if not isinstance(node, ast.Call) or (callee := _terminal_name(node.func)) not in leaf_names: continue
+                fwd = {n for e in (*node.args, *(kw.value for kw in node.keywords)) if (n := _name_only(e))}
+                fb, fo = (fwd & bool_params, fwd & opt_params)
+                if fb and len(fo) >= _MIN_OPTIONAL_PARAMS:
+                    sym = f'{module.module_name}.{defn.qualname}'
+                    findings.append(self.build_finding(f"`{sym}` forwards mode bag ({', '.join(sorted(fb))}; {', '.join(sorted(fo))}) to `{callee}`; pass a single polymorphic policy/mode family member across the call boundary.", (SourceLocation(file_path=module.file_path, line=defn.node.lineno, symbol=sym), SourceLocation(file_path=module.file_path, line=node.lineno, symbol=sym))))
+                    break
         return findings
-
-# ---------------------------------------------------------------------------
-# P161: RepeatedSiblingPredicateDetector
-# ---------------------------------------------------------------------------
 
 class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
     detector_id = 'repeated_sibling_predicate'
@@ -138,46 +79,34 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
         collector = _ClassBodyCollector()
         collector.visit(module.module)
         findings: list[RefactorFinding] = []
-        class_names = {qualname for qualname, _ in collector.classes}
-        emitted_class_keys: set[tuple[str, str]] = set()
+        class_names = {qn for qn, _ in collector.classes}
+        emitted: set[tuple[str, str]] = set()
         family_hits: dict[tuple[str, str], dict[str, tuple[int, str, str]]] = defaultdict(dict)
-        def _family_root(qualname: str) -> str:
-            cur = qualname
-            seen: set[str] = set()
-            while cur not in seen:
-                seen.add(cur)
-                if not (parents := [b for b in collector.class_bases.get(cur, ()) if b in class_names]): return cur
-                cur = parents[0]
-            return cur
-        for class_qualname, methods in collector.classes:
+        for qn, methods in collector.classes:
             by_key: dict[str, dict[str, tuple[int, str]]] = defaultdict(dict)
-            for method in methods:
-                for lineno, key, display in _iter_method_predicates(method):
-                    if method.name not in by_key[key]: by_key[key][method.name] = (lineno, display)
-            class_symbol = f'{module.module_name}.{class_qualname}'
-            root = _family_root(class_qualname)
+            for m in methods:
+                for ln, key, disp in _iter_method_predicates(m): by_key[key].setdefault(m.name, (ln, disp))
+            cur, seen = (qn, set())
+            while cur not in seen and (ps := [b for b in collector.class_bases.get(cur, ()) if b in class_names]):
+                seen.add(cur)
+                cur = ps[0]
+            root, cls_sym = (cur, f'{module.module_name}.{qn}')
+            methods_by_name = {m.name: m for m in methods}
             for key in sorted(by_key):
-                matched_methods = by_key[key]
-                first_method, (first_line, first_disp) = min(matched_methods.items(), key=lambda item: (item[1][0], item[0]))
-                if class_qualname not in family_hits[root, key]: family_hits[root, key][class_qualname] = (first_line, first_method, first_disp)
-                if len(matched_methods) < _MIN_SIBLING_PREDICATE_METHODS: continue
-                emitted_class_keys.add((root, key))
-                ordered = sorted(matched_methods.items(), key=lambda item: item[1][0])
-                method_names = ', '.join((name for name, _ in ordered))
-                display_expr = ordered[0][1][1]
-                evidence = tuple((SourceLocation(file_path=module.file_path, line=lineno, symbol=f'{class_symbol}.{method_name}') for method_name, (lineno, _disp) in ordered[:6]))
-                methods_by_name = {m.name: m for m in methods}
-                matched_method_nodes = [methods_by_name[name] for name, _ in ordered if name in methods_by_name]
-                narrowing_losses = narrowing_loss_sites(ast.parse(display_expr, mode='eval').body, matched_method_nodes)
-                summary = f'`{class_symbol}` repeats Optional/type-narrowing guard `{display_expr}` across {len(ordered)} sibling methods ({method_names}); a `-> bool` helper would lose static narrowing for `{narrowing_losses[0][2]}` — extract a helper that returns the narrowed value (or `None`) instead.' if narrowing_losses else f'`{class_symbol}` repeats non-trivial predicate `{display_expr}` across {len(ordered)} sibling methods ({method_names}); extract one shared predicate helper (`nra codemod extract-predicate {module.file_path} {class_qualname} {display_expr!r} <helper_name>`).'
-                findings.append(self.build_finding(summary, evidence))
-        for (root, key), class_map in sorted(family_hits.items()):
-            if (root, key) in emitted_class_keys or len(class_map) < 2: continue
-            ordered_classes = sorted(class_map.items(), key=lambda item: (item[1][0], item[0]))
-            display_expr = ordered_classes[0][1][2]
-            root_symbol = f'{module.module_name}.{root}'
-            sites_label = ', '.join((f'{cls_name}.{method_name}' for cls_name, (_ln, method_name, _d) in ordered_classes[:5]))
-            evidence = tuple((SourceLocation(file_path=module.file_path, line=lineno, symbol=f'{module.module_name}.{cls_name}.{method_name}') for cls_name, (lineno, method_name, _disp) in ordered_classes[:6]))
-            summary = f'`{root_symbol}` family repeats non-trivial predicate `{display_expr}` across {len(ordered_classes)} family classes ({sites_label}); hoist one shared predicate helper onto `{root_symbol}`.'
-            findings.append(self.build_finding(summary, evidence))
+                matched = by_key[key]
+                fm, (fln, fdisp) = min(matched.items(), key=lambda x: (x[1][0], x[0]))
+                family_hits[root, key].setdefault(qn, (fln, fm, fdisp))
+                if len(matched) < _MIN_SIBLING_PREDICATE_METHODS: continue
+                emitted.add((root, key))
+                ordered = sorted(matched.items(), key=lambda x: x[1][0])
+                disp = ordered[0][1][1]
+                ev = tuple((SourceLocation(file_path=module.file_path, line=ln, symbol=f'{cls_sym}.{mn}') for mn, (ln, _) in ordered[:6]))
+                losses = narrowing_loss_sites(ast.parse(disp, mode='eval').body, [methods_by_name[mn] for mn, _ in ordered if mn in methods_by_name])
+                mnames = ', '.join((mn for mn, _ in ordered))
+                findings.append(self.build_finding(f'`{cls_sym}` repeats Optional/type-narrowing guard `{disp}` across {len(ordered)} sibling methods ({mnames}); a `-> bool` helper would lose static narrowing for `{losses[0][2]}` — extract a helper that returns the narrowed value (or `None`) instead.' if losses else f'`{cls_sym}` repeats non-trivial predicate `{disp}` across {len(ordered)} sibling methods ({mnames}); extract one shared predicate helper (`nra codemod extract-predicate {module.file_path} {qn} {disp!r} <helper_name>`).', ev))
+        for (root, key), cmap in sorted(family_hits.items()):
+            if (root, key) in emitted or len(cmap) < 2: continue
+            ordered = sorted(cmap.items(), key=lambda x: (x[1][0], x[0]))
+            rsym = f'{module.module_name}.{root}'
+            findings.append(self.build_finding(f"`{rsym}` family repeats non-trivial predicate `{ordered[0][1][2]}` across {len(ordered)} family classes ({', '.join((f'{c}.{m}' for c, (_, m, _) in ordered[:5]))}); hoist one shared predicate helper onto `{rsym}`.", tuple((SourceLocation(file_path=module.file_path, line=ln, symbol=f'{module.module_name}.{c}.{m}') for c, (ln, m, _) in ordered[:6]))))
         return findings
