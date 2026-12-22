@@ -592,6 +592,7 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         if sole_child.is_dynamic_factory: continue
         if not (len(sole_child.raw_bases) >= 2 or any(b in index.classes_by_fqn for b in cls_rec.resolved_bases) or any(mk in cls_rec.short_name for mk in _WRAPPER_COLLAPSE_MARKERS)): continue
         refs = index.references_to(cls_rec.fqn, short_name='')
+        if any(k == 'call' for _, _, _, k, _ in refs): continue
         own_prefixes = (cls_rec.fqn, *(ch.fqn for ch in dsubs))
         non_base = sum(1 for _, _, sc, k, _ in refs if k != 'base' and not any(sc == p or sc.startswith(f'{p}.') for p in own_prefixes))
         base_refs = sum(k == 'base' for _, _, _, k, _ in refs)
