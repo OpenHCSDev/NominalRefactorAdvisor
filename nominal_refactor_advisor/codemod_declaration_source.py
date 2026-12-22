@@ -131,7 +131,8 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
     def header_lines(self, base_items: tuple[str, ...], indentation: str, *, keyword_items: tuple[str, ...] | None=None) -> tuple[str, ...]:
         items = (*base_items, *(self.keyword_items if keyword_items is None else keyword_items))
         header = f"{self.declaration_prefix}({', '.join(items)}):" if items else f'{self.declaration_prefix}:'
-        return (f'{indentation}{header}\n',) if len(f'{indentation}{header}') <= self.single_line_header_limit else (f'{indentation}{self.declaration_prefix}(\n', *(f'{indentation}    {item},\n' for item in items), f'{indentation}):\n')
+        keep_single = self.start_line == self.end_line or len(f'{indentation}{header}') <= self.single_line_header_limit
+        return (f'{indentation}{header}\n',) if keep_single else (f'{indentation}{self.declaration_prefix}(\n', *(f'{indentation}    {item},\n' for item in items), f'{indentation}):\n')
 
 @dataclass(frozen=True)
 class ClassBodySourceAuthority(ClassSourceAuthority):

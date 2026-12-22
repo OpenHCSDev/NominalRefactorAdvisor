@@ -210,11 +210,30 @@ def _import_insertion_line(tree: ast.Module, import_nodes: list[ast.Import | ast
     return max(cands) if cands else (tree.body[0].end_lineno or tree.body[0].lineno) if tree.body and _is_string_expr_stmt(tree.body[0]) else 0
 
 
+def _coalesce_import_lines(new_lines: Sequence[str]) -> tuple[str, ...]:
+    from_groups: dict[str, list[str]] = {}
+    order: list[tuple[bool, str]] = []
+    for raw in new_lines:
+        stripped = raw.strip()
+        if stripped.startswith('from ') and ' import ' in stripped and ' as ' not in stripped and '(' not in stripped:
+            mod_part, names_part = stripped[5:].split(' import ', 1)
+            mod_key = mod_part.strip()
+            if mod_key not in from_groups:
+                from_groups[mod_key] = []
+                order.append((True, mod_key))
+            for nm in (n.strip() for n in names_part.split(',') if n.strip()):
+                if nm not in from_groups[mod_key]: from_groups[mod_key].append(nm)
+        elif (False, stripped) not in order:
+            order.append((False, stripped))
+    return tuple(f"from {key} import {', '.join(from_groups[key])}" if is_from else key for is_from, key in order)
+
+
 def _append_import_lines_edit(file_path: str, source: str, tree: ast.Module, import_nodes: list[ast.Import | ast.ImportFrom], new_lines: tuple[str, ...], skip_lines: frozenset[int], rationale: str) -> SourceInsertion:
     src_lines = source.splitlines(keepends=True)
     ins = _import_insertion_line(tree, import_nodes, skip_lines)
     lead = ('\n',) if ins > 0 and not src_lines[ins - 1].endswith('\n') else ()
-    return SourceInsertion(file_path=file_path, insertion_line=ins + 1, inserted_lines=(*lead, *(f'{l}\n' for l in new_lines)), rationale=rationale)
+    merged = _coalesce_import_lines(new_lines)
+    return SourceInsertion(file_path=file_path, insertion_line=ins + 1, inserted_lines=(*lead, *(f'{l}\n' for l in merged)), rationale=rationale)
 
 
 def _apply_span_replacements_to_lines(src_lines: Sequence[str], replacements: Sequence[tuple[int, int, int, str]], old_name: str) -> dict[int, str]:
@@ -255,37 +274,83 @@ def _class_body_assignments(stmts: Iterable[ast.stmt]) -> tuple[set[str], dict[s
     return (names, values)
 
 
+def init_subclass_is_validation_only(fn: ast.FunctionDef) -> bool:
+    def _stmt_ok(st: ast.stmt) -> bool:
+        match st:
+            case ast.Pass() | ast.Raise() | ast.Assert() | ast.Return(value=None): return True
+            case ast.Expr(value=ast.Constant(value=str())): return True
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__init_subclass__'))): return True
+            case ast.If(body=b, orelse=o) | ast.For(body=b, orelse=o): return all(_stmt_ok(s) for s in (*b, *o))
+            case ast.Assign(targets=ts) if all(isinstance(t, ast.Name) for t in ts): return True
+            case ast.AnnAssign(target=ast.Name()): return True
+            case _: return False
+    if not all(_stmt_ok(st) for st in fn.body): return False
+    return not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ('append', 'add', 'extend', 'update', 'setdefault', 'register', 'insert', '__setitem__') for n in ast.walk(fn))
+
+
+def init_subclass_is_non_enumerating(fn: ast.FunctionDef) -> bool:
+    if init_subclass_is_validation_only(fn): return True
+    cls_param = fn.args.args[0].arg if fn.args.args else 'cls'
+    def _stmt_ok(st: ast.stmt) -> bool:
+        match st:
+            case ast.Pass() | ast.Raise() | ast.Assert() | ast.Return(value=None): return True
+            case ast.Expr(value=ast.Constant(value=str())): return True
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__init_subclass__'))): return True
+            case ast.If(body=b, orelse=o) | ast.For(body=b, orelse=o): return all(_stmt_ok(s) for s in (*b, *o))
+            case ast.Assign(targets=[ast.Subscript(slice=ast.Name(id=key_id))]) if key_id == cls_param: return True
+            case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=obj_id))]) if obj_id == cls_param: return True
+            case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id=obj_id))) if obj_id == cls_param: return True
+            case ast.Assign(targets=ts) if all(isinstance(t, ast.Name) for t in ts): return True
+            case ast.AnnAssign(target=ast.Name()): return True
+            case ast.Expr(value=ast.Call(func=ast.Name(id='setattr'), args=[ast.Name(id=obj_id), *_])) if obj_id == cls_param: return True
+            case _: return False
+    if not all(_stmt_ok(st) for st in fn.body): return False
+    return not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ('append', 'add', 'extend', 'update', 'setdefault', 'register', 'insert') for n in ast.walk(fn))
+
+
+def _ancestor_init_subclass_is_non_enumerating(snapshot: CodemodSourceSnapshot, sym: str) -> bool:
+    if sym not in snapshot.overlap_class_index.classes_by_symbol: return False
+    try: anc_cls = OverlapClass.for_symbol(snapshot, sym)
+    except ValueError: return False
+    fn = next((st for st in anc_cls.node.body if isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__'), None)
+    return fn is not None and init_subclass_is_non_enumerating(fn)
+
+
 def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, *, allow_declared_family: bool = False) -> str:
     assigned_names, assigned_values = _class_body_assignments(mixin.node.body)
-    reg_bases = (_REGISTERING_FAMILY_BASE_NAMES - _DECLARED_FAMILY_BASE_NAMES) if allow_declared_family else _REGISTERING_FAMILY_BASE_NAMES
+    is_unreg = mixin.facts.is_abstract or ('declared_name' in assigned_values and _is_none_const(assigned_values['declared_name'])) or any(kw.arg == 'declared_name' and _is_none_const(kw.value) for kw in mixin.node.keywords)
+    allow_df = allow_declared_family or is_unreg
+    reg_bases = (_REGISTERING_FAMILY_BASE_NAMES - _DECLARED_FAMILY_BASE_NAMES) if allow_df else _REGISTERING_FAMILY_BASE_NAMES
     if mixin.facts.declares_autoregister_meta or '__registry__' in assigned_names or (not allow_declared_family and any(kw.arg == 'affix' for kw in mixin.node.keywords)) or any(b.rsplit('.', 1)[-1] in reg_bases for b in mixin.facts.declared_base_names):
         return f'`{mixin.qualname}` declares a family / registry root and cannot be collapsed.'
-    is_unreg = mixin.facts.is_abstract or ('declared_name' in assigned_values and _is_none_const(assigned_values['declared_name'])) or any(kw.arg == 'declared_name' and _is_none_const(kw.value) for kw in mixin.node.keywords)
     verdicts = snapshot.class_overlap_verdicts
     anc_syms = _lineage_symbols(verdicts, mixin.symbol, mixin.facts.resolved_base_symbols)
     order = (mixin.symbol, *anc_syms)
     cand_names = [*anc_syms, *mixin.facts.declared_base_names]
     autoreg_label = ''
     df_authority_syms: set[str] = set()
-    if allow_declared_family:
+    has_df_anc = False
+    if allow_df:
+        has_df_anc = any(s.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES for s in (*anc_syms, *mixin.facts.declared_base_names))
         for sym in (mixin.symbol, *anc_syms):
-            if (anc := verdicts.ancestor(sym)) is not None and any(b.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES for b in (*anc.declared_base_names, *anc.resolved_base_symbols)):
+            if sym.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES or ((anc := verdicts.ancestor(sym)) is not None and any(b.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES for b in (*anc.declared_base_names, *anc.resolved_base_symbols))):
                 df_authority_syms.add(sym)
+                has_df_anc = True
     for sym in anc_syms:
         if (anc := verdicts.ancestor(sym)) is None: continue
-        if allow_declared_family and anc.simple_name in _DECLARED_FAMILY_BASE_NAMES: continue
-        is_df_inter = allow_declared_family and (sym in df_authority_syms or bool(df_authority_syms)) and not anc.declares_autoregister_meta and not any(b.rsplit('.', 1)[-1] in reg_bases for b in anc.declared_base_names)
+        if allow_df and anc.simple_name in _DECLARED_FAMILY_BASE_NAMES: continue
+        is_df_inter = allow_df and (has_df_anc or sym in df_authority_syms) and not anc.declares_autoregister_meta and not any(b.rsplit('.', 1)[-1] in reg_bases for b in anc.declared_base_names)
         if '__init_subclass__' in anc.method_names and sym not in _STDLIB_INERT_INIT_SUBCLASS_BASES:
-            if not (is_df_inter or (anc.simple_name in reg_bases and is_unreg) or ((anc.is_registration_authority or anc.declares_autoregister_meta) and _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order))):
+            if not (is_df_inter or _ancestor_init_subclass_is_non_enumerating(snapshot, sym) or (anc.simple_name in reg_bases and is_unreg) or ((anc.is_registration_authority or anc.declares_autoregister_meta) and _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order))):
                 return f'`{mixin.qualname}` inherits custom `__init_subclass__` from `{sym}`; collapsing it would alter subclass registration hooks.'
-        if not autoreg_label and not is_df_inter and (anc.is_registration_authority or anc.declares_autoregister_meta): autoreg_label = anc.simple_name
+        if not autoreg_label and not is_df_inter and not _ancestor_init_subclass_is_non_enumerating(snapshot, sym) and (anc.is_registration_authority or anc.declares_autoregister_meta): autoreg_label = anc.simple_name
         cand_names.extend(anc.declared_base_names)
     if is_unreg: return ''
     for nm in cand_names:
         leaf = nm.rsplit('.', 1)[-1]
         if leaf == 'AutoRegisterMeta': autoreg_label = autoreg_label or leaf
         elif leaf in reg_bases: return f'`{mixin.qualname}` is a concrete registered `{leaf}` member (no `declared_name=None` opt-out); collapsing it would delete a registered family member.'
-    if (autoreg_label or (mixin.facts.is_registration_authority and not (allow_declared_family and df_authority_syms and not mixin.facts.declares_autoregister_meta))) and not _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order):
+    if (autoreg_label or (mixin.facts.is_registration_authority and not (allow_df and df_authority_syms and not mixin.facts.declares_autoregister_meta))) and not _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order):
         return f"`{mixin.qualname}` is a concrete registered {(f'`{autoreg_label}` ' if autoreg_label else '')}member (no `declared_name=None` opt-out); collapsing it would delete a registered family member."
     return ''
 
@@ -637,8 +702,8 @@ def _super_calls_in_stmts(roots: Sequence[ast.AST]) -> tuple[bool, set[str]]:
     return (has_super, attrs)
 
 
-def _reconcile_mixin_decorators(mixin: OverlapClass, mixin_source: str, owner: OverlapClass, owner_member_names: frozenset[str]) -> tuple[tuple[str, ...], bool, bool]:
-    if not mixin.node.decorator_list: return ((), False, False)
+def _reconcile_mixin_decorators(mixin: OverlapClass, mixin_source: str, owner: OverlapClass, owner_member_names: frozenset[str]) -> tuple[tuple[str, ...], bool, bool | None]:
+    if not mixin.node.decorator_list: return ((), False, None)
     owner_texts = {ast.unparse(d) for d in owner.node.decorator_list}
     owner_leaves = {_decorator_leaf_name(d) for d in owner.node.decorator_list}
     mixin_dc, extra_xfer = [], []
@@ -652,7 +717,7 @@ def _reconcile_mixin_decorators(mixin: OverlapClass, mixin_source: str, owner: O
     def _dec_lines(decs: list[ast.expr]) -> tuple[str, ...]:
         return tuple(ln for d in decs for ln in reindent_source_lines(src_lines[d.lineno - 1:d.end_lineno or d.lineno], indent))
     extra_lines = _dec_lines(extra_xfer)
-    if not mixin_dc: return (extra_lines, False, False)
+    if not mixin_dc: return (extra_lines, False, None)
     def _parse_dc_opts(d: ast.expr) -> dict[str, bool] | None:
         if _decorator_leaf_name(d) != 'dataclass': return None
         if not isinstance(d, ast.Call): return dict(_DATACLASS_DEFAULTS)
@@ -665,7 +730,7 @@ def _reconcile_mixin_decorators(mixin: OverlapClass, mixin_source: str, owner: O
     if (owner_dc := [d for d in owner.node.decorator_list if _is_dataclass_decorator(d)]):
         owner_dc_texts, owner_opts = {ast.unparse(d) for d in owner_dc}, _parse_dc_opts(owner_dc[-1])
         mixin_has_fields = any(isinstance(st, ast.AnnAssign) and not (_ast_leaf_name(st.annotation) == 'KW_ONLY' or (isinstance(st.annotation, ast.Subscript) and _ast_leaf_name(st.annotation.value) == 'ClassVar')) for st in mixin.node.body)
-        force_positional = False
+        force_kw_only: bool | None = None
         for dec in mixin_dc:
             if ast.unparse(dec) in owner_dc_texts: continue
             m_opts = _parse_dc_opts(dec)
@@ -673,14 +738,13 @@ def _reconcile_mixin_decorators(mixin: OverlapClass, mixin_source: str, owner: O
             bad = [k for k in ('frozen', 'eq', 'order', 'repr', 'init', 'match_args', 'unsafe_hash', 'weakref_slot') if m_opts[k] != owner_opts[k]]
             if (m_opts['slots'] and not owner_opts['slots']) or (owner_opts['slots'] and not m_opts['slots'] and _has_self_attribute_mutation(mixin.node)): bad.append('slots')
             if m_opts['kw_only'] != owner_opts['kw_only'] and mixin_has_fields:
-                if not m_opts['kw_only'] and owner_opts['kw_only']: force_positional = True
-                else: bad.append('kw_only')
+                force_kw_only = bool(m_opts['kw_only'])
             NeedsInput.fail_if(bad, f"`{mixin.qualname}` uses `@{ast.unparse(dec)}` while `{owner.qualname}` uses incompatible dataclass option(s) ({', '.join(bad)}); align dataclass options before collapsing.", NeededInput.PROOF)
-        return (extra_lines, False, force_positional)
+        return (extra_lines, False, force_kw_only)
     NeedsInput.fail_if(_has_annassign_fields(owner.node), f'`{mixin.qualname}` is a dataclass while `{owner.qualname}` declares undecorated annotated attributes; transferring `@dataclass` would turn them into dataclass fields.', NeededInput.PROOF)
     NeedsInput.fail_if((conf := sorted(owner_member_names & _DATACLASS_GENERATED_DUNDERS)), f"`{mixin.qualname}` is a dataclass while `{owner.qualname}` defines {', '.join(conf)}; verify dataclass interaction before collapsing.", NeededInput.PROOF)
     NeedsInput.fail_if(any(_dataclass_restricts_instance_writes(d) for d in mixin_dc) and _has_self_attribute_mutation(owner.node), f'`{mixin.qualname}` uses frozen/slots dataclass semantics while `{owner.qualname}` mutates attributes on `self`.', NeededInput.PROOF)
-    return ((*extra_lines, *_dec_lines(mixin_dc)), True, False)
+    return ((*extra_lines, *_dec_lines(mixin_dc)), True, None)
 
 
 def _following_attr_doc(body: Sequence[ast.stmt], idx: int) -> ast.stmt | None:
@@ -700,23 +764,24 @@ def _kept_mixin_body_statements(mixin_node: ast.ClassDef, owner_members: frozens
     return tuple(kept)
 
 
-def _mark_dataclass_field_positional(st: ast.AnnAssign, reind: list[str]) -> list[str]:
+def _mark_dataclass_field_kw_only(st: ast.AnnAssign, reind: list[str], kw_only: bool) -> list[str]:
     if _ast_leaf_name(st.annotation) == 'KW_ONLY' or (isinstance(st.annotation, ast.Subscript) and _ast_leaf_name(st.annotation.value) == 'ClassVar'): return reind
+    kw_lit = 'True' if kw_only else 'False'
     if isinstance(st.value, ast.Call) and _ast_leaf_name(st.value.func) == 'field':
         if any(kw.arg == 'kw_only' for kw in st.value.keywords): return reind
         joined = ''.join(reind)
         idx = joined.find('field(')
-        if idx >= 0: return [joined[:idx + 6] + 'kw_only=False, ' + joined[idx + 6:]]
+        if idx >= 0: return [joined[:idx + 6] + f'kw_only={kw_lit}, ' + joined[idx + 6:]]
         return reind
-    if len(reind) != 1: raise NeedsInput(f'multiline dataclass field `{ast.unparse(st.target)}` cannot be rewritten with `kw_only=False`.', NeededInput.PROOF)
+    if len(reind) != 1: raise NeedsInput(f'multiline dataclass field `{ast.unparse(st.target)}` cannot be rewritten with `kw_only={kw_lit}`.', NeededInput.PROOF)
     line = reind[0].rstrip('\r\n')
     indent = ' ' * (len(line) - len(line.lstrip(' ')))
     ann_src = ast.unparse(st.annotation)
-    if st.value is None: return [f'{indent}{ast.unparse(st.target)}: {ann_src} = field(kw_only=False)\n']
-    return [f'{indent}{ast.unparse(st.target)}: {ann_src} = field(default={ast.unparse(st.value)}, kw_only=False)\n']
+    if st.value is None: return [f'{indent}{ast.unparse(st.target)}: {ann_src} = field(kw_only={kw_lit})\n']
+    return [f'{indent}{ast.unparse(st.target)}: {ann_src} = field(default={ast.unparse(st.value)}, kw_only={kw_lit})\n']
 
 
-def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, owner_members: frozenset[str], owner_indent: str, *, inherited_concrete: frozenset[str], self_ref_reps: Sequence[tuple[int, int, int, str]], mixin_name: str, hoisted_owner_fields: Mapping[str, list[str]], type_param_subs: dict[str, str], force_positional_fields: bool = False) -> tuple[list[str], list[str]]:
+def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, owner_members: frozenset[str], owner_indent: str, *, inherited_concrete: frozenset[str], self_ref_reps: Sequence[tuple[int, int, int, str]], mixin_name: str, hoisted_owner_fields: Mapping[str, list[str]], type_param_subs: dict[str, str], force_field_kw_only: bool | None = None) -> tuple[list[str], list[str]]:
     src_lines = mixin_source.splitlines(keepends=True)
     if self_ref_reps and mixin_name:
         for ln, upd in _apply_span_replacements_to_lines(src_lines, self_ref_reps, mixin_name).items(): src_lines[ln - 1] = upd
@@ -747,7 +812,7 @@ def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, own
             prev_end = max(prev_end, e_ln); skip.add(i + 1)
         if not (reind := reindent_source_lines(src_lines[s_ln - 1:e_ln], owner_indent)): continue
         if type_param_subs: reind = _apply_type_param_substitutions(reind, type_param_subs)
-        if force_positional_fields and isinstance(st, ast.AnnAssign): reind = _mark_dataclass_field_positional(st, reind)
+        if force_field_kw_only is not None and isinstance(st, ast.AnnAssign): reind = _mark_dataclass_field_kw_only(st, reind, force_field_kw_only)
         (field_blocks if isinstance(st, (ast.AnnAssign, ast.Assign)) else other_blocks).append(reind)
     fields_out = [ln for b in field_blocks for ln in b]
     other_out: list[str] = []
@@ -1231,7 +1296,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                     raise NeedsInput(f"promoting unresolved external base `{sym or src_t}` from `{mixin.qualname}` ahead of `{owner.qualname}`'s remaining bases cannot be proved C3-consistent.", NeededInput.PROOF)
         c3_ok, c3_broken = _c3_lineage_is_consistent(snapshot, owner, rebuilt_syms)
         NeedsInput.fail_if(not c3_ok, f"collapsing `{mixin.qualname}` into `{owner.qualname}` produces an inconsistent C3 MRO for `{c3_broken}` (bases: {', '.join(rebuilt_bases)}).", NeededInput.PROOF)
-        xfer_dec_lines, xfer_dc, force_positional_fields = _reconcile_mixin_decorators(mixin, mixin_source, owner, owner_members)
+        xfer_dec_lines, xfer_dc, force_field_kw_only = _reconcile_mixin_decorators(mixin, mixin_source, owner, owner_members)
         owner_parsed = parsed_by_path[owner.file_path]
         owner_mod = as_ast(owner_parsed.module, ast.Module)
         owner_has_future = owner_mod is not None and _module_has_future_annotations(owner_mod)
@@ -1269,7 +1334,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 hoisted_stmts.append(st)
                 if (ad := _following_attr_doc(owner.node.body, i)) is not None: e_ln = ad.end_lineno or ad.lineno; hoisted_stmts.append(ad)
                 hoisted_fields[nm] = list(o_lines[s_ln - 1:e_ln])
-        field_lines, other_lines = _extract_mixin_member_lines(mixin.node, mixin_source, owner_members, ' ' * (owner.node.col_offset + 4), inherited_concrete=inherited_concrete, self_ref_reps=self_ref_reps, mixin_name=mixin_simple, hoisted_owner_fields=hoisted_fields, type_param_subs=type_param_subs, force_positional_fields=force_positional_fields)
+        field_lines, other_lines = _extract_mixin_member_lines(mixin.node, mixin_source, owner_members, ' ' * (owner.node.col_offset + 4), inherited_concrete=inherited_concrete, self_ref_reps=self_ref_reps, mixin_name=mixin_simple, hoisted_owner_fields=hoisted_fields, type_param_subs=type_param_subs, force_field_kw_only=force_field_kw_only)
         NeedsInput.fail_if((owner.facts.dataclass_declaration.generates_construction or xfer_dc) and not mixin.facts.dataclass_declaration.generates_construction and _has_annassign_fields(mixin.node, excluded_names=owner_members), f'`{mixin.qualname}` is not a dataclass while `{owner.qualname}` is a dataclass; inlining annotated attributes would turn them into dataclass fields.', NeededInput.PROOF)
         if field_lines and is_dc_hier:
             for asym in _ancestor_closure_for_symbols(snapshot, tuple(s for i in range(mixin_pos) if (s := owner_base_syms.get(i)) is not None)):
@@ -1363,10 +1428,10 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 mb, ob = _TopLevelBindingsCollector(mixin_parsed.module_name), _TopLevelBindingsCollector(owner_parsed.module_name)
                 mb.collect_module(mixin_parsed.module); ob.collect_module(owner_parsed.module)
                 imps = _collect_cross_file_imports(mixin_node=mixin.node, mixin_module_name=mixin_parsed.module_name, mixin_bindings=mb, owner_module_name=owner_parsed.module_name, owner_bindings=ob, mixin_name=mixin_simple, owner_name=owner_name, include_decorators=bool(xfer_dec_lines), carried_keywords=carried_kws, carried_bases=tuple(promoted_nodes), carried_body=(*kept_stmts, *inlined_super))
-                if force_positional_fields and field_lines and 'field' not in ob.all_bound and 'from dataclasses import field' not in imps: imps = (*imps, 'from dataclasses import field')
+                if force_field_kw_only is not None and field_lines and 'field' not in ob.all_bound and 'from dataclasses import field' not in imps: imps = (*imps, 'from dataclasses import field')
                 _apply_cross_file_import_edits(edits=edits, mixin_module_name=mixin_parsed.module_name, owner_file_path=owner.file_path, owner_source=owner_source, owner_mod=owner_mod, owner_bindings=ob, mixin_name=mixin_simple, imports_to_add=imps, rationale=rationale)
             else: edits.extend(obsolete_import_edits(snapshot, owner.file_path, dropped_bases, rationale))
-        elif force_positional_fields and field_lines and owner_mod is not None:
+        elif force_field_kw_only is not None and field_lines and owner_mod is not None:
             ob = _TopLevelBindingsCollector(owner_parsed.module_name); ob.collect_module(owner_mod)
             if 'field' not in ob.all_bound:
                 edits.append(_append_import_lines_edit(owner.file_path, owner_source, owner_mod, ob.import_nodes, ('from dataclasses import field',), frozenset(), rationale))

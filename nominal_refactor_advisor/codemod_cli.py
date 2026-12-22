@@ -63,6 +63,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import PushInferredTy
 from nominal_refactor_advisor.refactors.enum_switch_push import PushEnumSwitchToOwnerOperation
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import CollapseHollowHierarchyToEnumOperation
 from nominal_refactor_advisor.refactors.classitis_codemods import CollapseStatefulLeavesToEnumOperation
+from nominal_refactor_advisor.refactors.family_instance_collapse import CollapseFamilyToInstancesOperation
 from nominal_refactor_advisor.refactors.collapse_ast_probe import CollapseShallowAstProbeOperation
 from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation, CollapseWrapperTowerOperation
 from nominal_refactor_advisor.refactors.horizontal_collapse import CollapseHollowSubclassesOperation, MergeParallelClassesOperation, ParallelBoundaryReplacement
@@ -418,18 +419,15 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
                 CodemodProgress.phase(f'round {round_index} wave {wave_num + 1}: interrupted during step {idx + 1}/{len(pending)}; keeping {len(wave_entries)} ready step(s)')
                 break
             except _WAVE_SKIPPABLE_ERRORS as exc:
-                active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
                 _record_skip(item, exc)
                 continue
             except Exception as exc:
-                active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
                 _record_internal_error(item, exc)
                 continue
             if not wave_entries or touched.isdisjoint(wave_touched):
                 wave_entries.append((item, preflight))
                 wave_touched.update(touched)
             else:
-                active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
                 deferred.append(item)
         if not wave_entries:
             if budget_exhausted:
@@ -442,7 +440,7 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
             break
         def _commit_wave_group(entries: Sequence[tuple[_WaveStepSpec, CodemodPlanDocumentPreflight]], group_base: CodemodSourceSnapshot) -> None:
             nonlocal active_snapshot, waves_executed, wave_num
-            if not entries: return
+            if not entries or budget.is_exhausted(): return
             if active_snapshot is group_base: live_entries = list(entries)
             else:
                 live_entries = []
@@ -476,7 +474,7 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
                     _record_skip(live_entries[0][0], wave_exc)
                     return
                 mid = len(live_entries) // 2
-                CodemodProgress.phase(f'round {round_index} wave {wave_num}: combined wave conflict ({type(wave_exc).__name__}); bisecting {len(live_entries)} -> {mid}+{len(live_entries) - mid}')
+                CodemodProgress.phase(f'round {round_index} wave {wave_num}: combined wave conflict ({type(wave_exc).__name__}: {str(wave_exc).splitlines()[0][:160]}); bisecting {len(live_entries)} -> {mid}+{len(live_entries) - mid}')
                 _commit_wave_group(live_entries[:mid], group_base)
                 _commit_wave_group(live_entries[mid:], group_base)
                 return
@@ -1141,6 +1139,7 @@ _declare_target_verb('CollapseWrapperTowerCodemodVerb', _TargetClassCodemodVerb,
 _declare_target_verb('CollapseShadowEnumStrategyCodemodVerb', _TargetClassCodemodVerb, 'collapse-shadow-enum-strategy', CollapseShadowEnumStrategyOperation, 'Fold a stateless shadow-enum strategy hierarchy directly onto its mirrored Enum, rewrite lookup callers, and delete the shadow classes (IMPL-2 / P166)', file_help='Python file declaring the shadow-enum strategy base class', class_help='Qualname of the shadow-enum strategy base class to collapse')
 _declare_target_verb('CollapseHollowToEnumCodemodVerb', _TargetClassCodemodVerb, 'collapse-hollow-to-enum', CollapseHollowHierarchyToEnumOperation, 'Collapse a stateless hollow subclass hierarchy into a single Enum owner, rewriting all references and deleting the hollow leaf classes (P158)', file_help='Python file declaring the hollow hierarchy base class', class_help='Qualname of the base class to collapse into an Enum')
 _declare_single_op_verb('CollapseStatefulLeavesToEnumCodemodVerb', 'collapse-stateful-leaves-to-enum', 'Collapse stateful thin-leaf dataclasses into one parameterized owner + Enum tag, rewriting Union annotations, constructors, isinstance, and match sites', (_cli_arg('target_file', 'Python file declaring the base class'), _cli_arg('target_class', 'Qualname of the base class to parameterize'), _cli_arg('--targets', 'Optional explicit subset of `file:Class` thin leaf targets to collapse', nargs='*', default=[])), lambda args: CollapseStatefulLeavesToEnumOperation(target=_qualified_rewrite_target(args.target_file, args.target_class), subclasses=tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.targets or ()))))
+_declare_single_op_verb('CollapseFamilyToInstancesCodemodVerb', 'collapse-family-to-instances', 'Collapse pure-data / trivial-method leaf subclasses (including cross-file DeclaredFamily / TaskKind / ValueFamily towers) into registered typed instances of their base class in place', (_cli_arg('target_file', 'Python file declaring the base class'), _cli_arg('target_class', 'Qualname of the base class'), _cli_arg('--targets', 'Optional explicit subset of `file:Class` leaf targets to collapse', nargs='*', default=[])), lambda args: CollapseFamilyToInstancesOperation(target=_qualified_rewrite_target(args.target_file, args.target_class), subclasses=tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.targets or ()))))
 _declare_single_op_verb('PushEnumSwitchCodemodVerb', 'push-enum-switch', 'Push an external enum switch (if/elif/match/dict facade) onto a @property or method directly on its owning Enum class (IMPL-2)', (_cli_arg('enum_file', 'Python file declaring the owning Enum class'), _cli_arg('enum_class', 'Qualname of the owning Enum class'), _cli_arg('consumer_file', 'Python file containing the external switch or dict facade'), _cli_arg('switch_line', '1-based start line of the switch statement or dict declaration', type=int), _cli_arg('--method', 'Optional property/method name to create on the Enum owner (auto-derived if omitted)', default='')), lambda args: PushEnumSwitchToOwnerOperation(target=_qualified_rewrite_target(args.enum_file, args.enum_class), consumer_file_path=_resolved_posix(args.consumer_file), switch_line=args.switch_line, method_name=args.method))
 _declare_single_op_verb('PushTypeTestDispatchCodemodVerb', 'push-type-switch', 'Push an external isinstance/type-test switch (IMPL-3) onto polymorphic methods on its tested class family', (_cli_arg('consumer_file', 'Python file containing the type-test switch'), _cli_arg('scope_qualname', 'Qualname of the enclosing function or method'), _cli_arg('switch_line', '1-based start line of the isinstance/type-test switch', type=int), _cli_arg('--base', 'Optional FILE:Class owning base class (auto-inferred from shared ancestor if omitted)', default=''), _cli_arg('--method', 'Optional method name to create or reuse on the class family (auto-derived if omitted)', default=''), _cli_arg('--docstring', 'Optional one-line docstring for the newly created family method', default='')), _build_push_type_switch_op)
 _declare_single_op_verb('CollapseHollowSubclassesCodemodVerb', 'collapse-hollow-subclasses', 'Collapse hollow config-only (or single constant-getter) leaf subclasses into parameterized Base(...) calls and delete the hollow subclasses (P158)', (_cli_arg('target_file', 'Python file declaring the base class'), _cli_arg('target_class', 'Qualname of the base class'), _cli_arg('--targets', 'Optional FILE:Class pairs to collapse (omit to auto-discover all hollow leaf subclasses)', nargs='+', default=())), lambda args: CollapseHollowSubclassesOperation(target=_qualified_rewrite_target(args.target_file, args.target_class), subclasses=tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.targets))))
