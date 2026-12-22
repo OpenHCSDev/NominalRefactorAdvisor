@@ -15,7 +15,7 @@ from nominal_refactor_advisor.class_families.parsed_index import ModuleClassRefe
 from nominal_refactor_advisor.class_index import declared_nominal_base_count
 from nominal_refactor_advisor.class_mro import NativeMroBase, native_root_type
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION, InconsistentDeclaredC3
+from nominal_refactor_advisor.class_overlap import BASES_READ_AT_CREATION, InconsistentDeclaredC3
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
@@ -75,7 +75,8 @@ class ClassAuthorityReferenceProof:
         declaration_bindings = self.symbol_table.binding_statements(authority_name)
         import_binding = self.symbol_table.import_sources_by_name.get(authority_name)
         if self.projection_module.file_path == self.authority.file_path:
-            if not (len(declaration_bindings) == 1 and isinstance(declaration_bindings[0], ast.ClassDef) and (declaration_bindings[0].lineno == self.authority.line) and (declaration_bindings[0].name == authority_name)) or import_binding is not None:
+            auth_line = getattr(self.authority, 'line', self.authority.node.lineno)
+            if not (len(declaration_bindings) == 1 and declaration_bindings[0].lineno == auth_line and (declaration_bindings[0] is self.authority.node or (isinstance(declaration_bindings[0], ast.ClassDef) and declaration_bindings[0].name == authority_name))) or import_binding is not None:
                 raise ValueError(f'Class authority name {authority_name!r} is rebound')
             return None
         if declaration_bindings: raise ValueError(f'Class authority name {authority_name!r} is rebound')

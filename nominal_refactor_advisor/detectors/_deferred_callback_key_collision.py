@@ -29,7 +29,7 @@ def _method_drains_dict_attr(func: ast.FunctionDef | ast.AsyncFunctionDef) -> li
             drained_attrs[attr] = child.lineno
         elif isinstance(child, ast.For):
             targets = {n.id for n in ast.walk(child.target) if isinstance(n, ast.Name)}
-            if targets and any((isinstance(n, ast.Call) and (ident := name_id(n.func)) in targets for stmt in child.body for n in ast.walk(stmt))):
+            if targets and any((isinstance(n, ast.Call) and name_id(n.func) in targets for stmt in child.body for n in ast.walk(stmt))):
                 has_invoking_loop = True
     return list(drained_attrs.items()) if has_invoking_loop else []
 

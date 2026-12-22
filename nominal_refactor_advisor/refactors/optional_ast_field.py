@@ -1121,7 +1121,7 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
             if arg.arg != name: continue
             for ann in ast_field_decoders.declared_annotations(arg):
                 match ann:
-                    case ast.Subscript(slice=ast.Tuple(elts=[elem, ast.Constant(value=Ellipsis)])) if (found := self.ast_classes(elem)): return found
+                    case ast.Subscript(slice=ast.Tuple(elts=[elem, ast.Constant(value=val)])) if val is ... and (found := self.ast_classes(elem)): return found
                     case ast.Subscript(slice=elem) if not isinstance(elem, ast.Tuple) and (found := self.ast_classes(elem)): return found
         return frozenset()
     def annotated_collection(self, name: str) -> bool:

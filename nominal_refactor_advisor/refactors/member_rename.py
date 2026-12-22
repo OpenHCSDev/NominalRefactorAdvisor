@@ -343,7 +343,7 @@ def _callee(func: ast.expr) -> str | None:
 def _enum_value_from_name(declaration: _Declaration) -> bool: return isinstance((value := (declaration.value if isinstance(declaration, (ast.Assign, ast.AnnAssign)) else None)), ast.Call) and _callee(value.func) == 'auto'
 
 def namespace_object(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> ast.expr | None:
-    match (parent := parents.get(node)):
+    match parents.get(node):
         case ast.Subscript(value=owner, slice=key) if key is node: pass
         case ast.Call(func=ast.Attribute(value=owner, attr='get'), args=[key, *_]) if key is node: pass
         case _: return None
@@ -378,11 +378,7 @@ class AnnotatedRenamePayloadMixin:
     def import_mutations(self, file_paths: Iterable[str], *, rationale: str) -> tuple[ModuleImportMutation, ...]: return () if self.add_import is None else tuple((ModuleImportMutation.from_source(file_path=file_path, import_source=self.add_import, rationale=rationale) for file_path in sorted(dict.fromkeys(file_paths))))
 
 def _ann_assign_field_probe(_roots: Iterable[ast.AST], member_name: str):
-    matches: list[ast.AnnAssign] = []
-    for _node in _roots:
-        if isinstance(_node, ast.AnnAssign):
-            if ExpressionReference.decoded(_node.target).identifier == member_name: matches.append(_node)
-    return matches
+    return [_node for _node in _roots if isinstance(_node, ast.AnnAssign) if ExpressionReference.decoded(_node.target).identifier == member_name]
 
 def _find_annotated_member_in_body(body: ast.ClassDef, member_name: str) -> ast.AnnAssign | None: return next(iter(_ann_assign_field_probe(body.body, member_name)), None)
 

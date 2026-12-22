@@ -1628,10 +1628,6 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
     def application_block_reason(self) -> str: return self.planning_horizon.application_block_reason
     @json_report_property()
     def planning_horizon(self) -> FindingRecipePlanningHorizon: return FindingRecipePlanningHorizon.join((record.planning_horizon for record in self.records))
-    @json_report_property()
-    def status_counts(self) -> dict[FindingRecipeSynthesisStatus, int]:
-        statuses = Counter((record.status for record in self.records))
-        return {status: statuses[status] for status in FindingRecipeSynthesisStatus if statuses[status]}
 FindingRecipeSynthesisBoundary = declare_record('FindingRecipeSynthesisBoundary', [('report', 'FindingRecipeSynthesisReport', json_report_field(field_name=FindingRecipeSynthesisReport.payload_key, default_factory=FindingRecipeSynthesisReport))], _bases=(DataclassJsonReport,), kw_only=True)
 @dataclass(frozen=True, kw_only=True)
 class FindingRecipeEvaluation(ABC):

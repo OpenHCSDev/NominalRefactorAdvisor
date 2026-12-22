@@ -148,16 +148,6 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
         source_axis_set = frozenset(source_axes)
         return all((not self.axis_equal(left, right, source_axis_set) or left.value_for(target_axis) == right.value_for(target_axis) for left, right in combinations(self.points, 2)))
     def closure(self, source_axes: Iterable[AxisT]) -> frozenset[AxisT]: return frozenset((axis for axis in self.axes if self.determines(source_axes, axis)))
-    def minimal_determining_sets(self, target_axes: Iterable[AxisT], *, available_axes: Iterable[AxisT] | None=None) -> tuple[frozenset[AxisT], ...]:
-        target_axis_set = frozenset(target_axes)
-        available_axis_tuple = self.axes if available_axes is None else sorted_tuple(frozenset(available_axes), key=repr)
-        bases: list[frozenset[AxisT]] = []
-        for size in range(len(available_axis_tuple) + 1):
-            for candidate in combinations(available_axis_tuple, size):
-                candidate_set = frozenset(candidate)
-                if any((basis <= candidate_set for basis in bases)): continue
-                if target_axis_set <= self.closure(candidate_set): bases.append(candidate_set)
-        return sorted_tuple(bases, key=lambda item: (len(item), tuple(map(repr, item))))
 
 @dataclass(frozen=True)
 class ObjectFamilyShape:

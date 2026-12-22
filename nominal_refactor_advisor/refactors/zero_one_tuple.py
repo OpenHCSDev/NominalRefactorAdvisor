@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
-from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
+from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, rewrite_ast
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import RequiredStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -212,16 +212,14 @@ def _loop_body_escapes_or_suspends(stmts: Sequence[ast.stmt]) -> bool:
     return _contains_super_call(stmts)
 
 def _rewrite_loop_body_names(stmts: Sequence[ast.stmt], loop_var: str, self_alias: str | None) -> tuple[ast.stmt, ...]:
-    class _Rewriter(ast.NodeTransformer):
-        def visit_Name(self, node: ast.Name) -> ast.AST:
-            if isinstance(node.ctx, ast.Load):
-                if node.id == loop_var: return ast.Attribute(value=ast.Name(id='self', ctx=ast.Load()), attr='value', ctx=ast.Load())
-                if self_alias is not None and node.id == 'self': return ast.Name(id=self_alias, ctx=ast.Load())
-            return node
+    def _replace(node: ast.AST) -> ast.AST | None:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id == loop_var: return ast.Attribute(value=ast.Name(id='self', ctx=ast.Load()), attr='value', ctx=ast.Load())
+            if self_alias is not None and node.id == 'self': return ast.Name(id=self_alias, ctx=ast.Load())
+        return None
     rewritten: list[ast.stmt] = []
-    transformer = _Rewriter()
     for stmt in stmts:
-        NeedsInput.fail_if(not isinstance((transformed := transformer.visit(copy.deepcopy(stmt))), ast.stmt), 'loop body rewrite produced non-statement', NeededInput.PROOF)
+        NeedsInput.fail_if(not isinstance((transformed := rewrite_ast(copy.deepcopy(stmt), _replace)), ast.stmt), 'loop body rewrite produced non-statement', NeededInput.PROOF)
         ast.fix_missing_locations(transformed)
         rewritten.append(transformed)
     return tuple(rewritten)
@@ -319,10 +317,10 @@ def _dotted_expr_parts(expression: ast.AST) -> tuple[str, ...] | None:
 def _import_binding_qualified_name(binding_node: ast.AST, bound_name: str) -> str | None:
     if isinstance(binding_node, ast.Import):
         for alias in binding_node.names:
-            if (local := (alias.asname or alias.name.split('.', 1)[0])) == bound_name: return alias.name if alias.asname else alias.name.split('.', 1)[0]
+            if (alias.asname or alias.name.split('.', 1)[0]) == bound_name: return alias.name if alias.asname else alias.name.split('.', 1)[0]
     if isinstance(binding_node, ast.ImportFrom) and binding_node.level == 0 and binding_node.module:
         for alias in binding_node.names:
-            if alias.name != '*' and (local := (alias.asname or alias.name)) == bound_name: return f'{binding_node.module}.{alias.name}'
+            if alias.name != '*' and (alias.asname or alias.name) == bound_name: return f'{binding_node.module}.{alias.name}'
     return None
 
 def _local_import_or_shadow_status(root_name: str, expression: ast.AST, parents: AstParentIndex) -> tuple[bool, str | None]:
@@ -404,7 +402,7 @@ def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str,
         if function.name not in mod.source or not (attr_nodes := (node_index := mod.fact(ModuleNodeIndex)).attributes_by_attr.get(function.name, ())): continue
         reaching_class_ranges: list[tuple[int, int]] = []
         if mod.file_path in reaching_files:
-            reaching_class_ranges.extend(((cls_node.lineno, cls_node.end_lineno or cls_node.lineno) for _cls_idx, cls_node in mod.syntax_index.indexed_nodes_of_type(ast.ClassDef) if (sym := f'{mod.module_name}.{cls_node.name}') in reaching_symbols))
+            reaching_class_ranges.extend(((cls_node.lineno, cls_node.end_lineno or cls_node.lineno) for _cls_idx, cls_node in mod.syntax_index.indexed_nodes_of_type(ast.ClassDef) if f'{mod.module_name}.{cls_node.name}' in reaching_symbols))
         local_owner_qualnames = hierarchy.owner_qualnames_by_file.get(mod.file_path, frozenset())
         for node in attr_nodes:
             parent = node_index.parents.get(node)

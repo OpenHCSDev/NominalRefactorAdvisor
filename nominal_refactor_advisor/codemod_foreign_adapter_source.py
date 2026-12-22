@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import cache, cached_property
 from typing import Self
-from nominal_refactor_advisor.ast_tools import FocusedSiteModuleFamilyMixin, ParsedModule
+from nominal_refactor_advisor.ast_tools import FocusedSiteModuleFamilyMixin, ParsedModule, rewrite_ast
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.refactors.cases_family import body_without_docstring
 from nominal_refactor_advisor.codemod_foreign_family_source import FunctionNode, FunctionRewriteAuthority, ForeignFamilyReference
@@ -24,14 +24,13 @@ PropertyBody = declare_record('PropertyBody', [('expression', 'ast.expr'), ('rec
 
 @cache
 def property_body(adapter: type[ForeignAdapter], name: str) -> PropertyBody | None:
-    match (declaring := next((vars(klass)[name] for klass in adapter.__mro__ if name in vars(klass)), None)):
+    match (next((vars(klass)[name] for klass in adapter.__mro__ if name in vars(klass)), None)):
         case property(fget=function) if function is not None: declaration = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
         case _: return None
     match (declaration, body_without_docstring(declaration.body)):
         case [ast.FunctionDef(args=ast.arguments(args=[receiver, *_])), [ast.Return(value=ast.expr() as expression)]]: return PropertyBody(expression, receiver.arg)
     return None
-SubjectAsNode = declare_record('SubjectAsNode', [('subject', 'str'), ('receiver', 'str')], _bases=(ast.NodeTransformer,), namespace={'visit_Name': lambda self, node: node if node.id != self.subject else ast.Attribute(value=ast.Name(id=self.receiver, ctx=ast.Load()), attr='node', ctx=ast.Load())})
-AdapterPropertyBodies = declare_record('AdapterPropertyBodies', [('family', 'type[ForeignAdapter]')], namespace={'property_names': cached_property(lambda self: tuple(sorted({name for adapter in self.family.adapters() for klass in adapter.__mro__[:adapter.__mro__.index(self.family) + 1] for name, declared in vars(klass).items() if isinstance(declared, property)}))), 'adapters_by_name': cached_property(lambda self: {qualified_name(foreign): adapter for foreign, adapter in self.family.__registry__.items()}), 'implements': lambda self, class_name, name, subject, expression: False if (body := property_body(self.adapters_by_name[class_name], name)) is None else ast.dump(SubjectAsNode(subject, body.receiver).visit(deepcopy(expression))) == ast.dump(body.expression)})
+AdapterPropertyBodies = declare_record('AdapterPropertyBodies', [('family', 'type[ForeignAdapter]')], namespace={'property_names': cached_property(lambda self: tuple(sorted({name for adapter in self.family.adapters() for klass in adapter.__mro__[:adapter.__mro__.index(self.family) + 1] for name, declared in vars(klass).items() if isinstance(declared, property)}))), 'adapters_by_name': cached_property(lambda self: {qualified_name(foreign): adapter for foreign, adapter in self.family.__registry__.items()}), 'implements': lambda self, class_name, name, subject, expression: False if (body := property_body(self.adapters_by_name[class_name], name)) is None else ast.dump(rewrite_ast(deepcopy(expression), lambda n: ast.Attribute(value=ast.Name(id=body.receiver, ctx=ast.Load()), attr='node', ctx=ast.Load()) if isinstance(n, ast.Name) and n.id == subject else None)) == ast.dump(body.expression)})
 
 @cache
 def _adapter_property_bodies(family: type[ForeignAdapter]) -> AdapterPropertyBodies: return AdapterPropertyBodies(family)

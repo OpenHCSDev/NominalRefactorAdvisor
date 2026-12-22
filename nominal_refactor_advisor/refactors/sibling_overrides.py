@@ -40,7 +40,7 @@ from nominal_refactor_advisor.refactors.restated_overrides import HeaderAnnotati
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
-from nominal_refactor_advisor.declared_c3 import c3_merge as _c3_merge
+from nominal_refactor_advisor.class_overlap import c3_merge as _c3_merge
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True)

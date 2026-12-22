@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 from nominal_refactor_advisor.ast_projection import RECEIVER_EXPRESSION_NODES
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation, RequestedImportStatement
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -38,13 +38,10 @@ def _decorator_leaf_name(decorator: ast.expr) -> str | None:
 
 def _rename_first_parameter(statements: Sequence[ast.stmt], param_name: str) -> tuple[ast.stmt, ...]:
     if param_name == 'self': return tuple((copy.deepcopy(stmt) for stmt in statements))
-    class _ParamRenamer(ast.NodeTransformer):
-        def visit_Name(self, node: ast.Name) -> ast.AST: return ast.copy_location(ast.Name(id='self', ctx=node.ctx), node) if node.id == param_name else node
-        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST: return node
-        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST: return node
-        def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST: return node
-    renamer = _ParamRenamer()
-    return tuple((cast(ast.stmt, renamer.visit(copy.deepcopy(stmt))) for stmt in statements))
+    def _replace(node: ast.AST) -> ast.AST | None:
+        if isinstance(node, ast.Name): return ast.copy_location(ast.Name(id='self', ctx=node.ctx), node) if node.id == param_name else node
+        return node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else None
+    return tuple((cast(ast.stmt, rewrite_ast(copy.deepcopy(stmt), _replace, preorder=True)) for stmt in statements))
 
 def _free_loaded_names_of_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
     all_params = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs, *(item for item in (fn.args.vararg, fn.args.kwarg) if item is not None))

@@ -1075,7 +1075,7 @@ def _is_first_own_member_mro_read_invariant(attr_node: ast.Attribute, parents: d
     match (parent, comp):
         case [ast.comprehension(target=ast.Name(id=loop_var), ifs=[cond], is_async=0), ast.GeneratorExp(generators=[only])] if only is parent: pass
         case _: return False
-    match (call := parents.get(comp)):
+    match parents.get(comp):
         case ast.Call(func=ast.Name(id='next'), args=[first_arg, *_], keywords=[]) if first_arg is comp: pass
         case _: return False
     if not (member_name := _vars_membership_attr(cond, loop_var)): return False
@@ -1094,7 +1094,7 @@ def _is_first_own_member_mro_read_invariant(attr_node: ast.Attribute, parents: d
 def _is_unique_keyed_dict_mro_read(attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST]) -> bool:
     if not (isinstance((gen_comp := parents.get(attr_node)), ast.comprehension) and gen_comp.iter is attr_node) or not isinstance((gen_exp := parents.get(gen_comp)), ast.GeneratorExp) or (fn := _enclosing_function(gen_exp, parents)) is None:
         return False
-    match (assign := parents.get(gen_exp)):
+    match parents.get(gen_exp):
         case ast.Assign(targets=[ast.Name(id=gen_var)], value=val) if val is gen_exp: pass
         case _: return False
     loop_stmt: ast.For | None = None
@@ -1124,7 +1124,7 @@ def _class_body_may_bind_instance_of_guard(snapshot: CodemodSourceSnapshot, sym:
     return False
 
 def _is_annotation_matched_mro_loop_invariant(attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST], *, snapshot: CodemodSourceSnapshot, before: tuple[str, ...], after: tuple[str, ...]) -> bool:
-    match (loop := parents.get(attr_node)):
+    match parents.get(attr_node):
         case ast.For(target=ast.Name(id=owner_var), iter=iterated, body=[ast.Assign(targets=[ast.Name(id=decl_var)], value=ann_expr), ast.For(body=[ast.Match(subject=ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='vars'), args=[ast.Name(id=vars_owner)], keywords=[]), attr='get'), args=[ast.Name()], keywords=[]), cases=[ast.match_case(pattern=ast.MatchClass() | ast.MatchAs(pattern=ast.MatchClass()))])], orelse=[])], orelse=[]) if iterated is attr_node and vars_owner == owner_var:
             pass
         case _: return False
@@ -1134,7 +1134,7 @@ def _is_annotation_matched_mro_loop_invariant(attr_node: ast.Attribute, parents:
     return tuple((c for c in before if _class_body_may_bind_instance_of_guard(snapshot, c))) == tuple((c for c in after if _class_body_may_bind_instance_of_guard(snapshot, c)))
 
 def _is_subclass_filtered_mro_comp_invariant(attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST], *, snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, before: tuple[str, ...], after: tuple[str, ...]) -> bool:
-    match (comp_gen := parents.get(attr_node)):
+    match parents.get(attr_node):
         case ast.comprehension(target=ast.Name(id=loop_var), iter=iterated, ifs=[cond], is_async=0) if iterated is attr_node: pass
         case _: return False
     base_expr: ast.expr | None = None
@@ -1156,7 +1156,7 @@ def _is_first_family_member_mro_read_invariant(attr_node: ast.Attribute, parents
         case [ast.comprehension(target=ast.Name(id=base_var), iter=iterated, ifs=[], is_async=0), ast.GeneratorExp(elt=ast.Name(id=elt_var), generators=[first_gen, ast.comprehension(target=ast.Name(id=member_var), iter=ast.Attribute(value=family_expr, attr='members') | ast.Call(func=ast.Attribute(value=family_expr, attr='members'), args=[], keywords=[]), ifs=[ast.Compare(left=ast.Name(id=lhs), ops=[ast.Is()], comparators=[ast.Name(id=rhs)])], is_async=0)])] if iterated is attr_node and first_gen is gen0 and (elt_var in (base_var, member_var)) and ({lhs, rhs} == {base_var, member_var}):
             pass
         case _: return False
-    match (call := parents.get(comp)):
+    match parents.get(comp):
         case ast.Call(func=ast.Name(id='next'), args=[first_arg, *_], keywords=[]) if first_arg is comp: pass
         case _: return False
     if (witness := snapshot.module_binding_proof.reference_or_builtin_witness_at(owner_module, family_expr, line=len(owner_module.source.splitlines()) + 1)) is None: return False

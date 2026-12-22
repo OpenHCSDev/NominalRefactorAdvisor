@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import ClassVar
 from nominal_refactor_advisor.class_identity_observations import ClassNameSpelling, DeclaredIdentities, EnumValueSpelling, IdentityPositions, LookupSpelling, IdentitySpelling, MemberSpelling, ModuleSpelling, NameImport, TypeSpelling
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -82,14 +82,14 @@ class DeclarationReferenceOperation(SourceReprovedOperation):
         references = {SpanRewrite.span(rewrite.node): rewrite for rewrite in rewrites if not isinstance(rewrite, (ImportedNamesRewrite, InsertedImportsRewrite))}
         imports = {SpanRewrite.span(rewrite.statement): rewrite for rewrite in rewrites if isinstance(rewrite, ImportedNamesRewrite)}
         insertions = {SpanRewrite.span(rewrite.node): rewrite for rewrite in rewrites if isinstance(rewrite, InsertedImportsRewrite)}
-        class Substituted(ast.NodeTransformer):
-            def visit(self, node: ast.AST) -> ast.AST | list[ast.AST]:
-                if isinstance(node, ast.expr) and (rewrite := references.get(SpanRewrite.span(node))) is not None: return rewrite.expected(node)
-                if not isinstance(node, ast.stmt): return super().visit(node)
-                added = imports.get(SpanRewrite.span(node))
-                visited = added.extended(node) if isinstance(node, ast.ImportFrom) and added is not None else super().visit(node)
-                return visited if (inserted := insertions.get(SpanRewrite.span(node))) is None else [visited, *inserted.inserted]
-        expected = ast.dump(Substituted().visit(ast.parse(source)))
+        def _substitute(node: ast.AST) -> ast.AST | list[ast.AST] | None:
+            if isinstance(node, ast.expr) and (rewrite := references.get(SpanRewrite.span(node))) is not None: return rewrite.expected(node)
+            if not isinstance(node, ast.stmt): return None
+            added = imports.get(SpanRewrite.span(node))
+            visited = added.extended(node) if isinstance(node, ast.ImportFrom) and added is not None else rewrite_ast(node, _substitute, preorder=True) if (inserted := insertions.get(SpanRewrite.span(node))) is not None else None
+            if visited is None: return None
+            return visited if (inserted := insertions.get(SpanRewrite.span(node))) is None else [visited, *inserted.inserted]
+        expected = ast.dump(rewrite_ast(ast.parse(source), _substitute, preorder=True))  # type: ignore[arg-type]
         NeedsInput.fail_if(ast.dump(ast.parse(rewritten)) != expected, 'the rewrite would change more than the spelled declarations', NeededInput.PROOF)
 
 @dataclass(frozen=True, kw_only=True)

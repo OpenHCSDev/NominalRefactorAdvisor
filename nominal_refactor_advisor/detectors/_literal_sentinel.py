@@ -85,7 +85,7 @@ class LiteralSentinelCoercionDetector(IssueDetector):
             if 'class ' not in mod.source or not any((base in mod.source for base in _ENUM_BASE_NAMES)): continue
             with mod.transient_ast() as tree:
                 for cls_node in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and any((_simple_name(b) in _ENUM_BASE_NAMES for b in cls_node.bases))):
-                    for node in (n for stmt in cls_node.body for n in ast.walk(stmt) if isinstance(n, ast.Assign) and len(n.targets) == 1 and (tname := _simple_name(n.targets[0]))):
+                    for node in (n for stmt in cls_node.body for n in ast.walk(stmt) if isinstance(n, ast.Assign) and len(n.targets) == 1 and _simple_name(n.targets[0])):
                         ok, lit = _domain_literal(node.value)
                         if ok: enum_values[lit].append((f'{cls_node.name}.{_simple_name(node.targets[0])}', mod.module_name))
         reader_index = MemberReaderIndex.from_modules_for_names(modules, frozenset((name for loc, attr_name, _, _ in hits for name in (attr_name, loc.symbol.rpartition('.')[2]) if name and not name.startswith('_'))))

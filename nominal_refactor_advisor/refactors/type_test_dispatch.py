@@ -2935,7 +2935,8 @@ class TautologicalTypeTestProof:
         site = site.with_tautological_conjunction()
         arm = site.arms[0]
         NeedsInput.fail_if(not arm.is_plain_tautological_arm() or not _is_pure_subject(site.subject), f'type test at {source_path}:{test_line} is not a tautological guard', NeededInput.PROOF)
-        NeedsInput.fail_if(isinstance(site.subject, ast.Name) and site.subject.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function), f'`{site.subject.id}` is a function parameter; defensive runtime guards on parameters are retained', NeededInput.PROOF)
+        if isinstance(site.subject, ast.Name) and site.subject.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function):
+            raise NeedsInput(f'`{site.subject.id}` is a function parameter; defensive runtime guards on parameters are retained', NeededInput.PROOF)
         parents = snapshot.parsed_module_for_source_path(source_path).fact(ModuleNodeIndex).parents
         index = snapshot.required_class_family_index
         classes_by_symbol = index.classes_by_symbol

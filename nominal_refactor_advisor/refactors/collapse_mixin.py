@@ -14,7 +14,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceSpanEdit
-from nominal_refactor_advisor.declared_c3 import InconsistentDeclaredC3, c3_merge as _c3_merge
+from nominal_refactor_advisor.class_overlap import InconsistentDeclaredC3, c3_merge as _c3_merge
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput

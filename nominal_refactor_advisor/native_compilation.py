@@ -1431,8 +1431,6 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     def type_constructor_slot(self, declaration: NativeClassMroDeclaration) -> NativeTypeConstructorSlot: raise ValueError('Actual native constructor slot remains unproved')
     def root_type_dictionary_normalization(self, fields: Mapping[NativeDictionaryKey, type]) -> NativeTypeDictionaryNormalization: raise ValueError('Native root type dictionary normalization remains unproved')
     def require_type_dictionary_copy(self) -> None: raise ValueError('Native type dictionary creation remains unproved')
-    def require_type_descriptor_storage(self, name: str, constructor: NativeDeclaration) -> None: raise ValueError('Native type descriptor storage remains unproved')
-    def require_plain_instance_field(self, name: str) -> None: raise ValueError('Native plain instance field storage remains unproved')
     def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None: raise ValueError('Native cached descriptor construction remains unproved')
     def require_owner_independent_wrapping(self, declaration: NativeDeclaration) -> None: raise ValueError('Native owner-independent wrapping remains unproved')
     def require_dictionary_class_lookup(self, declaration_type: type) -> None: raise ValueError('Native dictionary class-key lookup remains unproved')
@@ -1662,21 +1660,10 @@ class CPythonCreationBackend(NativeCreationBackend):
     def type_constructor_slot(self, declaration: NativeClassMroDeclaration) -> NativeTypeConstructorSlot:
         if (address := self._type_constructor_slot_getter(self._type_storage_owner(declaration), self._type_constructor_slot_id)) is None: raise ValueError('Native type has no constructor slot')
         return NativeTypeConstructorSlot(self, declaration, address)
-    def require_type_descriptor_storage(self, name: str, constructor: NativeDeclaration) -> None:
-        self.require_dictionary_key(name)
-        self.require_descriptor_wrapping(constructor)
-        self.require_type_dictionary_copy()
-        if self.class_construction_fields(frozenset((name,))): raise ValueError("Type construction field storage remains unproved")
-        if NativeClassMroDeclaration(type).member_owner(name) is not None: raise ValueError("Native metaclass member precedence remains unproved")
     def require_type_dictionary_copy(self) -> None:
         self.require_static_type_mro(type)
         self.require_static_type_mro(dict)
         self._require_running_backend("Type storage")
-    def require_plain_instance_field(self, name: str) -> None:
-        self.require_dictionary_key(name)
-        self.require_static_type_mro(object)
-        if self.compiler_identity != CompilerIdentity.running(): raise ValueError('Instance storage requires its actual interpreter backend')
-        if name in self.implicit_instance_members or NativeClassMroDeclaration(object).member_owner(name) is not None: raise ValueError('Native object member storage remains unproved')
     def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None:
         if declaration not in CachedPropertyDescriptor.native_declarations: raise ValueError("Cached wrapping has no supported descriptor declaration")
         CachedPropertyDescriptor.require_current_source()

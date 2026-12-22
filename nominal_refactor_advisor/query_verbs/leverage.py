@@ -20,7 +20,7 @@ from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.class_index import CompactModuleClassProjection, CompactModuleClassProjectionFamily, build_compact_class_family_index, repository_settled_projections
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates
+from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates, split_camel_tokens
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, NameExpression
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -78,7 +78,7 @@ _THIN_MODULE_MAX_LINES, _THIN_MODULE_MAX_SYMBOLS, _DEFAULT_FULL_MAX_MODULES = 12
 _PhaseT = TypeVar('_PhaseT')
 
 
-type _LeverageAstCache = tuple[dict[str, tuple[str, ast.Module] | None], dict[str, tuple[str, dict[int, ast.ClassDef]]], dict[str, frozenset[str]]]
+type _LeverageAstCache = tuple[dict[str, tuple[str, ast.Module] | None], dict[str, tuple[str, dict[int, ast.ClassDef]]], dict[str, frozenset[str]], dict[str, str | None]]
 _ACTIVE_LEVERAGE_AST_SESSION: ContextVar[_LeverageAstCache | None] = ContextVar('_ACTIVE_LEVERAGE_AST_SESSION', default=None)
 
 
@@ -87,7 +87,7 @@ def _leverage_ast_session() -> Iterator[_LeverageAstCache]:
     if (existing := _ACTIVE_LEVERAGE_AST_SESSION.get()) is not None:
         yield existing
         return
-    session: _LeverageAstCache = ({}, {}, {})
+    session: _LeverageAstCache = ({}, {}, {}, {})
     token = _ACTIVE_LEVERAGE_AST_SESSION.set(session)
     try: yield session
     finally: _ACTIVE_LEVERAGE_AST_SESSION.reset(token)
@@ -100,14 +100,29 @@ def _with_leverage_ast_session[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
     return _wrapped
 
 
+def _read_module_text_safe(path: str | Path) -> str | None:
+    key = str(path)
+    if (session := _ACTIVE_LEVERAGE_AST_SESSION.get()) is not None:
+        if key in session[3]: return session[3][key]
+        if key in session[0]:
+            cached = session[0][key]
+            text = None if cached is None else cached[0]
+            session[3][key] = text
+            return text
+    try: text = Path(path).read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError): text = None
+    if session is not None: session[3][key] = text
+    return text
+
+
 def _parse_module_source_safe(path: str | Path) -> tuple[str, ast.Module] | None:
     key = str(path)
     if (session := _ACTIVE_LEVERAGE_AST_SESSION.get()) is not None and key in session[0]: return session[0][key]
-    try:
-        text = Path(path).read_text(encoding='utf-8')
-        result: tuple[str, ast.Module] | None = (text, ast.parse(text, filename=key))
-    except (OSError, SyntaxError, UnicodeDecodeError):
-        result = None
+    if (text := _read_module_text_safe(path)) is None:
+        result: tuple[str, ast.Module] | None = None
+    else:
+        try: result = (text, ast.parse(text, filename=key))
+        except SyntaxError: result = None
     if session is not None: session[0][key] = result
     return result
 
@@ -741,7 +756,7 @@ def _find_dead_private_methods(ctx: _LeverageContext, subtrees: Sequence[str], *
     cand_names = frozenset(item[2] for item in cands)
     str_refs: set[str] = set()
     for p in (*(str(m.source_path) for m in index.modules), *(str(m.source_path) for s in ctx.siblings for m in s.modules)):
-        if (parsed := _parse_module_source_safe(p)) is None or not any(n in parsed[0] for n in cand_names): continue
+        if (text := _read_module_text_safe(p)) is None or not any(n in text for n in cand_names) or (parsed := _parse_module_source_safe(p)) is None: continue
         for node in ast.walk(parsed[1]):
             if isinstance(node, ast.Name) and node.id in cand_names: str_refs.add(node.id)
             elif isinstance(node, ast.Attribute) and node.attr in cand_names: str_refs.add(node.attr)
@@ -1040,7 +1055,7 @@ def _find_enum_switch_pushes(index: RepositoryQueryIndex, subtrees: Sequence[str
         erel = index.relpath(ea)
         for rp in sorted(crels):
             ca = str((index.root / rp).resolve())
-            if (parsed := _parse_module_source_safe(ca)) is None or er.short_name not in parsed[0]: continue
+            if (ctext := _read_module_text_safe(ca)) is None or er.short_name not in ctext or (parsed := _parse_module_source_safe(ca)) is None: continue
             for lead in discover_pushable_enum_switches_in_module(parsed[1], parsed[0], ca, er.short_name, valid_m, skip_line_range=(er.start_line, er.stop_line) if ca == ea else None):
                 if (k := (ef, ca, lead.start_line)) in seen: continue
                 seen.add(k)
@@ -1370,8 +1385,7 @@ def _find_dead_and_thin_modules(ctx: _LeverageContext, subtrees: Sequence[str], 
         for other in (*(m for m in index.modules), *(m for s in ctx.siblings for m in s.modules)):
             if other.source_path in seen_paths: continue
             seen_paths.add(other.source_path)
-            try: otext = Path(other.source_path).read_text(encoding='utf-8')
-            except (OSError, UnicodeDecodeError): continue
+            if (otext := _read_module_text_safe(other.source_path)) is None: continue
             for cn in tuple(dead_names - mentioned):
                 if other.import_name != cn and cn in otext: mentioned.add(cn)
             for pn, cn in pref_to_dead.items():
@@ -1432,8 +1446,41 @@ def _find_dead_and_thin_modules(ctx: _LeverageContext, subtrees: Sequence[str], 
     return (dead_rows, thin_rows)
 
 
+def _has_wrapper_tower_seed(index: RepositoryQueryIndex) -> bool:
+    tokens_by_fqn = {fqn: toks for fqn, cls in index.classes_by_fqn.items() if not cls.is_dynamic_factory and (toks := split_camel_tokens(cls.short_name))}
+    by_norm: dict[tuple[str, ...], set[str]] = defaultdict(set)
+    for fqn, toks in tokens_by_fqn.items(): by_norm[tuple(t.lower() for t in toks)].add(fqn)
+    children_by_fqn: dict[str, set[str]] = defaultdict(set)
+    for fqn, cls in index.classes_by_fqn.items():
+        for bfqn in cls.resolved_bases: children_by_fqn[bfqn].add(fqn)
+    for fqn, cls in index.classes_by_fqn.items():
+        if cls.is_dynamic_factory or len(cls.raw_bases) != 1 or len(cls.resolved_bases) != 1: continue
+        ctoks = tokens_by_fqn.get(fqn)
+        if not ctoks: continue
+        curr_fqn, curr_cls, curr_toks = fqn, cls, ctoks
+        visited = {fqn}
+        layers: list[str] = []
+        spans: list[tuple[str, ...]] = []
+        while len(curr_cls.raw_bases) == 1 and len(curr_cls.resolved_bases) == 1:
+            pfqn = curr_cls.resolved_bases[0]
+            if pfqn in visited or (pcls := index.classes_by_fqn.get(pfqn)) is None or pcls.is_dynamic_factory or (ptoks := tokens_by_fqn.get(pfqn)) is None: break
+            p_len, c_len = len(ptoks), len(curr_toks)
+            if c_len <= p_len: break
+            p_norm, c_norm = tuple(t.lower() for t in ptoks), tuple(t.lower() for t in curr_toks)
+            span = curr_toks[:c_len - p_len] if c_norm[-p_len:] == p_norm else curr_toks[p_len:] if c_norm[:p_len] == p_norm else None
+            if span is None: break
+            layers.append(curr_fqn)
+            spans.append(span)
+            visited.add(pfqn)
+            curr_fqn, curr_cls, curr_toks = pfqn, pcls, ptoks
+        if len(spans) >= 2 and all(children_by_fqn.get(layers[i], set()) <= {layers[i - 1]} for i in range(1, len(layers))) and all(bool(by_norm.get(tuple(t.lower() for t in sp), set()) - visited) for sp in spans):
+            return True
+    return False
+
+
 def _find_wrapper_tower_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[_CollapseRow]:
     index = ctx.index
+    if not _has_wrapper_tower_seed(index): return []
     projs: list[CompactModuleClassProjection] = []
     fcache = InstalledModule.current_family_cache_dir()
     for m in index.modules:
@@ -1500,7 +1547,7 @@ def _find_single_caller_wrapper_collapses(ctx: _LeverageContext, subtrees: Seque
         if (needle_attr := screened.external_attr_needle()):
             if any(r[1] not in clines for r in ext_refs): continue
             needle = f'.{needle_attr}'
-            if any((mp := str(index.module_source_path(m.import_name))) != cpath and (pp := _parse_module_source_safe(mp)) is not None and needle in pp[0] and any(isinstance(n, ast.Attribute) and n.attr == needle_attr for n in ast.walk(pp[1])) for m in index.modules): continue
+            if any((mp := str(index.module_source_path(m.import_name))) != cpath and (mt := _read_module_text_safe(mp)) is not None and needle in mt and (pp := _parse_module_source_safe(mp)) is not None and any(isinstance(n, ast.Attribute) and n.attr == needle_attr for n in ast.walk(pp[1])) for m in index.modules): continue
         same = c.owner_module == cmod
         cloc = max(c.stop_line - c.start_line + 1, 1)
         rows.append(_CollapseRow(f'{rel}:{c.start_line}', -min(max(cloc // 6, 4), 18), -1, wpath, f'nra codemod collapse-single-caller-wrapper --root {index.root} {rel} {c.local_qualname}', ('collapse-single-caller-wrapper', wpath, c.local_qualname), c.fqn, c.local_qualname, extra={'caller_scope': cscope, 'collapse_mode': screened.mode_name, 'class_loc': cloc, 'confidence_bonus': screened.confidence_bonus(same_file=same), 'same_file': same}))
@@ -1652,7 +1699,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     is_ad = dv == 'adopt-mixin'
                     _add(2, ds, dv, -((len(dto.classes) - 1) * max(len(dto.shared_fields), 3) - (0 if is_ad else 3)), 0 if is_ad else 1, 10 if is_ad else 4)
         if wants_hoist:
-            scls = [r for r in index.classes_by_fqn.values() if not r.is_dynamic_factory and (not norm_sub or matches_subtrees(index.relpath(index.module_source_path(r.owner_module)), norm_sub))]
+            scls = [r for r in index.classes_by_fqn.values() if not norm_sub or matches_subtrees(index.relpath(index.module_source_path(r.owner_module)), norm_sub)]
             hfloor = -max(min_loc, 1)
             for kind, min_m in ((MemberKind, 2), (MethodKind, 1)):
                 grid = SharedDeclarations(index, kind, scls)

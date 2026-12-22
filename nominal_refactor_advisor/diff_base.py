@@ -1818,7 +1818,7 @@ def _newly_orphaned_attribute_read_findings(head_modules: ParsedModuleSet, base_
     effective_abstract_cache: dict[str, bool] = {}
     def is_effectively_abstract(cls: str) -> bool:
         if (cached := effective_abstract_cache.get(cls)) is not None: return cached
-        if (record := index.classes_by_fqn[cls]).is_abstract:
+        if index.classes_by_fqn[cls].is_abstract:
             effective_abstract_cache[cls] = True
             return True
         implemented: set[str] = set()

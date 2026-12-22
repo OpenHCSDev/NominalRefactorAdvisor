@@ -128,7 +128,7 @@ def namespace_feeds_get_type_hints_localns(node: ast.AST, parents: dict[ast.AST,
             case ast.Call(func=ast.Name(id='dict'), args=[only], keywords=[]) if only is current: current = parent
             case ast.BinOp(op=ast.BitOr()): current = parent
             case ast.keyword(arg='localns'):
-                match (call := parents.get(parent)):
+                match parents.get(parent):
                     case ast.Call(func=ast.Name(id='get_type_hints') | ast.Attribute(attr='get_type_hints')): return True
                 return False
             case _: return False
@@ -424,9 +424,7 @@ class ClassCreationProof:
         if not self.bases_unchanged(): self.require_no_ancestor_direct_subclass_reads()
         for code, roles in self.creation_code():
             if code.owner is not None and code.owner.symbol == PYDANTIC_MODEL_METACLASS: self.require_pydantic_model_metaclass_unchanged(code)
-            else:
-                if code.owner is not None and code.owner.symbol == 'metaclass_registry.declared_family.FamilyMeta' and False: continue
-                self.reads(code, roles).require()
+            else: self.reads(code, roles).require()
     def require_no_ancestor_direct_subclass_reads(self) -> None:
         family_symbols = frozenset((self.composer.symbol, *(indexed.symbol for indexed in self.ancestry)))
         changed = self.changed_direct_bases_for_membership()
@@ -1011,7 +1009,7 @@ class CreationReads:
             case _: return False
         inside = frozenset(ast.walk(loop))
         if any((isinstance(node, ast.Name) and node.id in bound_vars and (node not in inside) for node in ast.walk(self.code.node))): return False
-        match (first := (guard.values[0] if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else guard)):
+        match (guard.values[0] if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else guard):
             case ast.Call(func=ast.Attribute(value=ast.Name(id=tested), attr='startswith'), args=[prefix_expr], keywords=[]) if tested == key: prefix = self._resolved_constant_str(prefix_expr)
             case _: return False
         if not prefix or any((auto.startswith(prefix) for auto in AUTO_CLASS_NAMESPACE_KEYS)) or self._namespace_mutated_outside(ns, inside) or any((name.startswith(prefix) for name in self.proof.moved)): return False
@@ -1246,7 +1244,7 @@ class CreationReads:
                         if isinstance(node, ast.Name) and node.id == visited:
                             match (node_parent := self.parents.get(node)):
                                 case ast.Attribute(value=v, attr='__dict__') if v is node:
-                                    match (sub := self.parents.get(node_parent)):
+                                    match self.parents.get(node_parent):
                                         case ast.Subscript(value=d, slice=slice_expr) if d is node_parent and self.text(slice_expr) == name: continue
                                         case _: return False
                                 case ast.Attribute(value=v, attr=attr) if v is node and attr in INTROSPECTION: return False
@@ -1351,11 +1349,11 @@ class CreationReads:
         match (comp := self.parents.get(attribute)):
             case ast.comprehension(target=ast.Name(id=visited), iter=iterated, ifs=[guard, *_], is_async=0) if iterated is attribute: pass
             case _: return False
-        match (enclosing := self.parents.get(comp)):
+        match self.parents.get(comp):
             case ast.GeneratorExp(elt=ast.Name(id=out), generators=[only]) | ast.ListComp(elt=ast.Name(id=out), generators=[only]) | ast.SetComp(elt=ast.Name(id=out), generators=[only]) if only is comp and out == visited:
                 pass
             case _: return False
-        match (first := (guard.values[0] if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else guard)):
+        match (guard.values[0] if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else guard):
             case ast.Compare(left=ast.Name(id=key_name), ops=[ast.In()], comparators=[ast.Attribute(value=ast.Name(id=dict_owner), attr='__dict__', ctx=ast.Load()) | ast.Call(func=ast.Name(id='vars'), args=[ast.Name(id=dict_owner)], keywords=[])]) if dict_owner == visited:
                 pass
             case _: return False
@@ -1452,7 +1450,7 @@ class CreationReads:
             case ast.comprehension(target=ast.Name(id=key), iter=iterated, ifs=[guard, *_], is_async=0) if iterated is call: pass
             case ast.For(target=ast.Name(id=key), iter=iterated, body=[ast.If(test=guard, orelse=[])], orelse=[]) if iterated is call and self._leaked_loop_read(loop, (key,)) is None: pass
             case _: return None
-        match (first := (guard.values[0] if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else guard)):
+        match (guard.values[0] if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else guard):
             case ast.Call(func=ast.Attribute(value=ast.Name(id=tested), attr='startswith'), args=[prefix_expr], keywords=[]) if tested == key:
                 if (single := self._resolved_constant_str(prefix_expr)) is not None: return (single,) if single else None
                 match prefix_expr:
@@ -1774,7 +1772,7 @@ class BaseDropReads(OrderPreservingReads):
         if isinstance((loop := self.parents.get(target)), ast.Tuple) and loop.elts and (loop.elts[0] is target) and (len(loop.elts) == 2): target, loop, items = (loop, self.parents.get(loop), True)
         else: items = False
         if not isinstance(loop, _ITERATING_LOOP_NODES) or loop.target is not target: return False
-        match (walked := loop.iter):
+        match loop.iter:
             case ast.Call(func=ast.Attribute(value=namespace, attr='items'), args=[], keywords=[]) if items: pass
             case ast.Call(func=ast.Attribute(value=namespace, attr='keys'), args=[], keywords=[]) if not items: pass
             case namespace if not items: pass
@@ -1954,7 +1952,7 @@ class BaseDropReads(OrderPreservingReads):
         return frozenset(kept) if kept else None
     def _reduced_metaclass_filter_kept(self, call: ast.Call) -> bool:
         if (owner := self.code.owner) is None: return False
-        match (parent := self.parents.get(call)):
+        match self.parents.get(call):
             case ast.Assign(targets=[ast.Name(id=result_name)], value=assigned) if assigned is call: pass
             case ast.AnnAssign(target=ast.Name(id=result_name), value=assigned) if assigned is call: pass
             case _: return False
@@ -1978,7 +1976,7 @@ class BaseDropReads(OrderPreservingReads):
                                 case ast.Compare(left=ast.Name(id=tested), ops=[ast.IsNot()], comparators=[sentinel_expr]) if tested == elem_var:
                                     if (sentinel_symbol := self.proof.resolved(owner, sentinel_expr, self.proof.module_end(owner))) is None: return False
                                 case _: return False
-                        match (comp_parent := self.parents.get(comp)):
+                        match self.parents.get(comp):
                             case ast.Assign(targets=[ast.Name(id=roots_name)], value=v) if v is comp: pass
                             case ast.AnnAssign(target=ast.Name(id=roots_name), value=v) if v is comp: pass
                             case _: return False

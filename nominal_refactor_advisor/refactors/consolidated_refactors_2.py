@@ -507,7 +507,7 @@ def _derive_collection_rhs(value_expr: ast.expr, family: _ClosedFamilyModel, *, 
             dict_keys, const_repr = uniform_dict
             if (canonical_dict := family.derive_canonical_dict_expr(dict_keys, const_repr)) is not None: return canonical_dict
             for attr_name in common_attrs:
-                if dict_keys == (attr_vals := tuple((dict(member.string_attrs)[attr_name] for member in family.members))): return f'{{member.{attr_name}: {const_repr} for member in {family.classes_expr()}}}'
+                if dict_keys == tuple((dict(member.string_attrs)[attr_name] for member in family.members)): return f'{{member.{attr_name}: {const_repr} for member in {family.classes_expr()}}}'
         if (uniform_class_dict := _extract_uniform_class_key_dict(value_expr)) is not None:
             dict_classes, const_repr = uniform_class_dict
             if dict_classes == ordered_classes: return family.derive_uniform_class_dict_expr(const_repr)
@@ -517,7 +517,7 @@ def _derive_collection_rhs(value_expr: ast.expr, family: _ClosedFamilyModel, *, 
             if (canonical_keys := family.derive_canonical_keys_expr(shape, items, order_independent=order_independent)) is not None: return canonical_keys
             if shape.matches_items(items, ordered_classes, order_independent=order_independent): return family.derive_class_names_expr(shape)
             for attr_name in common_attrs:
-                if shape.matches_items(items, (attr_vals := tuple((dict(member.string_attrs)[attr_name] for member in family.members))), order_independent=order_independent):
+                if shape.matches_items(items, (tuple((dict(member.string_attrs)[attr_name] for member in family.members))), order_independent=order_independent):
                     return shape.comprehension_expr(f'member.{attr_name} for member in {family.classes_expr()}')
     if (member_expr := family.derive_member_collection_expr(value_expr, order_independent=order_independent)) is not None: return member_expr
     raise NeedsInput(f'literal collection does not match the exact closed members/keys of `{family.authority_name}`', NeededInput.PROOF)

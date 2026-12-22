@@ -71,7 +71,7 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
     @classmethod
     def existing_pure_owner(cls, index: RepositoryQueryIndex, block: SharedBlock, import_cache: dict[str, frozenset[str]]) -> str | None:
         if not (decl_names := frozenset((d.name for d in block.declarations))): return None
-        candidates: list[tuple[int, int, str]] = [(len(rec.resolved_bases), rec.stop_line - rec.start_line, fqn) for fqn in block.classes if not ((rec := index.classes_by_fqn.get(fqn)) is None or '.' in rec.local_qualname or frozenset((m[0] for m in rec.members if not (m[0].startswith('__') and m[0].endswith('__')))) != decl_names) if not ((other_mods := ({index.classes_by_fqn[other].owner_module for other in block.classes if other != fqn and other in index.classes_by_fqn} - {rec.owner_module})) and SharedDeclarations.transitive_internal_imports_for(index, rec.owner_module, import_cache) & other_mods or any((fqn in index.c3_mro(other) for other in block.classes if other != fqn)))]
+        candidates: list[tuple[int, int, str]] = [(len(rec.resolved_bases), rec.stop_line - rec.start_line, fqn) for fqn in block.classes if not ((rec := index.classes_by_fqn.get(fqn)) is None or '.' in rec.local_qualname or frozenset((m[0] for m in rec.members if not (m[0].startswith('__') and m[0].endswith('__')))) != decl_names) if not (any((other != fqn and (other_rec := index.classes_by_fqn.get(other)) is not None and other_rec.owner_module == rec.owner_module and other_rec.start_line < rec.start_line for other in block.classes)) or (other_mods := ({index.classes_by_fqn[other].owner_module for other in block.classes if other != fqn and other in index.classes_by_fqn} - {rec.owner_module})) and SharedDeclarations.transitive_internal_imports_for(index, rec.owner_module, import_cache) & other_mods or any((fqn in index.c3_mro(other) for other in block.classes if other != fqn)))]
         if not candidates: return None
         candidates.sort()
         return candidates[0][2]
@@ -257,7 +257,7 @@ class SharedDeclarations:
         self.declared: dict[str, frozenset[Declaration]] = {}
         self._buckets: dict[type[_ClassLayout], list[str]] = defaultdict(list)
         for record in classes:
-            if record.is_dynamic_factory or (bucket := kind.layout_bucket(index, record)) is None: continue
+            if (bucket := kind.layout_bucket(index, record)) is None: continue
             self._buckets[bucket].append(record.fqn)
             self.declared[record.fqn] = frozenset(kind.declarations(index, record))
         holders: dict[tuple[type[_ClassLayout], Declaration], set[str]] = defaultdict(set)
@@ -366,6 +366,8 @@ class SharedDeclarations:
                 pairs.append((block, [AdoptMixinArguments.verb_name, '--base', self._selector(pure_owner), '--targets', *adopters, '--drop-member', ','.join((item.name for item in block.declarations))]))
                 claimed_cells |= cells
                 continue
+            regular_classes = tuple(fqn for fqn in block.classes if not self.index.classes_by_fqn[fqn].is_dynamic_factory)
+            if len(regular_classes) < 2: continue
             tokens = self.kind.name_tokens(block.declarations)
             stem_parts: list[str] = []
             total_len = 0
@@ -382,8 +384,8 @@ class SharedDeclarations:
                 counter += 1
             used_names.add(candidate)
             target_name = candidate
-            dest_path, ordered_sources = self.choose_acyclic_destination(self.index, block.classes, target_name, import_cache, preferred_modules=self.kind.preferred_destination_modules(self.index, block.declarations))
-            pairs.append((block, self.kind.chain_step_args(block.declarations, ordered_sources, f'{dest_path}:{target_name}', partial=len(block.classes) >= 3)))
+            dest_path, ordered_sources = self.choose_acyclic_destination(self.index, regular_classes, target_name, import_cache, preferred_modules=self.kind.preferred_destination_modules(self.index, block.declarations))
+            pairs.append((block, self.kind.chain_step_args(block.declarations, ordered_sources, f'{dest_path}:{target_name}', partial=len(regular_classes) >= 3)))
             claimed_cells |= cells
         return pairs
     def chain_steps(self, blocks: Sequence[SharedBlock], *, limit: ResultLimit) -> list[list[str]]: return [step for _block, step in self.chain_step_pairs(blocks, limit=limit)]

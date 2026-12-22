@@ -18,9 +18,8 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.field_order_reads import FieldOrderReads
 from nominal_refactor_advisor.class_index import ClassBodyDeclarationKind, ClassCreationOrderProof, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactRepositoryPublicExposureIndex, DataclassFrozenness, installed_class_declarations_declaration
 from nominal_refactor_advisor.class_symbols import followed_reexports
-from nominal_refactor_advisor.class_mro import NativeMroBase, namespace_read_native
-from nominal_refactor_advisor.declared_c3 import DeclaredC3
-from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.class_mro import DeclarationMroType, NativeMroBase, RuntimeProofBases, namespace_read_native
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.class_references import ClassReferenceRole, CompactClassReference
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
 from nominal_refactor_advisor.receipts import KeywordCuredReceipt, Receipt, ScoredByReceipts
@@ -383,10 +382,86 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
 @ScanCache.cached
 def _base_class_overlap_verdicts_slots() -> dict[bool, tuple[ClassOverlapVerdicts, tuple[tuple[str, str, bool], ...], dict[tuple[str, str], tuple[bool, tuple[ClassOverlapCandidate, ...]]]]]: return {}
 
+BASES_READ_AT_CREATION = frozenset(('typing.Protocol', 'typing_extensions.Protocol'))
+
+class InconsistentDeclaredC3(NeedsInput): """Python refused a declared base order, distinct from missing creation proof."""
+
+def c3_merge(sequences: Sequence[Sequence[str]]) -> tuple[str, ...] | None:
+    result: list[str] = []
+    active = [list(seq) for seq in sequences if seq]
+    while active:
+        candidate = next((seq[0] for seq in active if not any((seq[0] in other[1:] for other in active))), None)
+        if candidate is None: return None
+        result.append(candidate)
+        active = [seq[1:] if seq[0] == candidate else seq for seq in active if seq[0] != candidate or len(seq) > 1]
+    return tuple(result)
+
 @dataclass(frozen=True)
-class ClassOverlapVerdicts(DeclaredC3):
+class ClassOverlapVerdicts:
     projections: tuple[CompactModuleClassProjection, ...]
     class_index: CompactClassFamilyIndex
+    def declared(self, symbol: str) -> CompactIndexedClass:
+        NeedsInput.fail_if((indexed := self.ancestor(symbol)) is None, f'`{symbol}` has no declaration the scan or an installed `.py`/`.pyi` source holds (searched repo `.venv`, `VIRTUAL_ENV`, `sys.path`, and user site-packages; install the package or its `.pyi` stubs in the repo `.venv` or set `VIRTUAL_ENV`/`PYTHONPATH`)', NeededInput.PROOF)
+        return indexed
+    def bases(self, symbol: str) -> tuple[str, ...]:
+        declared = self.declared(symbol)
+        named_bases = [qualified_name if NativeMroBase.for_qualified_name(qualified_name) or namespace_read_native(qualified_name) else self.declared(qualified_name).symbol for reference in declared.base_references for qualified_name in ('.'.join(reference.resolved_parts),)]
+        if (implicit_base := declared.implicit_base_name) is not None: named_bases.append(implicit_base)
+        return tuple(named_bases) or (NativeMroBase.OBJECT.value,)
+    @cached_property
+    def inert_types(self) -> dict[str, type]: return {}
+    def inert(self, symbol: str) -> type:
+        if symbol not in self.inert_types:
+            native = RuntimeProofBases().foreign_base(symbol)
+            self.inert_types[symbol] = native if native is not None else self.composed(symbol, self.bases(symbol))
+        return self.inert_types[symbol]
+    def composed(self, symbol: str, bases: tuple[str, ...]) -> type:
+        try: return DeclarationMroType.from_declaration(self.declared(symbol), tuple((self.inert(base) for base in bases)))
+        except TypeError as refused:
+            raise InconsistentDeclaredC3(f"`{symbol.rpartition('.')[2]}` has no C3 order with bases " + ', '.join((f"`{base.rpartition('.')[2]}`" for base in bases)), NeededInput.PROOF) from refused
+    @staticmethod
+    def entry_symbol(entry: type) -> str:
+        if isinstance(entry, DeclarationMroType): return entry.declaration.symbol
+        return entry.__name__ if (native := NativeMroBase.for_python_type(entry)) is None else native.value
+    def _inert_with(self, symbol: str, overrides: Mapping[str, tuple[str, ...]], built: dict[str, type]) -> type:
+        if symbol in built: return built[symbol]
+        if symbol not in overrides and (native := RuntimeProofBases().foreign_base(symbol)) is not None:
+            built[symbol] = native
+            return native
+        bases = overrides[symbol] if symbol in overrides else self.bases(symbol)
+        base_types = tuple((self._inert_with(base, overrides, built) for base in bases))
+        if symbol not in overrides and all((base_type is self.inert_types.get(base) for base, base_type in zip(bases, base_types, strict=True))):
+            entry = self.inert(symbol)
+        else:
+            try: entry = DeclarationMroType.from_declaration(self.declared(symbol), base_types)
+            except TypeError as refused:
+                raise InconsistentDeclaredC3(f"`{symbol.rpartition('.')[2]}` has no C3 order with bases " + ', '.join((f"`{base.rpartition('.')[2]}`" for base in bases)), NeededInput.PROOF) from refused
+        built[symbol] = entry
+        return entry
+    def _require_created_order(self, symbol: str, entry: type) -> tuple[str, ...]:
+        mro = entry.__mro__
+        declared_ancestors = tuple((ancestor.declaration for ancestor in mro if isinstance(ancestor, DeclarationMroType)))
+        try: self.creation.require_order(declared_ancestors)
+        except NeedsInput as unproved: raise NeedsInput(f"`{symbol.rpartition('.')[2]}` has no proved created order: {unproved}", *unproved.needs) from unproved
+        for_python_type = NativeMroBase.for_python_type
+        return tuple((ancestor.declaration.symbol if isinstance(ancestor, DeclarationMroType) else native.value if (native := for_python_type(ancestor)) is not None else ancestor.__name__ for ancestor in mro))
+    def linearized(self, symbol: str, bases: tuple[str, ...] | None=None) -> tuple[str, ...]: return self._require_created_order(symbol, self.inert(symbol) if bases is None else self.composed(symbol, bases))
+    def linearized_with(self, symbol: str, overrides: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]: return self._require_created_order(symbol, self._inert_with(symbol, overrides, {}))
+    def restated_bases(self, symbol: str, plain: Sequence[bool], leading: tuple[str, ...]=()) -> tuple[tuple[int, str], ...]:
+        listed = self.bases(symbol)
+        kept = tuple((base for base in (*leading, *listed) if base != NativeMroBase.OBJECT.value))
+        whole = self.linearized(symbol, kept)
+        restated: list[tuple[int, str]] = []
+        for index, (base, droppable) in enumerate(zip(listed, plain)):
+            if not droppable or base in BASES_READ_AT_CREATION: continue
+            without = tuple((other for other in kept if other != base))
+            if (supplier := next((other for other in without if base in self.linearized(other)[1:]), None)) is None: continue
+            try: order = self.linearized(symbol, without)
+            except NeedsInput: continue
+            if order == whole:
+                kept = without
+                restated.append((index, supplier))
+        return tuple(restated)
     @cached_property
     def _family_mro_universes(self) -> dict[str, frozenset[str] | None]: return {}
     @cached_property

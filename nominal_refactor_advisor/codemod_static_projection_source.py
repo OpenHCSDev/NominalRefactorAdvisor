@@ -136,7 +136,7 @@ def _module_may_bind_loaded_projection(parsed_module: ParsedModule, families: tu
     has_attribute_assign = False
     pending: list[ast.stmt] = list(parsed_module.module.body)
     while pending:
-        match (statement := pending.pop()):
+        match pending.pop():
             case ast.ImportFrom(module=imported_module, level=level, names=aliases):
                 if (resolved := identity.resolve_import_from_module(imported_module=imported_module, level=level)) and (mod := sys.modules.get(resolved)) is not None:
                     for alias in aliases:

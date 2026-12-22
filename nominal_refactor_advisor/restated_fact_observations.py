@@ -471,7 +471,7 @@ KEYS = 'keys'
 
 def mapping_of(node: ast.expr) -> tuple[ast.expr, bool] | None:
     match node:
-        case ast.Call(func=ast.Attribute(value=receiver, attr=KEYS), args=[]): return (receiver, True)
+        case ast.Call(func=ast.Attribute(value=receiver, attr=attr), args=[]) if attr == KEYS: return (receiver, True)
         case ast.Call(func=ast.Name(id=name), args=[inner]) if name in WRAPPERS:
             if (keys_of := mapping_of(inner)) is not None: return keys_of
             if isinstance(inner, (ast.Name, ast.Attribute, ast.Subscript)): return (inner, False)
@@ -520,10 +520,8 @@ class ExactKeySetSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 return
 
 ForeignAbsenceSite = declare_record('ForeignAbsenceSite', [('owner', 'ProbeOwner')], _bases=(RestatingSite,))
-ForeignAbsenceSiteModule = declare_record('ForeignAbsenceSiteModule', [('sites', 'tuple[ForeignAbsenceSite, ...]')], _bases=(RestatingSiteModule,))
 
-class ForeignAbsenceSiteFamily(RestatingSiteFamily[ForeignAbsenceSiteModule]):
-    item_type = ForeignAbsenceSiteModule
+class ForeignAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ForeignAbsenceSite]:
         index = parsed_module.syntax_index
@@ -590,7 +588,7 @@ class ForwardingFacadeSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         return ''
     @classmethod
     def forward(cls, member: ast.FunctionDef, held: frozenset[str]) -> tuple[str, str, str] | None:
-        match (body := [statement for statement in member.body if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))]):
+        match ([statement for statement in member.body if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))]):
             case [ast.Return(value=value)] if value is not None: pass
             case _: return None
         match (value, [ast.unparse(decorator) for decorator in member.decorator_list]):
@@ -727,8 +725,6 @@ class ModuleReferenceFacts:
     @property
     def is_package_entry_file(self) -> bool: return self.module_identity.is_package_init or Path(self.file_path).name == '__main__.py'
 
-_PathAttrVisitor = declare_member('_PathAttrVisitor', (ast.NodeVisitor,), matches=lambda self, node: bool(self.visit(node)), generic_visit=lambda self, node: False, visit_Attribute=lambda self, node: node.attr == 'path')
-_PATH_ATTR_VISITOR = _PathAttrVisitor()
 
 class PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[object, type[PathJoinMethod]]] = {}
@@ -740,7 +736,7 @@ class PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
     def matches(cls, node: ast.Attribute, arg_count: int) -> bool: raise NotImplementedError
 
 _JoinpathMethod = declare_member('_JoinpathMethod', (PathJoinMethod,), attr='joinpath', matches=classmethod(lambda cls, node, arg_count: arg_count >= 1))
-_OsPathJoinMethod = declare_member('_OsPathJoinMethod', (PathJoinMethod,), attr='join', matches=classmethod(lambda cls, node, arg_count: arg_count >= 2 and _PATH_ATTR_VISITOR.matches(node.value)))
+_OsPathJoinMethod = declare_member('_OsPathJoinMethod', (PathJoinMethod,), attr='join', matches=classmethod(lambda cls, node, arg_count: arg_count >= 2 and isinstance(node.value, ast.Attribute) and node.value.attr == 'path'))
 
 class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
     item_type = ModuleReferenceFacts

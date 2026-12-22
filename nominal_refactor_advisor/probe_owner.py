@@ -239,7 +239,7 @@ class MethodOwnerReceiverProof:
         match (parent := parents.get(receiver_expr)):
             case ast.Attribute(value=value, attr=attr) if value is receiver_expr and attr == method_name: pass
             case _: return False
-        match (grandparent := parents.get(parent)):
+        match parents.get(parent):
             case ast.Compare(ops=ops) if any((isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in ops)): pass
             case _: return False
         found_method = False

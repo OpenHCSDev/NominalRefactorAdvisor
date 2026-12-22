@@ -9,7 +9,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, cast
 from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
-from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
+from nominal_refactor_advisor.ast_tools import rewrite_ast, walk_function_body_nodes
 from nominal_refactor_advisor.carrier_collapse import CarrierCollapseCallEdge, CarrierCollapseParticipant, ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -25,14 +25,6 @@ from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenc
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_index import AstTargetDigest
 
-
-class _NameLoadToAttrTransformer(ast.NodeTransformer):
-    def __init__(self, carrier_name: str, fields_by_param: Mapping[str, str]) -> None:
-        self._carrier_name, self._fields_by_param = carrier_name, fields_by_param
-
-    def visit_Name(self, node: ast.Name) -> ast.expr:
-        if (field_name := self._fields_by_param.get(node.id)) is None or not isinstance(node.ctx, ast.Load): return node
-        return ast.copy_location(ast.Attribute(value=ast.Name(id=self._carrier_name, ctx=ast.Load()), attr=field_name, ctx=ast.Load()), node)
 
 
 @dataclass(frozen=True)
@@ -143,9 +135,9 @@ class _ClosedCarrierCollapseSourceRewrite:
         rewritten.keywords = [kw for kw in rewritten.keywords if kw.arg not in mapped]
         for src_sym in edge.carrier_source_participant_symbols:
             rw = by_sym[src_sym]
-            xf = _NameLoadToAttrTransformer(rw.carrier_param, rw.fields_by_param)
-            rewritten.args = [cast(ast.expr, xf.visit(a)) for a in rewritten.args]
-            rewritten.keywords = [ast.keyword(arg=kw.arg, value=cast(ast.expr, xf.visit(kw.value))) for kw in rewritten.keywords]
+            _rep = lambda n, cn=rw.carrier_param, fbp=rw.fields_by_param: ast.copy_location(ast.Attribute(value=ast.Name(id=cn, ctx=ast.Load()), attr=fn, ctx=ast.Load()), n) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and (fn := fbp.get(n.id)) is not None else None
+            rewritten.args = [cast(ast.expr, rewrite_ast(a, _rep)) for a in rewritten.args]
+            rewritten.keywords = [ast.keyword(arg=kw.arg, value=cast(ast.expr, rewrite_ast(kw.value, _rep))) for kw in rewritten.keywords]
         rewritten.keywords.append(ast.keyword(arg=carrier_params[edge.callee_symbol], value=edge.carrier_value_reference(carrier_params).as_expression()))
         return SourceTextSpanReplacement.from_offsets(start_offset=so, end_offset=eo, replacement_source=ast.unparse(rewritten))
 

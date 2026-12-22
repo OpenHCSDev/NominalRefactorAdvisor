@@ -154,10 +154,7 @@ class _TopLevelImportSectionScanner:
             case _: self.saw_bootstrap = True
 
 def _function_def_collector(_root: ast.AST):
-    functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-    for _node in iter_ast_preorder(_root):
-        if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)): functions.append(_node)
-    return functions
+    return [_node for _node in iter_ast_preorder(_root) if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef))]
 
 def _direct_local_import_collector(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[ImportStatement, int]]:
     (imports): list[tuple[ImportStatement, int]] = []

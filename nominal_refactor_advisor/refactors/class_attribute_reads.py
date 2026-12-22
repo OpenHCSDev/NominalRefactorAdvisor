@@ -350,7 +350,7 @@ class ClassAttributeReaders:
             return False
         if (annotations := ([arg.annotation for arg in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs) if arg.arg == receiver.id and arg.annotation is not None] + [st.annotation for st in ast.walk(scope) if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.target.id == receiver.id and self._in_own_function_scope(scope, parents, st)])):
             return all(self._is_non_type_annotation(module, ann) for ann in annotations)
-        if not isinstance((owner := parents.get(scope)), ast.ClassDef) or any(isinstance(d, ast.Name) and d.id in ('classmethod', 'staticmethod') for d in scope.decorator_list): return False
+        if not isinstance(parents.get(scope), ast.ClassDef) or any(isinstance(d, ast.Name) and d.id in ('classmethod', 'staticmethod') for d in scope.decorator_list): return False
         positional_index = next((idx for idx, a in enumerate((*scope.args.posonlyargs, *scope.args.args)) if a.arg == receiver.id), None)
         kwonly_name = receiver.id if positional_index is None and any(a.arg == receiver.id for a in scope.args.kwonlyargs) else None
         if positional_index is None and kwonly_name is None: return False

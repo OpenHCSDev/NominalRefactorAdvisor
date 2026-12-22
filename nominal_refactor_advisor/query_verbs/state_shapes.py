@@ -755,7 +755,7 @@ def dto_overlap_hoist_steps(index: RepositoryQueryIndex, dto_overlaps: Sequence[
         candidate_set = frozenset(candidate_names)
         by_dc_mode: dict[tuple[bool, bool], list[str]] = defaultdict(list)
         for cls_fqn in dto.classes:
-            if not (cls_fqn in claimed_classes or (rec := index.classes_by_fqn.get(cls_fqn)) is None or rec.is_dynamic_factory or (not rec.is_dataclass_class) or ('.' in rec.local_qualname) or (len({df[0] for df in rec.dataclass_fields} & candidate_set) < net_positive_floor)):
+            if not (cls_fqn in claimed_classes or (rec := index.classes_by_fqn.get(cls_fqn)) is None or (not rec.is_dataclass_class) or ('.' in rec.local_qualname) or (len({df[0] for df in rec.dataclass_fields} & candidate_set) < net_positive_floor)):
                 by_dc_mode[rec.is_frozen, rec.kw_only_default].append(cls_fqn)
         ordered_buckets = [bucket for bucket in sorted(by_dc_mode.values(), key=len, reverse=True) if len(bucket) >= 2]
         selected_group: tuple[tuple[str, ...], tuple[str, ...]] | None = None
@@ -778,6 +778,10 @@ def dto_overlap_hoist_steps(index: RepositoryQueryIndex, dto_overlaps: Sequence[
             results.append((dto, 'adopt-mixin', ('adopt-mixin', '--base', f'{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}', '--targets', *tuple((f'{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}' for f in group_tuple if f != pure_owner)), '--drop-member', ','.join(shared_names))))
             claimed_classes.update(group_tuple)
             continue
+        if any(index.classes_by_fqn[f].is_dynamic_factory for f in group_tuple):
+            regular = tuple(f for f in group_tuple if not index.classes_by_fqn[f].is_dynamic_factory)
+            if len(regular) < 2: continue
+            group_tuple = regular
         stem = ''.join((_pascal_token(n) for n in shared_names[:2])) or 'SharedDto'
         base_name = stem if stem.endswith('Fields') else f'{stem}Fields'
         candidate = base_name

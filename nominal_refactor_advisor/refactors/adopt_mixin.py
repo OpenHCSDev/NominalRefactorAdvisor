@@ -167,8 +167,158 @@ def dataclass_mro_inheritance_violation(snapshot: CodemodSourceSnapshot, mro_ord
             return f'dataclass `{leaf_symbol}` would place non-default positional field `{field_name}` after defaulted field `{first_default}` (raises TypeError at import unless `kw_only=True`)'
     return None
 
-def _mixin_provides_member(snapshot: CodemodSourceSnapshot, mixin_class: ResolvedClassTarget, mixin_symbol: str, member_name: str) -> bool:
-    if member_name in _class_body_member_names(mixin_class.node): return True
+_DYNAMIC_FACTORY_CALLEE_NAMES = frozenset({'declare_member', 'declare_record', 'declare_dataclass_member', 'make_dataclass', 'new_class'})
+_DYNAMIC_DECORATOR_CALLEE_NAMES = frozenset({'register_member', 'register_record', 'register_dataclass_member'})
+_DYNAMIC_FACTORY_META_KWARGS = frozenset({'_bases', 'bases', '_class_kw', '_ann', 'frozen', 'slots', 'kw_only', 'namespace', 'eq', 'order', 'unsafe_hash', 'init', 'repr', 'match_args'})
+
+def _format_base_tuple(items: tuple[str, ...]) -> str:
+    return '()' if not items else f'({items[0]},)' if len(items) == 1 else f"({', '.join(items)})"
+
+def _call_callee_name(call: ast.Call) -> str | None:
+    match call.func:
+        case ast.Name(id=name): return name
+        case ast.Attribute(attr=name): return name
+    return None
+
+def _delete_comma_item_span(source: str, start: int, end: int, container_start: int, container_end: int) -> tuple[int, int]:
+    after = end
+    while after < container_end and source[after] in ' \t\r\n': after += 1
+    if after < container_end and source[after] == ',':
+        after += 1
+        while after < container_end and source[after] in ' \t': after += 1
+        return (start, after)
+    before = start
+    while before > container_start and source[before - 1] in ' \t\r\n': before -= 1
+    if before > container_start and source[before - 1] == ',': return (before - 1, end)
+    return (start, end)
+
+@dataclass(frozen=True)
+class _DynamicFactoryClassTarget:
+    file_path: str
+    qualname: str
+    name: str
+    node: ast.Assign | ast.FunctionDef | ast.AsyncFunctionDef
+    call: ast.Call
+    callee_name: str
+    symbol: str
+    @classmethod
+    def from_rewrite_target(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget) -> _DynamicFactoryClassTarget | None:
+        if '.' in target.qualname: return None
+        try: parsed = snapshot.parsed_module_for_source_path(target.file_path)
+        except ValueError: return None
+        for stmt in parsed.module.body:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == target.qualname and isinstance(stmt.value, ast.Call) and (callee := _call_callee_name(stmt.value)) in _DYNAMIC_FACTORY_CALLEE_NAMES:
+                if (symbol := snapshot.class_symbol_for(file_path=parsed.file_path, qualname=target.qualname)) is None: return None
+                return cls(file_path=parsed.file_path, qualname=target.qualname, name=target.qualname, node=stmt, call=stmt.value, callee_name=callee, symbol=symbol)
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == target.qualname:
+                for dec in stmt.decorator_list:
+                    if isinstance(dec, ast.Call) and (callee := _call_callee_name(dec)) in _DYNAMIC_DECORATOR_CALLEE_NAMES:
+                        if (symbol := snapshot.class_symbol_for(file_path=parsed.file_path, qualname=target.qualname)) is None: return None
+                        return cls(file_path=parsed.file_path, qualname=target.qualname, name=target.qualname, node=stmt, call=dec, callee_name=callee, symbol=symbol)
+        return None
+    def required_symbol(self, snapshot: CodemodSourceSnapshot) -> str: return self.symbol
+    def symbol_in(self, snapshot: CodemodSourceSnapshot) -> str: return self.symbol
+    @property
+    def line(self) -> int: return self.node.lineno
+    def _fields_expr(self) -> ast.Tuple | ast.List | None:
+        if self.callee_name in ('declare_record', 'register_record'):
+            for idx in (2, 1):
+                if idx < len(self.call.args) and isinstance(self.call.args[idx], (ast.Tuple, ast.List)): return self.call.args[idx]
+        elif self.callee_name == 'make_dataclass' and len(self.call.args) >= 2 and isinstance(self.call.args[1], (ast.Tuple, ast.List)):
+            return self.call.args[1]
+        return None
+    def own_member_names(self) -> frozenset[str]:
+        names = {kw.arg for kw in self.call.keywords if kw.arg and kw.arg not in _DYNAMIC_FACTORY_META_KWARGS}
+        if self.callee_name in _DYNAMIC_DECORATOR_CALLEE_NAMES and len(self.call.args) >= 3 and isinstance(self.call.args[2], ast.Constant) and isinstance(self.call.args[2].value, str):
+            names.add(self.call.args[2].value)
+        if (fields_expr := self._fields_expr()) is not None:
+            for elt in fields_expr.elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str): names.add(elt.value)
+                elif isinstance(elt, (ast.Tuple, ast.List)) and elt.elts and isinstance(elt.elts[0], ast.Constant) and isinstance(elt.elts[0].value, str): names.add(elt.elts[0].value)
+        for kw in self.call.keywords:
+            if kw.arg == 'namespace' and isinstance(kw.value, ast.Dict):
+                for key in kw.value.keys:
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str): names.add(key.value)
+        return frozenset(names)
+    def rewrite_edits(self, source: str, geometry: SourceTextGeometry, *, placement: type[MixinPlacement] | None, mixin_name: str, drop_members: frozenset[str], rationale: str) -> tuple[NominalSourceEdit, ...]:
+        call_start, call_end = geometry.required_node_offsets(self.call)
+        replacements: list[SourceTextSpanReplacement] = []
+        if placement is not None:
+            bases_kw_name = 'bases' if self.callee_name in ('make_dataclass', 'new_class') else '_bases'
+            bases_kw = next((kw for kw in self.call.keywords if kw.arg == bases_kw_name), None)
+            def _tuple_items(expr: ast.expr) -> tuple[str, ...]:
+                if isinstance(expr, (ast.Tuple, ast.List)):
+                    return tuple((source[s:e].strip() for elt in expr.elts for s, e in (geometry.required_node_offsets(elt),) if source[s:e].strip() not in _OBJECT_BASE_SPELLINGS))
+                item = source[geometry.required_node_offsets(expr)[0]:geometry.required_node_offsets(expr)[1]].strip()
+                return () if item in _OBJECT_BASE_SPELLINGS else (item,)
+            if bases_kw is not None:
+                s, e = geometry.required_node_offsets(bases_kw.value)
+                replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=s, end_offset=e, replacement_source=_format_base_tuple(placement.placed(mixin_name, _tuple_items(bases_kw.value)))))
+            elif self.callee_name == 'new_class' and len(self.call.args) >= 2:
+                s, e = geometry.required_node_offsets(self.call.args[1])
+                replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=s, end_offset=e, replacement_source=_format_base_tuple(placement.placed(mixin_name, _tuple_items(self.call.args[1])))))
+            elif self.callee_name in ('declare_member', 'declare_dataclass_member') and len(self.call.args) >= 2 and isinstance(self.call.args[0], ast.Constant) and isinstance(self.call.args[0].value, str) and isinstance(self.call.args[1], (ast.Tuple, ast.List)):
+                s, e = geometry.required_node_offsets(self.call.args[1])
+                replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=s, end_offset=e, replacement_source=_format_base_tuple(placement.placed(mixin_name, _tuple_items(self.call.args[1])))))
+            else:
+                kept = _tuple_items(self.call.args[0]) if self.callee_name in ('declare_member', 'declare_dataclass_member', 'register_member') and self.call.args and not (isinstance(self.call.args[0], ast.Constant) and isinstance(self.call.args[0].value, str)) else ()
+                insert_pos = call_end - 1
+                prefix = '' if source[:insert_pos].rstrip().endswith((',', '(')) else ', '
+                replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=insert_pos, end_offset=insert_pos, replacement_source=f'{prefix}{bases_kw_name}={_format_base_tuple(placement.placed(mixin_name, kept))}'))
+        if drop_members:
+            dropped_found: set[str] = set()
+            for kw in self.call.keywords:
+                if kw.arg in drop_members:
+                    ks, ke = geometry.required_node_offsets(kw)
+                    ds, de = _delete_comma_item_span(source, ks, ke, call_start, call_end - 1)
+                    replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=ds, end_offset=de, replacement_source=''))
+                    dropped_found.add(kw.arg)
+            if (fields_expr := self._fields_expr()) is not None:
+                fs, fe = geometry.required_node_offsets(fields_expr)
+                kept_field_srcs: list[str] = []
+                removed_any = False
+                for elt in fields_expr.elts:
+                    fname = elt.value if isinstance(elt, ast.Constant) and isinstance(elt.value, str) else elt.elts[0].value if isinstance(elt, (ast.Tuple, ast.List)) and elt.elts and isinstance(elt.elts[0], ast.Constant) and isinstance(elt.elts[0].value, str) else None
+                    if fname in drop_members:
+                        dropped_found.add(fname)
+                        removed_any = True
+                    else:
+                        es, ee = geometry.required_node_offsets(elt)
+                        kept_field_srcs.append(source[es:ee])
+                if removed_any:
+                    open_ch, close_ch = ('[', ']') if isinstance(fields_expr, ast.List) else ('(', ')')
+                    rendered = f'{open_ch}{close_ch}' if not kept_field_srcs else f'({kept_field_srcs[0]},)' if len(kept_field_srcs) == 1 and open_ch == '(' else f"{open_ch}{', '.join(kept_field_srcs)}{close_ch}"
+                    replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=fs, end_offset=fe, replacement_source=rendered))
+            for kw in self.call.keywords:
+                if kw.arg == 'namespace' and isinstance(kw.value, ast.Dict):
+                    ns_s, ns_e = geometry.required_node_offsets(kw.value)
+                    kept_pairs: list[str] = []
+                    removed_ns = False
+                    for key, val in zip(kw.value.keys, kw.value.values):
+                        if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value in drop_members:
+                            dropped_found.add(key.value)
+                            removed_ns = True
+                        elif key is not None:
+                            ks2, _ = geometry.required_node_offsets(key)
+                            _, ve2 = geometry.required_node_offsets(val)
+                            kept_pairs.append(source[ks2:ve2])
+                    if removed_ns:
+                        replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=ns_s, end_offset=ns_e, replacement_source='{' + ', '.join(kept_pairs) + '}'))
+            if (unremovable := sorted((drop_members & self.own_member_names()) - dropped_found)):
+                raise NeedsInput(f'Cannot drop dynamic-factory member(s) {unremovable} from {self.qualname!r}', NeededInput.SOURCE_CHANGE)
+        return () if not replacements else geometry.physical_edits(file_path=self.file_path, replacements=replacements, rationale=rationale)
+
+def _resolve_adopt_target(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget) -> ResolvedClassTarget | _DynamicFactoryClassTarget:
+    try: return ResolvedClassTarget.from_rewrite_target(snapshot, target)
+    except ValueError:
+        if (dynamic := _DynamicFactoryClassTarget.from_rewrite_target(snapshot, target)) is not None: return dynamic
+        raise
+
+def _target_own_member_names(target: ResolvedClassTarget | _DynamicFactoryClassTarget) -> frozenset[str]:
+    return target.own_member_names() if isinstance(target, _DynamicFactoryClassTarget) else _class_body_member_names(target.node)
+
+def _mixin_provides_member(snapshot: CodemodSourceSnapshot, mixin_class: ResolvedClassTarget | _DynamicFactoryClassTarget, mixin_symbol: str, member_name: str) -> bool:
+    if member_name in _target_own_member_names(mixin_class): return True
     verdicts = snapshot.class_overlap_verdicts
     for ancestor_symbol in snapshot.required_class_family_index.ancestor_symbols(mixin_symbol):
         if (ancestor_body := verdicts.bodies.classes_by_symbol.get(ancestor_symbol)) is not None and member_name in ancestor_body.member_binding_names: return True
@@ -195,7 +345,8 @@ def _winner_reads_declarations(_snapshot: CodemodSourceSnapshot, _lineage: tuple
     classes = _snapshot.required_class_family_index.classes_by_symbol
     for symbol in dict.fromkeys(_lineage):
         if symbol not in classes: continue
-        body = ResolvedClassTarget.from_rewrite_target(_snapshot, SourceRewriteTarget.for_symbol(classes[symbol].file_path, classes[symbol].qualname)).node.body
+        try: body = ResolvedClassTarget.from_rewrite_target(_snapshot, SourceRewriteTarget.for_symbol(classes[symbol].file_path, classes[symbol].qualname)).node.body
+        except ValueError: continue
         yield from (statement for statement in body if declares(statement, member))
 
 def _winner_reads_proof(_snapshot: CodemodSourceSnapshot, _adopter: ResolvedClassTarget, _lineage: tuple[str, ...], _proofs: dict[str, tuple[MroResolvedMember, ...]], member: str) -> tuple[MroResolvedMember, ...]:
@@ -285,7 +436,8 @@ class _ClassBodyAttributesCollector:
 def _adopted_self_attribute_contract_class_node(_snapshot: CodemodSourceSnapshot, _class_nodes: dict[str, ast.ClassDef], symbol: str) -> ast.ClassDef | None:
     if symbol in _class_nodes: return _class_nodes[symbol]
     if (indexed := _snapshot.required_class_family_index.classes_by_symbol.get(symbol)) is None: return None
-    node = ResolvedClassTarget.from_rewrite_target(_snapshot, SourceRewriteTarget.for_symbol(indexed.file_path, indexed.qualname)).node
+    try: node = ResolvedClassTarget.from_rewrite_target(_snapshot, SourceRewriteTarget.for_symbol(indexed.file_path, indexed.qualname)).node
+    except ValueError: return None
     _class_nodes[symbol] = node
     return node
 
@@ -355,10 +507,11 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         snapshot = context.execution_snapshot()
         self.source_edits_from_snapshot(snapshot)
-        return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
+        target = _resolve_adopt_target(snapshot, self.target)
+        return () if isinstance(target, _DynamicFactoryClassTarget) else (ast_target_authority_claim_from_target(target, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         if not self.adopters: raise ValueError('AdoptMixinOperation requires at least one adopter target')
-        mixin_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
+        mixin_class = _resolve_adopt_target(snapshot, self.target)
         mixin_symbol = mixin_class.required_symbol(snapshot)
         if '.' in mixin_class.qualname: raise ValueError('Adopted mixin base class must be a top-level declaration')
         if mixin_symbol in BASES_READ_AT_CREATION: raise ValueError(f'Cannot adopt creation-time direct base {mixin_symbol!r}')
@@ -387,17 +540,17 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 raise ValueError(f'Cannot replace {old_name!r} with {new_name!r}: mixin {mixin_symbol!r} does not declare or inherit {new_name!r}')
         family_index = snapshot.required_class_family_index
         mixin_ancestors = frozenset(family_index.ancestor_symbols(mixin_symbol))
-        adopter_classes: list[tuple[ResolvedClassTarget, str, bool]] = []
+        adopter_classes: list[tuple[ResolvedClassTarget | _DynamicFactoryClassTarget, str, bool]] = []
         seen_adopter_symbols: set[str] = set()
         for adopter_target in self.adopters:
-            if (adopter_symbol := (adopter_class := ResolvedClassTarget.from_rewrite_target(snapshot, adopter_target)).required_symbol(snapshot)) in seen_adopter_symbols: continue
+            if (adopter_symbol := (adopter_class := _resolve_adopt_target(snapshot, adopter_target)).required_symbol(snapshot)) in seen_adopter_symbols: continue
             seen_adopter_symbols.add(adopter_symbol)
             if adopter_symbol == mixin_symbol: raise ValueError(f'Cannot adopt {mixin_symbol!r} onto itself')
             if adopter_symbol in mixin_ancestors: raise ValueError(f'Adopting {mixin_symbol!r} onto its ancestor {adopter_symbol!r} would create an inheritance cycle')
             if not (already_inherits := (mixin_symbol in family_index.ancestor_symbols(adopter_symbol))) and (mixin_class.file_path == adopter_class.file_path and mixin_class.node.lineno > adopter_class.node.lineno):
                 raise NeedsInput(f'Cannot adopt {mixin_class.qualname!r} (line {mixin_class.node.lineno}) onto {adopter_class.qualname!r} (line {adopter_class.node.lineno}) in {adopter_class.file_path!r} because {mixin_class.name!r} is declared below it', NeededInput.SOURCE_CHANGE)
             adopter_classes.append((adopter_class, adopter_symbol, already_inherits))
-        adopters = tuple(((adopter, sym, _class_body_member_names(adopter.node)) for adopter, sym, already in adopter_classes if not already))
+        adopters = tuple(((adopter, sym, _target_own_member_names(adopter)) for adopter, sym, already in adopter_classes if not already))
         verdicts = snapshot.class_overlap_verdicts
         _family_index = snapshot.required_class_family_index
         mixin_order = verdicts.linearized(mixin_symbol)
@@ -479,6 +632,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         if replace_pairs:
             RenamedMember.note_receiver_typing()
             for adopter_class, adopter_symbol, _already in adopter_classes:
+                if isinstance(adopter_class, _DynamicFactoryClassTarget): raise NeedsInput(f'replace_members on dynamic-factory class {adopter_class.qualname!r} requires a class statement', NeededInput.SOURCE_CHANGE)
                 stmt_by_name = {name: stmt for stmt in adopter_class.node.body if (name := _class_body_member_name_probe(stmt)) is not None}
                 for old_name, new_name in replace_pairs:
                     if not isinstance((declaration := stmt_by_name.get(old_name)), (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.Assign)): continue
@@ -495,6 +649,14 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                         caller_spans[key] = new_name
         for adopter_class, adopter_symbol, already_inherits in adopter_classes:
             adopter_source = snapshot.sources_by_file_path[adopter_class.file_path]
+            if isinstance(adopter_class, _DynamicFactoryClassTarget):
+                if not already_inherits and adopter_class.file_path not in wired_import_files:
+                    if (import_source := ClassAuthorityReferenceProof.from_context(snapshot, mixin_class, adopter_class.file_path).required_import_source(snapshot)) is not None and snapshot.module_import_graph.import_would_create_cycle(importing_file_path=adopter_class.file_path, imported_file_path=mixin_class.file_path):
+                        raise ValueError(f'Adopting {mixin_symbol!r} onto {adopter_symbol!r} would create a runtime import cycle between {adopter_class.file_path!r} and {mixin_class.file_path!r}')
+                    if import_source is not None: import_edits.extend(self.required_import_mutations(adopter_class.file_path, import_source=import_source, default_rationale=f'Import adopted mixin {mixin_class.name!r}.'))
+                    wired_import_files.add(adopter_class.file_path)
+                header_edits.extend(adopter_class.rewrite_edits(adopter_source, _geometry(adopter_class.file_path), placement=None if already_inherits else placements[adopter_symbol], mixin_name=mixin_class.name, drop_members=drop_member_set, rationale=self.rationale_text(f'Adopt mixin {mixin_class.name!r} on {adopter_class.qualname!r}.')))
+                continue
             if not already_inherits:
                 if not (adopter_header := ClassHeaderSpanSourceAuthority(adopter_class.node, adopter_source)).can_rewrite: raise ValueError(f'Class header for {adopter_class.qualname!r} is not reconstructible')
                 if adopter_class.file_path not in wired_import_files:

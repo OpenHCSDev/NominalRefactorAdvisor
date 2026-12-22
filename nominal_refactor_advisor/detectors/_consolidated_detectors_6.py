@@ -273,7 +273,6 @@ class FunctionCallsSite(DetailNamedSite, RestatingSite):
                     derived.add(target)
                     changed = True
         return frozenset(derived)
-FunctionCallsModule = declare_record('FunctionCallsModule', [('sites', 'tuple[FunctionCallsSite, ...]')], _bases=(RestatingSiteModule,))
 def _subset(node: ast.expr | None, bound: dict[str, ast.expr], seen: frozenset[str]=frozenset()) -> Iterator[str]:
     match node:
         case ast.Name(id=name) if name in bound and name not in seen: yield from _subset(bound[name], bound, seen | {name})
@@ -282,8 +281,7 @@ def _subset(node: ast.expr | None, bound: dict[str, ast.expr], seen: frozenset[s
         case ast.GeneratorExp(elt=ast.Name(id=elt), generators=[ast.comprehension(target=ast.Name(id=tgt), ifs=ifs, iter=it)]) | ast.ListComp(elt=ast.Name(id=elt), generators=[ast.comprehension(target=ast.Name(id=tgt), ifs=ifs, iter=it)]) | ast.SetComp(elt=ast.Name(id=elt), generators=[ast.comprehension(target=ast.Name(id=tgt), ifs=ifs, iter=it)]) if elt == tgt and ifs:
             match it:
                 case ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method)) if recv in _OWN_RECEIVERS: yield method
-class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
-    item_type = FunctionCallsModule
+class FunctionCallsProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     cache_payload_max_bytes = 2000000
     focused_report_local_only = False
     @classmethod
@@ -330,7 +328,7 @@ class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
                     subset = tuple(sorted({i for rv in returns for i in _subset(rv, bound)}))
                     yield FunctionCallsSite(parsed_module.file_path, stmt.lineno, symbol, class_symbol or symbol, (name,), class_symbol, params, tuple(calls), tuple(flows), tuple(sorted(filters)), subset)
 def _site_key(site: FunctionCallsSite) -> tuple[str, int, str]: return (site.file_path, site.lineno, site.symbol)
-def _sibling_reads(class_index: CompactClassFamilyIndex, modules: Sequence[FunctionCallsModule]) -> Iterator[tuple[FunctionCallsSite, FunctionCallsSite, FunctionCallsSite, MethodCall, MethodCall, FunctionCallsSite | None]]:
+def _sibling_reads(class_index: CompactClassFamilyIndex, modules: Sequence[RestatingSiteModule]) -> Iterator[tuple[FunctionCallsSite, FunctionCallsSite, FunctionCallsSite, MethodCall, MethodCall, FunctionCallsSite | None]]:
     sites = [s for m in modules for s in m.sites]
     authority, known = (class_index.declared_mro_authority, class_index.classes_by_symbol)
     methods = {(s.class_symbol, s.name): s for s in sites if s.class_symbol}
@@ -388,7 +386,7 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
     finding_spec = finding_spec_template(PatternId.SIBLING_QUERIES_DISAGREE_IN_ONE_FUNCTION, 'One function reads a query and its filtered sibling (IDEN-5)', "A method filters another method's result, and one function reads both: the filtered answer and the unfiltered answer to one question disagree on every member the filter drops, and the function combines them as if they agreed.", 'read one of the two queries everywhere in the function, through one local binding, or pass the chosen query into the wrapper that reads the other', 'function reading a query and its filtered sibling', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.CLASS_FAMILY,))
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        if not (target_sites := tuple((s for m in scope_context.target_items_by_family.get(FunctionCallsProjectionFamily, ()) if isinstance(m, FunctionCallsModule) for s in m.sites))): return {}
+        if not (target_sites := tuple((s for m in scope_context.target_items_by_family.get(FunctionCallsProjectionFamily, ()) if isinstance(m, RestatingSiteModule) for s in m.sites))): return {}
         class_index, sources_by_mod, target_mods = (scope_context.class_index, scope_context.sources_by_mod, scope_context.target_module_names)
         authority, known = (class_index.declared_mro_authority, class_index.classes_by_symbol)
         by_leaf: dict[str, list[str]] = defaultdict(list)

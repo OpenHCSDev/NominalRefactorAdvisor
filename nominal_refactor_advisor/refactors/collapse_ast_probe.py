@@ -8,6 +8,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
+from nominal_refactor_advisor.ast_tools import rewrite_ast
 from nominal_refactor_advisor.refactors.collapse_mixin import _class_line_bounds
 from nominal_refactor_advisor.semantic_match import attribute_name, collect_ast_nodes, constant_bool, constant_str, is_none_constant, name_id, self_attr_name, statements_after_docstring
 
@@ -103,24 +104,13 @@ def _parse_classmethod_wrapper(fn: ast.FunctionDef, result_attr: str, init_param
     return None if any(not n for n in init_arg_names) else (fn.name, pnames.index(visited_arg), wrap_kind, result_attr, init_arg_names, tuple(a.arg for a in fn.args.kwonlyargs))
 
 
-class _SelfAttrRewriter(ast.NodeTransformer):
-    def __init__(self, attr_map: dict[str, str], bare_return: ast.stmt | None = None) -> None:
-        self._attr_map = attr_map
-        self._bare_return = bare_return
-
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        self.generic_visit(node)
-        return ast.Name(id=self._attr_map[node.attr], ctx=node.ctx) if name_id(node.value) == 'self' and node.attr in self._attr_map else node
-
-    def visit_Return(self, node: ast.Return) -> ast.AST:
-        self.generic_visit(node)
-        return self._bare_return if self._bare_return is not None and node.value is None else node
-
-
 def _rewrite_self_attrs(stmts: Sequence[ast.stmt], attr_map: dict[str, str], *, bare_return_expr: str | None = None, bare_return_continue: bool = False) -> list[str]:
     bare: ast.stmt | None = ast.Continue() if bare_return_continue else ast.Return(value=ast.parse(bare_return_expr, mode='eval').body) if bare_return_expr is not None else None
-    rewriter = _SelfAttrRewriter(attr_map, bare)
-    return [ast.unparse(rewriter.visit(ast.fix_missing_locations(ast.parse(ast.unparse(s)).body[0]))) for s in stmts]
+    def _rep(node: ast.AST) -> ast.AST | None:
+        if isinstance(node, ast.Attribute) and name_id(node.value) == 'self' and node.attr in attr_map: return ast.Name(id=attr_map[node.attr], ctx=node.ctx)
+        if bare is not None and isinstance(node, ast.Return) and node.value is None: return bare
+        return None
+    return [ast.unparse(rewrite_ast(ast.fix_missing_locations(ast.parse(ast.unparse(s)).body[0]), _rep)) for s in stmts]
 
 
 def _render_single_res_body(raw_stmts: Sequence[ast.stmt], vparam: str, res_attr: str, res_ann: str | None, default_src: str, attr_map: dict[str, str]) -> list[str]:

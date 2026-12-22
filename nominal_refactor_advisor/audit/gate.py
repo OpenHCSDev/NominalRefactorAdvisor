@@ -390,7 +390,7 @@ class DefinitionRename(ProvedMove):
         shared = {(old, replacement): sum((old.shapes & replacement.shapes).values()) for old in gone for replacement in new}
         type Pair = tuple[DeclaredDefinition, DeclaredDefinition]
         def best(candidates: list[Pair]) -> tuple[Pair, ...]:
-            match (ranked := sorted(candidates, key=shared.__getitem__, reverse=True)):
+            match (sorted(candidates, key=shared.__getitem__, reverse=True)):
                 case [top, second, *_] if shared[top] == shared[second]: return ()
                 case [top, *_] if shared[top]: return (top,)
             return ()

@@ -52,8 +52,6 @@ def _pid_private_kib(pid: int | str) -> int:
         if line.startswith(('Private_Clean:', 'Private_Dirty:')): private_kib += int(line.split()[1])
     return private_kib
 
-def _child_private_kib(parent_rss_kib: int) -> int: return max(_pid_private_kib('self'), max(0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - parent_rss_kib))
-
 def _terminate_forked_children(children_fds_pids: Sequence[tuple[int, int]], *, max_child_kib: int, memory_cost: WorkerMemoryCost | None) -> None:
     child_pids: list[int] = []
     for fd, pid in children_fds_pids:
@@ -109,7 +107,8 @@ def fork_run_tasks(
         _, gen1, gen2 = gc.get_count()
         if gen1 > 0 or gen2 > 0: gc.collect()
         gc.freeze()
-    if gc_was_enabled: gc.disable()
+    disabled_gc = gc_was_enabled and gc.get_freeze_count() == 0
+    if disabled_gc: gc.disable()
     parent_rss_kib = NraHostProcesses._resident_kib(os.getpid()) or 0
     children: dict[int, tuple[int, int, bytearray]] = {}
     ordered: list[WorkResultT | None] = [None] * len(tasks)
@@ -125,13 +124,13 @@ def fork_run_tasks(
                     try: os.close(open_fd)
                     except OSError: pass
                 for open_fd in children: os.close(open_fd)
-                gc.disable()
+                if gc.get_freeze_count() == 0: gc.disable()
                 if initialize_scan_cache and ScanCache.active() is None: ScanCache.initialize_worker()
                 try:
                     try:
                         value = task()
                         if flush_sqlite: _flush_loaded_family_sqlite_stores()
-                        payload = pickle.dumps((True, value, _child_private_kib(parent_rss_kib)), protocol=pickle.HIGHEST_PROTOCOL)
+                        payload = pickle.dumps((True, value, max(_pid_private_kib('self'), max(0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - parent_rss_kib))), protocol=pickle.HIGHEST_PROTOCOL)
                     except BaseException:  # noqa: BLE001
                         if flush_sqlite: _flush_loaded_family_sqlite_stores()
                         payload = pickle.dumps((False, traceback.format_exc(), 0), protocol=pickle.HIGHEST_PROTOCOL)
@@ -171,7 +170,7 @@ def fork_run_tasks(
         _terminate_forked_children([(fd, pid) for fd, (_offset, pid, _buf) in list(children.items())], max_child_kib=max_child_kib, memory_cost=memory_cost)
         raise
     finally:
-        if gc_was_enabled: gc.enable()
+        if disabled_gc: gc.enable()
         if froze_here: gc.unfreeze()
     if max_child_kib > 0:
         (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember_peak(max_child_kib)
@@ -392,7 +391,7 @@ class WorkerMemoryCost:
         staged.replace(self.record)
 
 QueryWorkerMemoryCost = declare_record('QueryWorkerMemoryCost', [('_RECORD_DIRECTORY', 'ClassVar[str]', 'query-worker-private-peak')], _bases=(WorkerMemoryCost,))
-SynthesisWorkerMemoryCost = declare_record('SynthesisWorkerMemoryCost', [('_RECORD_DIRECTORY', 'ClassVar[str]', 'synthesis-worker-private-peak'), ('_COW_LARGE_PARENT_KIB', 'ClassVar[int]', 262144), ('_COW_FLOOR_NUMERATOR', 'ClassVar[int]', 1), ('_COW_FLOOR_DENOMINATOR', 'ClassVar[int]', 1)], _bases=(WorkerMemoryCost,))
+SynthesisWorkerMemoryCost = declare_record('SynthesisWorkerMemoryCost', [('_RECORD_DIRECTORY', 'ClassVar[str]', 'synthesis-worker-private-peak'), ('_MIN_WORKER_KIB', 'ClassVar[int]', 1048576), ('_COW_LARGE_PARENT_KIB', 'ClassVar[int]', 262144), ('_COW_FLOOR_NUMERATOR', 'ClassVar[int]', 3), ('_COW_FLOOR_DENOMINATOR', 'ClassVar[int]', 2)], _bases=(WorkerMemoryCost,))
 
 @dataclass(frozen=True)
 class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
@@ -448,11 +447,22 @@ ReceivingAnalysisWorkerPlan = declare_member('ReceivingAnalysisWorkerPlan', (Det
 class RecipeSynthesisWorkerPlan(DetectorAnalysisWorkerPlan):
     memory_cost_type = SynthesisWorkerMemoryCost
     @classmethod
-    def for_synthesis_batch(cls, work_item_count: int) -> RecipeSynthesisWorkerPlan: return cls(requested_worker_count=0, work_item_count=work_item_count, minimum_auto_work_items=4, max_auto_worker_count=4)
+    def for_synthesis_batch(cls, work_item_count: int) -> RecipeSynthesisWorkerPlan:
+        try: max_auto = 2 if HostMemory.read().total_kib <= 25165824 else 4
+        except OSError: max_auto = 2
+        return cls(requested_worker_count=0, work_item_count=work_item_count, minimum_auto_work_items=4, max_auto_worker_count=max_auto)
+    @property
+    def _worker_capacity(self) -> int: return self.memory_worker_ceiling
     @property
     def effective_worker_count(self) -> int:
         count = super().effective_worker_count
-        return min(count, 2) if ResidentRepoStore.is_enabled() else count
+        if ResidentRepoStore.is_enabled(): count = min(count, 2)
+        if count <= 1: return 1
+        try: memory = HostMemory.read()
+        except OSError: return count
+        own_kib = NraHostProcesses._resident_kib(os.getpid()) or 0
+        if memory.available_kib < memory.critical_floor_kib() + self.memory_cost.kib(own_kib) * 2: return 1
+        return count
 
 def _flush_loaded_family_sqlite_stores() -> None:
     if (ast_tools_module := sys.modules.get(f'{__package__}.ast_tools')) is not None: ast_tools_module.flush_family_sqlite_stores()

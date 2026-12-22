@@ -155,16 +155,14 @@ class StatementValue(ABC):
     @abstractmethod
     def sort_into(self, key: KeyT, supplied: list[tuple[KeyT, SuppliedValue]], bare: list[tuple[KeyT, NoStatementValue]]) -> None: raise NotImplementedError
     @abstractmethod
-    def visit_with(self, visitor: ast.NodeVisitor) -> None: raise NotImplementedError
-    @abstractmethod
     def walk(self) -> Iterable[ast.AST]: raise NotImplementedError
     @property
     @abstractmethod
     def value_kind_name(self) -> str: raise NotImplementedError
     @abstractmethod
     def compact_value(self) -> CompactValueExpression: raise NotImplementedError
-SuppliedValue = declare_record('SuppliedValue', [('statement', 'ValuedStatement'), ('value', 'ast.expr')], _bases=(StatementValue,), namespace={'sort_into': lambda self, key, supplied, bare: (supplied.append((key, self)), None)[1], 'answer': lambda self, question: question.supplied(self), 'visit_with': lambda self, visitor: (visitor.visit(self.value), None)[1], 'walk': lambda self: ast.walk(self.value), 'value_kind_name': property(lambda self: type(self.value).__name__), 'compact_value': lambda self: CompactValueExpression.project(self.value)})
-NoStatementValue = declare_record('NoStatementValue', [('statement', 'ValuedStatement')], _bases=(StatementValue,), namespace={'sort_into': lambda self, key, supplied, bare: (bare.append((key, self)), None)[1], 'answer': lambda self, question: question.bare(self), 'visit_with': lambda self, visitor: None, 'walk': lambda self: (), 'value_kind_name': ConstantProperty[str]('None'), 'compact_value': lambda self: UnassignedValueExpression()})
+SuppliedValue = declare_record('SuppliedValue', [('statement', 'ValuedStatement'), ('value', 'ast.expr')], _bases=(StatementValue,), namespace={'sort_into': lambda self, key, supplied, bare: (supplied.append((key, self)), None)[1], 'answer': lambda self, question: question.supplied(self), 'walk': lambda self: ast.walk(self.value), 'value_kind_name': property(lambda self: type(self.value).__name__), 'compact_value': lambda self: CompactValueExpression.project(self.value)})
+NoStatementValue = declare_record('NoStatementValue', [('statement', 'ValuedStatement')], _bases=(StatementValue,), namespace={'sort_into': lambda self, key, supplied, bare: (bare.append((key, self)), None)[1], 'answer': lambda self, question: question.bare(self), 'walk': lambda self: (), 'value_kind_name': ConstantProperty[str]('None'), 'compact_value': lambda self: UnassignedValueExpression()})
 
 @dataclass(frozen=True)
 class StatementValues(Generic[KeyT]):

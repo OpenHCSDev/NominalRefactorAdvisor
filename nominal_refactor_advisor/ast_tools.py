@@ -2446,5 +2446,21 @@ class RootNameProjection:
         return roots
 
 ROOT_NAME_PROJECTION = RootNameProjection()
+def rewrite_ast(node: ast.AST, replace_node: Callable[[ast.AST], ast.AST | None], *, preorder: bool = False) -> ast.AST:
+    if preorder and (hit := replace_node(node)) is not None: return hit
+    for field, old in ast.iter_fields(node):
+        if isinstance(old, list):
+            new_list: list[object] = []
+            for item in old:
+                if isinstance(item, ast.AST):
+                    replaced = rewrite_ast(item, replace_node, preorder=preorder)
+                    if isinstance(replaced, list): new_list.extend(replaced)
+                    elif replaced is not None: new_list.append(replaced)
+                else: new_list.append(item)
+            old[:] = new_list
+        elif isinstance(old, ast.AST):
+            setattr(node, field, rewrite_ast(old, replace_node, preorder=preorder))
+    return node if preorder or (hit := replace_node(node)) is None else hit
+
 def _registration_key_fingerprint(node: ast.AST) -> str | None: return None if not isinstance(node, ast.Subscript) else root_agnostic_expression_fingerprint(node.slice)
 def _class_name_from_expr(node: ast.AST, known_class_family: AstNameFamily) -> str | None: return terminal_name if (terminal_name := ExpressionReference.decoded(node).terminal_name) in known_class_family.names else None

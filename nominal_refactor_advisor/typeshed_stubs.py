@@ -34,7 +34,7 @@ class StubRoot(ABC):
 class DecodedStubModule(ParsedModule):
     def __getattr__(self, name: str) -> object:
         if name == 'module':
-            tree = RunningInterpreterBranches().visit(ast.parse(self.source, str(self.path)))
+            tree = cast(ast.Module, _resolve_interpreter_branches(ast.parse(self.source, str(self.path))))
             self.__dict__['module'] = tree
             return tree
         return super().__getattr__(name)
@@ -76,30 +76,42 @@ RUNNING_VERSION: tuple[int, ...] = (sys.version_info.major, sys.version_info.min
 EITHER = frozenset((True, False))
 """The outcomes of a test on anything but the running interpreter: both."""
 
-class RunningInterpreterBranches(ast.NodeTransformer):
-    def visit_If(self, node: ast.If) -> ast.AST | list[ast.stmt]:
-        if (outcomes := self.outcomes(node.test)) == EITHER: return self.generic_visit(node)
+def _interpreter_branch_outcomes(test: ast.expr) -> frozenset[bool]:
+    match test:
+        case ast.BoolOp(op=ast.And(), values=values):
+            combined = frozenset((True,))
+            for value in values: combined = frozenset((left and right for left in combined for right in _interpreter_branch_outcomes(value)))
+            return combined
+        case ast.BoolOp(op=ast.Or(), values=values):
+            combined = frozenset((False,))
+            for value in values: combined = frozenset((left or right for left in combined for right in _interpreter_branch_outcomes(value)))
+            return combined
+        case ast.UnaryOp(op=ast.Not(), operand=operand): return frozenset((not outcome for outcome in _interpreter_branch_outcomes(operand)))
+        case ast.Compare(left=ast.Attribute(value=ast.Name(id='sys'), attr='version_info'), ops=[operator], comparators=[ast.Tuple(elts=items)]) if type(operator) in VERSION_TESTS:
+            if len((bound := tuple((item.value for item in items if isinstance(item, ast.Constant) and isinstance(item.value, int))))) == len(items):
+                return frozenset((VERSION_TESTS[type(operator)](RUNNING_VERSION[:len(bound)], bound),))
+        case ast.Compare(left=ast.Attribute(value=ast.Name(id='sys'), attr='platform'), ops=[operator], comparators=[ast.Constant(value=str() as named)]) if type(operator) in PLATFORM_TESTS:
+            return frozenset((PLATFORM_TESTS[type(operator)](sys.platform, named),))
+        case ast.Call(func=ast.Attribute(value=ast.Attribute(value=ast.Name(id='sys'), attr='platform'), attr='startswith'), args=[ast.Constant(value=str() as prefix)]):
+            return frozenset((sys.platform.startswith(prefix),))
+    return EITHER
+
+def _resolve_interpreter_branches(node: ast.AST) -> ast.AST | list[ast.stmt]:
+    if isinstance(node, ast.If) and (outcomes := _interpreter_branch_outcomes(node.test)) != EITHER:
         chosen: list[ast.stmt] = []
         for statement in node.body if True in outcomes else node.orelse:
-            visited = self.visit(statement)
-            chosen.extend(visited if isinstance(visited, list) else [visited])
+            visited = _resolve_interpreter_branches(statement)
+            chosen.extend(visited if isinstance(visited, list) else [cast(ast.stmt, visited)])
         return chosen or [ast.copy_location(ast.Pass(), node)]
-    def outcomes(self, test: ast.expr) -> frozenset[bool]:
-        match test:
-            case ast.BoolOp(op=ast.And(), values=values):
-                combined = frozenset((True,))
-                for value in values: combined = frozenset((left and right for left in combined for right in self.outcomes(value)))
-                return combined
-            case ast.BoolOp(op=ast.Or(), values=values):
-                combined = frozenset((False,))
-                for value in values: combined = frozenset((left or right for left in combined for right in self.outcomes(value)))
-                return combined
-            case ast.UnaryOp(op=ast.Not(), operand=operand): return frozenset((not outcome for outcome in self.outcomes(operand)))
-            case ast.Compare(left=ast.Attribute(value=ast.Name(id='sys'), attr='version_info'), ops=[operator], comparators=[ast.Tuple(elts=items)]) if type(operator) in VERSION_TESTS:
-                if len((bound := tuple((item.value for item in items if isinstance(item, ast.Constant) and isinstance(item.value, int))))) == len(items):
-                    return frozenset((VERSION_TESTS[type(operator)](RUNNING_VERSION[:len(bound)], bound),))
-            case ast.Compare(left=ast.Attribute(value=ast.Name(id='sys'), attr='platform'), ops=[operator], comparators=[ast.Constant(value=str() as named)]) if type(operator) in PLATFORM_TESTS:
-                return frozenset((PLATFORM_TESTS[type(operator)](sys.platform, named),))
-            case ast.Call(func=ast.Attribute(value=ast.Attribute(value=ast.Name(id='sys'), attr='platform'), attr='startswith'), args=[ast.Constant(value=str() as prefix)]):
-                return frozenset((sys.platform.startswith(prefix),))
-        return EITHER
+    for field, old in ast.iter_fields(node):
+        if isinstance(old, list):
+            new_list: list[object] = []
+            for item in old:
+                if isinstance(item, ast.AST):
+                    replaced = _resolve_interpreter_branches(item)
+                    if isinstance(replaced, list): new_list.extend(replaced)
+                    else: new_list.append(replaced)
+                else: new_list.append(item)
+            old[:] = new_list
+        elif isinstance(old, ast.AST): setattr(node, field, _resolve_interpreter_branches(old))
+    return node

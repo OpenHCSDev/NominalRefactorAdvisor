@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_tools import rewrite_ast, rewrite_ast
 from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ExpressionReference, SpelledReference, ast_line_span
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -213,9 +214,6 @@ def _extract_forwarder_body(fn: ast.FunctionDef | ast.AsyncFunctionDef, qualname
     NeedsInput.fail_if(any((bool(any(isinstance(n, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await, ast.IfExp, ast.BoolOp)) for n in ast.walk(argument))) for argument in (*call.args, *(keyword.value for keyword in call.keywords)))), f'{qualname!r} needs proof for effects or deferred bindings inside its forwarded arguments', NeededInput.PROOF)
     return (call, returns, imports)
 
-class _ForwarderSubstituter(ast.NodeTransformer):
-    def __init__(self, bound: Mapping[str, ast.expr]) -> None: self._bound = bound
-    def visit_Name(self, node: ast.Name) -> ast.expr: return copy.deepcopy(replacement) if (replacement := self._bound.get(node.id)) is not None else node
 
 def _forwarder_read_names(call: ast.Call) -> tuple[str, ...]: return tuple(node.id for node in iter_ast_nodes(call, ast.Name) if isinstance(node.ctx, ast.Load))
 def _forwarder_free_names(call: ast.Call, parameter_names: Sequence[str]) -> frozenset[str]: return frozenset(_forwarder_read_names(call)) - frozenset(parameter_names)
@@ -247,7 +245,7 @@ class _FixedForwarderBindings:
         NeedsInput.fail_if(tuple(order) != tuple(bound), f'{file_path}:{call_site.lineno} changes bound argument evaluation order', NeededInput.PROOF)
         NeedsInput.fail_if(any((not _forwarder_read_accepts(argument) for argument in bound.values())), f'{file_path}:{call_site.lineno} needs argument-effect proof across the forwarded callee lookup', NeededInput.PROOF)
         NeedsInput.fail_if((isinstance(self.call.func, ast.Attribute) or any((not _forwarder_read_accepts(argument) for argument in (*self.call.args, *(keyword.value for keyword in self.call.keywords))))) and any((not (True if _forwarder_read_accepts(argument) else isinstance(argument, ast.Name) and argument.id in pure_local_names) for argument in tuple(bound.values())[len(leading):])), f'{file_path}:{call_site.lineno} needs proof that callee lookup cannot change argument reads', NeededInput.PROOF)
-        return ast.unparse(_ForwarderSubstituter(bound).visit(copy.deepcopy(self.call)))
+        return ast.unparse(rewrite_ast(copy.deepcopy(self.call), lambda n: copy.deepcopy(r) if isinstance(n, ast.Name) and (r := bound.get(n.id)) is not None else None))
 
 def _direct_param_name_probe(node: ast.AST, param_names: frozenset[str]) -> str | None:
     if (node := as_ast(node, ast.Name)) is None: return None
@@ -383,9 +381,7 @@ class _SelfExpressionForwarder(_Forwarder):
     def value_used(self, use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool: return True
     def _substitute_self(self, receiver: ast.expr) -> str:
         self_name = self.method.args.args[0].arg
-        class Substitute(ast.NodeTransformer):
-            def visit_Name(self, node: ast.Name) -> ast.expr: return receiver if node.id == self_name else node
-        return ast.unparse(Substitute().visit(copy.deepcopy(self.value)))
+        return ast.unparse(rewrite_ast(copy.deepcopy(self.value), lambda n: receiver if isinstance(n, ast.Name) and n.id == self_name else None))
 
 @dataclass(frozen=True)
 class _PropertyForwarderBody(_SelfExpressionForwarder):

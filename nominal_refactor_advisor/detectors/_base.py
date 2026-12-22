@@ -230,9 +230,6 @@ class IssueDetector(RequiredRelationDeclaration, AnswerDeclaration, metaclass=Au
     _cached_raw_detector_types: ClassVar[tuple[type[IssueDetector], ...]] = ()
     _cached_ordered_detector_types: ClassVar[tuple[type[IssueDetector], ...]] = ()
 
-    @classmethod
-    def has_finding_spec_contract(cls) -> bool:
-        return _has_finding_spec_contract(cls)
 
     @classmethod
     def prefers_in_process_execution(cls) -> bool:
@@ -267,13 +264,7 @@ class IssueDetector(RequiredRelationDeclaration, AnswerDeclaration, metaclass=Au
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         return self.detect(modules, config)
 
-    @staticmethod
-    def _focused_modules(modules: Iterable[ParsedModule], includes_path: Callable[[Path], bool]) -> tuple[ParsedModule, ...]:
-        return tuple((m for m in modules if includes_path(m.path)))
 
-    @staticmethod
-    def _filter_evidence_paths(findings: Iterable[RefactorFinding], target_paths: frozenset[str]) -> list[RefactorFinding]:
-        return [f for f in findings if any((loc.file_path in target_paths for loc in f.evidence))]
 
     @classmethod
     def registered_detector_types(cls) -> tuple[type[IssueDetector], ...]:
@@ -791,9 +782,6 @@ class CandidateFindingRenderer(CandidateFindingRendererABC[CandidateItemT]):
     projection_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None
     authority_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None
 
-    @classmethod
-    def presentation_context_tokens(cls) -> frozenset[str]:
-        return frozenset((tok for f in fields(cls) for tok in f.name.split('_')))
 
     def build_context(self, candidate: CandidateItemT) -> FindingBuildContext:
         return FindingBuildContext(compression_certificate=None if self.compression_certificate is None else self.compression_certificate(candidate), metrics=None if self.metrics is None else self.metrics(candidate), projection_evidence=None if self.projection_evidence is None else self.projection_evidence(candidate), authority_evidence=None if self.authority_evidence is None else self.authority_evidence(candidate))
