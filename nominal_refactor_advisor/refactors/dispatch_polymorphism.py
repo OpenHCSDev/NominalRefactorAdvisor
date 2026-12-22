@@ -1,23 +1,17 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import copy
 import hashlib
-from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, Self, TypeAlias
-from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_field_decoders import match_guards
 from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, EXIT_STATEMENT_NODES, LOOP_CONTROL_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import statements_without_docstring, walk_function_body_nodes
-from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
-from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ArchitectureGuardTargetScope, ForbiddenDispatchArchitectureGuardConstraint
 from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -27,125 +21,116 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanReplacement, SourceTargetEditor
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter, ModuleReferenceScope
+from nominal_refactor_advisor.refactor_concepts import AutoRegisterConcept
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode, AstTargetNodeKind
-from nominal_refactor_advisor.refactor_concepts import AutoRegisterConcept
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-def _unparsed_lines(statements: Iterable[ast.stmt]) -> tuple[str, ...]: return tuple((line for statement in statements for line in ast.unparse(statement).splitlines()))
+def _unparsed_lines(statements: Iterable[ast.stmt]) -> tuple[str, ...]: return tuple(line for stmt in statements for line in ast.unparse(stmt).splitlines())
+def _return_expr_node(expr_source: str) -> ast.Return: return ast.Return(value=ast.parse(expr_source, mode='eval').body)
 
 def _bound_target_names_in_order(target: ast.AST) -> tuple[str, ...]:
     names: list[str] = []
     seen: set[str] = set()
-    def collect(node: ast.AST) -> None:
+    def _collect(node: ast.AST) -> None:
         match node:
-            case ast.Name(id=name):
-                if name not in seen:
-                    seen.add(name)
-                    names.append(name)
+            case ast.Name(id=name) if name not in seen:
+                seen.add(name)
+                names.append(name)
             case ast.Tuple(elts=elts) | ast.List(elts=elts):
-                for element in elts: collect(element)
-            case ast.Starred(value=value): collect(value)
-    collect(target)
+                for element in elts: _collect(element)
+            case ast.Starred(value=value): _collect(value)
+    _collect(target)
     return tuple(names)
 
 def _parameter_names_of_args(arguments: ast.arguments) -> tuple[str, ...]:
     names = [arg.arg for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)]
-    if (vararg := arguments.vararg) is not None: names.append(vararg.arg)
-    if (kwarg := arguments.kwarg) is not None: names.append(kwarg.arg)
+    if arguments.vararg is not None: names.append(arguments.vararg.arg)
+    if arguments.kwarg is not None: names.append(arguments.kwarg.arg)
     return tuple(names)
 
 def _free_loaded_names(statements: Iterable[ast.stmt]) -> frozenset[str]:
     loaded: set[str] = set()
-    def walk(node: ast.AST, masked: frozenset[str]) -> None:
+    def _walk(node: ast.AST, masked: frozenset[str]) -> None:
         match node:
             case ast.Name(id=name, ctx=ast.Load()):
                 if name not in masked: loaded.add(name)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
-                for child in (*node.decorator_list, *node.args.defaults, *(item for item in node.args.kw_defaults if item is not None)): walk(child, masked)
+                for child in (*node.decorator_list, *node.args.defaults, *(i for i in node.args.kw_defaults if i is not None)): _walk(child, masked)
                 for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
-                    if (annotation := arg.annotation) is not None: walk(annotation, masked)
-                if (returns := node.returns) is not None: walk(returns, masked)
-                inner_masked = masked | frozenset(_parameter_names_of_args(node.args)) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-                for statement in node.body: walk(statement, inner_masked)
+                    if arg.annotation is not None: _walk(arg.annotation, masked)
+                if node.returns is not None: _walk(node.returns, masked)
+                inner = masked | frozenset(_parameter_names_of_args(node.args)) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
+                for stmt in node.body: _walk(stmt, inner)
             case ast.Lambda():
-                for child in (*node.args.defaults, *(item for item in node.args.kw_defaults if item is not None)): walk(child, masked)
-                inner_masked = masked | frozenset(_parameter_names_of_args(node.args))
-                walk(node.body, inner_masked)
+                for child in (*node.args.defaults, *(i for i in node.args.kw_defaults if i is not None)): _walk(child, masked)
+                _walk(node.body, masked | frozenset(_parameter_names_of_args(node.args)))
             case ast.ClassDef():
-                for child in (*node.bases, *node.keywords, *node.decorator_list): walk(child, masked)
-                inner_masked = masked | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-                for statement in node.body: walk(statement, inner_masked)
+                for child in (*node.bases, *node.keywords, *node.decorator_list): _walk(child, masked)
+                inner = masked | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
+                for stmt in node.body: _walk(stmt, inner)
             case ast.ListComp() | ast.SetComp() | ast.GeneratorExp() | ast.DictComp():
-                walk(node.generators[0].iter, masked)
+                _walk(node.generators[0].iter, masked)
                 comp_masked = set(masked)
-                for index, generator in enumerate(node.generators):
-                    if index > 0: walk(generator.iter, frozenset(comp_masked))
-                    comp_masked.update(_bound_target_names_in_order(generator.target))
-                    for condition in generator.ifs: walk(condition, frozenset(comp_masked))
-                frozen_comp = frozenset(comp_masked)
-                if isinstance(node, ast.DictComp):
-                    walk(node.key, frozen_comp)
-                    walk(node.value, frozen_comp)
-                else: walk(node.elt, frozen_comp)
+                for idx, gen in enumerate(node.generators):
+                    if idx > 0: _walk(gen.iter, frozenset(comp_masked))
+                    comp_masked.update(_bound_target_names_in_order(gen.target))
+                    for cond in gen.ifs: _walk(cond, frozenset(comp_masked))
+                frozen = frozenset(comp_masked)
+                for expr in ((node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)): _walk(expr, frozen)
             case ast.ExceptHandler():
-                if (exc_type := node.type) is not None: walk(exc_type, masked)
-                exc_name = node.name
-                handler_masked = masked | frozenset((exc_name,)) if exc_name else masked
-                for statement in node.body: walk(statement, handler_masked)
+                if node.type is not None: _walk(node.type, masked)
+                inner = masked | frozenset((node.name,)) if node.name else masked
+                for stmt in node.body: _walk(stmt, inner)
             case _:
-                for child in ast.iter_child_nodes(node): walk(child, masked)
-    empty = frozenset[str]()
-    for statement in statements: walk(statement, empty)
+                for child in ast.iter_child_nodes(node): _walk(child, masked)
+    empty: frozenset[str] = frozenset()
+    for stmt in statements: _walk(stmt, empty)
     return frozenset(loaded)
 
 def _merge_ordered(first: Iterable[str], second: Iterable[str], *, exclude: frozenset[str]) -> tuple[str, ...]:
-    ordered: list[str] = []
-    seen: set[str] = set(exclude)
-    for name in (*first, *second):
-        if name not in seen:
-            seen.add(name)
-            ordered.append(name)
-    return tuple(ordered)
+    return tuple(dict.fromkeys(name for name in (*first, *second) if name not in exclude))
 
 def _definitely_bound_names_in_order(statements: Iterable[ast.stmt]) -> tuple[str, ...]:
     ordered: list[str] = []
     bound: set[str] = set()
-    def record(names: Iterable[str]) -> None:
+    def _record(names: Iterable[str]) -> None:
         for name in names:
             if name not in bound:
                 bound.add(name)
                 ordered.append(name)
-    for statement in statements:
-        match statement:
+    for stmt in statements:
+        match stmt:
             case ast.Assign(targets=targets):
-                for target in targets: record(_bound_target_names_in_order(target))
-            case ast.AnnAssign(target=target, value=value) if value is not None: record(_bound_target_names_in_order(target))
+                for target in targets: _record(_bound_target_names_in_order(target))
+            case ast.AnnAssign(target=target, value=value) if value is not None: _record(_bound_target_names_in_order(target))
             case ast.With(items=items, body=body) | ast.AsyncWith(items=items, body=body):
                 for item in items:
-                    if (optional_vars := item.optional_vars) is not None: record(_bound_target_names_in_order(optional_vars))
-                record(_definitely_bound_names_in_order(body))
+                    if item.optional_vars is not None: _record(_bound_target_names_in_order(item.optional_vars))
+                _record(_definitely_bound_names_in_order(body))
             case ast.If(body=body, orelse=orelse):
-                body_terminal = _DispatchExtractor.terminal(body)
-                orelse_terminal = _DispatchExtractor.terminal(orelse)
-                if body_terminal and (not orelse_terminal): record(_definitely_bound_names_in_order(orelse))
-                elif orelse_terminal and (not body_terminal): record(_definitely_bound_names_in_order(body))
+                bt, ot = _DispatchExtractor.terminal(body), _DispatchExtractor.terminal(orelse)
+                if bt and not ot: _record(_definitely_bound_names_in_order(orelse))
+                elif ot and not bt: _record(_definitely_bound_names_in_order(body))
                 elif body and orelse:
-                    body_bound = _definitely_bound_names_in_order(body)
-                    orelse_bound = frozenset(_definitely_bound_names_in_order(orelse))
-                    record((name for name in body_bound if name in orelse_bound))
+                    ob = frozenset(_definitely_bound_names_in_order(orelse))
+                    _record(name for name in _definitely_bound_names_in_order(body) if name in ob)
             case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
-                if handlers and all((_DispatchExtractor.terminal(h.body) for h in handlers)):
-                    record(_definitely_bound_names_in_order(body))
-                    record(_definitely_bound_names_in_order(orelse))
-                record(_definitely_bound_names_in_order(finalbody))
+                if handlers and all(_DispatchExtractor.terminal(h.body) for h in handlers):
+                    _record(_definitely_bound_names_in_order(body))
+                    _record(_definitely_bound_names_in_order(orelse))
+                _record(_definitely_bound_names_in_order(finalbody))
             case ast.Delete(targets=targets):
-                if (removed := frozenset((name for target in targets for name in _bound_target_names_in_order(target)))):
+                if (removed := frozenset(name for target in targets for name in _bound_target_names_in_order(target))):
                     bound.difference_update(removed)
                     ordered = [name for name in ordered if name not in removed]
     return tuple(ordered)
@@ -153,7 +138,7 @@ def _definitely_bound_names_in_order(statements: Iterable[ast.stmt]) -> tuple[st
 def _analyze_arm_control_flow(statements: Iterable[ast.stmt], *, allow_tail_return_none: bool, allow_loop_continue: bool, allow_loop_break: bool) -> tuple[bool, bool, bool]:
     has_continue = False
     has_break = False
-    def check(node: ast.AST, *, in_nested_loop: bool) -> bool:
+    def _check(node: ast.AST, in_nested_loop: bool) -> bool:
         nonlocal has_continue, has_break
         match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return True
@@ -169,46 +154,35 @@ def _analyze_arm_control_flow(statements: Iterable[ast.stmt], *, allow_tail_retu
                 if not allow_loop_break: return False
                 has_break = True
                 return True
-            case ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse):
-                return all((check(child, in_nested_loop=True) for child in body)) and all((check(child, in_nested_loop=in_nested_loop) for child in orelse))
-            case ast.While(body=body, orelse=orelse): return all((check(child, in_nested_loop=True) for child in body)) and all((check(child, in_nested_loop=in_nested_loop) for child in orelse))
-            case _: return all((check(child, in_nested_loop=in_nested_loop) for child in ast.iter_child_nodes(node)))
-    return (all((check(statement, in_nested_loop=False) for statement in statements)), has_continue, has_break)
+            case ast.For(body=b, orelse=o) | ast.AsyncFor(body=b, orelse=o) | ast.While(body=b, orelse=o):
+                return all(_check(c, True) for c in b) and all(_check(c, in_nested_loop) for c in o)
+            case _: return all(_check(c, in_nested_loop) for c in ast.iter_child_nodes(node))
+    return (all(_check(stmt, False) for stmt in statements), has_continue, has_break)
 
-def _return_expr_node(expr_source: str) -> ast.Return: return ast.Return(value=ast.parse(expr_source, mode='eval').body)
+def _rewrite_ast_nodes(node: ast.AST, transform: Callable[[ast.AST], ast.AST | None]) -> ast.AST:
+    if (replaced := transform(node)) is not None: return replaced
+    for field_name, value in ast.iter_fields(node):
+        if isinstance(value, list): setattr(node, field_name, [_rewrite_ast_nodes(item, transform) if isinstance(item, ast.AST) else item for item in value])
+        elif isinstance(value, ast.AST): setattr(node, field_name, _rewrite_ast_nodes(value, transform))
+    return node
 
 def _rewrite_loop_exits(statements: tuple[ast.stmt, ...], *, continue_return: ast.Return, break_return: ast.Return) -> tuple[ast.stmt, ...]:
-    class _Rewriter(ast.NodeTransformer):
-        def __init__(self) -> None: self._loop_depth = 0
-        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST: return node
-        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST: return node
-        def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST: return node
-        def visit_For(self, node: ast.For) -> ast.AST:
-            self._loop_depth += 1
-            node.body = [self.visit(stmt) for stmt in node.body]
-            self._loop_depth -= 1
-            node.orelse = [self.visit(stmt) for stmt in node.orelse]
+    def _walk(node: ast.AST, depth: int) -> ast.AST:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): return node
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            node.body = [_walk(s, depth + 1) for s in node.body]  # type: ignore[misc]
+            node.orelse = [_walk(s, depth) for s in node.orelse]  # type: ignore[misc]
             return node
-        def visit_AsyncFor(self, node: ast.AsyncFor) -> ast.AST:
-            self._loop_depth += 1
-            node.body = [self.visit(stmt) for stmt in node.body]
-            self._loop_depth -= 1
-            node.orelse = [self.visit(stmt) for stmt in node.orelse]
-            return node
-        def visit_While(self, node: ast.While) -> ast.AST:
-            self._loop_depth += 1
-            node.body = [self.visit(stmt) for stmt in node.body]
-            self._loop_depth -= 1
-            node.orelse = [self.visit(stmt) for stmt in node.orelse]
-            return node
-        def visit_Continue(self, node: ast.Continue) -> ast.AST: return ast.copy_location(copy.deepcopy(continue_return), node) if self._loop_depth == 0 else node
-        def visit_Break(self, node: ast.Break) -> ast.AST: return ast.copy_location(copy.deepcopy(break_return), node) if self._loop_depth == 0 else node
-    rewriter = _Rewriter()
-    return tuple((rewriter.visit(copy.deepcopy(statement)) for statement in statements))
+        if depth == 0 and isinstance(node, ast.Continue): return ast.copy_location(copy.deepcopy(continue_return), node)
+        if depth == 0 and isinstance(node, ast.Break): return ast.copy_location(copy.deepcopy(break_return), node)
+        for field_name, value in ast.iter_fields(node):
+            if isinstance(value, list): setattr(node, field_name, [_walk(i, depth) if isinstance(i, ast.AST) else i for i in value])
+            elif isinstance(value, ast.AST): setattr(node, field_name, _walk(value, depth))
+        return node
+    return tuple(_walk(copy.deepcopy(stmt), 0) for stmt in statements)  # type: ignore[misc]
 
 def _has_control_escape(statements: Iterable[ast.stmt]) -> bool:
-    valid, _has_continue, _has_break = _analyze_arm_control_flow(statements, allow_tail_return_none=False, allow_loop_continue=False, allow_loop_break=False)
-    return not valid
+    return not _analyze_arm_control_flow(statements, allow_tail_return_none=False, allow_loop_continue=False, allow_loop_break=False)[0]
 
 def _conditional_expr_assignment(statement: ast.stmt) -> tuple[str, ast.IfExp] | None:
     match statement:
@@ -224,26 +198,37 @@ class DispatchAxis:
     @classmethod
     def decoded(cls, expression: ast.expr, root_names: Iterable[str]) -> DispatchAxis | None:
         mapping_key: str | None = None
-        match (current := expression):
+        current = expression
+        match current:
             case ast.Call(func=ast.Attribute(value=receiver, attr='get'), args=[ast.Constant(value=str() as key)], keywords=[]):
-                mapping_key = key
-                current = receiver
+                mapping_key, current = key, receiver
         attribute_path: list[str] = []
         while isinstance(current, ast.Attribute):
             attribute_path.append(current.attr)
             current = current.value
-        return None if not isinstance(current, ast.Name) else None if current.id not in (root_names if isinstance(root_names, frozenset) else frozenset(root_names)) else cls(current.id, tuple(reversed(attribute_path)), mapping_key=mapping_key)
+        roots = root_names if isinstance(root_names, frozenset) else frozenset(root_names)
+        return cls(current.id, tuple(reversed(attribute_path)), mapping_key=mapping_key) if isinstance(current, ast.Name) and current.id in roots else None
     def selects(self, expression: ast.expr) -> bool: return self.decoded(expression, frozenset((self.root_name,))) == self
     @property
     def expression(self) -> ast.expr:
-        expression: ast.expr = ast.Name(id=self.root_name, ctx=ast.Load())
-        for attribute in self.attribute_path: expression = ast.Attribute(value=expression, attr=attribute, ctx=ast.Load())
-        if self.mapping_key is not None: expression = ast.Call(func=ast.Attribute(value=expression, attr='get', ctx=ast.Load()), args=[ast.Constant(value=self.mapping_key)], keywords=[])
-        return expression
+        expr: ast.expr = ast.Name(id=self.root_name, ctx=ast.Load())
+        for attr in self.attribute_path: expr = ast.Attribute(value=expr, attr=attr, ctx=ast.Load())
+        if self.mapping_key is not None: expr = ast.Call(func=ast.Attribute(value=expr, attr='get', ctx=ast.Load()), args=[ast.Constant(value=self.mapping_key)], keywords=[])
+        return expr
     @property
     def source(self) -> str: return ast.unparse(self.expression)
-DispatchPolymorphismArm = declare_record('DispatchPolymorphismArm', [('is_guarded', 'ClassVar[bool]', False), ('literals', 'tuple[ast.Constant, ...]'), ('statements', 'tuple[ast.stmt, ...]')], namespace={'cases': property(lambda self: tuple((DispatchPolymorphismCase(literal, self) for literal in self.literals))), 'guard_return_statements': lambda self: (), 'guard_loaded_names': lambda self: frozenset()})
-GuardedDispatchPolymorphismArm = declare_record('GuardedDispatchPolymorphismArm', [('is_guarded', 'ClassVar[bool]', True), ('guard', 'ast.expr')], _bases=(DispatchPolymorphismArm,), namespace={'guard_return_statements': lambda self: (ast.Return(value=self.guard),), 'guard_loaded_names': lambda self: _free_loaded_names((ast.Expr(value=self.guard),))})
+
+@dataclass(frozen=True)
+class DispatchPolymorphismArm:
+    literals: tuple[ast.Constant, ...]
+    statements: tuple[ast.stmt, ...]
+    guard: ast.expr | None = None
+    @property
+    def is_guarded(self) -> bool: return self.guard is not None
+    @property
+    def cases(self) -> tuple[DispatchPolymorphismCase, ...]: return tuple(DispatchPolymorphismCase(lit, self) for lit in self.literals)
+    def guard_return_statements(self) -> tuple[ast.stmt, ...]: return (ast.Return(value=self.guard),) if self.guard is not None else ()
+    def guard_loaded_names(self) -> frozenset[str]: return _free_loaded_names((ast.Expr(value=self.guard),)) if self.guard is not None else frozenset()
 
 @dataclass(frozen=True)
 class DispatchPolymorphismCase:
@@ -255,374 +240,309 @@ class DispatchPolymorphismCase:
         return value
     @property
     def literal_source(self) -> str: return ast.unparse(self.literal)
-    def class_name_for(self, base_name: str) -> str:
-        if not (case_name := CLASS_NAME_ALGEBRA.pascal_identifier(str(self.registry_key))) or not case_name.isidentifier():
-            digest = hashlib.blake2s(self.literal_source.encode('utf-8'), digest_size=3).hexdigest()
-            case_name = f"Case{case_name or 'Value'}{digest}"
-        return f'{case_name}{base_name}'
-    def disambiguated_class_name_for(self, base_name: str) -> str:
+    def _case_stem(self) -> tuple[str, str]:
         case_name = CLASS_NAME_ALGEBRA.pascal_identifier(str(self.registry_key))
-        return f"""{(case_name if case_name and case_name.isidentifier() else f"Case{case_name or 'Value'}")}{hashlib.blake2s(self.literal_source.encode('utf-8'), digest_size=3).hexdigest()}{base_name}"""
+        digest = hashlib.blake2s(self.literal_source.encode('utf-8'), digest_size=3).hexdigest()
+        return (case_name, digest)
+    def class_name_for(self, base_name: str) -> str:
+        case_name, digest = self._case_stem()
+        stem = case_name if case_name and case_name.isidentifier() else f"Case{case_name or 'Value'}{digest}"
+        return f'{stem}{base_name}'
+    def disambiguated_class_name_for(self, base_name: str) -> str:
+        case_name, digest = self._case_stem()
+        stem = case_name if case_name and case_name.isidentifier() else f"Case{case_name or 'Value'}"
+        return f'{stem}{digest}{base_name}'
+
 DispatchPolymorphismCases: TypeAlias = tuple[DispatchPolymorphismCase, ...]
 
-class DispatchCallSiteFraming(ABC):
-    @abstractmethod
-    def frame(self, lines: tuple[str, ...]) -> tuple[str, ...]: raise NotImplementedError
-DirectCallSiteFraming = declare_record('DirectCallSiteFraming', _bases=(DispatchCallSiteFraming,), namespace={'frame': lambda self, lines: lines})
-ElifElseCallSiteFraming = declare_record('ElifElseCallSiteFraming', _bases=(DispatchCallSiteFraming,), namespace={'frame': lambda self, lines: ('else:', *(f'    {line}' for line in lines))})
-
-class DispatchControlFlow(ABC):
-    @abstractmethod
-    def void_case_exit_lines(self) -> tuple[str, ...]: raise NotImplementedError
-    @abstractmethod
-    def assign_case_exit_lines(self, return_expr: str) -> tuple[str, ...]: raise NotImplementedError
-    @abstractmethod
-    def void_invoke_lines(self, call_expr: str) -> tuple[str, ...]: raise NotImplementedError
-    @abstractmethod
-    def assign_invoke_lines(self, call_expr: str, target_source: str) -> tuple[str, ...]: raise NotImplementedError
-    @abstractmethod
-    def void_continue_return(self) -> ast.Return: raise NotImplementedError
-    @abstractmethod
-    def assign_continue_return(self, return_expr: str) -> ast.Return: raise NotImplementedError
-    @abstractmethod
-    def void_break_return(self) -> ast.Return: raise NotImplementedError
-    @abstractmethod
-    def assign_break_return(self, return_expr: str) -> ast.Return: raise NotImplementedError
-DirectControlFlow = declare_record('DirectControlFlow', _bases=(DispatchControlFlow,), namespace={'void_case_exit_lines': lambda self: (), 'assign_case_exit_lines': lambda self, return_expr: (f'        return {return_expr}',), 'void_invoke_lines': lambda self, call_expr: (call_expr,), 'assign_invoke_lines': lambda self, call_expr, target_source: (f'{target_source} = {call_expr}',), 'void_continue_return': lambda self: ast.Return(value=None), 'assign_continue_return': lambda self, return_expr: _return_expr_node(return_expr), 'void_break_return': lambda self: ast.Return(value=None), 'assign_break_return': lambda self, return_expr: _return_expr_node(return_expr)})
-LoopBreakControlFlow = declare_record('LoopBreakControlFlow', [('break_binding', 'str')], _bases=(DispatchControlFlow,), namespace={'void_case_exit_lines': lambda self: ('        return False',), 'assign_case_exit_lines': lambda self, return_expr: (f'        return (False, {return_expr})',), 'void_invoke_lines': lambda self, call_expr: (f'if {call_expr}:', '    break'), 'assign_invoke_lines': lambda self, call_expr, target_source: (f'{self.break_binding}, {target_source} = {call_expr}', f'if {self.break_binding}:', '    break'), 'void_continue_return': lambda self: _return_expr_node('False'), 'assign_continue_return': lambda self, return_expr: _return_expr_node(f'(False, {return_expr})'), 'void_break_return': lambda self: _return_expr_node('True'), 'assign_break_return': lambda self, return_expr: _return_expr_node(f'(True, {return_expr})')})
-
-class DispatchMatchMode(ABC):
-    def extra_base_lines(self, *, matches_signature: str) -> tuple[str, ...]: return ()
-    def extra_case_lines(self, arm: DispatchPolymorphismArm, *, matches_signature: str, rewrite_statements: Callable[[tuple[ast.stmt, ...]], tuple[ast.stmt, ...]]) -> tuple[str, ...]: return ()
-    @abstractmethod
-    def format_terminal(self, *, lookup_line: str, case_type_binding: str, call_arguments: str, return_line: str, fallback_lines: tuple[str, ...]) -> tuple[str, ...]: raise NotImplementedError
-    @abstractmethod
-    def format_branch(self, *, lookup_line: str, case_type_binding: str, call_arguments: str, hit_lines: tuple[str, ...], fallback_lines: tuple[str, ...]) -> tuple[str, ...]: raise NotImplementedError
-DirectMatchMode = declare_record('DirectMatchMode', _bases=(DispatchMatchMode,), namespace={'format_terminal': lambda self, *, lookup_line, case_type_binding, call_arguments, return_line, fallback_lines: (lookup_line, f'if {case_type_binding} is None:', *(f'    {line}' for line in fallback_lines), return_line), 'format_branch': lambda self, *, lookup_line, case_type_binding, call_arguments, hit_lines, fallback_lines: (lookup_line, f'if {case_type_binding} is None:', *(f'    {line}' for line in fallback_lines), 'else:', *(f'    {line}' for line in hit_lines)) if fallback_lines else (lookup_line, f'if {case_type_binding} is not None:', *(f'    {line}' for line in hit_lines))})
-
 @dataclass(frozen=True)
-class GuardedMatchMode(DispatchMatchMode):
-    def extra_base_lines(self, *, matches_signature: str) -> tuple[str, ...]: return ('', f'    {matches_signature}:', '        return True')
-    def extra_case_lines(self, arm: DispatchPolymorphismArm, *, matches_signature: str, rewrite_statements: Callable[[tuple[ast.stmt, ...]], tuple[ast.stmt, ...]]) -> tuple[str, ...]:
-        return () if not (guard_statements := arm.guard_return_statements()) else ('', f'    {matches_signature}:', *(f'        {line}' for line in _unparsed_lines(rewrite_statements(guard_statements))))
-    def format_terminal(self, *, lookup_line: str, case_type_binding: str, call_arguments: str, return_line: str, fallback_lines: tuple[str, ...]) -> tuple[str, ...]:
-        lines = [lookup_line, f'if {case_type_binding} is not None and {case_type_binding}().matches({call_arguments}):', f'    {return_line}']
-        if fallback_lines: lines.extend(fallback_lines)
-        return tuple(lines)
-    def format_branch(self, *, lookup_line: str, case_type_binding: str, call_arguments: str, hit_lines: tuple[str, ...], fallback_lines: tuple[str, ...]) -> tuple[str, ...]:
-        lines = [lookup_line, f'if {case_type_binding} is not None and {case_type_binding}().matches({call_arguments}):', *(f'    {line}' for line in hit_lines)]
-        if fallback_lines:
-            lines.append('else:')
-            lines.extend((f'    {line}' for line in fallback_lines))
-        return tuple(lines)
-
-@dataclass(frozen=True)
-class DispatchPolymorphismExtraction(ABC):
+class DispatchPolymorphismExtraction:
     arms: tuple[DispatchPolymorphismArm, ...]
     fallback_statements: tuple[ast.stmt, ...]
     replaced_statements: tuple[ast.stmt, ...]
     captured_locals: tuple[str, ...]
-    call_site_framing: DispatchCallSiteFraming = field(default=DirectCallSiteFraming(), kw_only=True)
-    control_flow: DispatchControlFlow = field(default=DirectControlFlow(), kw_only=True)
-    match_mode: DispatchMatchMode = field(default=DirectMatchMode(), kw_only=True)
+    kind: str = 'void'  # 'terminal' | 'conditional_expr' | 'void' | 'assigning' | 'yield'
+    elif_else: bool = False
+    break_binding: str = ''
+    guarded: bool = False
+    assigned_names: tuple[str, ...] = ()
+    target_lhs: str = ''
+    fallback_source: str = ''
+    returning_yield: bool = False
     @property
-    def cases(self) -> DispatchPolymorphismCases: return tuple((case for arm in self.arms for case in arm.cases))
-    def case_statement_lines(self, statements: tuple[ast.stmt, ...]) -> tuple[str, ...]:
-        body_lines = tuple((f'        {line}' for line in _unparsed_lines(statements)))
-        return body_lines if statements and isinstance(statements[-1], EXIT_STATEMENT_NODES) else (*body_lines, *self.control_flow.void_case_exit_lines())
-    def extra_base_lines(self, *, matches_signature: str) -> tuple[str, ...]: return self.match_mode.extra_base_lines(matches_signature=matches_signature)
-    def extra_case_lines(self, arm: DispatchPolymorphismArm, *, matches_signature: str, rewrite_statements: Callable[[tuple[ast.stmt, ...]], tuple[ast.stmt, ...]]) -> tuple[str, ...]: return self.match_mode.extra_case_lines(arm, matches_signature=matches_signature, rewrite_statements=rewrite_statements)
-    def with_scope_return(self) -> DispatchPolymorphismExtraction: return self
-    def with_elif_else_framing(self) -> DispatchPolymorphismExtraction: return replace(self, call_site_framing=ElifElseCallSiteFraming())
-    def dispatch_call_lines(self, *, case_type_binding: str, base_name: str, axis_source: str, method_name: str, call_arguments: str) -> tuple[str, ...]:
-        return self.match_mode.format_branch(lookup_line=f'{case_type_binding} = {base_name}.__registry__.get({axis_source})', case_type_binding=case_type_binding, call_arguments=call_arguments, hit_lines=self.control_flow.void_invoke_lines(f'{case_type_binding}().{method_name}({call_arguments})'), fallback_lines=_unparsed_lines(self.fallback_statements) if self.fallback_statements else ())
-TerminalDispatchExtraction = declare_record('TerminalDispatchExtraction', _bases=(DispatchPolymorphismExtraction,), namespace={'dispatch_call_lines': lambda self, *, case_type_binding, base_name, axis_source, method_name, call_arguments: self.match_mode.format_terminal(lookup_line=f'{case_type_binding} = {base_name}.__registry__.get({axis_source})', case_type_binding=case_type_binding, call_arguments=call_arguments, return_line=f'return {case_type_binding}().{method_name}({call_arguments})', fallback_lines=_unparsed_lines(self.fallback_statements) if self.fallback_statements else ())})
-ConditionalExprDispatchExtraction = declare_record('ConditionalExprDispatchExtraction', [('target_lhs', 'str'), ('fallback_source', 'str')], _bases=(DispatchPolymorphismExtraction,), namespace={'dispatch_call_lines': lambda self, *, case_type_binding, base_name, axis_source, method_name, call_arguments: (f'{case_type_binding} = {base_name}.__registry__.get({axis_source})', f'{self.target_lhs} = {self.fallback_source} if {case_type_binding} is None else {case_type_binding}().{method_name}({call_arguments})')})
-VoidDispatchExtraction = declare_record('VoidDispatchExtraction', _bases=(DispatchPolymorphismExtraction,))
-
-@dataclass(frozen=True)
-class AssigningDispatchExtraction(DispatchPolymorphismExtraction):
-    assigned_names: tuple[str, ...]
+    def cases(self) -> DispatchPolymorphismCases: return tuple(case for arm in self.arms for case in arm.cases)
     @property
     def target_source(self) -> str: return ', '.join(self.assigned_names)
     @property
     def return_expression_source(self) -> str: return self.assigned_names[0] if len(self.assigned_names) == 1 else f'({self.target_source})'
     def case_statement_lines(self, statements: tuple[ast.stmt, ...]) -> tuple[str, ...]:
-        body_lines = tuple((f'        {line}' for line in _unparsed_lines(statements)))
-        return body_lines if statements and isinstance(statements[-1], EXIT_STATEMENT_NODES) else (*body_lines, *self.control_flow.assign_case_exit_lines(self.return_expression_source))
-    def _hit_lines(self, call_expr: str) -> tuple[str, ...]: return self.control_flow.assign_invoke_lines(call_expr, self.target_source)
-YieldDispatchExtraction = declare_record('YieldDispatchExtraction', _bases=(DispatchPolymorphismExtraction,), namespace={'_hit_lines': lambda self, call_expr: (f'yield from {call_expr}',), 'with_scope_return': lambda self: ReturningYieldDispatchExtraction(arms=self.arms, fallback_statements=self.fallback_statements, replaced_statements=self.replaced_statements, captured_locals=self.captured_locals)})
+        body_lines = tuple(f'        {line}' for line in _unparsed_lines(statements))
+        if statements and isinstance(statements[-1], EXIT_STATEMENT_NODES): return body_lines
+        if self.kind == 'assigning':
+            exit_lines = (f'        return (False, {self.return_expression_source})',) if self.break_binding else (f'        return {self.return_expression_source}',)
+        else:
+            exit_lines = ('        return False',) if self.break_binding else ()
+        return (*body_lines, *exit_lines)
+    def extra_base_lines(self, *, matches_signature: str) -> tuple[str, ...]:
+        return ('', f'    {matches_signature}:', '        return True') if self.guarded else ()
+    def extra_case_lines(self, arm: DispatchPolymorphismArm, *, matches_signature: str, rewrite_statements: Callable[[tuple[ast.stmt, ...]], tuple[ast.stmt, ...]]) -> tuple[str, ...]:
+        if not self.guarded or not (guard_stmts := arm.guard_return_statements()): return ()
+        return ('', f'    {matches_signature}:', *(f'        {line}' for line in _unparsed_lines(rewrite_statements(guard_stmts))))
+    def dispatch_call_lines(self, *, case_type_binding: str, base_name: str, axis_source: str, method_name: str, call_arguments: str) -> tuple[str, ...]:
+        lookup_line = f'{case_type_binding} = {base_name}.__registry__.get({axis_source})'
+        call_expr = f'{case_type_binding}().{method_name}({call_arguments})'
+        fallback_lines = _unparsed_lines(self.fallback_statements) if self.fallback_statements else ()
+        if self.kind == 'conditional_expr':
+            lines: tuple[str, ...] = (lookup_line, f'{self.target_lhs} = {self.fallback_source} if {case_type_binding} is None else {call_expr}')
+        elif self.kind == 'terminal':
+            return_line = f'return {call_expr}'
+            if self.guarded: lines = (lookup_line, f'if {case_type_binding} is not None and {case_type_binding}().matches({call_arguments}):', f'    {return_line}', *fallback_lines)
+            else: lines = (lookup_line, f'if {case_type_binding} is None:', *(f'    {line}' for line in fallback_lines), return_line)
+        else:
+            if self.kind == 'yield': hit_lines: tuple[str, ...] = (f'yield from {call_expr}',)
+            elif self.kind == 'assigning': hit_lines = (f'{self.break_binding}, {self.target_source} = {call_expr}', f'if {self.break_binding}:', '    break') if self.break_binding else (f'{self.target_source} = {call_expr}',)
+            else: hit_lines = (f'if {call_expr}:', '    break') if self.break_binding else (call_expr,)
+            if self.guarded:
+                lines = (lookup_line, f'if {case_type_binding} is not None and {case_type_binding}().matches({call_arguments}):', *(f'    {line}' for line in hit_lines), *(('else:', *(f'    {line}' for line in fallback_lines)) if fallback_lines else ()))
+            elif fallback_lines:
+                lines = (lookup_line, f'if {case_type_binding} is None:', *(f'    {line}' for line in fallback_lines), 'else:', *(f'    {line}' for line in hit_lines))
+            else:
+                lines = (lookup_line, f'if {case_type_binding} is not None:', *(f'    {line}' for line in hit_lines))
+            if self.returning_yield: lines = (*lines, 'return')
+        return ('else:', *(f'    {line}' for line in lines)) if self.elif_else else lines
 
-@dataclass(frozen=True)
-class ReturningYieldDispatchExtraction(YieldDispatchExtraction):
-    def with_scope_return(self) -> DispatchPolymorphismExtraction: return self
-    def dispatch_call_lines(self, *, case_type_binding: str, base_name: str, axis_source: str, method_name: str, call_arguments: str) -> tuple[str, ...]: return (*super().dispatch_call_lines(case_type_binding=case_type_binding, base_name=base_name, axis_source=axis_source, method_name=method_name, call_arguments=call_arguments), 'return')
-_DispatchScope = declare_record('_DispatchScope', [('statements', 'tuple[ast.stmt, ...]'), ('enclosing_prefix_bound_order', 'tuple[str, ...]'), ('enclosing_all_prefix_bound', 'frozenset[str]'), ('enclosing_outside_statements', 'tuple[ast.stmt, ...]'), ('enclosing_outside_loads', 'frozenset[str]'), ('allows_terminal', 'bool'), ('allows_yield_loop_tail', 'bool', False), ('in_loop', 'bool', False)], namespace={'finalize_extraction': lambda self, extraction: extraction})
-_ReturningDispatchScope = declare_record('_ReturningDispatchScope', _bases=(_DispatchScope,), namespace={'finalize_extraction': lambda self, extraction: extraction.with_scope_return()})
-_ElifTailDispatchScope = declare_record('_ElifTailDispatchScope', _bases=(_DispatchScope,), namespace={'finalize_extraction': lambda self, extraction: extraction.with_elif_else_framing()})
+_DispatchScope = declare_record('_DispatchScope', [('statements', 'tuple[ast.stmt, ...]'), ('enclosing_prefix_bound_order', 'tuple[str, ...]'), ('enclosing_all_prefix_bound', 'frozenset[str]'), ('enclosing_outside_statements', 'tuple[ast.stmt, ...]'), ('enclosing_outside_loads', 'frozenset[str]'), ('allows_terminal', 'bool'), ('allows_yield_loop_tail', 'bool', False), ('in_loop', 'bool', False), ('wrap_return', 'bool', False), ('wrap_elif_else', 'bool', False)])
 
 @dataclass(frozen=True, kw_only=True)
 class _DispatchExtractor:
     node: ast.FunctionDef
     axis: DispatchAxis
     @classmethod
-    def compared_expressions(cls, node: ast.FunctionDef) -> tuple[ast.expr, ...]: return tuple((expression for statement in node.body for expression in cls.compared_expressions_within(statement)))
-    @staticmethod
-    def compared_expressions_within(statement: ast.stmt) -> tuple[ast.expr, ...]: return tuple((expression for child in walk_function_body_nodes([statement]) for expression in ((child.left, *child.comparators) if isinstance(child, ast.Compare) else (child.subject,) if isinstance(child, ast.Match) else ())))
+    def compared_expressions(cls, node: ast.FunctionDef) -> tuple[ast.expr, ...]:
+        return tuple(expr for child in walk_function_body_nodes(node.body) for expr in ((child.left, *child.comparators) if isinstance(child, ast.Compare) else (child.subject,) if isinstance(child, ast.Match) else ()))
     def extract(self) -> DispatchPolymorphismExtraction | None:
         if self.unsupported_signature: return None
         for scope in self._candidate_scopes():
-            if (extraction := self._extract_from_scope(scope)) is not None and len((registry_keys := tuple((case.registry_key for case in extraction.cases)))) >= 2 and (len(frozenset(registry_keys)) == len(registry_keys)):
+            if (extraction := self._extract_from_scope(scope)) is not None and len((keys := tuple(c.registry_key for c in extraction.cases))) >= 2 and len(frozenset(keys)) == len(keys):
                 return extraction
         return None
     def _candidate_scopes(self) -> tuple[_DispatchScope, ...]:
         scopes: list[_DispatchScope] = []
-        self._collect_scopes(statements=self.executable_body, enclosing_prefix_bound_order=(), enclosing_all_prefix_bound=frozenset(), enclosing_outside_statements=(), enclosing_outside_loads=frozenset(), allows_terminal=True, allows_yield_loop_tail=False, in_loop=False, param_set=frozenset(self.parameter_names), scopes=scopes, scope_cls=_DispatchScope)
-        return tuple(scopes)
-    def _collect_scopes(self, *, statements: tuple[ast.stmt, ...], enclosing_prefix_bound_order: tuple[str, ...], enclosing_all_prefix_bound: frozenset[str], enclosing_outside_statements: tuple[ast.stmt, ...], enclosing_outside_loads: frozenset[str], allows_terminal: bool, allows_yield_loop_tail: bool, in_loop: bool, param_set: frozenset[str], scopes: list[_DispatchScope], scope_cls: type[_DispatchScope]) -> None:
-        scopes.append(scope_cls(statements=statements, enclosing_prefix_bound_order=enclosing_prefix_bound_order, enclosing_all_prefix_bound=enclosing_all_prefix_bound, enclosing_outside_statements=enclosing_outside_statements, enclosing_outside_loads=enclosing_outside_loads, allows_terminal=allows_terminal, allows_yield_loop_tail=allows_yield_loop_tail, in_loop=in_loop))
-        for index, statement in enumerate(statements):
-            before = statements[:index]
-            after = statements[index + 1:]
-            before_order = _merge_ordered(enclosing_prefix_bound_order, _definitely_bound_names_in_order(before), exclude=param_set)
-            before_all = enclosing_all_prefix_bound | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(before) - param_set
-            after_loads = enclosing_outside_loads | _free_loaded_names(after)
-            match statement:
-                case ast.For(target=target, body=loop_body, orelse=loop_orelse) | ast.AsyncFor(target=target, body=loop_body, orelse=loop_orelse):
-                    after_loop = (*after, *loop_orelse)
-                    loop_targets = _bound_target_names_in_order(target)
-                    loop_order = _merge_ordered(before_order, loop_targets, exclude=param_set)
-                    loop_all = before_all | frozenset(loop_targets) - param_set
-                    self._collect_scopes(statements=tuple(loop_body), enclosing_prefix_bound_order=loop_order, enclosing_all_prefix_bound=loop_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *after_loop), enclosing_outside_loads=enclosing_outside_loads | _free_loaded_names(after_loop), allows_terminal=False, allows_yield_loop_tail=True, in_loop=True, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
-                    if loop_orelse:
-                        self._collect_scopes(statements=tuple(loop_orelse), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(loop_body) - param_set, enclosing_outside_statements=(*enclosing_outside_statements, *before, *loop_body, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
-                case ast.While(test=while_test, body=loop_body, orelse=loop_orelse):
-                    after_loop = (*after, *loop_orelse)
-                    self._collect_scopes(statements=tuple(loop_body), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, ast.Expr(value=while_test), *after_loop), enclosing_outside_loads=enclosing_outside_loads | _free_loaded_names((ast.Expr(value=while_test), *after_loop)), allows_terminal=False, allows_yield_loop_tail=True, in_loop=True, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
-                    if loop_orelse:
-                        self._collect_scopes(statements=tuple(loop_orelse), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(loop_body) - param_set, enclosing_outside_statements=(*enclosing_outside_statements, *before, ast.Expr(value=while_test), *loop_body, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
-                case ast.With(items=items, body=with_body) | ast.AsyncWith(items=items, body=with_body):
-                    with_targets = tuple((name for item in items for name in (_bound_target_names_in_order(item.optional_vars) if isinstance(item.optional_vars, ast.expr) else ())))
-                    with_order = _merge_ordered(before_order, with_targets, exclude=param_set)
-                    with_all = before_all | frozenset(with_targets) - param_set
-                    item_exprs = tuple((ast.Expr(value=item.context_expr) for item in items))
-                    self._collect_scopes(statements=tuple(with_body), enclosing_prefix_bound_order=with_order, enclosing_all_prefix_bound=with_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *item_exprs, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
-                case ast.Try(body=try_body, handlers=handlers, orelse=try_orelse, finalbody=try_finalbody) if not try_orelse:
-                    handler_stmts = tuple((h_stmt for handler in handlers for h_stmt in handler.body))
-                    final_stmts = tuple(try_finalbody)
-                    self._collect_scopes(statements=tuple(try_body), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *after, *handler_stmts, *final_stmts), enclosing_outside_loads=enclosing_outside_loads | _free_loaded_names((*after, *handler_stmts, *final_stmts)), allows_terminal=allows_terminal and (not after) and (not final_stmts), allows_yield_loop_tail=allows_yield_loop_tail and (not after) and (not final_stmts), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
-                case ast.If():
-                    prior_branch_stmts: list[ast.stmt] = []
-                    current_if: ast.If = statement
-                    while True:
-                        test_stmt = ast.Expr(value=current_if.test)
-                        next_elif = candidate if len(current_if.orelse) == 1 and isinstance((candidate := current_if.orelse[0]), ast.If) and (candidate.col_offset == current_if.col_offset) else None
-                        remaining_siblings: tuple[ast.stmt, ...] = tuple(current_if.orelse) if current_if.orelse else ()
-                        body_tuple = tuple(current_if.body)
-                        body_is_terminal_guard = allows_terminal and (not current_if.orelse) and (not prior_branch_stmts) and self.terminal(body_tuple) and (not self.selects_axis_within((test_stmt,)))
-                        self._collect_scopes(statements=body_tuple, enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *prior_branch_stmts, test_stmt, *remaining_siblings, *after), enclosing_outside_loads=after_loads, allows_terminal=True if body_is_terminal_guard else allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_ReturningDispatchScope if body_is_terminal_guard and after else _DispatchScope)
-                        prior_branch_stmts.append(test_stmt)
-                        prior_branch_stmts.extend(body_tuple)
-                        if next_elif is not None:
-                            if not self.selects_axis_within((*enclosing_outside_statements, *before, *prior_branch_stmts)):
-                                scopes.append(_ElifTailDispatchScope(statements=(next_elif,), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *prior_branch_stmts, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop))
-                            current_if = next_elif
-                            continue
-                        if current_if.orelse:
-                            self._collect_scopes(statements=tuple(current_if.orelse), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *prior_branch_stmts, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
-                        break
-    def _dispatch_index_in(self, statements: tuple[ast.stmt, ...]) -> int | None:
-        for index, statement in enumerate(statements):
-            if isinstance(statement, ast.If) and (self.disjunctive_guarded_arms(statement.test) or self.negated_test_literals(statement.test)) or (isinstance(statement, ast.Match) and self.axis.selects(statement.subject)) or ((conditional := _conditional_expr_assignment(statement)) is not None and self.test_literals(conditional[1].test)):
-                return index
-        return None
-    def _extract_from_scope(self, scope: _DispatchScope) -> DispatchPolymorphismExtraction | None:
-        if (dispatch_index := self._dispatch_index_in(scope.statements)) is None or self.selects_axis_within(scope.enclosing_outside_statements) or self.selects_axis_within((prefix_statements := scope.statements[:dispatch_index])):
-            return None
         param_set = frozenset(self.parameter_names)
-        prefix_bound_order = _merge_ordered(scope.enclosing_prefix_bound_order, _definitely_bound_names_in_order(prefix_statements), exclude=param_set)
-        prefix_definitely_bound = frozenset(prefix_bound_order)
-        prefix_all_bound = scope.enclosing_all_prefix_bound | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(prefix_statements) - param_set
-        if self.axis.root_name not in param_set and self.axis.root_name not in prefix_definitely_bound: return None
-        dispatch_body = scope.statements[dispatch_index:]
+        def _collect(statements: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_all: frozenset[str], outside_stmts: tuple[ast.stmt, ...], outside_loads: frozenset[str], allows_terminal: bool, allows_yield_loop_tail: bool, in_loop: bool, wrap_return: bool=False) -> None:
+            scopes.append(_DispatchScope(statements, prefix_order, prefix_all, outside_stmts, outside_loads, allows_terminal, allows_yield_loop_tail, in_loop, wrap_return=wrap_return))
+            for idx, stmt in enumerate(statements):
+                before, after = statements[:idx], statements[idx + 1:]
+                before_order = _merge_ordered(prefix_order, _definitely_bound_names_in_order(before), exclude=param_set)
+                before_all = prefix_all | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(before) - param_set
+                after_loads = outside_loads | _free_loaded_names(after)
+                tail_term, tail_yield = allows_terminal and not after, allows_yield_loop_tail and not after
+                match stmt:
+                    case ast.For(target=target, body=lb, orelse=lo) | ast.AsyncFor(target=target, body=lb, orelse=lo):
+                        after_loop = (*after, *lo)
+                        lt = _bound_target_names_in_order(target)
+                        _collect(tuple(lb), _merge_ordered(before_order, lt, exclude=param_set), before_all | frozenset(lt) - param_set, (*outside_stmts, *before, *after_loop), outside_loads | _free_loaded_names(after_loop), False, True, True)
+                        if lo: _collect(tuple(lo), before_order, before_all | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(lb) - param_set, (*outside_stmts, *before, *lb, *after), after_loads, tail_term, tail_yield, in_loop)
+                    case ast.While(test=wt, body=lb, orelse=lo):
+                        after_loop = (*after, *lo)
+                        test_expr = ast.Expr(value=wt)
+                        _collect(tuple(lb), before_order, before_all, (*outside_stmts, *before, test_expr, *after_loop), outside_loads | _free_loaded_names((test_expr, *after_loop)), False, True, True)
+                        if lo: _collect(tuple(lo), before_order, before_all | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(lb) - param_set, (*outside_stmts, *before, test_expr, *lb, *after), after_loads, tail_term, tail_yield, in_loop)
+                    case ast.With(items=items, body=wb) | ast.AsyncWith(items=items, body=wb):
+                        wt_names = tuple(name for item in items for name in (_bound_target_names_in_order(item.optional_vars) if isinstance(item.optional_vars, ast.expr) else ()))
+                        item_exprs = tuple(ast.Expr(value=item.context_expr) for item in items)
+                        _collect(tuple(wb), _merge_ordered(before_order, wt_names, exclude=param_set), before_all | frozenset(wt_names) - param_set, (*outside_stmts, *before, *item_exprs, *after), after_loads, tail_term, tail_yield, in_loop)
+                    case ast.Try(body=tb, handlers=handlers, orelse=to, finalbody=tf) if not to:
+                        hs = tuple(s for h in handlers for s in h.body)
+                        fs = tuple(tf)
+                        _collect(tuple(tb), before_order, before_all, (*outside_stmts, *before, *after, *hs, *fs), outside_loads | _free_loaded_names((*after, *hs, *fs)), tail_term and not fs, tail_yield and not fs, in_loop)
+                    case ast.If():
+                        prior: list[ast.stmt] = []
+                        cur: ast.If = stmt
+                        while True:
+                            test_stmt = ast.Expr(value=cur.test)
+                            next_elif = cand if len(cur.orelse) == 1 and isinstance((cand := cur.orelse[0]), ast.If) and cand.col_offset == cur.col_offset else None
+                            body_tuple = tuple(cur.body)
+                            body_is_guard = allows_terminal and not cur.orelse and not prior and self.terminal(body_tuple) and not self.selects_axis_within((test_stmt,))
+                            _collect(body_tuple, before_order, before_all, (*outside_stmts, *before, *prior, test_stmt, *cur.orelse, *after), after_loads, True if body_is_guard else tail_term, tail_yield, in_loop, wrap_return=body_is_guard and bool(after))
+                            prior.extend((test_stmt, *body_tuple))
+                            if next_elif is not None:
+                                if not self.selects_axis_within((*outside_stmts, *before, *prior)):
+                                    scopes.append(_DispatchScope((next_elif,), before_order, before_all, (*outside_stmts, *before, *prior, *after), after_loads, tail_term, tail_yield, in_loop, wrap_elif_else=True))
+                                cur = next_elif
+                                continue
+                            if cur.orelse: _collect(tuple(cur.orelse), before_order, before_all, (*outside_stmts, *before, *prior, *after), after_loads, tail_term, tail_yield, in_loop)
+                            break
+        _collect(self.executable_body, (), frozenset(), (), frozenset(), True, False, False)
+        return tuple(scopes)
+    def _dispatch_index_in(self, statements: tuple[ast.stmt, ...]) -> int | None:
+        for idx, stmt in enumerate(statements):
+            if (isinstance(stmt, ast.If) and (self.disjunctive_guarded_arms(stmt.test) or self.negated_test_literals(stmt.test))) or (isinstance(stmt, ast.Match) and self.axis.selects(stmt.subject)) or ((cond := _conditional_expr_assignment(stmt)) is not None and self.test_literals(cond[1].test)):
+                return idx
+        return None
+    def _finalize_scope(self, scope: _DispatchScope, extraction: DispatchPolymorphismExtraction | None) -> DispatchPolymorphismExtraction | None:
+        if extraction is None: return None
+        if scope.wrap_return and extraction.kind == 'yield': extraction = replace(extraction, returning_yield=True)
+        if scope.wrap_elif_else: extraction = replace(extraction, elif_else=True)
+        return extraction
+    def _extract_from_scope(self, scope: _DispatchScope) -> DispatchPolymorphismExtraction | None:
+        if (dispatch_index := self._dispatch_index_in(scope.statements)) is None or self.selects_axis_within(scope.enclosing_outside_statements) or self.selects_axis_within((prefix := scope.statements[:dispatch_index])): return None
+        param_set = frozenset(self.parameter_names)
+        prefix_order = _merge_ordered(scope.enclosing_prefix_bound_order, _definitely_bound_names_in_order(prefix), exclude=param_set)
+        prefix_def = frozenset(prefix_order)
+        prefix_all = scope.enclosing_all_prefix_bound | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(prefix) - param_set
+        if self.axis.root_name not in param_set and self.axis.root_name not in prefix_def: return None
+        body = scope.statements[dispatch_index:]
         if self.has_yield:
-            if not scope.allows_terminal and (not scope.allows_yield_loop_tail): return None
+            if not scope.allows_terminal and not scope.allows_yield_loop_tail: return None
             if scope.allows_terminal:
-                for yield_extractor in (self._terminal_yield_branch_extraction, self._terminal_yield_sequential_guard_extraction):
-                    if (extraction := yield_extractor(dispatch_body, prefix_bound_order, prefix_definitely_bound, prefix_all_bound)) is not None: return scope.finalize_extraction(extraction)
-            extraction = self._terminal_yield_match_extraction(dispatch_body, prefix_bound_order, prefix_definitely_bound, prefix_all_bound, outside_loads=scope.enclosing_outside_loads, allow_return_empty=scope.allows_terminal, allow_continue_empty=scope.allows_yield_loop_tail)
-            return scope.finalize_extraction(extraction) if extraction is not None else None
+                for fn in (self._terminal_yield_branch_extraction, self._terminal_yield_sequential_guard_extraction):
+                    if (ex := fn(body, prefix_order, prefix_def, prefix_all)) is not None: return self._finalize_scope(scope, ex)
+            return self._finalize_scope(scope, self._terminal_yield_match_extraction(body, prefix_order, prefix_def, prefix_all, outside_loads=scope.enclosing_outside_loads, allow_return_empty=scope.allows_terminal, allow_continue_empty=scope.allows_yield_loop_tail))
         if scope.allows_terminal:
-            for extractor in (self._terminal_branch_extraction, self._terminal_match_extraction, self._terminal_sequential_guard_extraction):
-                if (extraction := extractor(dispatch_body, prefix_bound_order, prefix_definitely_bound, prefix_all_bound)) is not None: return scope.finalize_extraction(extraction)
-        outside_loads = scope.enclosing_outside_loads | (frozenset[str]() if scope.allows_terminal else _free_loaded_names(prefix_statements))
-        for non_terminal_extractor in (self._non_terminal_branch_extraction, self._non_terminal_match_extraction, self._non_terminal_conditional_expr_extraction):
-            if (extraction := non_terminal_extractor(dispatch_body, prefix_bound_order, prefix_definitely_bound, prefix_all_bound, outside_loads, in_loop=scope.in_loop, at_function_tail=scope.allows_terminal, at_loop_tail=scope.allows_yield_loop_tail)) is not None:
-                return scope.finalize_extraction(extraction)
+            for fn in (self._terminal_branch_extraction, self._terminal_match_extraction, self._terminal_sequential_guard_extraction):
+                if (ex := fn(body, prefix_order, prefix_def, prefix_all)) is not None: return self._finalize_scope(scope, ex)
+        outside_loads = scope.enclosing_outside_loads | (frozenset() if scope.allows_terminal else _free_loaded_names(prefix))
+        for fn in (self._non_terminal_branch_extraction, self._non_terminal_match_extraction, self._non_terminal_conditional_expr_extraction):
+            if (ex := fn(body, prefix_order, prefix_def, prefix_all, outside_loads, in_loop=scope.in_loop, at_function_tail=scope.allows_terminal, at_loop_tail=scope.allows_yield_loop_tail)) is not None:
+                return self._finalize_scope(scope, ex)
         return None
     def selects_axis_within(self, statements: Iterable[ast.stmt]) -> bool:
-        for statement in statements:
-            for child in walk_function_body_nodes([statement]):
+        for stmt in statements:
+            for child in walk_function_body_nodes([stmt]):
                 match child:
                     case ast.If(test=test):
-                        for node in ast.walk(test):
-                            if isinstance(node, ast.Compare) and (self.test_literals(node) or self.negated_test_literals(node)): return True
+                        if any(isinstance(n, ast.Compare) and (self.test_literals(n) or self.negated_test_literals(n)) for n in ast.walk(test)): return True
                     case ast.Match(subject=subject):
-                        if any((self.axis.selects(item) for item in (subject.elts if isinstance(subject, ast.Tuple) else (subject,)))): return True
-                    case ast.Compare():
-                        if self.test_literals(child) or self.negated_test_literals(child): return True
-                    case ast.Subscript(value=ast.Dict(), slice=slice_node):
-                        if self.axis.selects(slice_node): return True
-                    case ast.Call(func=ast.Attribute(value=ast.Dict(), attr='get'), args=[first_arg, *_]):
-                        if self.axis.selects(first_arg): return True
+                        if any(self.axis.selects(item) for item in (subject.elts if isinstance(subject, ast.Tuple) else (subject,))): return True
+                    case ast.Compare() if self.test_literals(child) or self.negated_test_literals(child): return True
+                    case ast.Subscript(value=ast.Dict(), slice=slice_node) if self.axis.selects(slice_node): return True
+                    case ast.Call(func=ast.Attribute(value=ast.Dict(), attr='get'), args=[first_arg, *_]) if self.axis.selects(first_arg): return True
         return False
     @property
-    def has_yield(self) -> bool: return any((isinstance(node, YIELD_EXPRESSION_NODES) for node in walk_function_body_nodes(self.node.body)))
+    def has_yield(self) -> bool: return any(isinstance(node, YIELD_EXPRESSION_NODES) for node in walk_function_body_nodes(self.node.body))
     @property
-    def unsupported_signature(self) -> bool: return bool(self.node.args.vararg or self.node.args.kwarg or any((isinstance(node, SCOPE_DECLARATION_NODES) for node in walk_function_body_nodes(self.node.body))))
+    def unsupported_signature(self) -> bool: return bool(self.node.args.vararg or self.node.args.kwarg or any(isinstance(node, SCOPE_DECLARATION_NODES) for node in walk_function_body_nodes(self.node.body)))
     @property
-    def parameter_names(self) -> tuple[str, ...]: return tuple((parameter.arg for parameter in (*self.node.args.posonlyargs, *self.node.args.args, *self.node.args.kwonlyargs)))
+    def parameter_names(self) -> tuple[str, ...]: return tuple(p.arg for p in (*self.node.args.posonlyargs, *self.node.args.args, *self.node.args.kwonlyargs))
     @property
     def executable_body(self) -> tuple[ast.stmt, ...]: return tuple(statements_without_docstring(self.node.body))
     @cached_property
     def function_locals(self) -> frozenset[str]: return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.executable_body) - frozenset(self.parameter_names)
-    def _captured_locals_for(self, arms: Iterable[DispatchPolymorphismArm], prefix_bound_order: tuple[str, ...]) -> tuple[str, ...]:
+    def _captured_locals_for(self, arms: Iterable[DispatchPolymorphismArm], prefix_order: tuple[str, ...]) -> tuple[str, ...]:
         arm_list = tuple(arms)
         arm_loaded = frozenset[str]().union(*(_free_loaded_names(arm.statements) for arm in arm_list), *(arm.guard_loaded_names() for arm in arm_list))
-        return tuple((name for name in prefix_bound_order if name in arm_loaded))
-    def _terminal_extraction(self, arms: list[DispatchPolymorphismArm], fallback: tuple[ast.stmt, ...], body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...]) -> TerminalDispatchExtraction:
-        return TerminalDispatchExtraction(arms=(arm_tuple := tuple(arms)), fallback_statements=fallback, replaced_statements=body, captured_locals=self._captured_locals_for(arm_tuple, prefix_bound_order))
-    def _terminal_branch_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str]) -> DispatchPolymorphismExtraction | None:
-        if not body or not isinstance(body[0], ast.If): return None
+        return tuple(name for name in prefix_order if name in arm_loaded)
+    def _walk_if_chain(self, first: ast.If, prefix_def: frozenset[str], prefix_all: frozenset[str], *, check_body: Callable[[list[ast.stmt]], tuple[ast.stmt, ...] | None], allow_guards: bool=True) -> tuple[list[DispatchPolymorphismArm], tuple[ast.stmt, ...]] | None:
         arms: list[DispatchPolymorphismArm] = []
-        current = body[0]
-        chain_else: tuple[ast.stmt, ...] = ()
-        fallback: tuple[ast.stmt, ...] = body[1:]
+        current = first
         while True:
-            parsed_arms = self.disjunctive_guarded_arms(current.test)
-            statements = self.case_statements(current.body, prefix_definitely_bound, prefix_all_bound)
-            if not parsed_arms or statements is None or any((guard is not None and (not self.preserves_bindings((ast.Expr(value=guard),), prefix_definitely_bound, prefix_all_bound)) for _literals, guard in parsed_arms)):
-                return None
-            arms.extend((GuardedDispatchPolymorphismArm(literals, statements, guard) if guard is not None else DispatchPolymorphismArm(literals, statements) for literals, guard in parsed_arms))
+            parsed = self.disjunctive_guarded_arms(current.test) if allow_guards else (((lits, None),) if (lits := self.test_literals(current.test)) else ())
+            stmts = check_body(current.body)
+            if not parsed or stmts is None or any(g is not None and not self.preserves_bindings((ast.Expr(value=g),), prefix_def, prefix_all) for _, g in parsed): return None
+            arms.extend(DispatchPolymorphismArm(lits, stmts, g) for lits, g in parsed)
             if len(current.orelse) == 1 and isinstance(current.orelse[0], ast.If) and self.disjunctive_guarded_arms(current.orelse[0].test):
                 current = current.orelse[0]
                 continue
-            chain_else = tuple(current.orelse)
-            fallback = (*chain_else, *fallback)
-            break
-        return (None if self.selects_axis_within(fallback) else TerminalDispatchExtraction(arms=(arm_tuple := tuple(arms)), fallback_statements=chain_else, replaced_statements=(body[0],), captured_locals=self._captured_locals_for(arm_tuple, prefix_bound_order), match_mode=GuardedMatchMode())) if any((arm.is_guarded for arm in arms)) else None if not self.is_preservable_fallback(fallback, prefix_definitely_bound, prefix_all_bound) else self._terminal_extraction(arms, fallback, body, prefix_bound_order)
-    def _terminal_match_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str]) -> DispatchPolymorphismExtraction | None:
-        if not body or not isinstance(body[0], ast.Match) or (not self.axis.selects((match_node := body[0]).subject)): return None
+            return (arms, tuple(current.orelse))
+    def _walk_match_cases(self, match_node: ast.Match, *, forbid_default_with_tail: bool, check_body: Callable[[list[ast.stmt]], tuple[ast.stmt, ...] | None]) -> tuple[list[DispatchPolymorphismArm], tuple[ast.stmt, ...]] | None:
         arms: list[DispatchPolymorphismArm] = []
-        fallback: tuple[ast.stmt, ...] = body[1:]
-        for index, match_case in enumerate(match_node.cases):
-            if match_guards(match_case): return None
-            if self.is_default_match_pattern(match_case.pattern):
-                if index != len(match_node.cases) - 1 or fallback: return None
-                fallback = tuple(match_case.body)
+        default_body: tuple[ast.stmt, ...] = ()
+        for idx, case in enumerate(match_node.cases):
+            if match_guards(case): return None
+            if isinstance(case.pattern, ast.MatchAs) and case.pattern.name is None:
+                if idx != len(match_node.cases) - 1 or forbid_default_with_tail: return None
+                default_body = tuple(case.body)
                 continue
-            literals = self.pattern_literals(match_case.pattern)
-            statements = self.case_statements(match_case.body, prefix_definitely_bound, prefix_all_bound)
-            if not literals or statements is None: return None
-            arms.append(DispatchPolymorphismArm(literals, statements))
-        return None if not self.is_preservable_fallback(fallback, prefix_definitely_bound, prefix_all_bound) else self._terminal_extraction(arms, fallback, body, prefix_bound_order)
-    def _terminal_sequential_guard_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str]) -> DispatchPolymorphismExtraction | None:
+            lits = self.pattern_literals(case.pattern)
+            stmts = check_body(case.body)
+            if not lits or stmts is None: return None
+            arms.append(DispatchPolymorphismArm(lits, stmts))
+        return (arms, default_body)
+    def _terminal_extraction(self, arms: Sequence[DispatchPolymorphismArm], fallback: tuple[ast.stmt, ...], body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], *, guarded: bool=False) -> DispatchPolymorphismExtraction:
+        arm_tuple = tuple(arms)
+        return DispatchPolymorphismExtraction(arms=arm_tuple, fallback_statements=fallback, replaced_statements=body, captured_locals=self._captured_locals_for(arm_tuple, prefix_order), kind='terminal', guarded=guarded)
+    def _terminal_branch_extraction(self, body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> DispatchPolymorphismExtraction | None:
+        if not body or not isinstance(body[0], ast.If): return None
+        if (walked := self._walk_if_chain(body[0], prefix_def, prefix_all, check_body=lambda b: self.case_statements(b, prefix_def, prefix_all))) is None: return None
+        arms, chain_else = walked
+        fallback = (*chain_else, *body[1:])
+        if any(arm.is_guarded for arm in arms):
+            return None if self.selects_axis_within(fallback) else self._terminal_extraction(arms, chain_else, (body[0],), prefix_order, guarded=True)
+        return self._terminal_extraction(arms, fallback, body, prefix_order) if self.is_preservable_fallback(fallback, prefix_def, prefix_all) else None
+    def _terminal_match_extraction(self, body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> DispatchPolymorphismExtraction | None:
+        if not body or not isinstance(body[0], ast.Match) or not self.axis.selects(body[0].subject): return None
+        if (walked := self._walk_match_cases(body[0], forbid_default_with_tail=bool(body[1:]), check_body=lambda b: self.case_statements(b, prefix_def, prefix_all))) is None: return None
+        arms, default_body = walked
+        fallback = default_body or body[1:]
+        return self._terminal_extraction(arms, fallback, body, prefix_order) if self.is_preservable_fallback(fallback, prefix_def, prefix_all) else None
+    def _terminal_sequential_guard_extraction(self, body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> DispatchPolymorphismExtraction | None:
         arms: list[DispatchPolymorphismArm] = []
         index = 0
         fallback: tuple[ast.stmt, ...] = ()
         consumed_negated_final = False
-        while index < len(body):
-            if not isinstance((statement := body[index]), ast.If) or statement.orelse: break
-            literals, guard = self.conjunctive_test_literals(statement.test)
-            if literals:
-                if guard is not None and (not self.preserves_bindings((ast.Expr(value=guard),), prefix_definitely_bound, prefix_all_bound)) or (statements := self.case_statements(statement.body, prefix_definitely_bound, prefix_all_bound)) is None:
-                    return None
-                arms.append(GuardedDispatchPolymorphismArm(literals, statements, guard) if guard is not None else DispatchPolymorphismArm(literals, statements))
+        while index < len(body) and isinstance((stmt := body[index]), ast.If) and not stmt.orelse:
+            lits, guard = self.conjunctive_test_literals(stmt.test)
+            if lits:
+                if (guard is not None and not self.preserves_bindings((ast.Expr(value=guard),), prefix_def, prefix_all)) or (stmts := self.case_statements(stmt.body, prefix_def, prefix_all)) is None: return None
+                arms.append(DispatchPolymorphismArm(lits, stmts, guard))
                 index += 1
                 continue
-            if any((arm.is_guarded for arm in arms)): break
-            if (negated_literals := self.negated_test_literals(statement.test)):
-                negated_fallback = tuple(statement.body)
-                if (tail_statements := self.case_statements(list(body[index + 1:]), prefix_definitely_bound, prefix_all_bound)) is None or self.selects_axis_within(tail_statements) or (not self.is_preservable_fallback(negated_fallback, prefix_definitely_bound, prefix_all_bound)):
-                    return None
-                arms.append(DispatchPolymorphismArm(negated_literals, tail_statements))
-                fallback = negated_fallback
-                consumed_negated_final = True
+            if any(arm.is_guarded for arm in arms): break
+            if (neg_lits := self.negated_test_literals(stmt.test)):
+                neg_fb = tuple(stmt.body)
+                if (tail := self.case_statements(list(body[index + 1:]), prefix_def, prefix_all)) is None or self.selects_axis_within(tail) or not self.is_preservable_fallback(neg_fb, prefix_def, prefix_all): return None
+                arms.append(DispatchPolymorphismArm(neg_lits, tail))
+                fallback, consumed_negated_final = neg_fb, True
                 break
             break
-        if not consumed_negated_final and arms and (index < len(body)) and (not any((arm.is_guarded for arm in arms))):
+        if not consumed_negated_final and arms and index < len(body) and not any(arm.is_guarded for arm in arms):
             remaining = body[index:]
             setup_end = 0
-            while setup_end < len(remaining):
-                match remaining[setup_end]:
-                    case ast.Assign() | ast.AnnAssign(): setup_end += 1
-                    case _: break
-            if setup_end < len(remaining):
-                match remaining[setup_end]:
-                    case ast.If(orelse=[_, *_]) as final_if:
-                        setup_stmts = remaining[:setup_end]
-                        tail_stmts = remaining[setup_end + 1:]
-                        final_literals = self.test_literals(final_if.test)
-                        if ((bool(final_literals) and (not self.selects_axis_within(setup_stmts)) and (not _has_control_escape(setup_stmts))) and self.terminal(final_if.orelse) and (not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(setup_stmts) & (_free_loaded_names(final_if.orelse) | _free_loaded_names((ast.Expr(value=final_if.test),))))) and self.is_preservable_fallback(tuple(final_if.orelse), prefix_definitely_bound, prefix_all_bound) and ((combined_body := self.case_statements((*setup_stmts, *final_if.body, *tail_stmts), prefix_definitely_bound, prefix_all_bound)) is not None) and (not self.selects_axis_within(combined_body)):
-                            arms.append(DispatchPolymorphismArm(final_literals, combined_body))
-                            fallback = tuple(final_if.orelse)
-                            consumed_negated_final = True
+            while setup_end < len(remaining) and isinstance(remaining[setup_end], (ast.Assign, ast.AnnAssign)): setup_end += 1
+            if setup_end < len(remaining) and isinstance((final_if := remaining[setup_end]), ast.If) and final_if.orelse:
+                setup_stmts, tail_stmts = remaining[:setup_end], remaining[setup_end + 1:]
+                if (final_lits := self.test_literals(final_if.test)) and not self.selects_axis_within(setup_stmts) and not _has_control_escape(setup_stmts) and self.terminal(final_if.orelse) and not (LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(setup_stmts) & (_free_loaded_names(final_if.orelse) | _free_loaded_names((ast.Expr(value=final_if.test),)))) and self.is_preservable_fallback(tuple(final_if.orelse), prefix_def, prefix_all) and (combined := self.case_statements((*setup_stmts, *final_if.body, *tail_stmts), prefix_def, prefix_all)) is not None and not self.selects_axis_within(combined):
+                    arms.append(DispatchPolymorphismArm(final_lits, combined))
+                    fallback, consumed_negated_final = tuple(final_if.orelse), True
         if not consumed_negated_final:
             fallback = body[index:]
             if not arms: return None
-            if any((arm.is_guarded for arm in arms)):
-                return None if self.selects_axis_within(fallback) else TerminalDispatchExtraction(arms=(arm_tuple := tuple(arms)), fallback_statements=(), replaced_statements=body[:index], captured_locals=self._captured_locals_for(arm_tuple, prefix_bound_order), match_mode=GuardedMatchMode())
-            if not self.is_preservable_fallback(fallback, prefix_definitely_bound, prefix_all_bound): return None
-        return self._terminal_extraction(arms, fallback, body, prefix_bound_order)
-    def _non_terminal_branch_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str], outside_loads: frozenset[str], *, in_loop: bool=False, at_function_tail: bool=False, at_loop_tail: bool=False) -> DispatchPolymorphismExtraction | None:
+            if any(arm.is_guarded for arm in arms):
+                return None if self.selects_axis_within(fallback) else self._terminal_extraction(arms, (), body[:index], prefix_order, guarded=True)
+            if not self.is_preservable_fallback(fallback, prefix_def, prefix_all): return None
+        return self._terminal_extraction(arms, fallback, body, prefix_order)
+    def _non_terminal_branch_extraction(self, body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str], outside_loads: frozenset[str], *, in_loop: bool=False, at_function_tail: bool=False, at_loop_tail: bool=False) -> DispatchPolymorphismExtraction | None:
         if not body or not isinstance(body[0], ast.If): return None
-        dispatch_stmt = body[0]
-        post_statements = body[1:]
-        if not dispatch_stmt.orelse and post_statements and (negated_literals := self.negated_test_literals(dispatch_stmt.test)) and self.terminal(dispatch_stmt.body) and (not _has_control_escape(dispatch_stmt.body)):
-            return self._finalize_non_terminal_extraction((DispatchPolymorphismArm(negated_literals, post_statements),), tuple(dispatch_stmt.body), body, (), prefix_bound_order, prefix_definitely_bound, prefix_all_bound, outside_loads, in_loop=in_loop, at_function_tail=at_function_tail, at_loop_tail=at_loop_tail)
-        arms: list[DispatchPolymorphismArm] = []
-        current = dispatch_stmt
-        fallback: tuple[ast.stmt, ...] = ()
-        while True:
-            if not (parsed_arms := self.disjunctive_guarded_arms(current.test)) or not current.body or any((guard is not None and (not self.preserves_bindings((ast.Expr(value=guard),), prefix_definitely_bound, prefix_all_bound)) for _literals, guard in parsed_arms)):
-                return None
-            arms.extend((GuardedDispatchPolymorphismArm(literals, tuple(current.body), guard) if guard is not None else DispatchPolymorphismArm(literals, tuple(current.body)) for literals, guard in parsed_arms))
-            if len(current.orelse) == 1 and isinstance(current.orelse[0], ast.If) and self.disjunctive_guarded_arms(current.orelse[0].test):
-                current = current.orelse[0]
-                continue
-            fallback = tuple(current.orelse)
-            break
-        return self._finalize_non_terminal_extraction(tuple(arms), fallback, (dispatch_stmt,), post_statements, prefix_bound_order, prefix_definitely_bound, prefix_all_bound, outside_loads, in_loop=in_loop, at_function_tail=at_function_tail, at_loop_tail=at_loop_tail)
-    def _non_terminal_conditional_expr_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str], outside_loads: frozenset[str], *, in_loop: bool=False, at_function_tail: bool=False, at_loop_tail: bool=False) -> DispatchPolymorphismExtraction | None:
+        dispatch_stmt, post = body[0], body[1:]
+        if not dispatch_stmt.orelse and post and (neg_lits := self.negated_test_literals(dispatch_stmt.test)) and self.terminal(dispatch_stmt.body) and not _has_control_escape(dispatch_stmt.body):
+            return self._finalize_non_terminal_extraction((DispatchPolymorphismArm(neg_lits, post),), tuple(dispatch_stmt.body), body, (), prefix_order, prefix_def, prefix_all, outside_loads, in_loop=in_loop, at_function_tail=at_function_tail, at_loop_tail=at_loop_tail)
+        if (walked := self._walk_if_chain(dispatch_stmt, prefix_def, prefix_all, check_body=lambda b: tuple(b) if b else None)) is None: return None
+        return self._finalize_non_terminal_extraction(tuple(walked[0]), walked[1], (dispatch_stmt,), post, prefix_order, prefix_def, prefix_all, outside_loads, in_loop=in_loop, at_function_tail=at_function_tail, at_loop_tail=at_loop_tail)
+    def _non_terminal_conditional_expr_extraction(self, body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str], outside_loads: frozenset[str], *, in_loop: bool=False, at_function_tail: bool=False, at_loop_tail: bool=False) -> DispatchPolymorphismExtraction | None:
         if not body or (parsed := _conditional_expr_assignment(body[0])) is None: return None
-        target_lhs, current_expr = parsed
+        target_lhs, expr = parsed
         arms: list[DispatchPolymorphismArm] = []
-        expr: ast.expr = current_expr
         while isinstance(expr, ast.IfExp):
-            if not (literals := self.test_literals(expr.test)) or any((isinstance(child, EFFECTFUL_EXPRESSION_NODES) for child in ast.walk(expr.body))) or (not self.preserves_bindings(((arm_stmt := ast.Return(value=expr.body)),), prefix_definitely_bound, prefix_all_bound)) or self.selects_axis_within((arm_stmt,)):
-                return None
-            arms.append(DispatchPolymorphismArm(literals, (arm_stmt,)))
+            arm_stmt = ast.Return(value=expr.body)
+            if not (lits := self.test_literals(expr.test)) or any(isinstance(c, EFFECTFUL_EXPRESSION_NODES) for c in ast.walk(expr.body)) or not self.preserves_bindings((arm_stmt,), prefix_def, prefix_all) or self.selects_axis_within((arm_stmt,)): return None
+            arms.append(DispatchPolymorphismArm(lits, (arm_stmt,)))
             expr = expr.orelse
-        return None if any((isinstance(child, EFFECTFUL_EXPRESSION_NODES) for child in ast.walk(expr))) or self.selects_axis_within((ast.Expr(value=expr),)) or self.selects_axis_within(body[1:]) else ConditionalExprDispatchExtraction(arms=(arm_tuple := tuple(arms)), fallback_statements=(), replaced_statements=(body[0],), captured_locals=self._captured_locals_for(arm_tuple, prefix_bound_order), target_lhs=target_lhs, fallback_source=ast.unparse(expr))
-    def _non_terminal_match_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str], outside_loads: frozenset[str], *, in_loop: bool=False, at_function_tail: bool=False, at_loop_tail: bool=False) -> DispatchPolymorphismExtraction | None:
-        if not body or not isinstance(body[0], ast.Match) or (not self.axis.selects((match_node := body[0]).subject)): return None
-        post_statements = body[1:]
-        arms: list[DispatchPolymorphismArm] = []
-        fallback: tuple[ast.stmt, ...] = ()
-        for index, match_case in enumerate(match_node.cases):
-            if match_guards(match_case): return None
-            if self.is_default_match_pattern(match_case.pattern):
-                if index != len(match_node.cases) - 1: return None
-                fallback = tuple(match_case.body)
-                continue
-            if not (literals := self.pattern_literals(match_case.pattern)) or not match_case.body: return None
-            arms.append(DispatchPolymorphismArm(literals, tuple(match_case.body)))
-        return None if not arms else self._finalize_non_terminal_extraction(tuple(arms), fallback, (match_node,), post_statements, prefix_bound_order, prefix_definitely_bound, prefix_all_bound, outside_loads, in_loop=in_loop, at_function_tail=at_function_tail, at_loop_tail=at_loop_tail)
+        if any(isinstance(c, EFFECTFUL_EXPRESSION_NODES) for c in ast.walk(expr)) or self.selects_axis_within((ast.Expr(value=expr),)) or self.selects_axis_within(body[1:]): return None
+        arm_tuple = tuple(arms)
+        return DispatchPolymorphismExtraction(arms=arm_tuple, fallback_statements=(), replaced_statements=(body[0],), captured_locals=self._captured_locals_for(arm_tuple, prefix_order), kind='conditional_expr', target_lhs=target_lhs, fallback_source=ast.unparse(expr))
+    def _non_terminal_match_extraction(self, body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str], outside_loads: frozenset[str], *, in_loop: bool=False, at_function_tail: bool=False, at_loop_tail: bool=False) -> DispatchPolymorphismExtraction | None:
+        if not body or not isinstance(body[0], ast.Match) or not self.axis.selects(body[0].subject): return None
+        if (walked := self._walk_match_cases(body[0], forbid_default_with_tail=False, check_body=lambda b: tuple(b) if b else None)) is None or not walked[0]: return None
+        return self._finalize_non_terminal_extraction(tuple(walked[0]), walked[1], (body[0],), body[1:], prefix_order, prefix_def, prefix_all, outside_loads, in_loop=in_loop, at_function_tail=at_function_tail, at_loop_tail=at_loop_tail)
     @staticmethod
     def _empty_generator_arm_statements() -> tuple[ast.stmt, ...]: return (ast.Expr(value=ast.YieldFrom(value=ast.Tuple(elts=[], ctx=ast.Load()))),)
     @classmethod
     def _normalized_generator_arm(cls, statements: Sequence[ast.stmt], *, allow_return_empty: bool=False, allow_continue_empty: bool=False) -> tuple[ast.stmt, ...] | None:
-        return None if not statements else cls._empty_generator_arm_statements() if allow_return_empty and len(statements) == 1 and isinstance(statements[0], ast.Return) and (statements[0].value is None) else cls._empty_generator_arm_statements() if allow_continue_empty and len(statements) == 1 and isinstance(statements[0], ast.Continue) else tuple(statements) if cls._is_valid_generator_arm(statements, allow_bare_return=allow_return_empty) else None
+        if not statements: return None
+        if allow_return_empty and len(statements) == 1 and isinstance(statements[0], ast.Return) and statements[0].value is None: return cls._empty_generator_arm_statements()
+        if allow_continue_empty and len(statements) == 1 and isinstance(statements[0], ast.Continue): return cls._empty_generator_arm_statements()
+        return tuple(statements) if cls._is_valid_generator_arm(statements, allow_bare_return=allow_return_empty) else None
     @staticmethod
     def _is_valid_generator_arm(statements: Sequence[ast.stmt], *, allow_bare_return: bool=True) -> bool:
         if not statements: return False
@@ -631,286 +551,199 @@ class _DispatchExtractor:
             if isinstance(node, YIELD_EXPRESSION_NODES): has_yield = True
             elif isinstance(node, LOOP_CONTROL_NODES) or (isinstance(node, ast.Return) and (not allow_bare_return or node.value is not None)): return False
         return True if has_yield else isinstance(statements[-1], ast.Raise)
-    def _terminal_yield_branch_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str]) -> DispatchPolymorphismExtraction | None:
+    def _valid_yield_fallback(self, fallback: tuple[ast.stmt, ...], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> bool:
+        return not fallback or (not self.selects_axis_within(fallback) and self.preserves_bindings(fallback, prefix_def, prefix_all))
+    def _terminal_yield_branch_extraction(self, body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> DispatchPolymorphismExtraction | None:
         if len(body) != 1 or not isinstance(body[0], ast.If): return None
-        dispatch_stmt = body[0]
-        arms: list[DispatchPolymorphismArm] = []
-        current = dispatch_stmt
-        fallback: tuple[ast.stmt, ...] = ()
-        while True:
-            if not (literals := self.test_literals(current.test)) or not self._is_valid_generator_arm(current.body) or (not self.preserves_bindings(current.body, prefix_definitely_bound, prefix_all_bound)): return None
-            arms.append(DispatchPolymorphismArm(literals, tuple(current.body)))
-            if len(current.orelse) == 1 and isinstance(current.orelse[0], ast.If) and self.disjunctive_guarded_arms(current.orelse[0].test):
-                current = current.orelse[0]
-                continue
-            fallback = tuple(current.orelse)
-            break
-        return None if fallback and (self.selects_axis_within(fallback) or not self.preserves_bindings(fallback, prefix_definitely_bound, prefix_all_bound)) else YieldDispatchExtraction(arms=tuple(arms), fallback_statements=fallback, replaced_statements=(dispatch_stmt,), captured_locals=self._captured_locals_for(arms, prefix_bound_order))
-    def _terminal_yield_sequential_guard_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str]) -> DispatchPolymorphismExtraction | None:
+        if (walked := self._walk_if_chain(body[0], prefix_def, prefix_all, allow_guards=False, check_body=lambda b: tuple(b) if self._is_valid_generator_arm(b) and self.preserves_bindings(b, prefix_def, prefix_all) else None)) is None: return None
+        arms, fallback = walked
+        return DispatchPolymorphismExtraction(arms=tuple(arms), fallback_statements=fallback, replaced_statements=(body[0],), captured_locals=self._captured_locals_for(arms, prefix_order), kind='yield') if self._valid_yield_fallback(fallback, prefix_def, prefix_all) else None
+    def _terminal_yield_sequential_guard_extraction(self, body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> DispatchPolymorphismExtraction | None:
         arms: list[DispatchPolymorphismArm] = []
         index = 0
         fallback: tuple[ast.stmt, ...] = ()
         consumed_negated_final = False
-        while index < len(body):
-            if not isinstance((statement := body[index]), ast.If) or statement.orelse: break
-            if (literals := self.test_literals(statement.test)):
-                if (normalized := self._normalized_generator_arm(statement.body, allow_return_empty=True)) is None or not self.terminal(statement.body) or (not self.preserves_bindings(statement.body, prefix_definitely_bound, prefix_all_bound)):
-                    return None
-                arms.append(DispatchPolymorphismArm(literals, normalized))
+        while index < len(body) and isinstance((stmt := body[index]), ast.If) and not stmt.orelse:
+            if (lits := self.test_literals(stmt.test)):
+                if (norm := self._normalized_generator_arm(stmt.body, allow_return_empty=True)) is None or not self.terminal(stmt.body) or not self.preserves_bindings(stmt.body, prefix_def, prefix_all): return None
+                arms.append(DispatchPolymorphismArm(lits, norm))
                 index += 1
                 continue
-            if (negated_literals := self.negated_test_literals(statement.test)):
-                tail = body[index + 1:]
-                if not self.terminal((negated_fallback := tuple(statement.body))) or (normalized_tail := self._normalized_generator_arm(tail, allow_return_empty=True)) is None or self.selects_axis_within(tail) or self.selects_axis_within(negated_fallback) or (not self.preserves_bindings(tail, prefix_definitely_bound, prefix_all_bound)) or (not self.preserves_bindings(negated_fallback, prefix_definitely_bound, prefix_all_bound)):
-                    return None
-                arms.append(DispatchPolymorphismArm(negated_literals, normalized_tail))
-                fallback = negated_fallback
-                consumed_negated_final = True
+            if (neg_lits := self.negated_test_literals(stmt.test)):
+                tail, neg_fb = body[index + 1:], tuple(stmt.body)
+                if not self.terminal(neg_fb) or (norm_tail := self._normalized_generator_arm(tail, allow_return_empty=True)) is None or self.selects_axis_within(tail) or self.selects_axis_within(neg_fb) or not self.preserves_bindings(tail, prefix_def, prefix_all) or not self.preserves_bindings(neg_fb, prefix_def, prefix_all): return None
+                arms.append(DispatchPolymorphismArm(neg_lits, norm_tail))
+                fallback, consumed_negated_final = neg_fb, True
                 break
             break
         if not consumed_negated_final:
             fallback = body[index:]
-            if not arms or (fallback and (self.selects_axis_within(fallback) or not self.preserves_bindings(fallback, prefix_definitely_bound, prefix_all_bound))): return None
-        return YieldDispatchExtraction(arms=tuple(arms), fallback_statements=fallback, replaced_statements=body, captured_locals=self._captured_locals_for(arms, prefix_bound_order))
-    def _terminal_yield_match_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str], *, outside_loads: frozenset[str]=frozenset(), allow_return_empty: bool=False, allow_continue_empty: bool=False) -> DispatchPolymorphismExtraction | None:
-        if len(body) != 1 or not isinstance(body[0], ast.Match) or (not self.axis.selects((match_node := body[0]).subject)): return None
-        arms: list[DispatchPolymorphismArm] = []
-        fallback: tuple[ast.stmt, ...] = ()
-        outer_names = frozenset(self.parameter_names) | prefix_all_bound | outside_loads
-        for index, match_case in enumerate(match_node.cases):
-            if match_guards(match_case): return None
-            if self.is_default_match_pattern(match_case.pattern):
-                if index != len(match_node.cases) - 1: return None
-                fallback = tuple(match_case.body)
-                continue
-            literals = self.pattern_literals(match_case.pattern)
-            normalized = self._normalized_generator_arm(match_case.body, allow_return_empty=allow_return_empty, allow_continue_empty=allow_continue_empty)
-            if not literals or normalized is None or (not self.preserves_bindings(normalized, prefix_definitely_bound, prefix_all_bound)) or LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(normalized) & outer_names:
-                return None
-            arms.append(DispatchPolymorphismArm(literals, normalized))
-        return None if not arms or (fallback and (self.selects_axis_within(fallback) or not self.preserves_bindings(fallback, prefix_definitely_bound, prefix_all_bound))) else YieldDispatchExtraction(arms=tuple(arms), fallback_statements=fallback, replaced_statements=(match_node,), captured_locals=self._captured_locals_for(arms, prefix_bound_order))
-    def _finalize_non_terminal_extraction(self, arms: tuple[DispatchPolymorphismArm, ...], fallback: tuple[ast.stmt, ...], replaced_statements: tuple[ast.stmt, ...], post_statements: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str], outside_loads: frozenset[str], *, in_loop: bool=False, at_function_tail: bool=False, at_loop_tail: bool=False) -> DispatchPolymorphismExtraction | None:
-        if self.selects_axis_within(post_statements) or (fallback and (self.selects_axis_within(fallback) or not self.preserves_bindings(fallback, prefix_definitely_bound, prefix_all_bound))): return None
-        for arm in arms:
-            if not self.preserves_bindings(arm.statements, prefix_definitely_bound, prefix_all_bound): return None
-        post_loaded = _free_loaded_names(post_statements) | outside_loads
+            if not arms or not self._valid_yield_fallback(fallback, prefix_def, prefix_all): return None
+        return DispatchPolymorphismExtraction(arms=tuple(arms), fallback_statements=fallback, replaced_statements=body, captured_locals=self._captured_locals_for(arms, prefix_order), kind='yield')
+    def _terminal_yield_match_extraction(self, body: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str], *, outside_loads: frozenset[str]=frozenset(), allow_return_empty: bool=False, allow_continue_empty: bool=False) -> DispatchPolymorphismExtraction | None:
+        if len(body) != 1 or not isinstance(body[0], ast.Match) or not self.axis.selects(body[0].subject): return None
+        outer_names = frozenset(self.parameter_names) | prefix_all | outside_loads
+        def _check(b: list[ast.stmt]) -> tuple[ast.stmt, ...] | None:
+            norm = self._normalized_generator_arm(b, allow_return_empty=allow_return_empty, allow_continue_empty=allow_continue_empty)
+            return norm if norm is not None and self.preserves_bindings(norm, prefix_def, prefix_all) and not (LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(norm) & outer_names) else None
+        if (walked := self._walk_match_cases(body[0], forbid_default_with_tail=False, check_body=_check)) is None or not walked[0] or not self._valid_yield_fallback(walked[1], prefix_def, prefix_all): return None
+        return DispatchPolymorphismExtraction(arms=tuple(walked[0]), fallback_statements=walked[1], replaced_statements=(body[0],), captured_locals=self._captured_locals_for(walked[0], prefix_order), kind='yield')
+    def _finalize_non_terminal_extraction(self, arms: tuple[DispatchPolymorphismArm, ...], fallback: tuple[ast.stmt, ...], replaced: tuple[ast.stmt, ...], post: tuple[ast.stmt, ...], prefix_order: tuple[str, ...], prefix_def: frozenset[str], prefix_all: frozenset[str], outside_loads: frozenset[str], *, in_loop: bool=False, at_function_tail: bool=False, at_loop_tail: bool=False) -> DispatchPolymorphismExtraction | None:
+        if self.selects_axis_within(post) or not self._valid_yield_fallback(fallback, prefix_def, prefix_all) or not all(self.preserves_bindings(arm.statements, prefix_def, prefix_all) for arm in arms): return None
+        post_loaded = _free_loaded_names(post) | outside_loads
         arm_bound = frozenset[str]().union(*(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(arm.statements) for arm in arms))
-        escaped = arm_bound & post_loaded | (arm_bound & (frozenset(self.parameter_names) | prefix_all_bound) if in_loop else frozenset[str]())
-        required_in_every_arm = escaped - (frozenset(self.parameter_names) | prefix_definitely_bound)
-        allow_tail_return_none = at_function_tail and (not post_statements) and (not escaped)
-        allow_loop_continue = at_loop_tail and (not post_statements) and (not required_in_every_arm)
-        allow_loop_break = in_loop and (not required_in_every_arm)
-        any_continue = False
-        any_break = False
+        escaped = (arm_bound & post_loaded) | (arm_bound & (frozenset(self.parameter_names) | prefix_all) if in_loop else frozenset())
+        required_in_every_arm = escaped - (frozenset(self.parameter_names) | prefix_def)
+        allow_tail_ret = at_function_tail and not post and not escaped
+        allow_continue = at_loop_tail and not post and not required_in_every_arm
+        allow_break = in_loop and not required_in_every_arm
+        any_continue = any_break = False
         for arm in arms:
-            valid, arm_continue, arm_break = _analyze_arm_control_flow(arm.statements, allow_tail_return_none=allow_tail_return_none, allow_loop_continue=allow_loop_continue, allow_loop_break=allow_loop_break)
+            valid, ac, ab = _analyze_arm_control_flow(arm.statements, allow_tail_return_none=allow_tail_ret, allow_loop_continue=allow_continue, allow_loop_break=allow_break)
             if not valid: return None
-            any_continue = any_continue or arm_continue
-            any_break = any_break or arm_break
-        control_flow: DispatchControlFlow = LoopBreakControlFlow(require_fresh_declaration_name('_dispatch_break', frozenset(self.parameter_names) | self.function_locals, kind='local variable', alternatives=(f"_{'_dispatch_break'}", f"{'_dispatch_break'}_value", f"dispatched_{'_dispatch_break'}"))) if any_break else DirectControlFlow()
-        captured_locals = self._captured_locals_for(arms, prefix_bound_order)
-        has_guarded = any((arm.is_guarded for arm in arms))
-        def rewrite_arms(*, continue_return: ast.Return, break_return: ast.Return) -> tuple[DispatchPolymorphismArm, ...]: return arms if not any_continue and (not any_break) else tuple((replace(arm, statements=_rewrite_loop_exits(arm.statements, continue_return=continue_return, break_return=break_return)) for arm in arms))
-        match_mode: DispatchMatchMode = GuardedMatchMode() if has_guarded else DirectMatchMode()
+            any_continue |= ac
+            any_break |= ab
+        break_binding = require_fresh_declaration_name('_dispatch_break', frozenset(self.parameter_names) | self.function_locals, kind='local variable', alternatives=('__dispatch_break', '_dispatch_break_value', 'dispatched__dispatch_break')) if any_break else ''
+        captured = self._captured_locals_for(arms, prefix_order)
+        guarded = any(arm.is_guarded for arm in arms)
+        def _rewrite(cont_ret: ast.Return, brk_ret: ast.Return) -> tuple[DispatchPolymorphismArm, ...]:
+            return arms if not any_continue and not any_break else tuple(replace(arm, statements=_rewrite_loop_exits(arm.statements, continue_return=cont_ret, break_return=brk_ret)) for arm in arms)
         if not escaped:
-            rewritten_arms = rewrite_arms(continue_return=control_flow.void_continue_return(), break_return=control_flow.void_break_return())
-            return VoidDispatchExtraction(arms=rewritten_arms, fallback_statements=fallback, replaced_statements=replaced_statements, captured_locals=captured_locals, control_flow=control_flow, match_mode=match_mode)
+            cont_ret = _return_expr_node('False') if break_binding else ast.Return(value=None)
+            brk_ret = _return_expr_node('True') if break_binding else ast.Return(value=None)
+            return DispatchPolymorphismExtraction(arms=_rewrite(cont_ret, brk_ret), fallback_statements=fallback, replaced_statements=replaced, captured_locals=captured, kind='void', break_binding=break_binding, guarded=guarded)
         for arm in arms:
-            if any((isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del) and (node.id in escaped) for node in walk_function_body_nodes(list(arm.statements)))) or not required_in_every_arm <= frozenset(_definitely_bound_names_in_order(arm.statements)):
-                return None
-        assigned_names = tuple(dict.fromkeys((*(name for name in _definitely_bound_names_in_order(arms[0].statements) if name in escaped), *(name for name in prefix_bound_order if name in escaped), *(name for name in self.parameter_names if name in escaped))))
-        return_expr = assigned_names[0] if len(assigned_names) == 1 else f"({', '.join(assigned_names)})"
-        rewritten_arms = rewrite_arms(continue_return=control_flow.assign_continue_return(return_expr), break_return=control_flow.assign_break_return(return_expr))
-        captured_with_escaped = tuple((name for name in prefix_bound_order if name in captured_locals or name in escaped))
+            if any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Del) and n.id in escaped for n in walk_function_body_nodes(list(arm.statements))) or not required_in_every_arm <= frozenset(_definitely_bound_names_in_order(arm.statements)): return None
+        assigned_names = tuple(dict.fromkeys((*(n for n in _definitely_bound_names_in_order(arms[0].statements) if n in escaped), *(n for n in prefix_order if n in escaped), *(n for n in self.parameter_names if n in escaped))))
+        ret_expr = assigned_names[0] if len(assigned_names) == 1 else f"({', '.join(assigned_names)})"
+        cont_ret = _return_expr_node(f'(False, {ret_expr})' if break_binding else ret_expr)
+        brk_ret = _return_expr_node(f'(True, {ret_expr})' if break_binding else ret_expr)
+        captured_with_escaped = tuple(n for n in prefix_order if n in captured or n in escaped)
         if fallback:
-            if not self.terminal(fallback) and (not required_in_every_arm <= frozenset(_definitely_bound_names_in_order(fallback))): return None
+            if not self.terminal(fallback) and not required_in_every_arm <= frozenset(_definitely_bound_names_in_order(fallback)): return None
         elif required_in_every_arm: return None
-        return AssigningDispatchExtraction(arms=rewritten_arms, fallback_statements=fallback, replaced_statements=replaced_statements, captured_locals=captured_with_escaped, assigned_names=assigned_names, control_flow=control_flow, match_mode=match_mode)
+        return DispatchPolymorphismExtraction(arms=_rewrite(cont_ret, brk_ret), fallback_statements=fallback, replaced_statements=replaced, captured_locals=captured_with_escaped, kind='assigning', break_binding=break_binding, guarded=guarded, assigned_names=assigned_names)
     def disjunctive_guarded_arms(self, test: ast.expr) -> tuple[tuple[tuple[ast.Constant, ...], ast.expr | None], ...]:
-        literals, guard = self.conjunctive_test_literals(test)
-        if literals: return ((literals, guard),)
-        if not (isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) and (len(test.values) >= 2)): return ()
+        lits, guard = self.conjunctive_test_literals(test)
+        if lits: return ((lits, guard),)
+        if not (isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) and len(test.values) >= 2): return ()
         parsed: list[tuple[tuple[ast.Constant, ...], ast.expr | None]] = []
-        seen_values: set[object] = set()
+        seen: set[object] = set()
         for value in test.values:
-            sub_literals, sub_guard = self.conjunctive_test_literals(value)
-            if not sub_literals: return ()
-            for lit in sub_literals:
-                if lit.value in seen_values: return ()
-                seen_values.add(lit.value)
-            parsed.append((sub_literals, sub_guard))
+            sub_lits, sub_guard = self.conjunctive_test_literals(value)
+            if not sub_lits or any(lit.value in seen for lit in sub_lits): return ()
+            seen.update(lit.value for lit in sub_lits)
+            parsed.append((sub_lits, sub_guard))
         return tuple(parsed)
     def conjunctive_test_literals(self, test: ast.expr) -> tuple[tuple[ast.Constant, ...], ast.expr | None]:
         if (direct := self.test_literals(test)): return (direct, None)
-        if not (isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) and (len(test.values) >= 2)) or not (literals := self.test_literals(test.values[0])): return ((), None)
+        if not (isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) and len(test.values) >= 2) or not (lits := self.test_literals(test.values[0])): return ((), None)
         rest = test.values[1:]
-        for term in rest:
-            if any((isinstance(child, EFFECTFUL_EXPRESSION_NODES) for child in ast.walk(term))): return ((), None)
-        return ((), None) if self.selects_axis_within((ast.Expr(value=(guard := (rest[0] if len(rest) == 1 else ast.BoolOp(op=ast.And(), values=list(rest))))),)) else (literals, guard)
-    def test_literals(self, test: ast.expr) -> tuple[ast.Constant, ...]:
+        if any(isinstance(c, EFFECTFUL_EXPRESSION_NODES) for t in rest for c in ast.walk(t)): return ((), None)
+        guard = rest[0] if len(rest) == 1 else ast.BoolOp(op=ast.And(), values=list(rest))
+        return ((), None) if self.selects_axis_within((ast.Expr(value=guard),)) else (lits, guard)
+    def _compare_literals(self, test: ast.expr, eq_op: type[ast.cmpop], in_op: type[ast.cmpop]) -> tuple[ast.Constant, ...]:
         if not isinstance(test, ast.Compare) or len(test.ops) != 1: return ()
-        operator = test.ops[0]
-        comparator = test.comparators[0]
-        for subject, candidate, allow_collection in ((test.left, comparator, True), (comparator, test.left, False)):
-            if (literals := self.dispatch_literals_for_side(subject, candidate, operator, allow_collection=allow_collection)): return literals
+        op, comp = test.ops[0], test.comparators[0]
+        for subj, cand, allow_coll in ((test.left, comp, True), (comp, test.left, False)):
+            if not self.axis.selects(subj): continue
+            if isinstance(op, eq_op) and isinstance(cand, ast.Constant) and self.is_literal(cand): return (cand,)
+            if allow_coll and isinstance(op, in_op): return self.collection_literals(cand)
         return ()
-    def negated_test_literals(self, test: ast.expr) -> tuple[ast.Constant, ...]:
-        if not isinstance(test, ast.Compare) or len(test.ops) != 1: return ()
-        operator = test.ops[0]
-        comparator = test.comparators[0]
-        for subject, candidate, allow_collection in ((test.left, comparator, True), (comparator, test.left, False)):
-            if not self.axis.selects(subject): continue
-            if isinstance(operator, ast.NotEq) and isinstance(candidate, ast.Constant) and self.is_literal(candidate): return (candidate,)
-            if allow_collection and isinstance(operator, ast.NotIn): return self.collection_literals(candidate)
-        return ()
-    def dispatch_literals_for_side(self, subject: ast.expr, candidate: ast.expr, operator: ast.cmpop, *, allow_collection: bool) -> tuple[ast.Constant, ...]:
-        return () if not self.axis.selects(subject) else (candidate,) if isinstance(operator, ast.Eq) and isinstance(candidate, ast.Constant) and self.is_literal(candidate) else self.collection_literals(candidate) if allow_collection and isinstance(operator, ast.In) else ()
+    def test_literals(self, test: ast.expr) -> tuple[ast.Constant, ...]: return self._compare_literals(test, ast.Eq, ast.In)
+    def negated_test_literals(self, test: ast.expr) -> tuple[ast.Constant, ...]: return self._compare_literals(test, ast.NotEq, ast.NotIn)
     def pattern_literals(self, pattern: ast.pattern) -> tuple[ast.Constant, ...]:
-        return (pattern.value,) if isinstance(pattern, ast.MatchValue) and isinstance(pattern.value, ast.Constant) and self.is_literal(pattern.value) else tuple((literal for child_pattern in pattern.patterns for literal in self.pattern_literals(child_pattern))) if isinstance(pattern, ast.MatchOr) else ()
+        if isinstance(pattern, ast.MatchValue) and isinstance(pattern.value, ast.Constant) and self.is_literal(pattern.value): return (pattern.value,)
+        return tuple(lit for p in pattern.patterns for lit in self.pattern_literals(p)) if isinstance(pattern, ast.MatchOr) else ()
     @staticmethod
     def collection_literals(node: ast.expr) -> tuple[ast.Constant, ...]:
-        if not isinstance(node, (ast.Tuple, ast.List, ast.Set)): return ()
-        literals = tuple((element for element in node.elts if isinstance(element, ast.Constant)))
-        return () if not all((_DispatchExtractor.is_literal(element) for element in node.elts)) or len(literals) != len(node.elts) else literals
-    def case_statements(self, statements: list[ast.stmt], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str]) -> tuple[ast.stmt, ...] | None: return None if not self.terminal(statements) or not self.preserves_bindings(statements, prefix_definitely_bound, prefix_all_bound) else tuple(statements)
-    def preserves_bindings(self, statements: Iterable[ast.stmt], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str]) -> bool:
-        statements = tuple(statements)
-        bound_here = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(statements)
-        loaded = _free_loaded_names(statements)
-        return self.axis.root_name not in bound_here and (not loaded & prefix_all_bound - prefix_definitely_bound) and (not loaded & self.function_locals - bound_here - prefix_definitely_bound)
+        return tuple(e for e in node.elts if isinstance(e, ast.Constant)) if isinstance(node, (ast.Tuple, ast.List, ast.Set)) and all(_DispatchExtractor.is_literal(e) for e in node.elts) else ()
+    def case_statements(self, statements: list[ast.stmt], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> tuple[ast.stmt, ...] | None:
+        return tuple(statements) if self.terminal(statements) and self.preserves_bindings(statements, prefix_def, prefix_all) else None
+    def preserves_bindings(self, statements: Iterable[ast.stmt], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> bool:
+        stmts = tuple(statements)
+        bound_here = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(stmts)
+        loaded = _free_loaded_names(stmts)
+        return self.axis.root_name not in bound_here and not (loaded & (prefix_all - prefix_def)) and not (loaded & (self.function_locals - bound_here - prefix_def))
     @staticmethod
-    def terminal(statements: Iterable[ast.stmt]) -> bool: return False if not (statements := tuple(statements)) else _DispatchExtractor.terminal(last.body) and _DispatchExtractor.terminal(last.orelse) if isinstance((last := statements[-1]), ast.If) else isinstance(last, EXIT_STATEMENT_NODES)
-    def is_preservable_fallback(self, statements: tuple[ast.stmt, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str]) -> bool: return self.terminal(statements) and self.preserves_bindings(statements, prefix_definitely_bound, prefix_all_bound) and (not self.selects_axis_within(statements))
+    def terminal(statements: Iterable[ast.stmt]) -> bool:
+        if not (stmts := tuple(statements)): return False
+        last = stmts[-1]
+        return (_DispatchExtractor.terminal(last.body) and _DispatchExtractor.terminal(last.orelse)) if isinstance(last, ast.If) else isinstance(last, EXIT_STATEMENT_NODES)
+    def is_preservable_fallback(self, statements: tuple[ast.stmt, ...], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> bool:
+        return self.terminal(statements) and self.preserves_bindings(statements, prefix_def, prefix_all) and not self.selects_axis_within(statements)
     @staticmethod
-    def is_default_match_pattern(pattern: ast.pattern) -> bool: return isinstance(pattern, ast.MatchAs) and pattern.name is None
-    @staticmethod
-    def is_literal(node: ast.AST) -> bool: return isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float)) and (not isinstance(node.value, bool))
-
-@dataclass(frozen=True, kw_only=True)
-class DispatchPolymorphismFunction:
-    node: ast.FunctionDef
-    axis: DispatchAxis
-    extraction: DispatchPolymorphismExtraction
-    @classmethod
-    def derived_from_function(cls, node: ast.FunctionDef) -> tuple[Self, ...]:
-        executable_body = tuple(statements_without_docstring(node.body))
-        root_names = frozenset(_parameter_names_of_args(node.args)) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(executable_body)
-        axes = dict.fromkeys((axis for expression in _DispatchExtractor.compared_expressions(node) if (axis := DispatchAxis.decoded(expression, root_names)) is not None))
-        return tuple((cls(node=node, axis=axis, extraction=extracted) for axis in axes if not ((extracted := _DispatchExtractor(node=node, axis=axis).extract()) is None or len({ast.dump(ast.Module(body=list(arm.statements), type_ignores=[])) for arm in extracted.arms}) < 2)))
-    @property
-    def parameter_names(self) -> tuple[str, ...]: return tuple((parameter.arg for parameter in (*self.node.args.posonlyargs, *self.node.args.args, *self.node.args.kwonlyargs)))
+    def is_literal(node: ast.AST) -> bool: return isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float)) and not isinstance(node.value, bool)
 
 @dataclass(frozen=True)
-class DispatchPolymorphismHost(ABC, metaclass=AutoRegisterMeta):
-    __registry__: ClassVar[dict[AstTargetNodeKind, type[DispatchPolymorphismHost]]] = {}
-    __registry_key__ = 'target_kind'
-    __skip_if_no_key__ = True
-    target_kind: ClassVar[AstTargetNodeKind | None] = None
+class _DispatchHost:
     node: ast.FunctionDef
+    owner: ast.ClassDef | None = None
     @classmethod
-    def for_target(cls, target_digest: AstTargetDigest, node: AstTargetNode, module: ast.Module) -> DispatchPolymorphismHost:
-        if (host_type := cls.__registry__.get(target_digest.node_kind)) is None:
-            raise NeedsInput(f'dispatch_to_polymorphism rewrites functions and methods, not {target_digest.node_kind.value} target {target_digest.qualname!r}', NeededInput.SOURCE_CHANGE)
+    def for_target(cls, target_digest: AstTargetDigest, node: AstTargetNode, module: ast.Module) -> _DispatchHost:
+        NeedsInput.fail_if(target_digest.node_kind not in (AstTargetNodeKind.FUNCTION, AstTargetNodeKind.METHOD), f'dispatch_to_polymorphism rewrites functions and methods, not {target_digest.node_kind.value} target {target_digest.qualname!r}', NeededInput.SOURCE_CHANGE)
         NeedsInput.fail_if(not isinstance(node, ast.FunctionDef), f'dispatch_to_polymorphism requires a synchronous function target; {target_digest.qualname!r} is not one', NeededInput.SOURCE_CHANGE)
-        return host_type.resolved(target_digest, node, module)
-    @classmethod
-    @abstractmethod
-    def resolved(cls, target_digest: AstTargetDigest, node: ast.FunctionDef, module: ast.Module) -> DispatchPolymorphismHost: raise NotImplementedError
-    @property
-    @abstractmethod
-    def insertion_anchor(self) -> ast.stmt: raise NotImplementedError
-    @property
-    @abstractmethod
-    def strategy_name_source(self) -> str: raise NotImplementedError
-    def rewrite_case_statements(self, statements: tuple[ast.stmt, ...], target_qualname: str) -> tuple[ast.stmt, ...]: return statements
-ModuleFunctionDispatchHost = declare_record('ModuleFunctionDispatchHost', _bases=(DispatchPolymorphismHost,), namespace={'target_kind': AstTargetNodeKind.FUNCTION, 'resolved': classmethod(lambda cls, target_digest, node, module: cls(node)), 'insertion_anchor': AliasProperty[ast.stmt]('node'), 'strategy_name_source': AliasProperty[str]('node.name')})
-
-class _ClassCellCaseRewriter(ast.NodeTransformer):
-    def __init__(self, *, target_qualname: str, owner_name: str, first_param: str | None, is_staticmethod: bool, owner_shadowed: bool, super_shadowed: bool, class_shadowed: bool, first_param_rebound: bool) -> None:
-        self._target_qualname = target_qualname
-        self._owner_name = owner_name
-        self._first_param = first_param
-        self._is_staticmethod = is_staticmethod
-        self._owner_shadowed = owner_shadowed
-        self._super_shadowed = super_shadowed
-        self._class_shadowed = class_shadowed
-        self._first_param_rebound = first_param_rebound
-        self._nested_depth = 0
-    def _visit_nested_scope(self, node: ast.AST) -> ast.AST:
-        self._nested_depth += 1
-        try: return self.generic_visit(node)
-        finally: self._nested_depth -= 1
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST: return self._visit_nested_scope(node)
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST: return self._visit_nested_scope(node)
-    def visit_Lambda(self, node: ast.Lambda) -> ast.AST: return self._visit_nested_scope(node)
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST: return self._visit_nested_scope(node)
-    def visit_Call(self, node: ast.Call) -> ast.AST:
-        if isinstance(node.func, ast.Name) and node.func.id == 'super' and (not node.args) and (not node.keywords) and (not self._super_shadowed):
-            NeedsInput.fail_if(self._nested_depth > 0 or self._is_staticmethod or self._first_param is None or self._owner_shadowed or self._first_param_rebound, f'method target {self._target_qualname!r} uses zero-arg super() in a scope that a module strategy leaf cannot lower safely', NeededInput.PROOF)
-            return ast.copy_location(ast.Call(func=ast.Name(id='super', ctx=ast.Load()), args=[ast.Name(id=self._owner_name, ctx=ast.Load()), ast.Name(id=self._first_param, ctx=ast.Load())], keywords=[]), node)
-        return self.generic_visit(node)
-    def visit_Name(self, node: ast.Name) -> ast.AST:
-        if node.id == '__class__' and (not self._class_shadowed):
-            NeedsInput.fail_if(self._nested_depth > 0 or self._owner_shadowed, f'method target {self._target_qualname!r} uses __class__ in a scope that a module strategy leaf cannot lower safely', NeededInput.PROOF)
-            return ast.copy_location(ast.Name(id=self._owner_name, ctx=node.ctx), node)
-        return node
-
-@dataclass(frozen=True)
-class ClassMethodDispatchHost(DispatchPolymorphismHost):
-    target_kind = AstTargetNodeKind.METHOD
-    class_cell_names: ClassVar[frozenset[str]] = frozenset({'super', '__class__'})
-    builtin_descriptor_decorators: ClassVar[frozenset[str]] = frozenset({'staticmethod', 'classmethod', 'property'})
-    owner: ast.ClassDef
-    @classmethod
-    def resolved(cls, target_digest: AstTargetDigest, node: ast.FunctionDef, module: ast.Module) -> ClassMethodDispatchHost:
-        NeedsInput.fail_if(len((owners := tuple((statement for statement in module.body if isinstance(statement, ast.ClassDef) and any((member is node for member in statement.body)))))) != 1, f'method target {target_digest.qualname!r} is not declared directly on a top-level module class', NeededInput.SOURCE_CHANGE)
-        NeedsInput.fail_if((mangled := sorted_tuple((identifier for identifier in cls.identifiers(node) if identifier.startswith('__') and (not identifier.endswith('__'))))), f'method target {target_digest.qualname!r} uses class-mangled names {mangled!r}, which change meaning outside the class body', NeededInput.SOURCE_CHANGE)
+        if target_digest.node_kind is AstTargetNodeKind.FUNCTION: return cls(node)
+        owners = tuple(s for s in module.body if isinstance(s, ast.ClassDef) and any(m is node for m in s.body))
+        NeedsInput.fail_if(len(owners) != 1, f'method target {target_digest.qualname!r} is not declared directly on a top-level module class', NeededInput.SOURCE_CHANGE)
+        ids = {c.id if isinstance(c, ast.Name) else c.attr if isinstance(c, ast.Attribute) else c.arg if isinstance(c, ast.arg) else (c.asname or c.name) if isinstance(c, ast.alias) else c.name for c in ast.walk(node) if isinstance(c, (ast.Name, ast.Attribute, ast.arg, ast.alias, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+        NeedsInput.fail_if(bool((mangled := sorted_tuple(i for i in ids if i.startswith('__') and not i.endswith('__')))), f'method target {target_digest.qualname!r} uses class-mangled names {mangled!r}, which change meaning outside the class body', NeededInput.SOURCE_CHANGE)
         return cls(node, owners[0])
-    def _is_staticmethod(self) -> bool: return any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in self.node.decorator_list))
-    def rewrite_case_statements(self, statements: tuple[ast.stmt, ...], target_qualname: str) -> tuple[ast.stmt, ...]:
-        owner_name = self.owner.name
-        first_param = positional[0].arg if (positional := (*self.node.args.posonlyargs, *self.node.args.args)) else None
-        is_staticmethod = self._is_staticmethod()
-        bound_in_method = frozenset(_parameter_names_of_args(self.node.args)) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple(self.node.body))
-        rebound_in_body = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple(self.node.body))
-        rewriter = _ClassCellCaseRewriter(target_qualname=target_qualname, owner_name=owner_name, first_param=first_param, is_staticmethod=is_staticmethod, owner_shadowed=owner_name in bound_in_method, super_shadowed='super' in bound_in_method, class_shadowed='__class__' in bound_in_method, first_param_rebound=first_param is not None and first_param in rebound_in_body)
-        rewritten: list[ast.stmt] = []
-        for statement in statements:
-            transformed = rewriter.visit(copy.deepcopy(statement))
-            assert isinstance(transformed, ast.stmt)
-            rewritten.append(transformed)
-        return tuple(rewritten)
-    @staticmethod
-    def identifiers(node: ast.FunctionDef) -> frozenset[str]:
-        names: set[str] = set()
-        for child in ast.walk(node):
-            if isinstance(child, ast.Name): names.add(child.id)
-            elif isinstance(child, ast.Attribute): names.add(child.attr)
-            elif isinstance(child, ast.arg): names.add(child.arg)
-            elif isinstance(child, ast.alias): names.add(child.asname or child.name)
-            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): names.add(child.name)
-        return frozenset(names)
-    insertion_anchor = AliasProperty[ast.stmt]('owner')
     @property
-    def strategy_name_source(self) -> str: return f'{self.owner.name}_{self.node.name}'
+    def insertion_anchor(self) -> ast.stmt: return self.owner if self.owner is not None else self.node
+    @property
+    def strategy_name_source(self) -> str: return f'{self.owner.name}_{self.node.name}' if self.owner is not None else self.node.name
+    def rewrite_case_statements(self, statements: tuple[ast.stmt, ...], target_qualname: str) -> tuple[ast.stmt, ...]:
+        if self.owner is None: return statements
+        owner_name = self.owner.name
+        positional = (*self.node.args.posonlyargs, *self.node.args.args)
+        first_param = positional[0].arg if positional else None
+        is_staticmethod = any(isinstance(d, ast.Name) and d.id == 'staticmethod' for d in self.node.decorator_list)
+        rebound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple(self.node.body))
+        bound_in_method = frozenset(_parameter_names_of_args(self.node.args)) | rebound
+        owner_shadowed, super_shadowed, class_shadowed = owner_name in bound_in_method, 'super' in bound_in_method, '__class__' in bound_in_method
+        first_rebound = first_param is not None and first_param in rebound
+        def _walk(node: ast.AST, nested: int) -> ast.AST:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                for fn, val in ast.iter_fields(node):
+                    if isinstance(val, list): setattr(node, fn, [_walk(i, nested + 1) if isinstance(i, ast.AST) else i for i in val])
+                    elif isinstance(val, ast.AST): setattr(node, fn, _walk(val, nested + 1))
+                return node
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'super' and not node.args and not node.keywords and not super_shadowed:
+                NeedsInput.fail_if(nested > 0 or is_staticmethod or first_param is None or owner_shadowed or first_rebound, f'method target {target_qualname!r} uses zero-arg super() in a scope that a module strategy leaf cannot lower safely', NeededInput.PROOF)
+                return ast.copy_location(ast.Call(func=ast.Name(id='super', ctx=ast.Load()), args=[ast.Name(id=owner_name, ctx=ast.Load()), ast.Name(id=first_param, ctx=ast.Load())], keywords=[]), node)
+            if isinstance(node, ast.Name) and node.id == '__class__' and not class_shadowed:
+                NeedsInput.fail_if(nested > 0 or owner_shadowed, f'method target {target_qualname!r} uses __class__ in a scope that a module strategy leaf cannot lower safely', NeededInput.PROOF)
+                return ast.copy_location(ast.Name(id=owner_name, ctx=node.ctx), node)
+            for fn, val in ast.iter_fields(node):
+                if isinstance(val, list): setattr(node, fn, [_walk(i, nested) if isinstance(i, ast.AST) else i for i in val])
+                elif isinstance(val, ast.AST): setattr(node, fn, _walk(val, nested))
+            return node
+        return tuple(_walk(copy.deepcopy(stmt), 0) for stmt in statements)  # type: ignore[misc]
 
 @dataclass(frozen=True, kw_only=True)
 class DispatchPolymorphismSource:
     case_key_attribute: ClassVar[str] = 'case'
     method_name: ClassVar[str] = 'apply'
     support_import_sources: ClassVar[tuple[str, ...]] = ('from abc import ABC, abstractmethod\n', 'from typing import ClassVar\n', 'from metaclass_registry import AutoRegisterMeta\n')
-    host: DispatchPolymorphismHost
-    dispatch_function: DispatchPolymorphismFunction
+    host: _DispatchHost
+    axis: DispatchAxis
+    extraction: DispatchPolymorphismExtraction
     existing_module_names: frozenset[str] = frozenset()
     @classmethod
-    def from_host(cls, host: DispatchPolymorphismHost, *, existing_module_names: frozenset[str]=frozenset()) -> DispatchPolymorphismSource | None:
-        return None if len((candidates := DispatchPolymorphismFunction.derived_from_function(host.node))) != 1 else cls(host=host, dispatch_function=candidates[0], existing_module_names=existing_module_names)
-    extraction = AliasProperty[DispatchPolymorphismExtraction]('dispatch_function.extraction')
+    def from_host(cls, host: _DispatchHost, *, existing_module_names: frozenset[str]=frozenset()) -> DispatchPolymorphismSource | None:
+        node = host.node
+        executable_body = tuple(statements_without_docstring(node.body))
+        root_names = frozenset(_parameter_names_of_args(node.args)) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(executable_body)
+        axes = dict.fromkeys(axis for expr in _DispatchExtractor.compared_expressions(node) if (axis := DispatchAxis.decoded(expr, root_names)) is not None)
+        candidates = tuple((axis, extracted) for axis in axes if (extracted := _DispatchExtractor(node=node, axis=axis).extract()) is not None and len({ast.dump(ast.Module(body=list(arm.statements), type_ignores=[])) for arm in extracted.arms}) >= 2)
+        return cls(host=host, axis=candidates[0][0], extraction=candidates[0][1], existing_module_names=existing_module_names) if len(candidates) == 1 else None
+    @property
+    def parameter_names(self) -> tuple[str, ...]: return tuple(p.arg for p in (*self.host.node.args.posonlyargs, *self.host.node.args.args, *self.host.node.args.kwonlyargs))
     @cached_property
     def base_name(self) -> str:
         if (default := dispatch_strategy_base_name(self.host.strategy_name_source)) not in self.existing_module_names: return default
-        axis_parts = [self.dispatch_function.axis.root_name, *self.dispatch_function.axis.attribute_path]
-        if self.dispatch_function.axis.mapping_key is not None: axis_parts.append(self.dispatch_function.axis.mapping_key)
+        axis_parts = [self.axis.root_name, *self.axis.attribute_path, *((self.axis.mapping_key,) if self.axis.mapping_key is not None else ())]
         return require_fresh_declaration_name(dispatch_strategy_base_name(f"{self.host.strategy_name_source}_{'_'.join(axis_parts)}"), self.existing_module_names, kind='strategy base class')
     @cached_property
     def case_class_names(self) -> dict[DispatchPolymorphismCase, str]:
@@ -920,7 +753,7 @@ class DispatchPolymorphismSource:
     @cached_property
     def class_names(self) -> tuple[str, ...]: return (self.base_name, *(self.case_class_names[case] for case in self.extraction.cases))
     @property
-    def call_parameter_names(self) -> tuple[str, ...]: return (*self.dispatch_function.parameter_names, *self.extraction.captured_locals)
+    def call_parameter_names(self) -> tuple[str, ...]: return (*self.parameter_names, *self.extraction.captured_locals)
     @property
     def apply_signature(self) -> str: return f"def {self.method_name}({', '.join((self.generated_binding_name('_dispatch_strategy'), *self.call_parameter_names))})"
     @property
@@ -928,29 +761,29 @@ class DispatchPolymorphismSource:
     @property
     def apply_call_arguments(self) -> str: return ', '.join(self.call_parameter_names)
     def dispatch_call_lines(self) -> tuple[str, ...]:
-        return self.extraction.call_site_framing.frame(self.extraction.dispatch_call_lines(case_type_binding=self.generated_binding_name('_dispatch_case_type'), base_name=self.base_name, axis_source=self.dispatch_function.axis.source, method_name=self.method_name, call_arguments=self.apply_call_arguments))
+        return self.extraction.dispatch_call_lines(case_type_binding=self.generated_binding_name('_dispatch_case_type'), base_name=self.base_name, axis_source=self.axis.source, method_name=self.method_name, call_arguments=self.apply_call_arguments)
     @cached_property
-    def source_names(self) -> frozenset[str]: return frozenset((node.id for node in walk_function_body_nodes(self.dispatch_function.node.body) if isinstance(node, ast.Name))) | frozenset(self.dispatch_function.parameter_names)
+    def source_names(self) -> frozenset[str]: return frozenset(n.id for n in walk_function_body_nodes(self.host.node.body) if isinstance(n, ast.Name)) | frozenset(self.parameter_names)
     def generated_binding_name(self, preferred_name: str) -> str: return require_fresh_declaration_name(preferred_name, self.source_names, kind='local variable', alternatives=(f'_{preferred_name}', f'{preferred_name}_value', f'dispatched_{preferred_name}'))
     def support_binding_conflicts(self, module: ast.Module) -> tuple[str, ...]:
-        required_sources = {name: source for import_source in self.support_import_sources for statement in ast.parse(import_source).body if isinstance(statement, (ast.Import, ast.ImportFrom)) for name, source in ImportBoundNameProjection(statement).name_sources()}
+        required = {name: src for imp in self.support_import_sources for s in ast.parse(imp).body if isinstance(s, (ast.Import, ast.ImportFrom)) for name, src in ImportBoundNameProjection(s).name_sources()}
         conflicts: set[str] = set()
-        for statement in module.body:
-            if isinstance(statement, (ast.Import, ast.ImportFrom)):
-                if any((alias.name == '*' for alias in statement.names)):
-                    conflicts.update(required_sources)
-                    continue
-                conflicts.update((name for name, source in dict(ImportBoundNameProjection(statement).name_sources()).items() if name in required_sources and source != required_sources[name]))
-                continue
-            conflicts.update(required_sources.keys() & LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,)))
+        for stmt in module.body:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                if any(a.name == '*' for a in stmt.names): conflicts.update(required)
+                else: conflicts.update(name for name, src in dict(ImportBoundNameProjection(stmt).name_sources()).items() if name in required and src != required[name])
+            else: conflicts.update(required.keys() & LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt,)))
         return sorted_tuple(conflicts)
     def family_source(self, *, self_reference_resolves: bool) -> str: return '\n\n\n'.join((self.base_source(self_reference_resolves=self_reference_resolves), *(self.case_source(case) for case in self.extraction.cases)))
     def base_source(self, *, self_reference_resolves: bool) -> str:
-        return '\n'.join((f'class {self.base_name}(ABC, metaclass=AutoRegisterMeta):', f"""    __registry__: ClassVar[dict[object, type[{(self.base_name if self_reference_resolves else f'"{self.base_name}"')}]]] = {{}}""", f'    __registry_key__ = "{self.case_key_attribute}"', '    __skip_if_no_key__ = True', f'    {self.case_key_attribute}: ClassVar[object] = None', '', '    @abstractmethod', f'    {self.apply_signature}:', '        raise NotImplementedError', *self.extraction.extra_base_lines(matches_signature=self.matches_signature)))
+        ref = self.base_name if self_reference_resolves else f'"{self.base_name}"'
+        return '\n'.join((f'class {self.base_name}(ABC, metaclass=AutoRegisterMeta):', f'    __registry__: ClassVar[dict[object, type[{ref}]]] = {{}}', f'    __registry_key__ = "{self.case_key_attribute}"', '    __skip_if_no_key__ = True', f'    {self.case_key_attribute}: ClassVar[object] = None', '', '    @abstractmethod', f'    {self.apply_signature}:', '        raise NotImplementedError', *self.extraction.extra_base_lines(matches_signature=self.matches_signature)))
     def case_source(self, dispatch_case: DispatchPolymorphismCase) -> str:
         arm_leaf = dispatch_case.arm.cases[0]
         header = (f'    {self.case_key_attribute} = {dispatch_case.literal_source}',)
-        return '\n'.join((f'class {self.case_class_names[dispatch_case]}({self.case_class_names[arm_leaf]}):', *header)) if dispatch_case != arm_leaf else '\n'.join((f'class {self.case_class_names[dispatch_case]}({self.base_name}):', *header, *self.extraction.extra_case_lines(dispatch_case.arm, matches_signature=self.matches_signature, rewrite_statements=lambda statements: self.host.rewrite_case_statements(statements, self.host.strategy_name_source)), '', f'    {self.apply_signature}:', *self.extraction.case_statement_lines(self.host.rewrite_case_statements(dispatch_case.arm.statements, self.host.strategy_name_source))))
+        if dispatch_case != arm_leaf: return '\n'.join((f'class {self.case_class_names[dispatch_case]}({self.case_class_names[arm_leaf]}):', *header))
+        rw = lambda stmts: self.host.rewrite_case_statements(stmts, self.host.strategy_name_source)
+        return '\n'.join((f'class {self.case_class_names[dispatch_case]}({self.base_name}):', *header, *self.extraction.extra_case_lines(dispatch_case.arm, matches_signature=self.matches_signature, rewrite_statements=rw), '', f'    {self.apply_signature}:', *self.extraction.case_statement_lines(rw(dispatch_case.arm.statements))))
 
 def _module_defers_annotations(module_node: ast.Module) -> bool:
     return any(isinstance(stmt, ast.ImportFrom) and stmt.module == '__future__' and any(alias.name == 'annotations' for alias in stmt.names) for stmt in module_node.body)
@@ -958,52 +791,54 @@ def _module_defers_annotations(module_node: ast.Module) -> bool:
 @dataclass(frozen=True, kw_only=True)
 class DispatchToPolymorphismOperation(SourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        target_identifier, target_digest, node = self.target_node_from_context(snapshot)
-        return self.source_edits_for_target_node(snapshot, target_identifier, target_digest, node)
+        target_id, target_digest, node = self.target_node_from_context(snapshot)
+        return self.source_edits_for_target_node(snapshot, target_id, target_digest, node)
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
-        _target_identifier, target_digest, node = self.target_node_from_context(context)
-        return (AuthorityClaim(claimed_symbol=(source := self.required_source(context, target_digest, node)).base_name, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=target_digest.file_path, qualname=source.base_name),)
-    def current_source_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
-        _target_identifier, target_digest, node = self.target_node_from_context(context)
+        _, target_digest, node = self.target_node_from_context(context)
         source = self.required_source(context, target_digest, node)
-        return (ArchitectureGuardRule(rule_id=f'{source.base_name}-declaration-owned-dispatch', constraints=(ForbiddenDispatchArchitectureGuardConstraint((source.dispatch_function.axis.source,)),), scopes=(ArchitectureGuardTargetScope(file_path=context.source_index.file_by_id[target_digest.file_id].module_path_identity.declared_source_relative_path.as_posix(), target_qualname=target_digest.qualname),), reason='dispatch cases execute on the generated nominal leaves'),)
+        return (AuthorityClaim(claimed_symbol=source.base_name, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=target_digest.file_path, qualname=source.base_name),)
+    def current_source_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
+        _, target_digest, node = self.target_node_from_context(context)
+        source = self.required_source(context, target_digest, node)
+        return (ArchitectureGuardRule(rule_id=f'{source.base_name}-declaration-owned-dispatch', constraints=(ForbiddenDispatchArchitectureGuardConstraint((source.axis.source,)),), scopes=(ArchitectureGuardTargetScope(file_path=context.source_index.file_by_id[target_digest.file_id].module_path_identity.declared_source_relative_path.as_posix(), target_qualname=target_digest.qualname),), reason='dispatch cases execute on the generated nominal leaves'),)
     def source_edits_for_target_node(self, context: CodemodSelectorContext, target_identifier: str, target_digest: AstTargetDigest, node: AstTargetNode) -> tuple[NominalSourceEdit, ...]:
         source = self.required_source(context, target_digest, node)
         _require_support_imports_preserve_dependency_boundary(context, target_digest.file_path, source.support_import_sources)
-        NeedsInput.fail_if((support_conflicts := source.support_binding_conflicts(context.module_nodes_by_file_path[target_digest.file_path])), f'Dispatch support names already have incompatible bindings: {support_conflicts!r}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(bool((conflicts := source.support_binding_conflicts(context.module_nodes_by_file_path[target_digest.file_path]))), f'Dispatch support names already have incompatible bindings: {conflicts!r}', NeededInput.SOURCE_CHANGE)
         return (*self.import_mutations(context, target_digest.file_path, source), self.family_insertion_replacement(context, target_digest, source), self.function_body_replacement(target_digest, source, context.sources_by_file_path))
     @staticmethod
     def required_source(context: CodemodSelectorContext, target_digest: AstTargetDigest, node: AstTargetNode) -> DispatchPolymorphismSource:
         module_node = context.module_nodes_by_file_path[target_digest.file_path]
-        if (source := DispatchPolymorphismSource.from_host((host := DispatchPolymorphismHost.for_target(target_digest, node, module_node)), existing_module_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module_node.body))) is None:
+        host = _DispatchHost.for_target(target_digest, node, module_node)
+        if (source := DispatchPolymorphismSource.from_host(host, existing_module_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module_node.body))) is None:
             raise NeedsInput(f'Target {target_digest.qualname!r} is not a supported literal dispatch', NeededInput.OPERATION)
         for arm in source.extraction.arms:
             host.rewrite_case_statements(arm.statements, target_digest.qualname)
-            if (guard_statements := arm.guard_return_statements()): host.rewrite_case_statements(guard_statements, target_digest.qualname)
+            if (guard_stmts := arm.guard_return_statements()): host.rewrite_case_statements(guard_stmts, target_digest.qualname)
         return source
     def import_mutations(self, context: CodemodSelectorContext, source_path: str, source: DispatchPolymorphismSource) -> tuple[ModuleImportMutation, ...]:
-        return tuple((replacement for import_source in source.support_import_sources for replacement in EnsureImportOperation(target=SourceRewriteTarget(file_path=source_path), import_source=import_source, rationale=self.rationale_text('Import dispatch strategy support.')).source_edits(context)))
+        return tuple(rep for imp in source.support_import_sources for rep in EnsureImportOperation(target=SourceRewriteTarget(file_path=source_path), import_source=imp, rationale=self.rationale_text('Import dispatch strategy support.')).source_edits(context))
     def family_insertion_replacement(self, context: CodemodSelectorContext, target_digest: AstTargetDigest, source: DispatchPolymorphismSource) -> SourceInsertion:
-        NeedsInput.fail_if((conflicts := self.class_name_conflicts(context, target_digest, source.class_names)), f'Dispatch class names already exist: {conflicts!r}', NeededInput.OWNER_PICK)
+        module_node = context.module_nodes_by_file_path[target_digest.file_path]
+        NeedsInput.fail_if(bool((conflicts := sorted_tuple(frozenset(source.class_names) & LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module_node.body)))), f'Dispatch class names already exist: {conflicts!r}', NeededInput.OWNER_PICK)
         NeedsInput.fail_if(len(frozenset(source.class_names)) != len(source.class_names), f'Dispatch literals derive duplicate class names: {source.class_names!r}', NeededInput.OWNER_PICK)
         insertion_line = NamedDeclarationSourceAuthority(source.host.insertion_anchor, context.sources_by_file_path[target_digest.file_path]).declaration_line_span.start_line
-        module_node = context.module_nodes_by_file_path[target_digest.file_path]
         declared_interpreter = DeclaredInterpreter.of(Path(target_digest.file_path))
-        return SourceInsertion(file_path=target_digest.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(source.family_source(self_reference_resolves=declared_interpreter.lazy_annotations or _module_defers_annotations(module_node) or ModuleReferenceScope(module_node).resolves(source.base_name, insertion_line, annotation=True, interpreter=declared_interpreter)) + '\n\n\n'), rationale=self.rationale_text(f'Insert dispatch strategy family {source.base_name!r}.'))
+        self_ref = declared_interpreter.lazy_annotations or _module_defers_annotations(module_node) or ModuleReferenceScope(module_node).resolves(source.base_name, insertion_line, annotation=True, interpreter=declared_interpreter)
+        return SourceInsertion(file_path=target_digest.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(source.family_source(self_reference_resolves=self_ref) + '\n\n\n'), rationale=self.rationale_text(f'Insert dispatch strategy family {source.base_name!r}.'))
     def function_body_replacement(self, target_digest: AstTargetDigest, source: DispatchPolymorphismSource, source_by_path: Mapping[str, str]) -> SourceSpanReplacement:
-        NeedsInput.fail_if(not (replaced_statements := source.extraction.replaced_statements), 'dispatch function has no dispatch statements', NeededInput.OPERATION)
-        body_start = replaced_statements[0].lineno
+        NeedsInput.fail_if(not (replaced := source.extraction.replaced_statements), 'dispatch function has no dispatch statements', NeededInput.OPERATION)
+        body_start = replaced[0].lineno
         body_indent = SourceTargetEditor(source_by_path, target_digest).indentation_for_line(body_start)
-        return SourceSpanReplacement(file_path=target_digest.file_path, span=SourceLineSpan(body_start, replaced_statements[-1].end_lineno or replaced_statements[-1].lineno), replacement_lines=tuple((f'{body_indent}{line}\n' for line in source.dispatch_call_lines())), rationale=self.rationale_text(f'Replace literal dispatch in {target_digest.qualname!r}.'))
-    @staticmethod
-    def class_name_conflicts(context: CodemodSelectorContext, target: AstTargetDigest, class_names: tuple[str, ...]) -> tuple[str, ...]: return sorted_tuple(frozenset(class_names) & LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.module_nodes_by_file_path[target.file_path].body))
+        return SourceSpanReplacement(file_path=target_digest.file_path, span=SourceLineSpan(body_start, replaced[-1].end_lineno or replaced[-1].lineno), replacement_lines=tuple(f'{body_indent}{line}\n' for line in source.dispatch_call_lines()), rationale=self.rationale_text(f'Replace literal dispatch in {target_digest.qualname!r}.'))
 
 class LiteralDispatchFindingRecipeSynthesizer(FindingRecipeSynthesizer, AutoRegisterConcept):
     non_convertible_needs: ClassVar[NeededInput] = NeededInput.OPERATION
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         return self.rejected_evaluation('literal dispatch synthesis requires a source selector context', (NeededInput.PROOF,)) if context is None else self.rejected_evaluation("synthesizing a new module-local AutoRegisterMeta dispatch family for a single dispatch site would immediately violate `single_site_family`; place the behavior on the value's owning class family or share the family across multiple sites", (NeededInput.OWNER_PICK,))
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
-        return () if (evidence := finding.primary_evidence) is None or not finding.metrics.plan_dispatch_axis else () if not finding.metrics.plan_literal_cases else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, evidence.subject_symbol),))
+        return () if (ev := finding.primary_evidence) is None or not finding.metrics.plan_dispatch_axis or not finding.metrics.plan_literal_cases else FindingRecipeActionKey.from_finding_file_subjects(finding, ((ev.file_path, ev.subject_symbol),))
+
 LiteralDispatchLeadRecipeSynthesizer = declare_member('LiteralDispatchLeadRecipeSynthesizer', (LiteralDispatchFindingRecipeSynthesizer,), non_convertible_needs=NeededInput.SOURCE_CHANGE)
 
 def _require_support_imports_preserve_dependency_boundary(context: CodemodSelectorContext, file_path: str, support_import_sources: Iterable[str]) -> None:
@@ -1012,6 +847,6 @@ def _require_support_imports_preserve_dependency_boundary(context: CodemodSelect
     for import_source in support_import_sources:
         if not (introduced := graph.introduced_external_roots_for_import_source(importing_file_path=file_path, import_source=import_source)): continue
         NeedsInput.fail_if(not target_roots, f'dispatch strategy support `{import_source.strip()}` would introduce third-party dependency {introduced!r} into stdlib-only module `{module_name}`', NeededInput.SOURCE_CHANGE)
-        NeedsInput.fail_if((missing_from_repo := tuple((root for root in introduced if root not in repo_roots))), f'dispatch strategy support `{import_source.strip()}` would introduce unimported third-party dependency {missing_from_repo!r} into `{module_name}`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(bool((missing := tuple(r for r in introduced if r not in repo_roots))), f'dispatch strategy support `{import_source.strip()}` would introduce unimported third-party dependency {missing!r} into `{module_name}`', NeededInput.SOURCE_CHANGE)
 
-def dispatch_strategy_base_name(function_name: str) -> str: return f'{function_suffix}DispatchCase' if (function_suffix := CLASS_NAME_ALGEBRA.pascal_identifier(function_name)) else 'DispatchCase'
+def dispatch_strategy_base_name(function_name: str) -> str: return f'{suffix}DispatchCase' if (suffix := CLASS_NAME_ALGEBRA.pascal_identifier(function_name)) else 'DispatchCase'

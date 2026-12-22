@@ -971,8 +971,8 @@ def _intervening_mro_refusal(snapshot: CodemodSourceSnapshot, mixin: OverlapClas
         anc_members = _class_declared_member_names_from_facts(af)
         if (shadowed := sorted(folded_members & anc_members)):
             return f"folding `{mixin.qualname}`'s {', '.join(shadowed)} into `{owner.qualname}` moves them ahead of left-hand MRO ancestor `{af.qualname}`, inverting precedence and shadowing `{af.qualname}`."
-        if anc_sym in index.classes_by_symbol and mixin_declared:
-            for fn in FunctionDefinition.within(OverlapClass.for_symbol(snapshot, anc_sym).node.body):
+        if anc_sym in index.classes_by_symbol and mixin_declared and (anc_cls := _optional_overlap_class(snapshot, anc_sym)) is not None:
+            for fn in FunctionDefinition.within(anc_cls.node.body):
                 fh, fa = _super_calls_in_stmts(fn.body)
                 if not fh: continue
                 if fn.name in mixin_declared: return f'left-hand MRO ancestor `{af.qualname}.{fn.name}` cooperatively calls `super()` into `{mixin.qualname}`; collapsing `{mixin.qualname}` into `{owner.qualname}` breaks that `super()` chain.'
@@ -980,6 +980,11 @@ def _intervening_mro_refusal(snapshot: CodemodSourceSnapshot, mixin: OverlapClas
         if (inter := sorted(super_attrs & anc_members)):
             return f'folded `super().{inter[0]}` in `{mixin.qualname}` would dispatch to left-hand MRO ancestor `{af.qualname}` after collapsing into `{owner.qualname}`.'
     return ''
+
+
+def _optional_overlap_class(snapshot: CodemodSourceSnapshot, symbol: str) -> OverlapClass | None:
+    try: return OverlapClass.for_symbol(snapshot, symbol)
+    except ValueError: return None
 
 
 def _super_kwargs_typing_refusal(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, owner: OverlapClass, *, rebuilt_base_symbols: Sequence[str], kept_stmts: Sequence[ast.stmt], inlined_super_stmts: Sequence[ast.stmt]) -> str:
@@ -995,7 +1000,7 @@ def _super_kwargs_typing_refusal(snapshot: CodemodSourceSnapshot, mixin: Overlap
     def _first_owner(mro_tail: Sequence[str], mname: str) -> tuple[str, OverlapClass, ast.FunctionDef | ast.AsyncFunctionDef] | None:
         for asym in mro_tail:
             if asym == 'builtins.object': break
-            if (ac := OverlapClass.for_symbol(snapshot, asym)) is None: continue
+            if (ac := _optional_overlap_class(snapshot, asym)) is None: continue
             if (fn := next((st for st in reversed(ac.node.body) if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)) and st.name == mname), None)) is not None:
                 return (asym, ac, fn)
         return None
@@ -1220,7 +1225,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if((owner.facts.dataclass_declaration.generates_construction or xfer_dc) and not mixin.facts.dataclass_declaration.generates_construction and _has_annassign_fields(mixin.node, excluded_names=owner_members), f'`{mixin.qualname}` is not a dataclass while `{owner.qualname}` is a dataclass; inlining annotated attributes would turn them into dataclass fields.', NeededInput.PROOF)
         if field_lines and is_dc_hier:
             for asym in _ancestor_closure_for_symbols(snapshot, tuple(s for i in range(mixin_pos) if (s := owner_base_syms.get(i)) is not None)):
-                if (af := index.classes_by_symbol.get(asym)) is not None and af.dataclass_declaration.generates_construction and _has_annassign_fields(OverlapClass.for_symbol(snapshot, asym).node):
+                if (af := index.classes_by_symbol.get(asym)) is not None and af.dataclass_declaration.generates_construction and (_has_annassign_fields(ac.node) if (ac := _optional_overlap_class(snapshot, asym)) is not None else bool(af.own_dataclass_field_names)):
                     raise NeedsInput(f"`{owner.qualname}` inherits dataclass base `{af.qualname}` before `{mixin.qualname}`; inlining `{mixin.qualname}`'s fields would reorder `dataclasses.fields()` relative to `{af.qualname}`.", NeededInput.PROOF)
         mixin_kws, owner_kws = CallKeywords.of(mixin.node.keywords), CallKeywords.of(owner.node.keywords)
         NeedsInput.fail_if(mixin_kws.splats, f'`{mixin.qualname}` unpacks `**` class-header keywords; expand them explicitly before collapsing.', NeededInput.PROOF)
