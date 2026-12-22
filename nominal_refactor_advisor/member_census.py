@@ -1,6 +1,6 @@
 from __future__ import annotations
-from nominal_refactor_advisor.amortization import IntrospectionAmortization, InheritanceAmortization, InheritanceAmortizationCache, IntrospectionSource, MethodCall, NoTrace, _inheritance_amortization_incremental, inheritance_amortization_for_calls
-from nominal_refactor_advisor.observation_families import TypeTestShape, TypeArgumentResolver, type_test_shapes
+from nominal_refactor_advisor.amortization import InheritanceAmortization, InheritanceAmortizationCache, IntrospectionSource, MethodCall, NoTrace, _inheritance_amortization_incremental, inheritance_amortization_for_calls
+from nominal_refactor_advisor.observation_families import TypeArgumentResolver, type_test_shapes
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import ABC, abstractmethod

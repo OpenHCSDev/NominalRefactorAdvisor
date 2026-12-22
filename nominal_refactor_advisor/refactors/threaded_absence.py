@@ -56,8 +56,7 @@ def _strip_none_from_annotation(annotation: ast.expr) -> ast.expr | None:
         if (base_name := (annotation.value.id if isinstance(annotation.value, ast.Name) else annotation.value.attr if isinstance(annotation.value, ast.Attribute) else None)) == 'Optional':
             return copy.deepcopy(annotation.slice)
         if base_name == 'Union' and isinstance(annotation.slice, ast.Tuple):
-            elts = [e for e in annotation.slice.elts if not _is_none_const(e)]
-            return None if len(elts) == len(annotation.slice.elts) or not elts else copy.deepcopy(elts[0]) if len(elts) == 1 else ast.Subscript(value=copy.deepcopy(annotation.value), slice=ast.Tuple(elts=[copy.deepcopy(e) for e in elts], ctx=ast.Load()), ctx=ast.Load())
+            return None if len((elts := [e for e in annotation.slice.elts if not _is_none_const(e)])) == len(annotation.slice.elts) or not elts else copy.deepcopy(elts[0]) if len(elts) == 1 else ast.Subscript(value=copy.deepcopy(annotation.value), slice=ast.Tuple(elts=[copy.deepcopy(e) for e in elts], ctx=ast.Load()), ctx=ast.Load())
     return None
 
 def _is_noop_body(statements: Sequence[ast.stmt]) -> bool:
@@ -143,8 +142,6 @@ def _rewrite_outer_aliases_only(statements: tuple[ast.stmt, ...], outer_receiver
         def visit_Name(self, node: ast.Name) -> ast.AST: return ast.Name(id=outer_map[node.id], ctx=ast.Load()) if isinstance(node.ctx, ast.Load) and node.id in outer_map else node
     rewriter = _Rewriter()
     return tuple((ast.fix_missing_locations(rewriter.visit(copy.deepcopy(stmt))) for stmt in statements))
-
-def _name_used_in(name: str, nodes: Sequence[ast.AST]) -> bool: return any((isinstance(child, ast.Name) and child.id == name for root in nodes for child in ast.walk(root)))
 ThreadedAbsenceBranchSite = declare_record('ThreadedAbsenceBranchSite', [('param_name', 'str'), ('probe_node', 'ast.Compare'), ('dispatch', 'DispatchSite')], namespace={'absent_body': property(lambda self: self.dispatch.arms[0].body), 'held_body': property(lambda self: self.dispatch.default_body), 'is_whole_function': AliasProperty[bool]('dispatch.is_whole_function'), 'reassigned_targets': AliasProperty[frozenset[str]]('dispatch.reassigned_targets'), 'checks_local_store_escapes': AliasProperty[bool]('dispatch.checks_local_store_escapes'), 'propagates_function_return_type': AliasProperty[bool]('dispatch.propagates_function_return_type'), 'is_void_method': AliasProperty[bool]('dispatch.is_void_method'), 'replaced_ast_nodes': lambda self: self.dispatch.replaced_ast_nodes(), 'replaced_offsets': lambda self, geometry: self.dispatch.replaced_offsets(geometry), 'render_call_replacement': lambda self, call_expr, line_indent='': self.dispatch.render_call_replacement(call_expr, line_indent), 'as_dispatch_adapter': lambda self: self.dispatch})
 
 def _make_threaded_test_parser(param_name: str, probe_line: int) -> Callable[[ast.expr], ParsedTypeTest | None]:
@@ -278,12 +275,12 @@ def _locate_parameter(function: FunctionNode, param_name: str, *, skip_first_rec
     defaults_offset = len(positional) - len(args.defaults)
     for idx, arg in enumerate(positional):
         if arg.arg != param_name: continue
-        if not (anns := tuple(declared_annotations(arg))): raise NeedsInput(f'parameter `{param_name}` of `{function.name}` has no type annotation', NeededInput.PROOF)
-        if (call_pos := (idx - 1 if skip_first_receiver else idx)) < 0: raise NeedsInput(f'`{param_name}` is the receiver parameter of `{function.name}`', NeededInput.PROOF)
+        NeedsInput.fail_if(not (anns := tuple(declared_annotations(arg))), f'parameter `{param_name}` of `{function.name}` has no type annotation', NeededInput.PROOF)
+        NeedsInput.fail_if((call_pos := (idx - 1 if skip_first_receiver else idx)) < 0, f'`{param_name}` is the receiver parameter of `{function.name}`', NeededInput.PROOF)
         return (arg, anns[0], call_pos, args.defaults[idx - defaults_offset] if idx >= defaults_offset else None)
     for idx, arg in enumerate(args.kwonlyargs):
         if arg.arg != param_name: continue
-        if not (anns := tuple(declared_annotations(arg))): raise NeedsInput(f'parameter `{param_name}` of `{function.name}` has no type annotation', NeededInput.PROOF)
+        NeedsInput.fail_if(not (anns := tuple(declared_annotations(arg))), f'parameter `{param_name}` of `{function.name}` has no type annotation', NeededInput.PROOF)
         return (arg, anns[0], None, args.kw_defaults[idx])
     raise NeedsInput(f'`{function.name}` declares no parameter `{param_name}`', NeededInput.SOURCE_CHANGE)
 
@@ -325,8 +322,6 @@ def _is_abstract_or_stub_body(function: FunctionNode) -> bool:
 
 def _locate_class_method(mod: ParsedModule, class_symbol: str, method_name: str) -> tuple[ast.ClassDef, FunctionNode] | None:
     return next(((cls_node, stmt) for _cls_idx, cls_node in mod.syntax_index.indexed_nodes_of_type(ast.ClassDef) if f'{mod.module_name}.{cls_node.name}' == class_symbol for stmt in cls_node.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name), None)
-
-def _is_passive_override(function: FunctionNode, param_name: str) -> bool: return True if _is_abstract_or_stub_body(function) else not any((isinstance(node, ast.Name) and node.id == param_name and isinstance(node.ctx, ast.Load) for stmt in function.body for node in ast.walk(stmt)))
 
 @dataclass(frozen=True, kw_only=True)
 class _ParamSignatureRewriteMixin:
@@ -413,8 +408,9 @@ def _prove_pushed_branches(source_path: str, enclosure: FunctionEnclosure, funct
             selected.append((other_line, extra_site))
             covered_ids |= extra_ids
     NeedsInput.fail_if(parameter_name in names_referenced_outside(function, tuple((node for _, site in selected for node in site.replaced_ast_nodes()))), f'parameter `{parameter_name}` is still referenced outside the pushed absence branch', NeededInput.SOURCE_CHANGE)
-    for _, site in selected: NeedsInput.fail_if(_name_used_in(parameter_name, site.absent_body), f'absent branch still reads `{parameter_name}`', NeededInput.SOURCE_CHANGE)
-    if parameter_name in names_stored_in(function.body): raise NeedsInput(f'`{function.name}` rebinds `{parameter_name}`', NeededInput.SOURCE_CHANGE)
+    for _, site in selected:
+        NeedsInput.fail_if(any((isinstance(child, ast.Name) and child.id == parameter_name for root in site.absent_body for child in ast.walk(root))), f'absent branch still reads `{parameter_name}`', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if(parameter_name in names_stored_in(function.body), f'`{function.name}` rebinds `{parameter_name}`', NeededInput.SOURCE_CHANGE)
     enclosing_locals = enclosure.enclosing_local_names()
     proved: list[_ProvedBranch] = []
     for line, site in selected:
@@ -429,9 +425,8 @@ def _prove_pushed_branches(source_path: str, enclosure: FunctionEnclosure, funct
 def _method_specs_for_branches(*, file_path: str, function: FunctionNode, enclosure: FunctionEnclosure, param_name: str, param_annotations: tuple[ast.expr, ...], default_exprs: tuple[ast.expr, ...], base_method_name: str, primary_docstring: str | None, branches: Sequence[_ProvedBranch], used_method_names: set[str]) -> tuple[_FamilyMethodSpec, ...]:
     specs: list[_FamilyMethodSpec] = []
     for idx, branch in enumerate(branches):
-        if idx > 0:
-            raise NeedsInput(f'`{function.name}` has {len(branches)} separate absence probes on `{param_name}`; supply distinct domain method names instead of numbering `{base_method_name}`', NeededInput.OWNER_PICK)
-        if not (name := base_method_name).isidentifier() or keyword_module.iskeyword(name) or name in used_method_names: raise NeedsInput(f'generated method name `{name}` collides on family', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(idx > 0, f'`{function.name}` has {len(branches)} separate absence probes on `{param_name}`; supply distinct domain method names instead of numbering `{base_method_name}`', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(not (name := base_method_name).isidentifier() or keyword_module.iskeyword(name) or name in used_method_names, f'generated method name `{name}` collides on family', NeededInput.OWNER_PICK)
         used_method_names.add(name)
         specs.append(_FamilyMethodSpec(file_path=file_path, probe_line=branch.probe_line, function=function, enclosure=enclosure, param_name=param_name, param_annotations=param_annotations if idx == 0 else (), default_exprs=default_exprs if idx == 0 else (), site=branch.site, method_name=name, method_docstring=primary_docstring if idx == 0 else None, absent_body=branch.absent_body, held_body=branch.held_body, captured_args=branch.captured_args, is_async=branch.is_async, outer_receiver_aliases=branch.outer_receiver_aliases))
     return tuple(specs)
@@ -548,8 +543,8 @@ def _resolve_forwarded_probing_callee(snapshot: CodemodSourceSnapshot, source_pa
         call_pairs.append((call, ref))
     if callee_key is None: return None
     is_method, callee_name = callee_key
-    callee_qualname = f'{owner_qualname}.{callee_name}' if is_method and owner_qualname is not None else callee_name
-    try: _, callee_enclosure, callee_fn = TypeTestDispatchProof.locate_function(snapshot, SourceRewriteTarget.for_symbol(source_path, callee_qualname))
+    try:
+        _, callee_enclosure, callee_fn = TypeTestDispatchProof.locate_function(snapshot, SourceRewriteTarget.for_symbol(source_path, f'{owner_qualname}.{callee_name}' if is_method and owner_qualname is not None else callee_name))
     except ValueError: return None
     if callee_fn is function: return None
     callee_skip_first = callee_enclosure.class_receiver_symbol(snapshot) is not None
@@ -559,13 +554,12 @@ def _resolve_forwarded_probing_callee(snapshot: CodemodSourceSnapshot, source_pa
     try: _, callee_ann, callee_call_pos, callee_default = _locate_parameter(callee_fn, callee_param_name, skip_first_receiver=callee_skip_first)
     except ValueError: return None
     if callee_default is not None and (not _is_none_const(callee_default)) or (callee_inner := _strip_none_from_annotation(callee_ann)) is None or ast.unparse(callee_inner) != ast.unparse(inner_type): return None
-    callee_probe_lines = _collect_param_probe_lines(callee_fn, callee_param_name)
-    return None if not callee_probe_lines else _ForwardedCalleeTarget(is_method=is_method, name=callee_name, param_name=callee_param_name, call_pos=callee_call_pos, enclosure=callee_enclosure, function=callee_fn, param_ann=callee_ann, default_expr=callee_default, branches=_prove_pushed_branches(source_path, callee_enclosure, callee_fn, callee_param_name, callee_probe_lines[0]), origin_arg_locs=frozenset(((source_path, ref.lineno, ref.col_offset) for _, ref in call_pairs)))
+    return None if not (callee_probe_lines := _collect_param_probe_lines(callee_fn, callee_param_name)) else _ForwardedCalleeTarget(is_method=is_method, name=callee_name, param_name=callee_param_name, call_pos=callee_call_pos, enclosure=callee_enclosure, function=callee_fn, param_ann=callee_ann, default_expr=callee_default, branches=_prove_pushed_branches(source_path, callee_enclosure, callee_fn, callee_param_name, callee_probe_lines[0]), origin_arg_locs=frozenset(((source_path, ref.lineno, ref.col_offset) for _, ref in call_pairs)))
 
 def _resolve_threaded_hierarchy(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, param_name: str, inner_type: ast.expr, method_name: str, used_method_names: set[str], placement: _OverrideParamPlacement, forwarded_callee: _ForwardedCalleeTarget | None=None) -> _ResolvedThreadedHierarchy:
     if (owner_symbol := enclosure.declaring_class_symbol(snapshot)) is None:
         return _ResolvedThreadedHierarchy(family_anchor_line=function.lineno, passive_overrides=(), branching_overrides=(), passthrough_super_args=frozenset(), reaching_symbols=frozenset(), owner_qualnames_by_file={})
-    if owner_symbol not in (classes := (index := snapshot.compact_class_index).classes_by_symbol): raise NeedsInput(f'`{owner_symbol}` is not in the scanned class index', NeededInput.PROOF)
+    NeedsInput.fail_if(owner_symbol not in (classes := (index := snapshot.compact_class_index).classes_by_symbol), f'`{owner_symbol}` is not in the scanned class index', NeededInput.PROOF)
     declared_syms: set[str] = {owner_symbol}
     queue = [owner_symbol]
     while queue:
@@ -587,11 +581,11 @@ def _resolve_threaded_hierarchy(snapshot: CodemodSourceSnapshot, source_path: st
         if (found := _locate_class_method(snapshot.parsed_module_for_source_path((decl := classes[sym]).file_path), sym, function.name)) is None:
             raise NeedsInput(f'`{decl.qualname}` also declares `{function.name}`; overriding hierarchy is not rewritten', NeededInput.PROOF)
         cls_node, other_fn = found
-        if isinstance(other_fn, ast.AsyncFunctionDef) != is_async: raise NeedsInput(f'`{decl.qualname}.{function.name}` mixes sync and async overrides', NeededInput.PROOF)
-        if any((isinstance(dec, ast.Name) and dec.id == 'staticmethod' for dec in other_fn.decorator_list)) == skip_first:
-            raise NeedsInput(f'`{decl.qualname}.{function.name}` mixes staticmethod and bound-method overrides', NeededInput.PROOF)
+        NeedsInput.fail_if(isinstance(other_fn, ast.AsyncFunctionDef) != is_async, f'`{decl.qualname}.{function.name}` mixes sync and async overrides', NeededInput.PROOF)
+        NeedsInput.fail_if(any((isinstance(dec, ast.Name) and dec.id == 'staticmethod' for dec in other_fn.decorator_list)) == skip_first, f'`{decl.qualname}.{function.name}` mixes staticmethod and bound-method overrides', NeededInput.PROOF)
         anns, defs = _locate_passive_override_param(other_fn, param_name, placement, skip_first_receiver=skip_first)
-        if _is_passive_override(other_fn, param_name): passive_overrides.append(_PassiveOverrideParamEdit(file_path=decl.file_path, param_annotations=anns, default_exprs=defs))
+        if True if _is_abstract_or_stub_body(other_fn) else not any((isinstance(node, ast.Name) and node.id == param_name and isinstance(node.ctx, ast.Load) for stmt in other_fn.body for node in ast.walk(stmt))):
+            passive_overrides.append(_PassiveOverrideParamEdit(file_path=decl.file_path, param_annotations=anns, default_exprs=defs))
         else:
             passthrough = _collect_super_passthrough_arg_nodes(other_fn, function.name, param_name, placement)
             forwarded_sibling_locs = _matching_forwarded_arg_locs(decl.file_path, other_fn, param_name, forwarded_callee) if forwarded_callee is not None and decl.file_path == source_path else None
@@ -600,8 +594,7 @@ def _resolve_threaded_hierarchy(snapshot: CodemodSourceSnapshot, source_path: st
                 passthrough_super_args.update(((decl.file_path, arg_node.lineno, arg_node.col_offset) for arg_node in passthrough))
                 if forwarded_sibling_locs: passthrough_super_args.update(forwarded_sibling_locs)
             elif decl.file_path == source_path:
-                if anns and ((other_inner := _strip_none_from_annotation(anns[0])) is None or ast.unparse(other_inner) != primary_inner_src):
-                    raise NeedsInput(f'override `{decl.qualname}.{function.name}` parameter `{param_name}` inner type does not match `{primary_inner_src}`', NeededInput.PROOF)
+                NeedsInput.fail_if(anns and ((other_inner := _strip_none_from_annotation(anns[0])) is None or ast.unparse(other_inner) != primary_inner_src), f'override `{decl.qualname}.{function.name}` parameter `{param_name}` inner type does not match `{primary_inner_src}`', NeededInput.PROOF)
                 probe_lines = _collect_param_probe_lines(other_fn, param_name)
                 proved_specs: tuple[_FamilyMethodSpec, ...] = ()
                 for other_probe_line in probe_lines:
@@ -611,7 +604,7 @@ def _resolve_threaded_hierarchy(snapshot: CodemodSourceSnapshot, source_path: st
                     except NeedsInput: continue
                     proved_specs = _method_specs_for_branches(file_path=decl.file_path, function=located_fn, enclosure=other_enclosure, param_name=param_name, param_annotations=anns, default_exprs=defs, base_method_name=f"{method_name}_for_{snake_case(decl.qualname.rsplit('.', 1)[-1])}", primary_docstring=None, branches=other_branches, used_method_names=used_method_names)
                     break
-                if not proved_specs: raise NeedsInput(f'`{decl.qualname}` also uses `{param_name}` in `{function.name}`; overriding hierarchy is not rewritten', NeededInput.PROOF)
+                NeedsInput.fail_if(not proved_specs, f'`{decl.qualname}` also uses `{param_name}` in `{function.name}`; overriding hierarchy is not rewritten', NeededInput.PROOF)
                 branching_overrides.extend(proved_specs)
             else: raise NeedsInput(f'`{decl.qualname}` also uses `{param_name}` in `{function.name}`; overriding hierarchy is not rewritten', NeededInput.PROOF)
         qualnames_by_file.setdefault(decl.file_path, set()).add(decl.qualname)
@@ -692,9 +685,9 @@ def _collect_closed_call_args(snapshot: CodemodSourceSnapshot, source_path: str,
     raw_args: list[tuple[str, ast.expr]] = []
     callback_adapters: list[_CallbackAdapterArg] = []
     if (owner_symbol := enclosure.declaring_class_symbol(snapshot)) is None:
-        if enclosure.enclosing_function_chain(): raise NeedsInput(f'`{function.name}` is nested inside another function; cannot prove closed callers', NeededInput.PROOF)
-        if function.decorator_list: raise NeedsInput(f'`{function.name}` is decorated; indirect callers through its decorator are not closed', NeededInput.PROOF)
-        if _module_exports_name(source_module.module, function.name): raise NeedsInput(f'`{function.name}` is listed in `__all__`; callers are not closed', NeededInput.PROOF)
+        NeedsInput.fail_if(enclosure.enclosing_function_chain(), f'`{function.name}` is nested inside another function; cannot prove closed callers', NeededInput.PROOF)
+        NeedsInput.fail_if(function.decorator_list, f'`{function.name}` is decorated; indirect callers through its decorator are not closed', NeededInput.PROOF)
+        NeedsInput.fail_if(_module_exports_name(source_module.module, function.name), f'`{function.name}` is listed in `__all__`; callers are not closed', NeededInput.PROOF)
         target_symbol = f'{source_module.module_name}.{function.name}'
         proven_call_sites = 0
         for mod in snapshot.parsed_modules:
@@ -718,8 +711,7 @@ def _collect_closed_call_args(snapshot: CodemodSourceSnapshot, source_path: str,
                 if (arg_expr := _extract_call_argument(parent, param_name, call_pos, has_default)) is not None:
                     if (mod.file_path, arg_expr.lineno, arg_expr.col_offset) in hierarchy.passthrough_super_args: continue
                     raw_args.append((mod.file_path, arg_expr))
-        if proven_call_sites == 0 or (not is_private and (not raw_args) and (not callback_adapters)):
-            raise NeedsInput(f'function `{function.name}` has no scanned callers; cannot prove callers are closed', NeededInput.PROOF)
+        NeedsInput.fail_if(proven_call_sites == 0 or (not is_private and (not raw_args) and (not callback_adapters)), f'function `{function.name}` has no scanned callers; cannot prove callers are closed', NeededInput.PROOF)
         return (_classify_call_args_batched(snapshot, raw_args), tuple(callback_adapters))
     if any((not (isinstance(dec, ast.Name) and dec.id in _CLOSED_METHOD_DECORATORS or (isinstance(dec, ast.Attribute) and dec.attr in _CLOSED_METHOD_DECORATORS)) for dec in function.decorator_list)):
         raise NeedsInput(f'`{owner_symbol}.{function.name}` carries a decorator whose indirect callers are not closed', NeededInput.PROOF)
@@ -779,8 +771,7 @@ def _collect_closed_call_args(snapshot: CodemodSourceSnapshot, source_path: str,
         if (arg_expr := _extract_call_argument(parent_call, param_name, call_pos, has_default)) is not None:
             if (file_path, arg_expr.lineno, arg_expr.col_offset) in hierarchy.passthrough_super_args: continue
             raw_args.append((file_path, arg_expr))
-    if not all_hits or (not is_private and (not raw_args) and (not callback_adapters)):
-        raise NeedsInput(f'method `{owner_qualname}.{function.name}` has no scanned callers; cannot prove callers are closed', NeededInput.PROOF)
+    NeedsInput.fail_if(not all_hits or (not is_private and (not raw_args) and (not callback_adapters)), f'method `{owner_qualname}.{function.name}` has no scanned callers; cannot prove callers are closed', NeededInput.PROOF)
     return (_classify_call_args_batched(snapshot, raw_args), tuple(callback_adapters))
 _PLACEHOLDER_PRESENCE_DOCSTRING_RE = re.compile('^Presence family for .+ in .+\\.?$', re.IGNORECASE)
 
@@ -809,7 +800,7 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
         if _PLACEHOLDER_PRESENCE_DOCSTRING_RE.match(family_docstring.strip()):
             raise NeedsInput(f'placeholder docstring `{family_docstring.strip()}` restates the parameter; state the domain concept this family models', NeededInput.OWNER_PICK)
         source_path, enclosure, function = TypeTestDispatchProof.locate_function(snapshot, target, test_line=probe_line)
-        if function.name.startswith('__') and function.name.endswith('__'): raise NeedsInput(f'`{function.name}` is a dunder method whose signature is fixed by Python', NeededInput.PROOF)
+        NeedsInput.fail_if(function.name.startswith('__') and function.name.endswith('__'), f'`{function.name}` is a dunder method whose signature is fixed by Python', NeededInput.PROOF)
         if _has_jit_decorator(function): raise NeedsInput(f'`{function.name}` is a JIT-compiled kernel (`@njit`/`@jit`) that cannot accept a Presence family', NeededInput.SOURCE_CHANGE)
         param_arg, param_ann, call_pos, default_expr = _locate_parameter(function, parameter_name, skip_first_receiver=enclosure.class_receiver_symbol(snapshot) is not None)
         if default_expr is not None and (not _is_none_const(default_expr)): raise NeedsInput(f'parameter `{parameter_name}` has non-None default `{ast.unparse(default_expr)}`', NeededInput.SOURCE_CHANGE)
@@ -853,10 +844,8 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
             all_passive_overrides = hierarchy.passive_overrides
             all_branching_overrides = hierarchy.branching_overrides
             call_args, callback_adapters = _collect_closed_call_args(snapshot, source_path, enclosure, function, parameter_name, call_pos, default_expr is not None, hierarchy)
-        if (bool(call_args) and all((item.wrapping.is_always_held for item in call_args))) and (not callback_adapters) and (default_expr is None):
-            raise NeedsInput(f'every caller of `{function.name}` passes a non-None value for `{parameter_name}`; narrow `{parameter_name}` to non-optional and delete the dead `is None` branch instead of minting an `Absent`/`Held` family', NeededInput.SOURCE_CHANGE)
-        single_branch = forwarded_callee is None and len(primary_specs) == 1 and (not all_passive_overrides) and (not all_branching_overrides)
-        if single_branch and (len(call_args) + len(callback_adapters) <= 1 or ((not callback_adapters and all((item.file_path == source_path for item in call_args))) and len(call_args) <= 2)):
+        NeedsInput.fail_if((bool(call_args) and all((item.wrapping.is_always_held for item in call_args))) and (not callback_adapters) and (default_expr is None), f'every caller of `{function.name}` passes a non-None value for `{parameter_name}`; narrow `{parameter_name}` to non-optional and delete the dead `is None` branch instead of minting an `Absent`/`Held` family', NeededInput.SOURCE_CHANGE)
+        if (single_branch := (forwarded_callee is None and len(primary_specs) == 1 and (not all_passive_overrides) and (not all_branching_overrides))) and (len(call_args) + len(callback_adapters) <= 1 or ((not callback_adapters and all((item.file_path == source_path for item in call_args))) and len(call_args) <= 2)):
             presence_hint = _existing_shared_presence_hint(snapshot)
             raise NeedsInput(f'`{function.name}` is a single-probe function with at most {len(call_args) + len(callback_adapters)} local call site(s) on `{parameter_name}` — minting a 3-class `Absent`/`Held` family would violate Pattern 84 (`single_site_family`); split into two non-optional entrypoints, narrow `{parameter_name}`, or declare the default on the owning request/config class{presence_hint} instead', NeededInput.SOURCE_CHANGE)
         for spec in (*primary_specs, *all_branching_overrides):
@@ -865,7 +854,7 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
         if single_branch and (any((item.wrapping.uses_from_optional for item in call_args)) or bool(callback_adapters)) and (not any((not item.wrapping.uses_from_optional for item in call_args))):
             presence_hint = _existing_shared_presence_hint(snapshot)
             raise NeedsInput(f'every caller of `{function.name}` passes a dynamic `T | None` for `{parameter_name}` requiring `from_optional`, so minting a per-site 3-class `*Presence` family only relocates `is None` without removing any absence test (AGENT-6); type the upstream producer or reuse `OptionalPresence[T]`{presence_hint} instead', NeededInput.SOURCE_CHANGE)
-        if (insert_before := _top_level_enclosing_stmt(source_module.module, anchor_line)) is None: raise NeedsInput(f'cannot locate top-level declaration enclosing `{function.name}`', NeededInput.PROOF)
+        NeedsInput.fail_if((insert_before := _top_level_enclosing_stmt(source_module.module, anchor_line)) is None, f'cannot locate top-level declaration enclosing `{function.name}`', NeededInput.PROOF)
         import_graph = snapshot.module_import_graph
         external_imports_needed: list[tuple[str, tuple[str, ...]]] = [(item.file_path, item.wrapping.needed_symbols(family_name)) for item in call_args if item.file_path != source_path]
         external_imports_needed.extend(((adapter.file_path, (family_name,)) for adapter in callback_adapters if adapter.file_path != source_path))

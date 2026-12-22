@@ -45,9 +45,9 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
     def field_annotation(node: ast.ClassDef, line: int) -> ast.expr: return next((statement.annotation for statement in node.body if isinstance(statement, ast.AnnAssign) and statement.lineno == line))
     @classmethod
     def from_rewrite_target(cls, context: CodemodSelectorContext, target_reference: SourceRewriteTarget) -> Self:
-        if '.' in (resolved := ResolvedClassTarget.from_rewrite_target(context, target_reference)).qualname: raise NeedsInput('Dataclass projection authority must be top level', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if('.' in (resolved := ResolvedClassTarget.from_rewrite_target(context, target_reference)).qualname, 'Dataclass projection authority must be top level', NeededInput.SOURCE_CHANGE)
         NeedsInput.fail_if(not cls.node_is_dataclass(resolved.node), 'Dataclass projection authority must be a dataclass', NeededInput.SOURCE_CHANGE)
-        if not (authority := cls.from_digest_in(context, resolved)).field_names: raise NeedsInput('Dataclass projection authority has no fields', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not (authority := cls.from_digest_in(context, resolved)).field_names, 'Dataclass projection authority has no fields', NeededInput.SOURCE_CHANGE)
         return authority
     @property
     def field_names(self) -> tuple[str, ...]: return tuple((name for name, _annotation in self.field_annotations))
@@ -140,8 +140,7 @@ class DataclassInstanceFieldProjection:
     def unshadowed_reference_resolves(reference: ast.expr, projection: ResolvedFunctionProjectionTarget, proof: DataclassAuthorityReferenceProof) -> bool: return ROOT_NAME_PROJECTION.root_names(reference).isdisjoint(FunctionBindingProjection.from_function(projection.node).local_names) and proof.resolves(reference)
     @classmethod
     def authority_factory_method_names(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget) -> frozenset[str]:
-        proof = DataclassAuthorityReferenceProof.from_target(context, authority.file_path, authority, None)
-        return frozenset() if proof is None else frozenset((statement.name for statement in authority.node.body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and any((ExpressionReference.decoded(decorator).terminal_name == 'classmethod' for decorator in statement.decorator_list)) for declared_annotation in declared_annotations(statement) if proof.annotation_is_self(declared_annotation) or proof.annotation_resolves(declared_annotation)))
+        return frozenset() if (proof := DataclassAuthorityReferenceProof.from_target(context, authority.file_path, authority, None)) is None else frozenset((statement.name for statement in authority.node.body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and any((ExpressionReference.decoded(decorator).terminal_name == 'classmethod' for decorator in statement.decorator_list)) for declared_annotation in declared_annotations(statement) if proof.annotation_is_self(declared_annotation) or proof.annotation_resolves(declared_annotation)))
     @classmethod
     def enclosing_class_is_authority(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: ResolvedFunctionProjectionTarget) -> bool:
         if cls.enclosing_class_node(context, projection) is None or projection.owner_qualname is None: return False
@@ -305,8 +304,7 @@ class DataclassFieldNameValuePairsProjectionTarget(DataclassFieldNameCollectionP
     def from_collection(cls, *, context: CodemodSelectorContext, function: ResolvedFunctionProjectionTarget, authority: DataclassPayloadAuthorityTarget, collection: ast.Tuple | ast.List, authority_import_source: str | None) -> DataclassFieldNameValuePairsProjectionTarget | None:
         if (pairs := cls.pair_elements(collection)) is None or tuple((field_name for field_name, _ in pairs)) != authority.field_names or (not DataclassInstanceFieldProjection(owner_node=(owner_node := pairs[0][1])).owner_has_nominal_authority_type(context, authority, function, authority_import_source)):
             return None
-        owner_source = SourceTextGeometry(context.sources_by_file_path[function.source_path]).segment_for_node(owner_node)
-        return None if owner_source is None else cls(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, collection_node=collection, owner_source=owner_source)
+        return None if (owner_source := SourceTextGeometry(context.sources_by_file_path[function.source_path]).segment_for_node(owner_node)) is None else cls(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, collection_node=collection, owner_source=owner_source)
     def derived_source(self, dataclasses_reference: DataclassesModuleReference, authority: DataclassPayloadAuthorityTarget) -> str:
         pair_projection = f'(field.name, getattr({self.owner_source}, field.name)) for field in {dataclasses_reference.expression}.fields({authority.name})'
         return f'tuple({pair_projection})' if isinstance(self.collection_node, ast.Tuple) else f'[{pair_projection}]'
@@ -321,9 +319,7 @@ class DataclassesModuleReference:
     def from_projection(cls, context: CodemodSelectorContext, projection: ReturnCollectionProjectionTarget | DataclassFieldNameCollectionProjectionTarget) -> DataclassesModuleReference | None:
         module = context.module_nodes_by_file_path.get(projection.source_path)
         source = context.sources_by_file_path.get(projection.source_path)
-        if module is None or source is None or len((imported_aliases := tuple((ImportBoundNameProjection(statement).alias_bound_name(alias) for statement in module.body if isinstance(statement, ast.Import) for alias in statement.names if alias.name == 'dataclasses')))) > 1 or ((expression := (imported_aliases[0] if imported_aliases else 'dataclasses')) in FunctionBindingProjection.from_function(projection.node).local_names):
-            return None
-        return cls(expression=expression, import_source=None) if imported_aliases else None if expression in ModuleSymbolTable(file_path=projection.source_path, source=source, module=module).available_names else cls(expression=expression, import_source='import dataclasses')
+        return None if module is None or source is None or len((imported_aliases := tuple((ImportBoundNameProjection(statement).alias_bound_name(alias) for statement in module.body if isinstance(statement, ast.Import) for alias in statement.names if alias.name == 'dataclasses')))) > 1 or ((expression := (imported_aliases[0] if imported_aliases else 'dataclasses')) in FunctionBindingProjection.from_function(projection.node).local_names) else cls(expression=expression, import_source=None) if imported_aliases else None if expression in ModuleSymbolTable(file_path=projection.source_path, source=source, module=module).available_names else cls(expression=expression, import_source='import dataclasses')
 
 class DataclassAuthorityMappingRecipeBuilder(
     MappingSemanticMirrorRecipeBuilder,
@@ -339,8 +335,7 @@ class DataclassAuthorityMappingRecipeBuilder(
     def parts(self) -> RecipePartsT | None: return Maybe.of(SemanticMirrorRecipeSeedLocations.from_finding(self.finding)).project(self.parts_from_seed).unwrap_or_none()
     def parts_from_seed(self, seed: SemanticMirrorRecipeSeedLocations) -> RecipePartsT | None:
         if not isinstance(self.finding.metrics, MappingMetrics): return None
-        import_boundary = SemanticMirrorImportBoundary.from_seed(seed, self)
-        return None if import_boundary is None or import_boundary.import_would_create_cycle(self) else Maybe.of((self.authority_target(seed), self.projection_target(seed, import_boundary.projection_path))).filter(lambda row: row[0] is not None and row[1] is not None).project(lambda row: self.recipe_parts(row[0], row[1])).unwrap_or_none()
+        return None if (import_boundary := SemanticMirrorImportBoundary.from_seed(seed, self)) is None or import_boundary.import_would_create_cycle(self) else Maybe.of((self.authority_target(seed), self.projection_target(seed, import_boundary.projection_path))).filter(lambda row: row[0] is not None and row[1] is not None).project(lambda row: self.recipe_parts(row[0], row[1])).unwrap_or_none()
     def authority_target(self, seed: SemanticMirrorRecipeSeedLocations) -> DataclassPayloadAuthorityTarget | None:
         if (resolved := self.resolved_authority_target(seed)) is None or not DataclassPayloadAuthorityTarget.node_is_dataclass(resolved.node): return None
         try: authority = DataclassPayloadAuthorityTarget.from_digest_in(self, resolved)

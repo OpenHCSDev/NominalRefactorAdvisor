@@ -78,8 +78,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             if declaring_descendants: raise NeedsInput(f'`{target.qualname}` has descendants declaring projected fields: {sorted(declaring_descendants)!r}', NeededInput.SOURCE_CHANGE)
         declarations = {self.field_name_for_statement(statement): statement for statement in class_node.body if self.field_name_for_statement(statement) in self.field_projection_map}
         fields = tuple((AnsweredField(context, target_class, declarations[name]) for name in self.field_projection_map if name in declarations))
-        if (missing := sorted(frozenset(self.field_projection_map) - frozenset(declarations))):
-            raise NeedsInput(f'`{target.qualname}` does not directly declare projected field(s) {missing!r} (inherited base fields stay required on construction)', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((missing := sorted(frozenset(self.field_projection_map) - frozenset(declarations))), f'`{target.qualname}` does not directly declare projected field(s) {missing!r} (inherited base fields stay required on construction)', NeededInput.SOURCE_CHANGE)
         rationale = self.rationale or f'Replace projected fields on {target.qualname!r} with carrier field {self.carrier_field_name!r}.'
         carrier_symbol, carrier_import_edit = self.resolve_carrier_and_import(context, fields[0], target.file_path, target_symbol, rationale)
         self.require_not_stored(context, target_class)
@@ -135,8 +134,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             case ast.Name(id=queried): return queried == first_param
         return False
     def require_not_stored(self, context: CodemodSourceSnapshot, target: ResolvedClassTarget) -> None:
-        if (symbol := target.required_symbol(context)) in StoredRecords.of(context, target.file_path).records:
-            raise NeedsInput(f"`{symbol}`'s values are already stored: holding the carrier moves its keys ({', '.join((f'{name} -> {self.carrier_field_name}.{attribute}' for name, attribute in self.field_projection_map.items()))}), a migration this move does not carry", NeededInput.OPERATION)
+        NeedsInput.fail_if((symbol := target.required_symbol(context)) in StoredRecords.of(context, target.file_path).records, f"`{symbol}`'s values are already stored: holding the carrier moves its keys ({', '.join((f'{name} -> {self.carrier_field_name}.{attribute}' for name, attribute in self.field_projection_map.items()))}), a migration this move does not carry", NeededInput.OPERATION)
     def resolve_carrier_and_import(self, context: CodemodSourceSnapshot, field: AnsweredField, file_path: str, target_symbol: str, rationale: str) -> tuple[str | None, ModuleImportMutation | None]:
         declaration = self.carrier_field.parsed_field_statement
         assert isinstance(declaration, ast.AnnAssign)
@@ -147,12 +145,9 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         if binding is not None: carrier_symbol = binding.symbol
         else:
             if hasattr(builtins, carrier_name): return (None, None)
-            if len((candidates := context.compact_class_index.symbols_by_simple_name.get(carrier_name, ()))) != 1:
-                raise NeedsInput(f'carrier type `{carrier_name}` is not bound in `{file_path}` and does not resolve to one unique scanned class', NeededInput.SOURCE_CHANGE)
-            if PythonSourcePathPolicy.crosses_test_to_production_boundary((carrier_cls := context.compact_class_index.classes_by_symbol[(carrier_symbol := candidates[0])]).file_path, file_path):
-                raise NeedsInput(f'test-module carrier `{carrier_name}` cannot be imported into production module `{file_path}`', NeededInput.SOURCE_CHANGE)
-            if context.module_import_graph.import_would_create_cycle(importing_file_path=file_path, imported_file_path=carrier_cls.file_path):
-                raise NeedsInput(f'importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into `{file_path}` would create a module import cycle', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(len((candidates := context.compact_class_index.symbols_by_simple_name.get(carrier_name, ()))) != 1, f'carrier type `{carrier_name}` is not bound in `{file_path}` and does not resolve to one unique scanned class', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(PythonSourcePathPolicy.crosses_test_to_production_boundary((carrier_cls := context.compact_class_index.classes_by_symbol[(carrier_symbol := candidates[0])]).file_path, file_path), f'test-module carrier `{carrier_name}` cannot be imported into production module `{file_path}`', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(context.module_import_graph.import_would_create_cycle(importing_file_path=file_path, imported_file_path=carrier_cls.file_path), f'importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into `{file_path}` would create a module import cycle', NeededInput.SOURCE_CHANGE)
             if (introduced := context.module_import_graph.introduced_external_roots(importing_file_path=file_path, imported_file_path=carrier_cls.file_path)):
                 raise NeedsInput(f'importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into `{file_path}` would introduce third-party dependency {introduced!r}', NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(carrier_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.parsed_module_for_source_path(file_path).module.body), f'carrier name `{carrier_name}` is already bound to another declaration in `{file_path}`', NeededInput.SOURCE_CHANGE)
@@ -177,8 +172,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
     def construction_replacements(self, call: ast.Call, geometry: SourceTextGeometry, file_path: str) -> tuple[tuple[SourceTextSpanReplacement, ...], ast.Attribute]:
         where = f'{file_path}:{call.lineno}'
         NeedsInput.fail_if(call.args, f'{where} constructs the class by position; keyword it first', NeededInput.SOURCE_CHANGE)
-        if len((projected := tuple((keyword for keyword in call.keywords if keyword.arg in self.field_projection_map)))) != len(self.field_projection_map):
-            raise NeedsInput(f'{where} does not pass every projected field', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(len((projected := tuple((keyword for keyword in call.keywords if keyword.arg in self.field_projection_map)))) != len(self.field_projection_map), f'{where} does not pass every projected field', NeededInput.SOURCE_CHANGE)
         carrier = NeedsInput.require_some(self.projected_keyword_carrier_source(projected, geometry), f'{where} does not read every projected field off one carrier value', NeededInput.SOURCE_CHANGE)
         carrier_attr = projected[0].value
         assert isinstance(carrier_attr, ast.Attribute)

@@ -23,12 +23,6 @@ from nominal_refactor_advisor.query_records import _BUILTIN_NAMES, _ENUM_BASE_NA
 from nominal_refactor_advisor.semantic_match import as_ast, is_classvar_annotation as _is_classvar_annotation
 def _node_end_line(node: ast.stmt) -> int: return ends[0] if (ends := end_line_numbers(node)) else node.lineno
 
-class _TrueKeywordProbe(ShallowAstNodeProbe):
-    def __init__(self, arg_name: str, target: set[str]) -> None:
-        self._arg_name = arg_name
-        self._target = target
-    def visit_Constant(self, node: ast.Constant) -> None: _ConstantValueAdapter.decode(node.value).record_true_keyword(self._arg_name, self._target)
-
 def _expr_label(expr: ast.expr) -> str: return dotted if (dotted := _dotted_name(expr)) else ast.unparse(expr)
 
 def _async_fn_prefix_probe_fn(_target: ast.AST):
@@ -51,13 +45,6 @@ def _decorator_label_probe(node: ast.AST): return '' if (node := as_ast(node, as
 
 def _decorator_label(decorator: ast.expr) -> str: return _decorator_label_probe(decorator) or _expr_label(decorator)
 
-class _FalseKeywordProbe(ShallowAstNodeProbe):
-    def __init__(self, keyword_name: str, matched: set[str]) -> None:
-        self._keyword_name = keyword_name
-        self._matched = matched
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value is False: self._matched.add(self._keyword_name)
-
 def _dataclass_decorator_probe_fn(_target: ast.AST):
     is_dataclass = False
     is_frozen = False
@@ -72,17 +59,16 @@ def _dataclass_decorator_probe_fn(_target: ast.AST):
             false_kw_args: set[str] = set()
             for kw in node.keywords:
                 if kw.arg:
-                    _TrueKeywordProbe(kw.arg, true_kw_args).visit(kw.value)
-                    _FalseKeywordProbe(kw.arg, false_kw_args).visit(kw.value)
+                    match kw.value:
+                        case ast.Constant() as _node: _ConstantValueAdapter.decode(_node.value).record_true_keyword(kw.arg, true_kw_args)
+                    match kw.value:
+                        case ast.Constant() as _node_2:
+                            if _node_2.value is False: false_kw_args.add(kw.arg)
             is_dataclass = True
             is_frozen = 'frozen' in true_kw_args
             kw_only_default = 'kw_only' in true_kw_args
             init_enabled = 'init' not in false_kw_args
     return (is_dataclass, is_frozen, kw_only_default, init_enabled)
-
-def _dataclass_decorator_flags(decorator: ast.expr) -> tuple[bool, bool, bool, bool]:
-    _probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled = _dataclass_decorator_probe_fn(decorator)
-    return (_probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled)
 
 def _singledispatch_register_owner(decorator: ast.expr) -> str:
     unwrap = _CallFuncUnwrapProbe()
@@ -205,17 +191,12 @@ def _field_declaration_digest(node: ast.AnnAssign) -> str:
     parts.extend((ast.dump(val) for val in optional_values(node)))
     return hashlib.sha256('\n'.join(parts).encode()).hexdigest()[:16]
 
-class _SelfAttrNameProbe(ShallowAstNodeProbe):
-    def __init__(self, self_name: str) -> None:
-        self._self_name = self_name
-        self.attr_name = ''
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _bare_name_id(node.value) == self._self_name: self.attr_name = node.attr
-
 def _read_self_attr(node: ast.AST) -> str:
-    probe = _SelfAttrNameProbe('self')
-    probe.visit(node)
-    return probe.attr_name
+    _s_attr_name = ''
+    match node:
+        case ast.Attribute() as _node:
+            if _bare_name_id(_node.value) == 'self': _s_attr_name = _node.attr
+    return _s_attr_name
 
 _CONSTANT_TYPE_NAMES: dict[type[object], str] = {type(None): 'None', bool: 'bool', int: 'int', float: 'float', str: 'str', bytes: 'bytes'}
 
@@ -340,9 +321,6 @@ def _is_nominal_family_class(class_node: ast.ClassDef, raw_bases: tuple[str, ...
     for base in raw_bases:
         if (tail := base.rsplit('.', 1)[-1]).endswith('Family') or tail == 'Case': return True
     return True if not {kw.arg for kw in class_node.keywords if kw.arg}.isdisjoint({'affix', 'declared_name'}) else any((_dotted_name(kw.value).rsplit('.', 1)[-1] == 'AutoRegisterMeta' for kw in class_node.keywords))
-
-def _class_bases_with_pep695_generic(cls_node: ast.ClassDef, raw_bases: tuple[str, ...], resolved_bases: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    return (raw_bases, resolved_bases) if not cls_node.type_params else (raw_bases, resolved_bases) if any((base == 'typing.Generic' or base == 'Generic' for base in (*resolved_bases, *raw_bases))) else ((*raw_bases, 'typing.Generic'), (*resolved_bases, 'typing.Generic'))
 
 def _resolve_expr_to_symbol(expr: ast.expr, import_bindings: Mapping[str, str], module_name: str, local_top_level: frozenset[str]) -> str:
     if not (dotted := _dotted_name(expr)): return ast.unparse(expr)
@@ -511,20 +489,6 @@ def _collect_imports(tree: ast.Module, identity: PythonImportNamespace) -> tuple
     collector.walk_top_level(tree.body)
     return (tuple(collector.edges), collector.top_bindings, tuple(sorted(collector.type_checking_imports)), tuple(sorted(collector.symbol_local_imports)))
 
-def _classify_import_roots(import_edges: Sequence[ImportEdgeTuple], repo_roots: frozenset[str]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    top_internal: set[str] = set()
-    all_internal: set[str] = set()
-    top_external: set[str] = set()
-    all_external: set[str] = set()
-    for target_mod, _names, _line, is_top_level in import_edges:
-        if (root_pkg := target_mod.split('.', 1)[0]) in repo_roots:
-            all_internal.add(target_mod)
-            if is_top_level: top_internal.add(target_mod)
-        elif root_pkg and root_pkg not in _STDLIB_ROOTS:
-            all_external.add(root_pkg)
-            if is_top_level: top_external.add(root_pkg)
-    return (tuple(sorted(top_internal)), tuple(sorted(all_internal)), tuple(sorted(top_external)), tuple(sorted(all_external)))
-
 def _guard_test_probe_fn(_target: ast.AST):
     _MAIN_COMPARE_TEXTS: ClassVar[frozenset[str]] = frozenset(("__name__ == '__main__'", "'__main__' == __name__"))
     is_guard = False
@@ -687,13 +651,16 @@ def compile_summary_request(request: PendingModuleSummary) -> ModuleCompilationO
     return CompiledModuleSummary(summary=_summarize_module(inputs, tree, source_text), syntax=syntax)
 
 def _build_class_record(cls_node: ast.ClassDef, *, module_name: str, qual: str, top_bindings: Mapping[str, str], local_top_level: frozenset[str], free_names: tuple[str, ...], member_types: tuple[tuple[str, str, str], ...], include_full_dataclass_flags: bool=True, subclass_hook_computes: bool=False, method_digests: tuple[tuple[str, str], ...]=()) -> QueryClassRecord:
-    raw_bases, resolved_bases = _class_bases_with_pep695_generic(cls_node, tuple((_expr_label(b) for b in cls_node.bases)), tuple((_resolve_expr_to_symbol(b, top_bindings, module_name, local_top_level) for b in cls_node.bases)))
+    _raw_bases = tuple((_expr_label(b) for b in cls_node.bases))
+    _resolved_bases = tuple((_resolve_expr_to_symbol(b, top_bindings, module_name, local_top_level) for b in cls_node.bases))
+    raw_bases, resolved_bases = (_raw_bases, _resolved_bases) if not cls_node.type_params else (_raw_bases, _resolved_bases) if any((base == 'typing.Generic' or base == 'Generic' for base in (*_resolved_bases, *_raw_bases))) else ((*_raw_bases, 'typing.Generic'), (*_resolved_bases, 'typing.Generic'))
     is_dc = False
     is_frozen = False
     kw_only = False
     init_enabled = True
     for dec in cls_node.decorator_list:
-        dc, frz, kwo, init_flag = _dataclass_decorator_flags(dec)
+        _probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled = _dataclass_decorator_probe_fn(dec)
+        dc, frz, kwo, init_flag = (_probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled)
         if dc:
             is_dc = True
             init_enabled = init_enabled and init_flag
@@ -710,7 +677,18 @@ def _build_class_record(cls_node: ast.ClassDef, *, module_name: str, qual: str, 
 def _summarize_module(inputs: SummaryInput, tree: ast.Module, source_text: QuerySourceText) -> ModuleSummary:
     module_name = inputs.import_name
     import_edges, top_bindings, type_checking_imports, symbol_local_imports = _collect_imports(tree, inputs)
-    top_internal, all_internal, top_external, all_external = _classify_import_roots(import_edges, inputs.repo_roots)
+    _top_internal: set[str] = set()
+    _all_internal: set[str] = set()
+    _top_external: set[str] = set()
+    _all_external: set[str] = set()
+    for target_mod, _names, _line, is_top_level in import_edges:
+        if (root_pkg := target_mod.split('.', 1)[0]) in inputs.repo_roots:
+            _all_internal.add(target_mod)
+            if is_top_level: _top_internal.add(target_mod)
+        elif root_pkg and root_pkg not in _STDLIB_ROOTS:
+            _all_external.add(root_pkg)
+            if is_top_level: _top_external.add(root_pkg)
+    top_internal, all_internal, top_external, all_external = (tuple(sorted(_top_internal)), tuple(sorted(_all_internal)), tuple(sorted(_top_external)), tuple(sorted(_all_external)))
     free_name_facts = _DeclarationFreeNames()
     _stmts, free_names = (tree.body, free_name_facts)
     flattener = _TopLevelDeclarationFlattener(free_names)

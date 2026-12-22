@@ -288,7 +288,11 @@ class AnsweredMethod:
             if (owner_fn := _escape_enclosing_function(name_node, parents, funcs_by_node)) is not None: names_by_fn.setdefault(owner_fn, []).append(name_node)
         dynamic_scope_fns: set[ast.FunctionDef | ast.AsyncFunctionDef] = {owner_fn for call in index.calls if (ExpressionReference.decoded(call.func).terminal_name or '') in _DYNAMIC_SCOPE_CALLS and (owner_fn := _escape_enclosing_function(call, parents, funcs_by_node)) is not None}
         module_funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {fn.name: fn for stmt in parsed.module.body if (fn := funcs_by_node.get(stmt)) is not None}
-        class_methods = self._closed_class_methods_in_module(parsed, funcs_by_node)
+        class_index = self.snapshot.compact_class_index
+        classes_by_symbol = class_index.classes_by_symbol
+        by_line = {_cls.line: symbol for symbol, _cls in classes_by_symbol.items() if _cls.file_path == parsed.file_path}
+        closed: dict[ast.ClassDef, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]] = {cls_node: {_fn.name: _fn for _stmt in cls_node.body if (_fn := funcs_by_node.get(_stmt)) is not None} for _idx, cls_node in parsed.syntax_index.indexed_nodes_of_type(ast.ClassDef) if not ((symbol := by_line.get(cls_node.lineno)) is None or any(((desc := classes_by_symbol.get(desc_sym)) is None or desc.file_path != parsed.file_path for desc_sym in class_index.descendant_symbols(symbol))))}
+        class_methods = closed
         checked_vars: dict[ast.FunctionDef | ast.AsyncFunctionDef, set[str]] = {}
         pending: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]] = [(fn, var) for fn, vars_set in seeded_vars.items() for var in vars_set]
         while pending:
@@ -306,12 +310,6 @@ class AnsweredMethod:
                 target_fn, target_param = target
                 if target_param not in checked_vars.get(target_fn, set()): pending.append((target_fn, target_param))
         return False
-    def _closed_class_methods_in_module(self, parsed: ParsedModule, funcs_by_node: Mapping[ast.AST, ast.FunctionDef | ast.AsyncFunctionDef]) -> dict[ast.ClassDef, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
-        class_index = self.snapshot.compact_class_index
-        classes_by_symbol = class_index.classes_by_symbol
-        by_line = {cls.line: symbol for symbol, cls in classes_by_symbol.items() if cls.file_path == parsed.file_path}
-        closed: dict[ast.ClassDef, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]] = {cls_node: {fn.name: fn for stmt in cls_node.body if (fn := funcs_by_node.get(stmt)) is not None} for _idx, cls_node in parsed.syntax_index.indexed_nodes_of_type(ast.ClassDef) if not ((symbol := by_line.get(cls_node.lineno)) is None or any(((desc := classes_by_symbol.get(desc_sym)) is None or desc.file_path != parsed.file_path for desc_sym in class_index.descendant_symbols(symbol))))}
-        return closed
     def references(self) -> list[TypedReceiver]:
         reachable_paths = self._family_reachable_file_paths
         attr_pattern = re.compile(f"""(?:\\.\\s*{re.escape(self.name)}\\b|['\\"]{re.escape(self.name)}['\\"])""")
@@ -749,8 +747,7 @@ class _FieldNameSource:
     def read_by(cls, module: ParsedModule, names: Sequence[ast.expr], node_index: ModuleNodeIndex) -> _LookupNames:
         chain = ExpressionReference.decoded(names[0]).attribute_chain if len(names) == 1 else None
         method = None if chain is None or len(chain) != 2 else node_index.scope_of(names[0])
-        if (owner_class := next(ClassDefinition.within(((owner := (None if method is None else node_index.scope_of(method))),)), None)) is None or node_index.scope_of(owner) is not None: return _OpenNames()
-        return _OpenNames() if chain is None or _first_parameter(method) != chain[0] else _FieldNames(cls(f'{module.module_name}.{owner_class.name}', chain[1]))
+        return _OpenNames() if (owner_class := next(ClassDefinition.within(((owner := (None if method is None else node_index.scope_of(method))),)), None)) is None or node_index.scope_of(owner) is not None else _OpenNames() if chain is None or _first_parameter(method) != chain[0] else _FieldNames(cls(f'{module.module_name}.{owner_class.name}', chain[1]))
 
 class _LookupNames(ABC):
     @abstractmethod
@@ -837,8 +834,7 @@ class _AttributeDeclarations:
         return False if (assignment := AssignmentStatement.decoded(statement)) is None or assignment.single_name != self.attribute else any((self._value_spells(value) for value in assignment.values)) if assignment.values else (given := self.method._field_literal_names(_FieldNameSource(f'{parsed.module_name}.{definition.name}', self.attribute))) is None or self.method.name in given
     def _value_spells(self, value: ast.expr) -> bool:
         if (literals := CompactValueExpression.project(value).constant_strings): return self.method.name in literals
-        formatted = next(_FormattedString.within((value,)), None)
-        return True if formatted is None else re.fullmatch(''.join(('.*' if any(_FormattedValue.within((part,))) else ''.join(map(re.escape, CompactValueExpression.project(part).constant_strings)) for part in formatted.values)), self.method.name, re.DOTALL) is not None
+        return True if (formatted := next(_FormattedString.within((value,)), None)) is None else re.fullmatch(''.join(('.*' if any(_FormattedValue.within((part,))) else ''.join(map(re.escape, CompactValueExpression.project(part).constant_strings)) for part in formatted.values)), self.method.name, re.DOTALL) is not None
 
 def _function_returns(function: FunctionDefinition) -> list[ast.Return]:
     found: list[ast.Return] = []
@@ -877,7 +873,7 @@ def passed_parameter_literals(snapshot: CodemodSourceSnapshot, parsed: ParsedMod
 
 def _callers(snapshot: CodemodSourceSnapshot, parsed: ParsedModule, index: ModuleNodeIndex, function: FunctionDefinition) -> tuple[tuple[ParsedModule, ast.Call, int], ...] | None:
     if (owner_class := next(ClassDefinition.within(((owner := index.scope_of(cast(ast.AST, function))),)), None)) is not None:
-        bound = 0 if _is_static(function) else 1
+        bound = 0 if any((ExpressionReference.decoded(decorator).attribute_chain == ('staticmethod',) for decorator in function.decorator_list)) else 1
         return None if (calls := _method_calls(snapshot, parsed, owner_class, function)) is None else tuple(((module, call, bound) for module, call in calls))
     if owner is not None: return None
     qualified = f'{parsed.module_name}.{function.name}'
@@ -897,8 +893,6 @@ def _default(function: FunctionDefinition, name: str) -> tuple[str, ...] | None:
     positional = [*arguments.posonlyargs, *arguments.args]
     defaults = [default for argument, default in [*zip(positional[len(positional) - len(arguments.defaults):], arguments.defaults), *zip(arguments.kwonlyargs, arguments.kw_defaults)] if argument.arg == name and default is not None]
     return None if len((literals := tuple((literal for default in defaults for literal in CompactValueExpression.project(default).constant_strings)))) != len(defaults) else literals
-
-def _is_static(function: FunctionDefinition) -> bool: return any((ExpressionReference.decoded(decorator).attribute_chain == ('staticmethod',) for decorator in function.decorator_list))
 
 def _method_calls(snapshot: CodemodSourceSnapshot, parsed: ParsedModule, owner_class: ClassDefinition, function: FunctionDefinition) -> tuple[tuple[ParsedModule, ast.Call], ...] | None:
     if len((qualnames := [indexed.qualname for indexed in snapshot.compact_class_index.classes_by_symbol.values() if indexed.file_path == parsed.file_path and indexed.line == owner_class.lineno])) != 1: return None
@@ -1035,8 +1029,7 @@ def bound_constant_string(snapshot: CodemodSourceSnapshot, file_path: str, expre
     if len(chain) == 1:
         module_name, _, constant = witness.qualified_name.rpartition('.')
         return None if (owner := next((module for module in snapshot.parsed_modules if module.module_name == module_name), None)) is None else _bound_string(owner.module.body, constant)
-    declaration = snapshot.compact_class_index.classes_by_symbol.get(witness.qualified_name)
-    return None if declaration is None else _bound_string(ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname)).node.body, chain[1])
+    return None if (declaration := snapshot.compact_class_index.classes_by_symbol.get(witness.qualified_name)) is None else _bound_string(ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname)).node.body, chain[1])
 
 def _bound_string(body: Sequence[ast.stmt], name: str) -> str | None:
     bindings = [assignment for statement in body if (assignment := AssignmentStatement.decoded(statement)) is not None and assignment.single_name == name]
@@ -1071,8 +1064,8 @@ class _FieldLiteralNames:
         for parsed in self.snapshot.parsed_modules:
             source = parsed.source
             has_star_import = parsed.has_star_import
-            may_construct = has_star_import or parsed.file_path in declaring_paths or any((short in source for short in family_short_names))
-            if not may_construct and (not (has_star_import or (self.source.field in source and 'replace' in source))): continue
+            if not (may_construct := (has_star_import or parsed.file_path in declaring_paths or any((short in source for short in family_short_names)))) and (not (has_star_import or (self.source.field in source and 'replace' in source))):
+                continue
             candidate_callees = self._candidate_callees_in_module(parsed, family_short_names) if may_construct and (not has_star_import) else frozenset()
             for _index, call in parsed.syntax_index.indexed_nodes_of_type(ast.Call):
                 if not has_star_import and (not (True if self.source.field in CallKeywords.of(call.keywords).by_name else ExpressionReference.decoded(call.func).terminal_name in candidate_callees)): continue

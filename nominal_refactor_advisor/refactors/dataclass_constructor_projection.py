@@ -69,8 +69,7 @@ class DataclassConstructorProjectionDerivation(SourceDerivedDataclassProjection[
         if not cls.remaining_values_are_post_construction_safe(boundary.function, remaining_keywords) or len((authority_methods := DataclassConstructorProjectionMethod.candidates_from_authority(context, boundary.authority, constructor.constructor_symbol, tuple((cast(str, keyword.arg) for keyword in remaining_keywords))))) != 1:
             return None
         projection = DataclassConstructorProjectionTarget(source_path=boundary.function.source_path, function_qualname=boundary.function.function_qualname, target=boundary.function.target, node=boundary.function.node, constructor=constructor, field_arguments=field_arguments, remaining_keywords=remaining_keywords)
-        source_replacement = cls._constructor_replacement(context, boundary.authority, projection, authority_methods[0])
-        return None if source_replacement is None else DataclassConstructorProjectionCandidate(projection=projection, authority_method=authority_methods[0], source_replacement=source_replacement)
+        return None if (source_replacement := cls._constructor_replacement(context, boundary.authority, projection, authority_methods[0])) is None else DataclassConstructorProjectionCandidate(projection=projection, authority_method=authority_methods[0], source_replacement=source_replacement)
     @staticmethod
     def remaining_values_are_post_construction_safe(function: ResolvedFunctionProjectionTarget, keywords: tuple[ast.keyword, ...]) -> bool:
         parameter_names = frozenset(function.target.parameters)

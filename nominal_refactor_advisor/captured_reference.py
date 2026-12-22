@@ -44,7 +44,7 @@ class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportAB
     def definition_application_activation(self, application: SourceDefinitionDecoratorApplicationABC) -> SourceFunctionActivationABC:
         self.require_closed()
         raise ValueError('Definition application callable remains unproved')
-    def definition_application_authority(self, application: SourceDefinitionApplicationAuthorityABC) -> NativeDefinitionApplicationAuthorityABC:
+    def definition_application_authority(self, application: SourceDefinitionDecoratorApplicationABC) -> NativeDefinitionApplicationAuthorityABC:
         self.require_closed()
         raise ValueError('Definition application semantics remain unproved')
     def require_native_installation(self, prefix: AdmittedExecutionPrefixABC) -> NativeBindingTransfer:
@@ -198,7 +198,7 @@ class CapturedNativeObject(NativeTypeCapture):
     def call_authority(self, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> CallAuthority:
         self.require_closed()
         return environment.native_call_authority(context, call)
-    def definition_application_authority(self, application: SourceDefinitionApplicationAuthorityABC) -> NativeDefinitionApplicationAuthorityABC:
+    def definition_application_authority(self, application: SourceDefinitionDecoratorApplicationABC) -> NativeDefinitionApplicationAuthorityABC:
         self.require_closed()
         return application.native_definition_application_authority(self)
     @property
@@ -241,8 +241,7 @@ class CapturedNativeObject(NativeTypeCapture):
         if isinstance((namespace := self.attribute_namespace(resolver.initial, attribute)), OpenCapturedReference): return namespace
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS) if (result := resolver._slot(namespace, attribute, context, position, pending)) is None else result
     def write_effect(self, resolver: CapturedReferenceKernel, query: CapturedSlotQuery, mutation: CompactMutation[CompactAttributeTarget]) -> OpenCapturedReference | None:
-        namespace = self.attribute_namespace(resolver.initial, mutation.target.attribute_name)
-        return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS, mutation) if isinstance(namespace, OpenCapturedReference) else query.write_effect(namespace, mutation.target.attribute_name, mutation)
+        return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS, mutation) if isinstance((namespace := self.attribute_namespace(resolver.initial, mutation.target.attribute_name)), OpenCapturedReference) else query.write_effect(namespace, mutation.target.attribute_name, mutation)
 
 NamespaceEntryT = TypeVar('NamespaceEntryT')
 FoldT = TypeVar('FoldT')
@@ -378,8 +377,7 @@ class InitialNativeFrame:
     def namespace_values(self) -> tuple[NamespaceEvidenceABC | OpenCapturedReference, ...]: return (self.locals, self.globals, self.builtins)
     def binding_namespace(self, context: CompactFlowContext, name: str) -> NamespaceEvidenceABC | OpenCapturedReference: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING) if name in context.flow.nonlocal_binding_names else self.globals if name in context.flow.global_binding_names else self.locals
     def initial_lookup_namespaces(self, context: CompactFlowContext, name: str) -> tuple[NamespaceEvidenceABC | OpenCapturedReference, ...] | OpenCapturedReference:
-        binding_namespace = self.binding_namespace(context, name)
-        return binding_namespace if isinstance(binding_namespace, OpenCapturedReference) else (binding_namespace,) if context.flow.local_binding_hides_outer_lookup(name) else tuple({id(namespace): namespace for namespace in (binding_namespace, self.globals, self.builtins)}.values())
+        return binding_namespace if isinstance((binding_namespace := self.binding_namespace(context, name)), OpenCapturedReference) else (binding_namespace,) if context.flow.local_binding_hides_outer_lookup(name) else tuple({id(namespace): namespace for namespace in (binding_namespace, self.globals, self.builtins)}.values())
 
 class SourceActivationAuthorityABC(ABC):
     environment: NativeReferenceEnvironment
@@ -612,30 +610,9 @@ class InitializerInvocationPrefix(AdmittedExecutionPrefixABC):
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]: return (self.activation.caller_prefix, self.child)
 
-class SourceDefinitionApplicationAuthorityABC(ABC):
-    @property
-    @abstractmethod
-    def application_prefix(self) -> AdmittedExecutionPrefixABC: raise NotImplementedError
-    @property
-    @abstractmethod
-    def environment(self) -> NativeReferenceEnvironment: raise NotImplementedError
-    @property
-    @abstractmethod
-    def definition_application(self) -> CompactMutation[CompactDefinitionTarget]: raise NotImplementedError
-    @property
-    @abstractmethod
-    def decorator_use(self) -> CompactValueUse: raise NotImplementedError
-    @property
-    @abstractmethod
-    def argument(self) -> CapturedReferenceResolution: raise NotImplementedError
-    @abstractmethod
-    def require_original_application(self) -> None: raise NotImplementedError
-    @abstractmethod
-    def native_definition_application_authority(self, callee: CapturedNativeObject) -> NativeDefinitionApplicationAuthorityABC: raise NotImplementedError
-
 @dataclass(frozen=True, eq=False)
 class DefinitionApplicationPrefix(AdmittedExecutionPrefixABC):
-    application: SourceDefinitionApplicationAuthorityABC
+    application: SourceDefinitionDecoratorApplicationABC
     declaration: CompactFunctionDeclaration
     child: AdmittedExecutionPrefixABC
     def __post_init__(self) -> None:
@@ -691,8 +668,7 @@ class InitialNativeIsland:
         self.require_frame(prefix.endpoint.frame)
         self.module(name).require_closed()
     def imported_module(self, origin: ImportedNameOrigin) -> CapturedReferenceResolution:
-        bound_module = origin.qualified_name
-        return OpenCapturedReference(CapturedReferenceViolation.UNADMITTED_IMPORT) if bound_module is None or origin.requested_module_name not in self.modules_by_name else OpenCapturedReference(CapturedReferenceViolation.UNPROVED_IMPORT_TRAVERSAL) if '.' in bound_module else self.module(bound_module)
+        return OpenCapturedReference(CapturedReferenceViolation.UNADMITTED_IMPORT) if (bound_module := origin.qualified_name) is None or origin.requested_module_name not in self.modules_by_name else OpenCapturedReference(CapturedReferenceViolation.UNPROVED_IMPORT_TRAVERSAL) if '.' in bound_module else self.module(bound_module)
     @staticmethod
     def _has_module_data_descriptor(attribute: str) -> bool:
         try: descriptor = inspect.getattr_static(ModuleType, attribute)
@@ -934,8 +910,7 @@ class CapturedReferenceKernel(
         return (owner := occurrence.source.capture_kernel(self))._read_use(mutation.target.receiver_use, occurrence.source.context, query.pending).write_effect(owner, query, mutation)
     def _item_mutation_resolution(self, context: tuple[CapturedSlotQuery, ContextualMutation], mutation: CompactMutation[CompactItemTarget]) -> CapturedReferenceResolution | None:
         query, occurrence = context
-        owner = occurrence.source.capture_kernel(self)
-        return owner._read_use(mutation.target.receiver_use, occurrence.source.context, query.pending).item_write_effect(owner, query, occurrence, owner._read_use(mutation.target.index_use, occurrence.source.context, query.pending))
+        return (owner := occurrence.source.capture_kernel(self))._read_use(mutation.target.receiver_use, occurrence.source.context, query.pending).item_write_effect(owner, query, occurrence, owner._read_use(mutation.target.index_use, occurrence.source.context, query.pending))
     def _annotation_mutation_resolution(self, context: tuple[CapturedSlotQuery, ContextualMutation], mutation: CompactMutation[CompactVariableAnnotationTarget]) -> CapturedReferenceResolution | None:
         query, occurrence = context
         if not occurrence.source.context.flow.entry_annotation_namespace_is_active(mutation): return self._item_mutation_resolution(context, mutation)

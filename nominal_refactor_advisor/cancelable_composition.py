@@ -1,6 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, SourceIndex, SourceTargetSpan
+from nominal_refactor_advisor.source_index import AstTargetNodeIndex, SourceIndex, SourceTargetSpan
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import ABC, abstractmethod

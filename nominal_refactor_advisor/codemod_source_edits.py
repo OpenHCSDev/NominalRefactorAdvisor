@@ -307,8 +307,7 @@ class SourceSpanDeletion(SourceSpanEdit):
     def conflicts_with_insertion(self, insertion_line: int, enclosing_header_lines: tuple[int, ...]=()) -> bool: return True if super().conflicts_with_insertion(insertion_line, enclosing_header_lines) else any((self.start_line <= header_line <= self.end_line for header_line in enclosing_header_lines))
     @classmethod
     def target_span(cls, context: CodemodSelectorContext, target_digest: AstTargetDigest) -> SourceLineSpan:
-        target_node = context.ast_target_nodes_by_id.get(target_digest.target_id)
-        return SourceTextGeometry(context.sources_by_file_path[target_digest.file_path]).node_line_span(SourceNodeSpan(target_node, Include)) if isinstance(target_node, ast.stmt) else SourceLineSpan(target_digest.line, target_digest.end_line)
+        return SourceTextGeometry(context.sources_by_file_path[target_digest.file_path]).node_line_span(SourceNodeSpan(target_node, Include)) if isinstance((target_node := context.ast_target_nodes_by_id.get(target_digest.target_id)), ast.stmt) else SourceLineSpan(target_digest.line, target_digest.end_line)
     @classmethod
     def for_target(cls, context: CodemodSelectorContext, target_digest: AstTargetDigest, *, rationale: str='') -> Self: return cls(file_path=target_digest.file_path, span=cls.target_span(context, target_digest), rationale=rationale or f'Delete target {target_digest.qualname!r}.')
     @classmethod

@@ -145,8 +145,7 @@ class SourceContextFindingRecipeSynthesizer(FindingRecipeSynthesizer):
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or (self.required_metrics_type is not None and (not isinstance(finding.metrics, self.required_metrics_type))):
             return self.rejected_evaluation(self.missing_context_reason, self.missing_context_inputs)
-        min_ev = max(self.min_evidence_count, 1 if self.requires_evidence else 0)
-        if min_ev and len(finding.evidence) < min_ev: return self.rejected_evaluation(self.missing_evidence_reason, self.missing_evidence_inputs)
+        if (min_ev := max(self.min_evidence_count, 1 if self.requires_evidence else 0)) and len(finding.evidence) < min_ev: return self.rejected_evaluation(self.missing_evidence_reason, self.missing_evidence_inputs)
         try: return self.synthesize_recipe_for_finding(finding, context)
         except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
     @abstractmethod

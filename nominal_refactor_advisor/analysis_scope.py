@@ -14,7 +14,6 @@ from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.cache_checkout import checkout_relative_path, lexical_absolute_path
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
-
 ReportRoot = declare_record('ReportRoot', [('path', 'Path')], _bases=(ABC,), namespace={'for_path': classmethod(lambda cls, path: FileReportRoot(path) if PythonModuleInputs.current().analysis_root(path) != path else DirectoryReportRoot(path)), 'includes': abstractmethod(lambda self, candidate: None), 'contains_selected_root': abstractmethod(lambda self, selection: None), 'register_text_matcher': abstractmethod(lambda self, exact_files, exact_dirs, dir_prefixes: None)})
 FileReportRoot = declare_member('FileReportRoot', (ReportRoot,), includes=lambda self, candidate: candidate == self.path, contains_selected_root=lambda self, selection: self.path in selection._by_path, register_text_matcher=lambda self, exact_files, exact_dirs, dir_prefixes: (exact_files.add(os.fspath(self.path)), None)[1])
 
@@ -119,14 +118,12 @@ class AnalysisPathScope:
     def _report_path_inclusions_by_file_path(self) -> dict[str, bool]: return {}
     def includes_report_file_path(self, file_path: str) -> bool:
         if (cached := (cache := self._report_path_inclusions_by_file_path).get(file_path)) is not None: return cached
-        candidate = PythonModuleInputs.current().normalized_path(Path(file_path))
-        result = self.report_selection.includes(candidate)
+        result = self.report_selection.includes(PythonModuleInputs.current().normalized_path(Path(file_path)))
         cache[file_path] = result
         return result
     def includes_report_path(self, file_path: Path) -> bool:
         if (cached := (cache := self._report_path_inclusions_by_file_path).get((key := os.fspath(file_path)))) is not None: return cached
-        candidate = PythonModuleInputs.current().normalized_path(file_path)
-        result = self.report_selection.includes(candidate)
+        result = self.report_selection.includes(PythonModuleInputs.current().normalized_path(file_path))
         cache[key] = result
         return result
     def focused_context_signature(self, context_signature: str) -> str: return f'{context_signature}:report_roots={tuple((checkout_relative_path(root, self.analysis_roots) for root in self.report_roots))!r}'
@@ -203,14 +200,7 @@ class AnalysisContextRootResolver:
     include_tests: bool = False
     def context_roots(self) -> tuple[Path, ...]: return self._dedupe((resolved for root in self.requested_roots for resolved in self.context_roots_for_path(root, include_tests=self.include_tests)))
     @staticmethod
-    def _enclosing_repo_root(directory: Path) -> Path | None: return next((candidate for candidate in (directory, *directory.parents) if (candidate / '.git').exists() or (candidate / 'pyproject.toml').is_file()), None)
-    @staticmethod
     def _is_namespace_package_segment(name: str) -> bool: return False if _is_ignored_sibling_dir(name) else name.isidentifier()
-    @classmethod
-    def _ascend_namespace_packages(cls, context_root: Path) -> Path:
-        if (repo_root := cls._enclosing_repo_root(context_root)) is None or context_root == repo_root: return context_root
-        rel_parts = context_root.relative_to(repo_root).parts
-        return context_root if not rel_parts else (context_root if len(rel_parts) < 2 else repo_root / 'src' / rel_parts[1] if all((cls._is_namespace_package_segment(part) for part in rel_parts[1:])) else context_root) if rel_parts[0] == 'src' else repo_root / rel_parts[0] if all((cls._is_namespace_package_segment(part) for part in rel_parts)) else context_root
     @classmethod
     def context_root_for_path(cls, target: Path) -> Path:
         absolute = lexical_absolute_path(target)
@@ -221,7 +211,9 @@ class AnalysisContextRootResolver:
         while (cursor / PACKAGE_INIT_FILE_NAME).is_file():
             context_root = cursor
             cursor = cursor.parent
-        return cls._ascend_namespace_packages(context_root)
+        if (repo_root := next((candidate for candidate in (context_root, *context_root.parents) if (candidate / '.git').exists() or (candidate / 'pyproject.toml').is_file()), None)) is None or context_root == repo_root:
+            return context_root
+        return context_root if not (rel_parts := context_root.relative_to(repo_root).parts) else (context_root if len(rel_parts) < 2 else repo_root / 'src' / rel_parts[1] if all((cls._is_namespace_package_segment(part) for part in rel_parts[1:])) else context_root) if rel_parts[0] == 'src' else repo_root / rel_parts[0] if all((cls._is_namespace_package_segment(part) for part in rel_parts)) else context_root
     @classmethod
     def context_roots_for_path(cls, target: Path, *, include_tests: bool=False) -> tuple[Path, ...]: return ((context_root := cls.context_root_for_path(target)), *cls._sibling_package_roots(context_root, include_tests=include_tests))
     @classmethod
@@ -232,8 +224,8 @@ class AnalysisContextRootResolver:
         except OSError: return siblings
         for child in entries:
             if child == skip or not child.is_dir(): continue
-            name = child.name
-            if _is_ignored_sibling_dir(name, include_tests=include_tests) or (find_cfg.excludes(name) and (not (include_tests and name.lower() in _TEST_SIBLING_DIRS))) or (child / '.git').exists(): continue
+            if _is_ignored_sibling_dir((name := child.name), include_tests=include_tests) or (find_cfg.excludes(name) and (not (include_tests and name.lower() in _TEST_SIBLING_DIRS))) or (child / '.git').exists():
+                continue
             if cls._is_src_layout_container(child, container=container, repo_root=repo_root):
                 siblings.extend(cls._discover_container_siblings(child, skip=skip, repo_root=repo_root, include_tests=include_tests))
                 continue

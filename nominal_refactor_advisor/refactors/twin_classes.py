@@ -124,13 +124,12 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
         module = snapshot.module_nodes_by_file_path[target.file_path]
         dropped = next((statement for statement in ClassDefinition.within((statement for statement in module.body if statement is node))), None)
         kept = next((statement for statement in ClassDefinition.within(module.body) if statement.name == self.kept), None)
-        if dropped is None or kept is None:
-            raise NeedsInput(f'{target.file_path} needs `{target.qualname}` and `{self.kept}` as top-level classes; twins in two modules merge once one moves beside the other (`nra codemod move`/`extract`)', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(dropped is None or kept is None, f'{target.file_path} needs `{target.qualname}` and `{self.kept}` as top-level classes; twins in two modules merge once one moves beside the other (`nra codemod move`/`extract`)', NeededInput.SOURCE_CHANGE)
         if (differences := tuple((twins := TwinClasses(kept=kept, dropped=dropped)).differences())): raise NeedsInput('not twins: ' + '; '.join(differences), NeededInput.SOURCE_CHANGE)
         index = snapshot.compact_class_index
         kept_symbol = index.symbol_for(file_path=target.file_path, qualname=kept.name)
         dropped_symbol = index.symbol_for(file_path=target.file_path, qualname=dropped.name)
-        if kept_symbol is None or dropped_symbol is None: raise NeedsInput(f'{target.file_path}: the class index holds no `{kept.name}` or `{dropped.name}`', NeededInput.PROOF)
+        NeedsInput.fail_if(kept_symbol is None or dropped_symbol is None, f'{target.file_path}: the class index holds no `{kept.name}` or `{dropped.name}`', NeededInput.PROOF)
         StoredRecords.of(snapshot, target.file_path).require_unstored(frozenset((dropped_symbol, *index.ancestor_symbols(dropped_symbol))), f'`{dropped.name}`')
         proof = DeclarationRedirectProof.require_redirect(snapshot.parsed_modules, target, node, bound_name=kept.name)
         if (refusals := (*(f'{target.file_path}:{refusal}' for refusal in twins.header_refusals()), *TwinIdentityUses(snapshot, kept_symbol, dropped_symbol, proof).refusals(), *self.test_refusals(SiblingTestModules.beside(snapshot.module_set, test_filter=MentioningSiblingTests.for_names(frozenset((dropped.name,)))), dropped.name))):

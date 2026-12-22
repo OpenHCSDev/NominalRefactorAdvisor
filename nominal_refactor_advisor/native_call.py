@@ -12,7 +12,7 @@ from typing import ClassVar, Self, TYPE_CHECKING, cast
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import SourceModule
-from nominal_refactor_advisor.captured_reference import AdmittedExecutionPrefixABC, CapturedReferenceKernel, CapturedNativeObject, CapturedReferenceResolution, CapturedReferenceViolation, CreatedNamespaceDictionary, InitialNativeIsland, NamespaceContentsABC, NamespaceEvidenceABC, NamespaceMemberInventory, NativeTypeCapture, OpaqueCapturedObjectOperations, OpenCapturedReference, CompletedSourceOperation, SourceDefinitionApplicationAuthorityABC
+from nominal_refactor_advisor.captured_reference import AdmittedExecutionPrefixABC, CapturedReferenceKernel, CapturedNativeObject, CapturedReferenceResolution, CapturedReferenceViolation, CreatedNamespaceDictionary, InitialNativeIsland, NamespaceContentsABC, NamespaceEvidenceABC, NamespaceMemberInventory, NativeTypeCapture, OpaqueCapturedObjectOperations, OpenCapturedReference, CompletedSourceOperation
 from nominal_refactor_advisor.call_binding import CompactCallArgument, CompactCallBinding, CompactFunctionParameter, CompactFunctionSignature
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.lexical_bindings import FunctionParameterSource
@@ -252,8 +252,7 @@ class NativeReturnedClosureFactorySource:
         return closure
     @property
     def selected_parameter_name(self) -> str:
-        branch = self.body[1]
-        if not isinstance(branch, ast.If) or branch.orelse or len(branch.body) != 1 or (not isinstance(branch.body[0], ast.Return)) or (not isinstance(branch.body[0].value, ast.Name)) or (branch.body[0].value.id != self.closure_definition.name) or (not isinstance(branch.test, ast.Compare)) or (not isinstance(branch.test.left, ast.Name)) or (len(branch.test.ops) != 1) or (not isinstance(branch.test.ops[0], ast.Is)) or (len(branch.test.comparators) != 1) or (not CompactValueExpression.project(branch.test.comparators[0]).value_is_none_literal):
+        if not isinstance((branch := self.body[1]), ast.If) or branch.orelse or len(branch.body) != 1 or (not isinstance(branch.body[0], ast.Return)) or (not isinstance(branch.body[0].value, ast.Name)) or (branch.body[0].value.id != self.closure_definition.name) or (not isinstance(branch.test, ast.Compare)) or (not isinstance(branch.test.left, ast.Name)) or (len(branch.test.ops) != 1) or (not isinstance(branch.test.ops[0], ast.Is)) or (len(branch.test.comparators) != 1) or (not CompactValueExpression.project(branch.test.comparators[0]).value_is_none_literal):
             raise ValueError('Native factory has no inert None-selected return branch')
         return branch.test.left.id
     @property
@@ -275,7 +274,7 @@ class NativeReturnedClosureFactorySource:
 
 class NativeDefinitionApplicationAuthorityABC(NativeDeclarationFamily, ABC):
     @classmethod
-    def for_application(cls, application: SourceDefinitionApplicationAuthorityABC, callee: CapturedReferenceResolution) -> NativeDefinitionApplicationAuthorityABC: return cls.select_from_capture(callee)(application)
+    def for_application(cls, application: SourceDefinitionDecoratorApplicationABC, callee: CapturedReferenceResolution) -> NativeDefinitionApplicationAuthorityABC: return cls.select_from_capture(callee)(application)
     @abstractmethod
     def result(self) -> CapturedReferenceResolution: raise NotImplementedError
     def attribute_namespace(self, initial: InitialNativeIsland, attribute: str) -> NamespaceEvidenceABC | OpenCapturedReference: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
@@ -290,7 +289,7 @@ class NativeDataclassDefinitionApplicationABC(
     # Factory-produced closures have no fixed native declaration to select by.
     # Direct applications supply their captured native identity in the member.
     native_declarations: ClassVar[tuple[NativeDeclaration, ...]] = ()
-    application: SourceDefinitionApplicationAuthorityABC
+    application: SourceDefinitionDecoratorApplicationABC
     factory_declaration: ClassVar[NativeDeclaration] = DataclassRuntimeDeclaration.DATACLASS.native_declaration
     processor_declaration: ClassVar[NativeDeclaration] = NativeDeclaration(dataclasses._process_class)
     @cached_property
@@ -370,7 +369,7 @@ NativeDataclassDefinitionApplication = declare_record('NativeDataclassDefinition
 class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
     native_declarations = (DataclassRuntimeDeclaration.DATACLASS.native_declaration,)
     native_type = FunctionType
-    def definition_application_authority(self, application: SourceDefinitionApplicationAuthorityABC) -> NativeDefinitionApplicationAuthorityABC: return NativeDataclassFactoryDefinitionApplication(application, self)
+    def definition_application_authority(self, application: SourceDefinitionDecoratorApplicationABC) -> NativeDefinitionApplicationAuthorityABC: return NativeDataclassFactoryDefinitionApplication(application, self)
     def require_closed(self) -> None:
         with ScanCache.scope():
             if not isinstance((declaration := self.python_definition), ast.FunctionDef): raise ValueError('Native factory requires a synchronous function declaration')

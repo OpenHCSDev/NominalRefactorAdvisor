@@ -46,36 +46,6 @@ class _TopLevelImportAndExportScanner(ShallowAstNodeProbe):
         if ExpressionReference.decoded(node.target).identifier == '__all__' and node.value: self._all_collector.visit(node.value)
 _USAGE_LEAF_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Constant, ast.Load, ast.Store, ast.Del, ast.Import, ast.ImportFrom, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal))
 
-def _scan_module_name_usage(module: ast.Module, candidates: frozenset[str]) -> tuple[dict[str, list[tuple[str, ...]]], set[str]]:
-    uses: dict[str, list[tuple[str, ...]]] = {name: [] for name in candidates}
-    rebound: set[str] = set()
-    skip_types = _USAGE_LEAF_SKIP_TYPES
-    iter_children = ast.iter_child_nodes
-    stack: list[ast.AST] = list(module.body)
-    while stack:
-        if (node_type := type((node := stack.pop()))) in skip_types: continue
-        if node_type is ast.Attribute:
-            assert isinstance(node, ast.Attribute)
-            attrs: list[str] = [node.attr]
-            current: ast.expr = node.value
-            while type(current) is ast.Attribute:
-                attrs.append(current.attr)
-                current = current.value
-            if type(current) is ast.Name and current.id in candidates:
-                if LoadContextProbe.is_load_context(current.ctx): uses[current.id].append(tuple(reversed(attrs)))
-                else: rebound.add(current.id)
-                continue
-            if type(current) not in skip_types: stack.append(current)
-            continue
-        if node_type is ast.Name:
-            assert isinstance(node, ast.Name)
-            if node.id in candidates:
-                if LoadContextProbe.is_load_context(node.ctx): uses[node.id].append(())
-                else: rebound.add(node.id)
-            continue
-        stack.extend(iter_children(node))
-    return (uses, rebound)
-
 def _is_name_only_binding(bound: str, candidates: dict[str, tuple[ast.stmt, str, bool]], read_chains: Sequence[tuple[str, ...]]) -> bool: return bound in candidates and bool(read_chains) and all((chain and chain[-1] == '__name__' for chain in read_chains))
 
 class ImportOnlyForModuleNameSiteFamily(ScanSiteFamily[ModuleNameCandidateSite, str]):
@@ -89,7 +59,35 @@ class ImportOnlyForModuleNameSiteFamily(ScanSiteFamily[ModuleNameCandidateSite, 
         for stmt in parsed_module.module.body: scanner.visit(stmt)
         exported = scanner.exported_names
         if not (candidates := {bound: info for bound, info in scanner.bindings.items() if bound not in scanner.duplicate_bounds and bound not in exported}): return
-        uses, rebound = _scan_module_name_usage(parsed_module.module, frozenset(candidates))
+        _candidates = frozenset(candidates)
+        _uses: dict[str, list[tuple[str, ...]]] = {name: [] for name in _candidates}
+        _rebound: set[str] = set()
+        skip_types = _USAGE_LEAF_SKIP_TYPES
+        iter_children = ast.iter_child_nodes
+        stack: list[ast.AST] = list(parsed_module.module.body)
+        while stack:
+            if (node_type := type((node := stack.pop()))) in skip_types: continue
+            if node_type is ast.Attribute:
+                assert isinstance(node, ast.Attribute)
+                attrs: list[str] = [node.attr]
+                current: ast.expr = node.value
+                while type(current) is ast.Attribute:
+                    attrs.append(current.attr)
+                    current = current.value
+                if type(current) is ast.Name and current.id in _candidates:
+                    if LoadContextProbe.is_load_context(current.ctx): _uses[current.id].append(tuple(reversed(attrs)))
+                    else: _rebound.add(current.id)
+                    continue
+                if type(current) not in skip_types: stack.append(current)
+                continue
+            if node_type is ast.Name:
+                assert isinstance(node, ast.Name)
+                if node.id in _candidates:
+                    if LoadContextProbe.is_load_context(node.ctx): _uses[node.id].append(())
+                    else: _rebound.add(node.id)
+                continue
+            stack.extend(iter_children(node))
+        uses, rebound = (_uses, _rebound)
         eagerly_loaded_modules = set(scanner.from_imported_modules)
         for bound, (_stmt, target_module, is_direct) in scanner.bindings.items():
             if is_direct and (not _is_name_only_binding(bound, candidates, (read_chains := uses.get(bound, ())))): eagerly_loaded_modules.add(target_module)

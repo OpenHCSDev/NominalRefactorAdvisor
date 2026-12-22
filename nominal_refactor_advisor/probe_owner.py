@@ -115,7 +115,6 @@ class FailedReceiverType(ReceiverType):
     def require_namespace_unseen(self, read: str, sees: Callable[[str], bool]) -> None: raise NeedsInput(f'{read}; type checker: {self.reason}', NeededInput.PROOF)
     def untyped_detail(self) -> str: return f'the type checker gives no type for the receiver ({self.reason})'
     def owner(self, classes: ScannedClasses) -> ProbeOwner: return UnresolvedProbeOwner(f'type checker: {self.reason}')
-
 DeclaredFamilyProbeOwner = declare_record('DeclaredFamilyProbeOwner', [('qualified_names', 'tuple[str, ...]')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: '; '.join((context.classes.describe_field(name, field_name) for name in self.qualified_names)), 'class_symbols': lambda self: self.qualified_names, 'is_foreign_scanned_owner': lambda self, classes, scope, *, external_decoded=lambda _: False: True if not self.qualified_names or any((name == 'builtins.object' for name in self.qualified_names)) else any((external_decoded(name) for name in self.qualified_names)) if not (scanned := tuple((name for name in self.qualified_names if name in classes.by_symbol))) else not all((scope.owns(symbol) for symbol in scanned))})
 UndeclaredProbeOwner = declare_record('UndeclaredProbeOwner', [('reason', 'str'), ('span', 'ReceiverSpan')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: context.typed[self.span].describe(field_name, context), 'resolved_in': lambda self, context: context.typed.get(self.span, self), 'type_checker_spans': lambda self: (self.span,)})
 
@@ -260,7 +259,7 @@ class MethodOwnerReceiverProof:
         return verdict if verdict is not None else False if self._is_unshadowed_imported_module(parsed_module, receiver_expr) or self._is_disjoint_super_receiver(parsed_module, receiver_expr) else False if self._is_order_compared_non_call(parsed_module, receiver_expr, method_name) else None
     def reaches(self, answer: ReceiverType | None, parsed_module: ParsedModule, receiver_expr: ast.expr, *, method_name: str, line: int) -> bool:
         try:
-            if answer is None: raise NeedsInput(f'{parsed_module.file_path}:{line} accesses `.{method_name}` on an unproved receiver', NeededInput.PROOF)
+            NeedsInput.fail_if(answer is None, f'{parsed_module.file_path}:{line} accesses `.{method_name}` on an unproved receiver', NeededInput.PROOF)
             return answer.reaches_method_owner(self.reaching_symbols, file_path=parsed_module.file_path, line=line, method_name=method_name)
         except NeedsInput:
             if (verdict := self.declared_verdict(parsed_module, receiver_expr, method_name=method_name)) is not None: return verdict

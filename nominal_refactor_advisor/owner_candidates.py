@@ -160,7 +160,6 @@ class OwnerPick(BasePickExtensions, SemanticRecord):
         if not self.name or not self.judgement: return (OwnerPickOutcome(finding.stable_id, 'rejected', 'a new base needs its class name and one-line judgement'), None)
         pick_cls = DefaultSynthesizedBasePick if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE else DeclaredBasePick
         return (OwnerPickOutcome(finding.stable_id, 'picked', f'base `{self.name}`'), pick_cls(self.name, self.judgement, hoisted_name=self.hoisted_name, hoisted_judgement=self.hoisted_judgement))
-
 OwnerPickResolution = declare_member('OwnerPickResolution', (ABC,), outcome=abstractmethod(lambda self, finding: None), picked=lambda self: ())
 DeclinedPick = declare_record('DeclinedPick', [('because', 'str')], _bases=(OwnerPickResolution,), namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'declined', self.because)})
 RejectedPick = declare_record('RejectedPick', [('reason', 'str')], _bases=(OwnerPickResolution,), namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'rejected', self.reason)})
@@ -487,8 +486,7 @@ class BlockOwnerQuestion:
         composers = sorted(set(self.descendants_of(owner.symbol)) - {self.first.symbol, self.second.symbol})
         return () if not missing or not composers else (Receipt(OwnerReceiptKind.OTHER_DESCENDANT, f"adding {', '.join((f'`{name}`' for name in missing))} to `{owner.qualname}` gives its {len(composers)} other descendant(s) those declarations: " + ', '.join((f'`{symbol}`' for symbol in composers[:4])), tuple((_location(indexed_class) for symbol in composers[:4] if (indexed_class := self.class_for(symbol)) is not None)), count=len(composers)),)
     def _brought_receipts(self, owner: CompactIndexedClass) -> tuple[Receipt, ...]:
-        brought = sorted(self._brought_names((owner.symbol,)))
-        return () if not brought else (Receipt(OwnerReceiptKind.BRINGS_DECLARATIONS, f'composing `{owner.qualname}` gives both classes {len(brought)} declaration(s) neither makes: ' + ', '.join((f'`{name}`' for name in brought[:6])), (_location(owner),), count=len(brought)), Receipt(OwnerReceiptKind.OWNER_NOT_CONTAINED, f'`{owner.qualname}` declares more than the block; composition is proved only for an owner whose whole body each composer restates', (_location(owner),)))
+        return () if not (brought := sorted(self._brought_names((owner.symbol,)))) else (Receipt(OwnerReceiptKind.BRINGS_DECLARATIONS, f'composing `{owner.qualname}` gives both classes {len(brought)} declaration(s) neither makes: ' + ', '.join((f'`{name}`' for name in brought[:6])), (_location(owner),), count=len(brought)), Receipt(OwnerReceiptKind.OWNER_NOT_CONTAINED, f'`{owner.qualname}` declares more than the block; composition is proved only for an owner whose whole body each composer restates', (_location(owner),)))
     def _hoist_restaters(self, required: Sequence[str], hoisted: Sequence[str]) -> tuple[str, ...]: return tuple(sorted(frozenset.intersection(*(self.own_holders_of(name) for name in hoisted)) - set(required)))
     def _whole_block_restaters(self) -> tuple[str, ...]: return () if not self.block else tuple(sorted(frozenset.intersection(*(self.own_holders_of(name) for name in self.block)) - {self.first.symbol, self.second.symbol}))
     def _co_restaters(self) -> tuple[str, ...]:
@@ -512,11 +510,9 @@ class BlockOwnerQuestion:
     def _holding_receipts(self, owner: CompactIndexedClass, held: Sequence[str]) -> tuple[Receipt, ...]:
         return () if not held else (Receipt(OwnerReceiptKind.HOLDS_DECLARATION, f'`{owner.qualname}` already declares {len(held)} of the {len(self.block)} block declarations identically: ' + ', '.join((f'`{name}`' for name in held)), (_location(owner),), count=len(held)),)
     def _consumer_receipts(self, owner: CompactIndexedClass) -> tuple[Receipt, ...]:
-        served = sorted(self.consumers_of(owner) & (self.consumers_of(self.first) | self.consumers_of(self.second)))
-        return () if not served else (Receipt(OwnerReceiptKind.SERVES_CONSUMER, f'{len(served)} consumer(s) already use `{owner.qualname}` and one of the classes: ' + ', '.join((f'`{consumer}`' for _path, consumer in served[:4])), tuple((self.use_locations(owner)[key] for key in served[:4])), count=min(len(served), SERVED_CONSUMER_CAP)),)
+        return () if not (served := sorted(self.consumers_of(owner) & (self.consumers_of(self.first) | self.consumers_of(self.second)))) else (Receipt(OwnerReceiptKind.SERVES_CONSUMER, f'{len(served)} consumer(s) already use `{owner.qualname}` and one of the classes: ' + ', '.join((f'`{consumer}`' for _path, consumer in served[:4])), tuple((self.use_locations(owner)[key] for key in served[:4])), count=min(len(served), SERVED_CONSUMER_CAP)),)
     def _conflict_receipts(self, owner: CompactIndexedClass) -> tuple[Receipt, ...]:
-        conflicting = tuple((name for name in self.block if self.declares_differently(owner.symbol, name)))
-        return () if not conflicting else (Receipt(OwnerReceiptKind.CONFLICTING_DECLARATION, f'`{owner.qualname}` already declares ' + ', '.join((f'`{name}`' for name in conflicting)) + ' with a different answer', (_location(owner),), count=len(conflicting)),)
+        return () if not (conflicting := tuple((name for name in self.block if self.declares_differently(owner.symbol, name)))) else (Receipt(OwnerReceiptKind.CONFLICTING_DECLARATION, f'`{owner.qualname}` already declares ' + ', '.join((f'`{name}`' for name in conflicting)) + ' with a different answer', (_location(owner),), count=len(conflicting)),)
     def _placement(self, anchor_module: str) -> tuple[str, type[NewMixinOwner], int, int, tuple[Receipt, ...]]:
         imports, cycles, receipts = self._import_receipts(anchor_module, ())
         blocking_kinds = (OwnerReceiptKind.CYCLE_CREATED, OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED, OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED)

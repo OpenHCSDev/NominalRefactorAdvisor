@@ -2,7 +2,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement
@@ -126,20 +126,6 @@ def _coercion_call_collector(expr: ast.AST, var_name: str, field_names: frozense
     _visit(expr)
     return tuple(plans)
 
-def _typed_decoders_for_module(parsed: ParsedModule) -> dict[str, str]:
-    decoders: dict[str, str] = dict(_BUILTIN_SINGLE_ARG_DECODERS)
-    for stmt in parsed.module.body:
-        match stmt:
-            case ast.ImportFrom(module='pathlib', level=0, names=aliases):
-                for alias in aliases:
-                    if alias.name == 'Path':
-                        bound = ImportBoundNameProjection(stmt).alias_bound_name(alias)
-                        decoders[bound] = bound
-            case ast.FunctionDef(name=fn_name, args=args, returns=ast.expr() as returns):
-                if len((params := FunctionArgumentSource.from_arguments(args))) != 1 or not (only_param := params[0]).kind.accepts_positional or only_param.kind.variadic: continue
-                if (return_source := ast.unparse(returns)) not in _ERASED_TYPE_NAMES: decoders[fn_name] = return_source
-    return decoders
-
 def _statement_blocks_of(container: ast.AST) -> tuple[list[ast.stmt], ...]:
     match container:
         case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body) | ast.ClassDef(body=body) | ast.With(body=body) | ast.AsyncWith(body=body) | ast.ExceptHandler(body=body) | ast.match_case(body=body):
@@ -156,8 +142,8 @@ def _locate_sole_construction(parsed: ParsedModule, class_name: str) -> tuple[as
             case ast.Name(id=name) if name == class_name: calls.append((node_index, call))
     if len(calls) != 1: raise NeedsInput(f'`{class_name}` has {len(calls)} construction site(s); expected exactly 1', NeededInput.PROOF)
     node_index, call_node = calls[0]
-    if not (ancestors := index.ancestor_nodes(node_index)) or not isinstance(ancestors[-1], ast.Assign): raise NeedsInput(f'`{class_name}` construction is not a simple local assignment', NeededInput.PROOF)
-    if len((assign_stmt := ancestors[-1]).targets) != 1 or not isinstance(assign_stmt.targets[0], ast.Name): raise NeedsInput(f'`{class_name}` construction must bind one simple local name', NeededInput.PROOF)
+    NeedsInput.fail_if(not (ancestors := index.ancestor_nodes(node_index)) or not isinstance(ancestors[-1], ast.Assign), f'`{class_name}` construction is not a simple local assignment', NeededInput.PROOF)
+    NeedsInput.fail_if(len((assign_stmt := ancestors[-1]).targets) != 1 or not isinstance(assign_stmt.targets[0], ast.Name), f'`{class_name}` construction must bind one simple local name', NeededInput.PROOF)
     enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
     for ancestor in reversed(ancestors[:-1]):
         match ancestor:
@@ -196,30 +182,6 @@ def _non_pure_outer_call_id(expr: ast.expr, folded_ids: frozenset[int]) -> int:
         case ast.Name(id=name) if name in _PURE_BUILTIN_CALLS: return -1
     return id(expr)
 
-def _collect_straight_line_coercions(block: list[ast.stmt], start_index: int, var_name: str, field_names: frozenset[str], decoder_types: Mapping[str, str], attr_reads_by_field: Mapping[str, list[ast.Attribute]]) -> tuple[_CoercedFieldPlan, ...]:
-    collected: list[_CoercedFieldPlan] = []
-    seen_fields: set[str] = set()
-    for stmt in block[start_index + 1:]:
-        match stmt:
-            case ast.Assign(targets=[ast.Name()], value=val) | ast.AnnAssign(target=ast.Name(), value=ast.expr() as val):
-                stmt_plans = _coercion_call_collector(val, var_name, field_names, decoder_types)
-                if not _PurePrefixExpressionVisitor.check(val, (folded_ids := frozenset((id(plan.call_node) for plan in stmt_plans))), allow_outer_call_id=(allow_outer := _non_pure_outer_call_id(val, folded_ids))): break
-                for plan in stmt_plans:
-                    if plan.field_name not in seen_fields and len(attr_reads_by_field[plan.field_name]) == 1:
-                        seen_fields.add(plan.field_name)
-                        collected.append(plan)
-                if allow_outer >= 0: break
-            case ast.Return(value=ast.expr() as val) | ast.Expr(value=ast.Yield(value=ast.expr() as val)):
-                stmt_plans = _coercion_call_collector(val, var_name, field_names, decoder_types)
-                if _PurePrefixExpressionVisitor.check(val, (folded_ids := frozenset((id(plan.call_node) for plan in stmt_plans))), allow_outer_call_id=(allow_outer := _non_pure_outer_call_id(val, folded_ids))):
-                    for plan in stmt_plans:
-                        if plan.field_name not in seen_fields and len(attr_reads_by_field[plan.field_name]) == 1:
-                            seen_fields.add(plan.field_name)
-                            collected.append(plan)
-                break
-            case _: break
-    return tuple(collected)
-
 def _matching_existing_dataclasses(snapshot: CodemodSourceSnapshot, erased_symbol: str, field_names: frozenset[str]) -> tuple[CompactIndexedClass, ...]:
     if len(field_names) < 2: return ()
     index = snapshot.compact_class_index
@@ -233,14 +195,6 @@ def _matching_existing_dataclasses(snapshot: CodemodSourceSnapshot, erased_symbo
     matches.sort(key=lambda item: (item.file_path, item.line, item.symbol))
     return tuple(matches)
 
-def _check_evaluation_order_safety(call_node: ast.Call, ordered_plans: Sequence[_CoercedFieldPlan]) -> None:
-    kw_by_name = {kw.arg: kw.value for kw in call_node.keywords if kw.arg}
-    saw_non_total_coercion = False
-    for plan in ordered_plans:
-        if isinstance((raw_expr := kw_by_name[plan.field_name]), ast.Subscript) and saw_non_total_coercion:
-            raise NeedsInput(f'hoisting coercion `{plan.decoder_name}` before subscript read `{ast.unparse(raw_expr)}` could change exception ordering on missing keys', NeededInput.PROOF)
-        if plan.decoder_name not in _TOTAL_SINGLE_ARG_DECODERS: saw_non_total_coercion = True
-
 @dataclass(frozen=True, kw_only=True)
 class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
     operation_key_value: ClassVar[str] = 'type_erased_decode_record'
@@ -251,22 +205,21 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
         cls_node = resolved.node
         parsed = snapshot.parsed_module_for_source_path(source_path)
         if not ErasedRecordSiteFamily.is_erased_record(cls_node): raise NeedsInput(f'`{cls_node.name}` is not an erased private decode dataclass', NeededInput.PROOF)
-        if cls_node.bases: raise NeedsInput(f'`{cls_node.name}` declares base classes; typing fold requires a standalone record', NeededInput.PROOF)
+        NeedsInput.fail_if(cls_node.bases, f'`{cls_node.name}` declares base classes; typing fold requires a standalone record', NeededInput.PROOF)
         field_stmts: list[ast.AnnAssign] = []
         for stmt in cls_node.body:
             if not is_docstring_statement(stmt):
                 match stmt:
                     case ast.AnnAssign(target=ast.Name()): field_stmts.append(stmt)
                     case _: raise NeedsInput(f'`{cls_node.name}` declares non-field body statement(s) that need manual typing', NeededInput.PROOF)
-        if not field_stmts: raise NeedsInput(f'`{cls_node.name}` declares no annotated fields', NeededInput.PROOF)
+        NeedsInput.fail_if(not field_stmts, f'`{cls_node.name}` declares no annotated fields', NeededInput.PROOF)
         field_names = frozenset((stmt.target.id for stmt in field_stmts if isinstance(stmt.target, ast.Name)))
         if (existing_matches := _matching_existing_dataclasses(snapshot, resolved.required_symbol(snapshot), field_names)):
             raise NeedsInput(f"erased record `{cls_node.name}` duplicates the exact field set ({', '.join(sorted(field_names))}) of existing dataclass(es) {', '.join((f'`{match.qualname}` ({match.file_path}:{match.line})' for match in existing_matches[:4]))}; decode directly into the existing domain dataclass and delete `{cls_node.name}` instead of typing a site-local copy in place", NeededInput.OWNER_PICK)
         enclosing_fn, block, stmt_idx, assign_stmt, call_node = _locate_sole_construction(parsed, cls_node.name)
-        if ErasedRecordSiteFamily.read_keys(call_node) is None: raise NeedsInput(f'`{cls_node.name}` construction does not read literal keys from one mapping', NeededInput.PROOF)
-        if frozenset((kw_by_name := {kw.arg: kw.value for kw in call_node.keywords if kw.arg})) != field_names:
-            raise NeedsInput(f'`{cls_node.name}` construction keywords do not match every declared field', NeededInput.PROOF)
-        if not isinstance((target_name_node := assign_stmt.targets[0]), ast.Name): raise NeedsInput(f'`{cls_node.name}` construction target is not a simple local name', NeededInput.PROOF)
+        NeedsInput.fail_if(ErasedRecordSiteFamily.read_keys(call_node) is None, f'`{cls_node.name}` construction does not read literal keys from one mapping', NeededInput.PROOF)
+        NeedsInput.fail_if(frozenset((kw_by_name := {kw.arg: kw.value for kw in call_node.keywords if kw.arg})) != field_names, f'`{cls_node.name}` construction keywords do not match every declared field', NeededInput.PROOF)
+        NeedsInput.fail_if(not isinstance((target_name_node := assign_stmt.targets[0]), ast.Name), f'`{cls_node.name}` construction target is not a simple local name', NeededInput.PROOF)
         var_name = target_name_node.id
         audit = _RecordVariableAudit.audit(enclosing_fn, var_name, assign_stmt, field_names)
         family_obstruction = _family_decoder_absent_key_obstruction(snapshot, parsed, cls_node.name, call_node, field_names)
@@ -274,12 +227,51 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
             detail = audit.escape_reason
             if family_obstruction: detail = f'{detail}; {family_obstruction}'
             raise NeedsInput(detail, NeededInput.PROOF)
-        plans = _collect_straight_line_coercions(block, stmt_idx, var_name, field_names, _typed_decoders_for_module(parsed), audit.attr_reads_by_field)
+        decoders: dict[str, str] = dict(_BUILTIN_SINGLE_ARG_DECODERS)
+        for _stmt_2 in parsed.module.body:
+            match _stmt_2:
+                case ast.ImportFrom(module='pathlib', level=0, names=aliases):
+                    for alias in aliases:
+                        if alias.name == 'Path':
+                            bound = ImportBoundNameProjection(_stmt_2).alias_bound_name(alias)
+                            decoders[bound] = bound
+                case ast.FunctionDef(name=fn_name, args=args, returns=ast.expr() as returns):
+                    if len((params := FunctionArgumentSource.from_arguments(args))) != 1 or not (only_param := params[0]).kind.accepts_positional or only_param.kind.variadic: continue
+                    if (return_source := ast.unparse(returns)) not in _ERASED_TYPE_NAMES: decoders[fn_name] = return_source
+        decoder_types = decoders
+        collected: list[_CoercedFieldPlan] = []
+        seen_fields: set[str] = set()
+        for _stmt in block[stmt_idx + 1:]:
+            match _stmt:
+                case ast.Assign(targets=[ast.Name()], value=val) | ast.AnnAssign(target=ast.Name(), value=ast.expr() as val):
+                    stmt_plans = _coercion_call_collector(val, var_name, field_names, decoder_types)
+                    if not _PurePrefixExpressionVisitor.check(val, (folded_ids := frozenset((id(_plan.call_node) for _plan in stmt_plans))), allow_outer_call_id=(allow_outer := _non_pure_outer_call_id(val, folded_ids))):
+                        break
+                    for _plan in stmt_plans:
+                        if _plan.field_name not in seen_fields and len(audit.attr_reads_by_field[_plan.field_name]) == 1:
+                            seen_fields.add(_plan.field_name)
+                            collected.append(_plan)
+                    if allow_outer >= 0: break
+                case ast.Return(value=ast.expr() as val) | ast.Expr(value=ast.Yield(value=ast.expr() as val)):
+                    stmt_plans = _coercion_call_collector(val, var_name, field_names, decoder_types)
+                    if _PurePrefixExpressionVisitor.check(val, (folded_ids := frozenset((id(_plan.call_node) for _plan in stmt_plans))), allow_outer_call_id=(allow_outer := _non_pure_outer_call_id(val, folded_ids))):
+                        for _plan in stmt_plans:
+                            if _plan.field_name not in seen_fields and len(audit.attr_reads_by_field[_plan.field_name]) == 1:
+                                seen_fields.add(_plan.field_name)
+                                collected.append(_plan)
+                    break
+                case _: break
+        plans = tuple(collected)
         if (unproved := sorted(field_names - (plans_by_field := {plan.field_name: plan for plan in plans}).keys())):
             detail = f"`{cls_node.name}` has unproved field(s) {', '.join(unproved)} (no unconditional straight-line typed coercion covering every field)"
             if family_obstruction: detail = f'{detail}; {family_obstruction}'
             raise NeedsInput(detail, NeededInput.PROOF)
-        _check_evaluation_order_safety(call_node, plans)
+        _kw_by_name = {_kw.arg: _kw.value for _kw in call_node.keywords if _kw.arg}
+        saw_non_total_coercion = False
+        for _plan_2 in plans:
+            if isinstance((raw_expr := _kw_by_name[_plan_2.field_name]), ast.Subscript) and saw_non_total_coercion:
+                raise NeedsInput(f'hoisting coercion `{_plan_2.decoder_name}` before subscript read `{ast.unparse(raw_expr)}` could change exception ordering on missing keys', NeededInput.PROOF)
+            if _plan_2.decoder_name not in _TOTAL_SINGLE_ARG_DECODERS: saw_non_total_coercion = True
         source_text = snapshot.sources_by_file_path[source_path]
         geometry = SourceTextGeometry(source_text)
         replacements: list[SourceTextSpanReplacement] = []

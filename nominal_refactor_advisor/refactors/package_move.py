@@ -197,8 +197,7 @@ class ClusterLayers:
     def destinations(self) -> dict[str, str]: return dict(zip(self.cluster_paths, self.cluster_destinations, strict=True))
     @cached_property
     def present_paths(self) -> tuple[str, ...]: return tuple((path for path in self.cluster_paths if path in self.context.module_nodes_by_file_path))
-    def declared_names(self, path: str) -> tuple[str, ...]: return self.context.retained_operation_derivation((ClusterLayers.declared_names, path), lambda: self._declared_names(path))
-    def _declared_names(self, path: str) -> tuple[str, ...]: return ModuleSymbolTable.ordered_declared_names_of(self.context.module_nodes_by_file_path[path])
+    def declared_names(self, path: str) -> tuple[str, ...]: return self.context.retained_operation_derivation((ClusterLayers.declared_names, path), lambda: ModuleSymbolTable.ordered_declared_names_of(self.context.module_nodes_by_file_path[path]))
     def emptied(self, path: str) -> bool: return not set(self.declared_names(path)) - {'__all__'}
     def imported_module_names(self, path: str) -> frozenset[str]: return self._runtime_edges[path]
     def any_scope_module_names(self, path: str) -> frozenset[str]: return self._any_scope_edges[path]

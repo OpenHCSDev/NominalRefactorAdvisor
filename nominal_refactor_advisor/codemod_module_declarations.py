@@ -6,7 +6,7 @@ import ast
 import builtins
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import takewhile
@@ -80,8 +80,7 @@ class _ModuleExportBindingAuthority:
         if len((imported_identities := tuple(dict.fromkeys((identity for _binding, identity in self.symbol_table.resolved_import_bindings(name, import_graph=import_graph, permits_guarded_import=False)))))) == 1:
             return _ModuleImportDependencyResolution.from_candidates(((binding, imported_identities[0]),))
         if imported_identities: return _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name)
-        local_bindings = tuple((statement for statement in self.symbol_table.binding_statements(name) if not isinstance(statement, ast.Import | ast.ImportFrom)))
-        return _ModuleImportDependencyResolution.from_candidates(((binding, FromModuleImportBindingIdentity(module_name=self.source_file.module_name, member_name=name)),)) if len(local_bindings) == 1 else _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name) if local_bindings or self.symbol_table.star_import_projections else _ModuleImportDependencyResolution()
+        return _ModuleImportDependencyResolution.from_candidates(((binding, FromModuleImportBindingIdentity(module_name=self.source_file.module_name, member_name=name)),)) if len((local_bindings := tuple((statement for statement in self.symbol_table.binding_statements(name) if not isinstance(statement, ast.Import | ast.ImportFrom))))) == 1 else _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name) if local_bindings or self.symbol_table.star_import_projections else _ModuleImportDependencyResolution()
 _StarProjectedModuleImportBinding = declare_record('_StarProjectedModuleImportBinding', _bases=(ModuleImportBinding,), namespace={'register_candidate': lambda self, *, key, identity, explicit_by_key, fallback_by_key: (fallback_by_key.setdefault(key, (self, identity)), None)[1], 'requires_source_removal': lambda self, kept_names: False, 'can_prune_unused_binding': lambda self, import_graph, *, file_path, bound_name, binding_count: False})
 
 @dataclass(frozen=True)
@@ -346,8 +345,7 @@ def _post_def_companion_owner(statement: ast.stmt, declared_before: frozenset[st
         case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=owner))]) if owner in declared_before: return owner
         case ast.Expr(value=ast.Call() as call):
             if (root_callee := _root_callee_identifier(call.func)) is None or root_callee in all_declared: return None
-            local_refs = frozenset((node.id for node in ast.walk(call) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in all_declared)))
-            return None if not local_refs or not local_refs <= declared_before else call.args[0].id if isinstance(call.func, ast.Call) and len(call.args) == 1 and (not call.keywords) and isinstance(call.args[0], ast.Name) and (call.args[0].id in declared_before) else next(iter(local_refs)) if len(local_refs) == 1 else call.args[0].id if call.args and isinstance(call.args[0], ast.Name) and (call.args[0].id in declared_before) else None
+            return None if not (local_refs := frozenset((node.id for node in ast.walk(call) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in all_declared)))) or not local_refs <= declared_before else call.args[0].id if isinstance(call.func, ast.Call) and len(call.args) == 1 and (not call.keywords) and isinstance(call.args[0], ast.Name) and (call.args[0].id in declared_before) else next(iter(local_refs)) if len(local_refs) == 1 else call.args[0].id if call.args and isinstance(call.args[0], ast.Name) and (call.args[0].id in declared_before) else None
         case _: return None
 
 def _register_decorator_owner(decorator: ast.expr) -> str | None:
@@ -364,23 +362,10 @@ def _any_singledispatch_register_owner(statement: ast.stmt) -> str | None:
 
 def _singledispatch_register_owner(statement: ast.stmt) -> str | None: return None if not (isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == '_' and statement.decorator_list) else _any_singledispatch_register_owner(statement)
 
-def _contiguous_statement_runs(body: Sequence[ast.stmt], selected: Sequence[ast.stmt]) -> tuple[tuple[ast.stmt, ...], ...]:
-    selected_ids = {id(statement) for statement in selected}
-    runs: list[tuple[ast.stmt, ...]] = []
-    current: list[ast.stmt] = []
-    for statement in body:
-        if id(statement) in selected_ids: current.append(statement)
-        elif current:
-            runs.append(tuple(current))
-            current = []
-    if current: runs.append(tuple(current))
-    return tuple(runs)
-
 def _is_main_guard_operand_pair(left: ast.expr, right: ast.expr) -> bool: return isinstance(left, ast.Name) and left.id == '__name__' and isinstance(right, ast.Constant) and (right.value == '__main__')
 
 def is_script_guard(statement: ast.stmt) -> bool:
-    test = statement.test if isinstance(statement, ast.If) else None
-    return False if not isinstance(test, ast.Compare) or len(test.ops) != 1 or (not isinstance(test.ops[0], ast.Eq)) else _is_main_guard_operand_pair(test.left, test.comparators[0]) or _is_main_guard_operand_pair(test.comparators[0], test.left)
+    return False if not isinstance((test := (statement.test if isinstance(statement, ast.If) else None)), ast.Compare) or len(test.ops) != 1 or (not isinstance(test.ops[0], ast.Eq)) else _is_main_guard_operand_pair(test.left, test.comparators[0]) or _is_main_guard_operand_pair(test.comparators[0], test.left)
 
 def stays_in_shell(statement: ast.stmt, *, first: bool) -> bool:
     return True if isinstance(statement, (ast.Import, ast.ImportFrom)) or is_script_guard(statement) or (first and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str)) or (isinstance(statement, ast.Assign) and all((isinstance(target, ast.Name) and target.id == '__all__' for target in statement.targets))) or ModuleOptionalImportBlock.is_optional_import_statement(statement) else isinstance(statement, ast.If) and (not statement.orelse) and all((isinstance(inner, ast.Import | ast.ImportFrom) for inner in statement.body))
@@ -424,7 +409,17 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
             post_def = companions_by_owner.get(declaration.name, ())
             if handlers or post_def:
                 all_companions = (*handlers, *post_def)
-                runs = _contiguous_statement_runs(body, (*declaration.statements, *all_companions))
+                selected = (*declaration.statements, *all_companions)
+                selected_ids = {id(_statement) for _statement in selected}
+                _runs: list[tuple[ast.stmt, ...]] = []
+                current: list[ast.stmt] = []
+                for _statement in body:
+                    if id(_statement) in selected_ids: current.append(_statement)
+                    elif current:
+                        _runs.append(tuple(current))
+                        current = []
+                if current: _runs.append(tuple(current))
+                runs = tuple(_runs)
                 declaration = (SingledispatchSourceTopLevelDeclaration if handlers else CompanionStatementsSourceTopLevelDeclaration)(source_path=self.source_path, node=declaration.node, declaration=declaration, companions=all_companions, statement_runs=runs)
             result.append(declaration)
         return tuple(result)
@@ -573,8 +568,7 @@ class ModuleOptionalImportBlock:
         if not any((is_import for _, is_import in body_checks)) or not all((permitted for permitted, _ in body_checks)) or (not all((_catches_import_error_only(handler) for handler in try_stmt.handlers))): return None
         other_statements = (*(inner for handler in try_stmt.handlers for inner in handler.body), *try_stmt.orelse)
         if not all((_inspect_optional_import_branch_stmt(inner)[0] for inner in other_statements)): return None
-        bound_names = tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((*try_stmt.body, *other_statements))))
-        return None if not bound_names else None if DeclarationDependencyProjection.from_declarations((try_stmt,)).names - frozenset(bound_names) - _AVAILABLE_WITHOUT_IMPORT else (try_stmt, bound_names)
+        return None if not (bound_names := tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((*try_stmt.body, *other_statements))))) else None if DeclarationDependencyProjection.from_declarations((try_stmt,)).names - frozenset(bound_names) - _AVAILABLE_WITHOUT_IMPORT else (try_stmt, bound_names)
     @classmethod
     def is_optional_import_statement(cls, statement: ast.stmt) -> bool: return cls._matching_try_and_names(statement) is not None
     @classmethod

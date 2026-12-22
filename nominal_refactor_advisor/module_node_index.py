@@ -164,7 +164,17 @@ class ModuleNodeIndex(ParsedModuleFact):
                     case ast.ClassDef(): declarations[scope] = ScopeBindingProjection.from_nodes(scope.body, node=scope)
                     case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp(): declarations[scope] = FunctionBindingProjection.from_comprehension(scope)
         return declarations
-    def scope_of(self, node: ast.AST) -> ast.AST | None: return self._scope_in(self.parents, node)
+    def scope_of(self, node: ast.AST) -> ast.AST | None:
+        below: ast.AST | None = None
+        child, current = (node, self.parents.get(node))
+        while current is not None:
+            if isinstance(current, _FUNCTION_SCOPES):
+                if child in (current.body if isinstance(current.body, list) else [current.body]) or (isinstance(node, ast.arg) and child is current.args): return current
+            elif isinstance(current, ast.ClassDef):
+                if child in current.body: return current
+            elif isinstance(current, _COMPREHENSION_SCOPES) and (not (child is (first := current.generators[0]) and below is first.iter)): return current
+            below, child, current = (child, current, self.parents.get(current))
+        return None
     def bound_once(self, read: ast.Name) -> bool:
         ancestors: list[ast.AST] = []
         node = self.parents.get(read)
@@ -172,18 +182,6 @@ class ModuleNodeIndex(ParsedModuleFact):
             ancestors.append(node)
             node = self.parents.get(node)
         return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(read, ancestors[::-1])
-    @staticmethod
-    def _scope_in(parents: AstParentIndex, node: ast.AST) -> ast.AST | None:
-        below: ast.AST | None = None
-        child, current = (node, parents.get(node))
-        while current is not None:
-            if isinstance(current, _FUNCTION_SCOPES):
-                if child in (current.body if isinstance(current.body, list) else [current.body]) or (isinstance(node, ast.arg) and child is current.args): return current
-            elif isinstance(current, ast.ClassDef):
-                if child in current.body: return current
-            elif isinstance(current, _COMPREHENSION_SCOPES) and (not (child is (first := current.generators[0]) and below is first.iter)): return current
-            below, child, current = (child, current, parents.get(current))
-        return None
 
 @dataclass(frozen=True)
 class ScopedImportBindings(ParsedModuleFact):

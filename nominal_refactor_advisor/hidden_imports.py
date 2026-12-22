@@ -100,7 +100,7 @@ class RuntimeBindings:
     def binds(self, name: str) -> bool: return name in self.other or any((held.bound == name for held in self.imported))
     def already_bound(self, binding: ImportedBinding) -> bool:
         if binding in self.imported: return True
-        if binding.bound in self.other or any((held.bound == binding.bound for held in self.imported)): raise NeedsInput(f'`{binding.bound}` is already bound at module scope to something else', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(binding.bound in self.other or any((held.bound == binding.bound for held in self.imported)), f'`{binding.bound}` is already bound at module scope to something else', NeededInput.SOURCE_CHANGE)
         return False
 
 @dataclass(frozen=True, eq=False)
@@ -202,8 +202,8 @@ class LocalImport(HiddenImport):
         here = others | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.function)
         enclosing = frozenset((name for outer in ancestors if isinstance(outer, FunctionNode) and outer is not self.function for name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(outer.body) | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(outer)))
         for binding in self.bindings:
-            if binding.bound in here or imported.get(binding.bound) is not self.statement: raise NeedsInput(f'`{binding.bound}` is bound in `{self.function.name}` by more than this import', NeededInput.SOURCE_CHANGE)
-            if binding.bound in enclosing: raise NeedsInput(f"an enclosing function binds `{binding.bound}`, which would shadow the module's", NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(binding.bound in here or imported.get(binding.bound) is not self.statement, f'`{binding.bound}` is bound in `{self.function.name}` by more than this import', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(binding.bound in enclosing, f"an enclosing function binds `{binding.bound}`, which would shadow the module's", NeededInput.SOURCE_CHANGE)
     def source_edits(self, scope: RuntimeBindings, moved: frozenset[ast.stmt], rationale: str) -> tuple[NominalSourceEdit, ...]:
         block = self.block
         return (SourceSpanEdit.from_replacement_lines(file_path=self.module.file_path, start_line=self.statement.lineno, end_line=self.statement.end_lineno or self.statement.lineno, replacement_lines=(' ' * self.statement.col_offset + 'pass\n',) if block[0] is self.statement and all((statement in moved for statement in block)) else (), rationale=rationale), *(() if all((scope.already_bound(binding) for binding in self.bindings)) else (ModuleImportMutation.from_source(file_path=self.module.file_path, import_source=ast.unparse(self.statement) + '\n', rationale=rationale),)))

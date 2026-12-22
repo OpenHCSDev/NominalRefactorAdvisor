@@ -1,5 +1,4 @@
 from __future__ import annotations
-from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 import re
@@ -68,8 +67,6 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         if matched_flags: reasons.append(f"flags={','.join(matched_flags)}")
         return tuple(reasons) if matched_scripts or matched_members else tuple(reasons) if len(matched_flags) >= 2 else tuple(reasons) if matched_flags and mod_rel == owner_rel else ()
     @staticmethod
-    def _matches_substring_target(*, needle: str, mod_rel: str, flags: tuple[str, ...], refs: tuple[str, ...], preview: str) -> bool: return True if needle in preview.lower() or needle in mod_rel.lower() or any((needle in ref.lower() for ref in refs)) else any((needle in flag.lower() for flag in flags))
-    @staticmethod
     def _cluster_key(hit: _ArgvBuilderHit) -> str:
         for ref in hit.refs:
             if not ref.startswith('@member:'): return ref
@@ -102,7 +99,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
                     if not (matched_reasons := cls._match_family_site(mod_rel=mod_rel, flags=flags, refs=refs, preview=preview, owner_rel=owner_rel, owner_name=owner_name, owner_module=owner_module, member_names=member_names, member_fqn_to_wire=member_fqn_to_wire, member_short_to_wire=member_short_to_wire, family_flags=family_flags)):
                         continue
                 elif needle:
-                    if not cls._matches_substring_target(needle=needle, mod_rel=mod_rel, flags=flags, refs=refs, preview=preview): continue
+                    if not (True if needle in preview.lower() or needle in mod_rel.lower() or any((needle in ref.lower() for ref in refs)) else any((needle in flag.lower() for flag in flags))): continue
                     matched_reasons = (f'match={target}',)
                 hits.append(_ArgvBuilderHit(location=f'{mod_rel}:{lineno}', file=mod_rel, lineno=lineno, enclosing_scope=scope, builder_kind=kind, flags=flags, refs=refs, preview=preview, matched_reasons=matched_reasons))
         hits.sort(key=lambda item: (-len(item.matched_reasons), -len(item.flags), item.file, item.lineno))

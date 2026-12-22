@@ -68,14 +68,13 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
     strict: str
     new_name: str
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if (qualname := self.target.qualname) is None or '.' not in qualname: raise NeedsInput('merge_fact_pair needs a Class.lenient_method target', NeededInput.OPERATION)
+        NeedsInput.fail_if((qualname := self.target.qualname) is None or '.' not in qualname, 'merge_fact_pair needs a Class.lenient_method target', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         class_name, lenient = qualname.rsplit('.', 1)
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
         base_lenient = self._declared(base.node, lenient, f'{source_path}:{base.node.lineno} `{class_name}`')
         strict_type, view_type = (self._declared(base.node, self.strict, f'{source_path}:{base.node.lineno} `{class_name}`').returns, base_lenient.returns)
-        if strict_type is None or view_type is None:
-            raise NeedsInput(f"{source_path}:{base.node.lineno} `{self.strict}` and `{lenient}` need return annotations to type the fact's `require()` and `view()`", NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(strict_type is None or view_type is None, f"{source_path}:{base.node.lineno} `{self.strict}` and `{lenient}` need return annotations to type the fact's `require()` and `view()`", NeededInput.SOURCE_CHANGE)
         classes = snapshot.required_class_family_index.classes_by_symbol
         declarations = [_LenientShape.of(source_path, base_lenient, self.strict, lenient)]
         for symbol in sorted(snapshot.required_class_family_index.descendant_symbols(base.required_symbol(snapshot))):
@@ -144,7 +143,5 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
             result.extend(self.required_import_mutations(source_path, import_source=import_source, default_rationale=f'`{fact}` is a state family.'))
         return tuple(result)
     @staticmethod
-    def _declared(class_node: ast.ClassDef, name: str, where: str) -> Method:
-        method = NeedsInput.require_some(next((method for method in _methods(class_node.body) if method.name == name), None), f'{where} declares no method `{name}`', NeededInput.SOURCE_CHANGE)
-        return method
+    def _declared(class_node: ast.ClassDef, name: str, where: str) -> Method: return NeedsInput.require_some(next((method for method in _methods(class_node.body) if method.name == name), None), f'{where} declares no method `{name}`', NeededInput.SOURCE_CHANGE)
 _FactNames = declare_record('_FactNames', [('family', 'str'), ('known', 'str'), ('unknown', 'str'), ('method', 'str')], namespace={'declarations': lambda self, strict_type, view_type, conversion, sentinel, strict, lenient: f'''\n\nclass {self.family}(ABC):\n    """One fact, known or explicitly unknown: `{strict}` raised for the unknown, and\n    `{lenient}` answered it with `{sentinel}`."""\n\n    @abstractmethod\n    def require(self) -> {strict_type}:\n        """The value; an unknown fact raises."""\n\n    @abstractmethod\n    def view(self) -> {view_type}:\n        """The value as `{lenient}` gave it, or `{sentinel}` when unknown."""\n\n\n@dataclass(frozen=True)\nclass {self.known}({self.family}):\n    value: {strict_type}\n\n    def require(self) -> {strict_type}:\n        return self.value\n\n    def view(self) -> {view_type}:\n        return {conversion.applied('self.value')}\n\n\nclass {self.unknown}({self.family}):\n    def require(self) -> {strict_type}:\n        raise LookupError("{self.method} is unknown")\n\n    def view(self) -> {view_type}:\n        return {sentinel}\n'''})

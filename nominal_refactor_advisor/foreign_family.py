@@ -30,19 +30,6 @@ class _SequenceDisplay(LiteralSequence):
     def elements(self) -> tuple[ast.expr, ...]: return tuple(self.node.elts)
     def holds(self, element: object) -> bool: return any((own is element for own in self.node.elts))
 
-class _TupleSequence(_SequenceDisplay):
-    adapts = ast.Tuple
-    tuple_elements = AliasProperty[tuple[ast.expr, ...]]('elements')
-
-class _ListSequence(_SequenceDisplay):
-    adapts = ast.List
-
-class _SetSequence(_SequenceDisplay):
-    adapts = ast.Set
-
-class _OpaqueSequence(LiteralSequence):
-    adapts = object
-
 class ForeignFamilyMeta(ABCMeta):
     def __init__(cls, name: str, bases: tuple[type, ...], namespace: dict[str, object]):
         super().__init__(name, bases, namespace)

@@ -187,17 +187,20 @@ _SAFE_PURE_BINDING_CALLS = frozenset({'frozenset', 'tuple', 'set', 'list', 'dict
 
 def _call_dotted_name(func: ast.expr) -> str: return dotted if (dotted := ast.unparse(func)) and all((part.isidentifier() for part in dotted.split('.'))) else ''
 
-class _ModuleBindingPurityVisitor(ast.NodeVisitor):
-    def __init__(self, qualname: str) -> None: self._qualname = qualname
-    def _reject_effect(self, node: ast.AST) -> None: raise NeedsInput(f'`{self._qualname}` initializer contains `{type(node).__name__}` with potential side effects', NeededInput.PROOF)
-    def visit_Await(self, node: ast.Await) -> None: self._reject_effect(node)
-    def visit_Yield(self, node: ast.Yield) -> None: self._reject_effect(node)
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None: self._reject_effect(node)
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None: self._reject_effect(node)
-    def visit_Call(self, node: ast.Call) -> None:
-        if (callee := _call_dotted_name(node.func)) not in _SAFE_PURE_BINDING_CALLS:
-            raise NeedsInput(f'`{self._qualname}` initializer calls `{callee or ast.unparse(node.func)}(...)` which may have import-time side effects', NeededInput.PROOF)
-        self.generic_visit(node)
+def _module_binding_purity_visitor(_root, qualname: str):
+    def _h__reject_effect(node: ast.AST): raise NeedsInput(f'`{qualname}` initializer contains `{type(node).__name__}` with potential side effects', NeededInput.PROOF)
+    def _visit(_node):
+        match _node:
+            case ast.Await() as node: _h__reject_effect(node)
+            case ast.Yield() as node: _h__reject_effect(node)
+            case ast.YieldFrom() as node: _h__reject_effect(node)
+            case ast.NamedExpr() as node: _h__reject_effect(node)
+            case ast.Call() as node:
+                if (callee := _call_dotted_name(node.func)) not in _SAFE_PURE_BINDING_CALLS:
+                    raise NeedsInput(f'`{qualname}` initializer calls `{callee or ast.unparse(node.func)}(...)` which may have import-time side effects', NeededInput.PROOF)
+                visit_children(node, _visit)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
 
 def _top_level_binding_collector(_roots: Iterable[ast.AST], target_file: str, qualname: str):
     _target_file = target_file
@@ -207,8 +210,7 @@ def _top_level_binding_collector(_roots: Iterable[ast.AST], target_file: str, qu
         match _node:
             case ast.Assign():
                 if not any((_qualname in re.findall('\\b[A-Za-z_]\\w*\\b', ast.unparse(target)) for target in _node.targets)): continue
-                if len(_node.targets) != 1 or ast.unparse(_node.targets[0]) != _qualname:
-                    raise NeedsInput(f'`{_qualname}` is bound in a multi-target assignment at {_target_file}:{_node.lineno}; split or edit it directly', NeededInput.PROOF)
+                NeedsInput.fail_if(len(_node.targets) != 1 or ast.unparse(_node.targets[0]) != _qualname, f'`{_qualname}` is bound in a multi-target assignment at {_target_file}:{_node.lineno}; split or edit it directly', NeededInput.PROOF)
                 matches.append((_node, _node.value))
             case ast.AnnAssign():
                 if ast.unparse(_node.target) == _qualname: matches.append((_node, _node.value))
@@ -224,26 +226,25 @@ def _find_module_binding_statement(module_body: Sequence[ast.stmt], target_file:
 @dataclass(frozen=True, kw_only=True)
 class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.REPOSITORY
-    def _delete_module_level_binding(self, context: CodemodSelectorContext, target_file: str, qualname: str) -> tuple[NominalSourceEdit, ...]:
-        NeedsInput.fail_if('.' in qualname, f'delete_unused_declaration requires a module-level declaration; got {qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
-        snapshot = context.execution_snapshot()
-        parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
-        if (target_parsed := (parsed_by_path.get(target_file) or parsed_by_path.get(str(Path(target_file).resolve())))) is None:
-            raise ValueError(f'Source rewrite target {qualname!r} in {target_file!r} did not resolve to a parsed module in snapshot')
-        if (binding := _find_module_binding_statement(target_parsed.module.body, target_parsed.file_path, qualname)) is None:
-            raise ValueError(f'Source rewrite target {qualname!r} in {target_parsed.file_path!r} did not resolve to a top-level class, function, constant, or type alias')
-        stmt, value_expr = binding
-        if value_expr is not None: _ModuleBindingPurityVisitor(qualname).visit(value_expr)
-        if (references := _find_declaration_references(stmt, target_parsed.file_path, target_parsed.module_name, qualname, f'{target_parsed.module_name}.{qualname}', snapshot)):
-            raise NeedsInput(f"`{qualname}` still has {len(references)} indexed reference(s): {', '.join(references[:5])}{(f' (+{len(references) - 5} more)' if len(references) > 5 else '')}", NeededInput.PROOF)
-        return (SourceSpanDeletion.for_statement_node(file_path=target_parsed.file_path, source=context.sources_by_file_path[target_parsed.file_path], statement=stmt, rationale=self.rationale or f'Delete unused module-level declaration {qualname!r}.'), *prune_imports_for_removed_statements(snapshot, ((target_parsed.file_path, stmt),), rationale_for_name=lambda bound_name: f'Remove import {bound_name!r} whose only reader was deleted.'))
     def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         if (target_identifier := self.target.optional_target_id(context.source_index)) is None:
             target_file = self.target.file_path
             qualname = self.target.qualname
-            if target_file is not None and qualname is not None: return self._delete_module_level_binding(context, target_file, qualname)
+            if target_file is not None and qualname is not None:
+                NeedsInput.fail_if('.' in qualname, f'delete_unused_declaration requires a module-level declaration; got {qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
+                _snapshot = context.execution_snapshot()
+                parsed_by_path = {_mod.file_path: _mod for _mod in _snapshot.parsed_modules}
+                if (_target_parsed := (parsed_by_path.get(target_file) or parsed_by_path.get(str(Path(target_file).resolve())))) is None:
+                    raise ValueError(f'Source rewrite target {qualname!r} in {target_file!r} did not resolve to a parsed module in snapshot')
+                if (binding := _find_module_binding_statement(_target_parsed.module.body, _target_parsed.file_path, qualname)) is None:
+                    raise ValueError(f'Source rewrite target {qualname!r} in {_target_parsed.file_path!r} did not resolve to a top-level class, function, constant, or type alias')
+                stmt, value_expr = binding
+                if value_expr is not None: _module_binding_purity_visitor(value_expr, qualname)
+                if (_references := _find_declaration_references(stmt, _target_parsed.file_path, _target_parsed.module_name, qualname, f'{_target_parsed.module_name}.{qualname}', _snapshot)):
+                    raise NeedsInput(f"`{qualname}` still has {len(_references)} indexed reference(s): {', '.join(_references[:5])}{(f' (+{len(_references) - 5} more)' if len(_references) > 5 else '')}", NeededInput.PROOF)
+                return (SourceSpanDeletion.for_statement_node(file_path=_target_parsed.file_path, source=context.sources_by_file_path[_target_parsed.file_path], statement=stmt, rationale=self.rationale or f'Delete unused module-level declaration {qualname!r}.'), *prune_imports_for_removed_statements(_snapshot, ((_target_parsed.file_path, stmt),), rationale_for_name=lambda bound_name: f'Remove import {bound_name!r} whose only reader was deleted.'))
         target_identifier, digest = self.target_digest(context)
-        if '.' in digest.qualname: raise NeedsInput(f'delete_unused_declaration requires a module-level declaration; got {digest.qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
+        NeedsInput.fail_if('.' in digest.qualname, f'delete_unused_declaration requires a module-level declaration; got {digest.qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
         target_node = context.ast_target_nodes_by_id[target_identifier]
         snapshot = context.execution_snapshot()
         target_parsed = {mod.file_path: mod for mod in snapshot.parsed_modules}.get(digest.file_path)

@@ -10,7 +10,7 @@ from typing import Generic, TypeVar
 from nominal_refactor_advisor.annotation_semantics import StringizedAnnotationSurface
 from nominal_refactor_advisor.ast_tools import EagerNameLoadCollector, statements_without_docstring
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
-from nominal_refactor_advisor.class_index import ABSTRACT_METHOD_DECORATOR, ClassLineBindingSnapshots, ModuleNominalBindingSnapshot, CLASS_METHOD_OWNERSHIP_HOOK_NAMES
+from nominal_refactor_advisor.class_index import ABSTRACT_METHOD_DECORATOR, ClassLineBindingSnapshots, CLASS_METHOD_OWNERSHIP_HOOK_NAMES
 from nominal_refactor_advisor.class_member_lookup import ClassMemberLookupProof, ClassNamespaceDelta
 from nominal_refactor_advisor.class_method_facets import ClassMethodPromotionSafetyProfile, ClassMethodReceiverRequirements
 from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR_IDENTITIES
@@ -499,8 +499,7 @@ def _cross_module_import_lines(snapshot: CodemodSourceSnapshot, context: ClassMe
             import_lines.append(import_line)
             continue
         raise ValueError(f'Cross-module promotion depends on source-module binding {name!r} in {source_class.file_path!r}')
-    if not import_lines: return ((), None)
-    return (tuple(dict.fromkeys(import_lines)), ModuleImportInsertionPoint(context.destination_source, destination_class.file_path, destination_module.module).line_number)
+    return ((), None) if not import_lines else (tuple(dict.fromkeys(import_lines)), ModuleImportInsertionPoint(context.destination_source, destination_class.file_path, destination_module.module).line_number)
 
 @dataclass(frozen=True)
 class ClassMemberMoveSelection:

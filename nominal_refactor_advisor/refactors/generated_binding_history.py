@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.refactors.module_history import GitModuleBindingSource, GitDeclarationSource, GitModuleSource, RecordedBindingImportsOperation, RecordedGitBindingCutover
+from nominal_refactor_advisor.refactors.module_history import GitDeclarationSource, GitModuleSource, RecordedBindingImportsOperation, RecordedGitBindingCutover
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import hashlib
 import inspect

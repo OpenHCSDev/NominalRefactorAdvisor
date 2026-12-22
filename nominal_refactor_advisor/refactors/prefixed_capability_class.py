@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
@@ -45,18 +46,18 @@ class _PrefixMentionVisitor(ast.NodeVisitor):
             return
         self.generic_visit(node)
 
-class _TopLevelClassLookup(ast.NodeVisitor):
-    def __init__(self, name: str, line: int) -> None:
-        self.name = name
-        self.line = line
-        self._found: ast.ClassDef | None = None
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node.name == self.name and node.lineno == self.line: self._found = node
-    def find_in(self, module_ast: ast.Module) -> ast.ClassDef | None:
-        for stmt in module_ast.body:
-            self.visit(stmt)
-            if self._found is not None: return self._found
-        return None
+def _top_level_class_lookup(name: str, line: int, module_ast: ast.Module):
+    _s__found = None
+    def _visit(_node):
+        nonlocal _s__found
+        match _node:
+            case ast.ClassDef() as node:
+                if node.name == name and node.lineno == line: _s__found = node
+            case _: visit_children(_node, _visit)
+    for stmt in module_ast.body:
+        _visit(stmt)
+        if _s__found is not None: return _s__found
+    return None
 
 def _body_mentions_prefix_ast(indexed: CompactIndexedClass, prefix_lower: str, parsed_module: ast.Module | None) -> bool:
     for decl in indexed.body_declarations:
@@ -68,7 +69,7 @@ def _body_mentions_prefix_ast(indexed: CompactIndexedClass, prefix_lower: str, p
     if (module_ast := parsed_module) is None:
         try: module_ast = ast.parse(Path(indexed.file_path).read_text(encoding='utf-8'), filename=indexed.file_path)
         except (OSError, SyntaxError): return True
-    if (class_node := _TopLevelClassLookup(indexed.simple_name, indexed.line).find_in(module_ast)) is None: return True
+    if (class_node := _top_level_class_lookup(indexed.simple_name, indexed.line, module_ast)) is None: return True
     visitor = _PrefixMentionVisitor(indexed.simple_name, prefix_lower)
     for stmt in class_node.body:
         if type(stmt) is ast.Expr and type(stmt.value) is ast.Constant and isinstance(stmt.value.value, str): continue

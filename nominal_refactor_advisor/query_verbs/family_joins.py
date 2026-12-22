@@ -47,7 +47,6 @@ class CompanionFamilyJoin:
         return lines
     def to_payload(self) -> dict[str, object]:
         return {'source_family': self.source_family_fqn, 'key_producer': self.key_producer, 'key_is_call': self.key_is_call, 'target_family': self.target_family_fqn, 'lookup_method': self.lookup_method, 'site_file': self.site_file, 'site_line': self.site_line, 'matched_count': self.matched_count, 'missing_count': self.missing_count, 'entries': [entry.to_payload() for entry in self.entries]}
-
 _ShallowNodeProbe = declare_member('_ShallowNodeProbe', (ShallowAstNodeProbe,))
 
 def _name_probe(_node: ast.AST):
@@ -110,12 +109,11 @@ class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.local_classes.add(node.name)
         self.generic_visit(node)
-    def _enter_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         if (params := [arg.arg for arg in node.args.posonlyargs + node.args.args]) and params[0] in _SELF_OR_CLS_NAMES: params = params[1:]
         self._func_stack.append((node.name, tuple(params)))
         self.generic_visit(node)
         self._func_stack.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._enter_function(node)
     def _resolve_enclosing_param(self, arg_name: str) -> tuple[str, int]:
         if not arg_name or not self._func_stack: return ('', -1)
         fn_name, fn_params = self._func_stack[-1]
@@ -251,20 +249,17 @@ def _class_metadata(index: RepositoryQueryIndex, cls_record: QueryClassRecord, a
     meta_cache[cls_record.fqn] = collector
     return collector
 
-def _mro_attrs_and_return(index: RepositoryQueryIndex, member_cls: QueryClassRecord, key_producer: str, ast_cache: dict[str, ast.Module | None], meta_cache: dict[str, _ClassMetadataCollector]) -> tuple[dict[str, str], ast.expr | None]:
-    attrs: dict[str, str] = {}
-    return_expr: ast.expr | None = None
+def _evaluate_member_key(index: RepositoryQueryIndex, member_cls: QueryClassRecord, declared_name: str, key_expr: _DirectKeyExpr, ast_cache: dict[str, ast.Module | None], meta_cache: dict[str, _ClassMetadataCollector]) -> str:
+    if key_expr.attr_name == 'declared_name' and (not key_expr.is_call): return declared_name
+    _attrs: dict[str, str] = {}
+    _return_expr: ast.expr | None = None
     for anc_fqn in index.c3_mro(member_cls.fqn):
         if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
         meta = _class_metadata(index, anc, ast_cache, meta_cache)
-        for attr_name, val in meta.string_attrs.items(): attrs.setdefault(attr_name, val)
-        for attr_name in meta.none_attrs: attrs.setdefault(attr_name, '')
-        if return_expr is None and key_producer in meta.method_returns: return_expr = meta.method_returns[key_producer]
-    return (attrs, return_expr)
-
-def _evaluate_member_key(index: RepositoryQueryIndex, member_cls: QueryClassRecord, declared_name: str, key_expr: _DirectKeyExpr, ast_cache: dict[str, ast.Module | None], meta_cache: dict[str, _ClassMetadataCollector]) -> str:
-    if key_expr.attr_name == 'declared_name' and (not key_expr.is_call): return declared_name
-    attrs, return_expr = _mro_attrs_and_return(index, member_cls, key_expr.attr_name, ast_cache, meta_cache)
+        for attr_name, val in meta.string_attrs.items(): _attrs.setdefault(attr_name, val)
+        for attr_name in meta.none_attrs: _attrs.setdefault(attr_name, '')
+        if _return_expr is None and key_expr.attr_name in meta.method_returns: _return_expr = meta.method_returns[key_expr.attr_name]
+    attrs, return_expr = (_attrs, _return_expr)
     if not key_expr.is_call: return attrs.get(key_expr.attr_name, '')
     if return_expr is None: return ''
     evaluator = _KeyExprEvaluator(declared_name, attrs)

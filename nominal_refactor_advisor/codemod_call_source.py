@@ -49,8 +49,7 @@ class DeclaredCallRewriteABC(DeclaredCallAuthority, ABC):
         replacements = []
         for call in self.selected_calls:
             replacement = self.source_for_call(call)
-            span = self.replacement_span(nodes[call.call.source_span])
-            if self.geometry.span_contains_comment(span): raise ValueError('Call replacement would remove a comment')
+            if self.geometry.span_contains_comment((span := self.replacement_span(nodes[call.call.source_span]))): raise ValueError('Call replacement would remove a comment')
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=replacement))
         return tuple(replacements)
 

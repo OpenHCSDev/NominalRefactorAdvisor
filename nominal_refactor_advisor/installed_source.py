@@ -24,8 +24,6 @@ class InstalledModule:
     _virtual_env: ClassVar[ContextVar[str | None]] = ACTIVE_VIRTUAL_ENV
     _family_items_cache: ClassVar[dict[tuple[str, type[CollectedFamily[object]], bool, Path | None, str | None, Path | None], tuple[object, ...] | None]] = {}
     @classmethod
-    def _default_family_cache_dir(cls) -> Path | None: return ParseCacheDirectory(parse_cache_dir=advisor_cache_layout.parse_cache_dir(), use_parse_cache=True).collected_family_cache_dir
-    @classmethod
     def current_repo_root(cls) -> Path | None: return cls._repo_root.get()
     @classmethod
     def current_virtual_env(cls) -> str | None: return current_virtual_env()
@@ -36,7 +34,7 @@ class InstalledModule:
         try: yield
         finally: cls._virtual_env.reset(token)
     @classmethod
-    def current_family_cache_dir(cls) -> Path | None: return cls._family_cache_dir.get() if cls._family_cache_dir_explicit.get() else cls._default_family_cache_dir()
+    def current_family_cache_dir(cls) -> Path | None: return cls._family_cache_dir.get() if cls._family_cache_dir_explicit.get() else ParseCacheDirectory(parse_cache_dir=advisor_cache_layout.parse_cache_dir(), use_parse_cache=True).collected_family_cache_dir
     @classmethod
     @contextmanager
     def cached_in(cls, family_cache_dir: Path | None, *, scanned: Path) -> Iterator[None]:

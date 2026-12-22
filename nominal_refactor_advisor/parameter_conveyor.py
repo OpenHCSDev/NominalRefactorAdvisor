@@ -112,28 +112,27 @@ class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParam
             authority_by_symbol[edge.authority.class_symbol] = edge.authority
         for authority_symbol, root_edges in roots_by_authority.items():
             authority = authority_by_symbol[authority_symbol]
-            participant_symbols, forwarding_edges = self._reachable_participants(authority, tuple(root_edges))
+            _root_edges = tuple(root_edges)
+            participants = {_edge.callee_symbol for _edge in _root_edges}
+            pending: deque[ParameterConveyorCallEdge] = deque(_root_edges)
+            visited_mappings: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
+            edges: dict[tuple[CompactFunctionCallIdentity, tuple[tuple[str, str], ...]], ForwardedProductCallEdge] = {}
+            while pending:
+                if (mapping_identity := ((caller_symbol := (incoming_edge := pending.popleft()).callee_symbol), (caller_mapping := incoming_edge.field_mapping))) in visited_mappings: continue
+                visited_mappings.add(mapping_identity)
+                caller_parameters_by_field = dict(caller_mapping)
+                for call_edge in self.calls_by_value_projection.get((caller_symbol, LexicalValueReference(caller_parameters_by_field[authority.field_names[0]])), ()):
+                    if (_edge := self._forwarded_edge(authority, call_edge, caller_parameters_by_field)) is None: continue
+                    edges[self.call_identity(call_edge), _edge.field_mapping] = _edge
+                    if _edge.callee_symbol not in participants: participants.add(_edge.callee_symbol)
+                    pending.append(_edge)
+            participant_symbols, forwarding_edges = (frozenset(participants), tuple(edges.values()))
             seeds.append(_ParameterConveyorComponentSeed(authority=authority, participant_symbols=participant_symbols, root_edges=tuple(root_edges), forwarding_edges=forwarding_edges))
         seeds = tuple(seeds)
         authority_symbols_by_participant: dict[str, set[str]] = defaultdict(set)
         for seed in seeds:
             for participant_symbol in seed.participant_symbols: authority_symbols_by_participant[participant_symbol].add(seed.authority.class_symbol)
         return tuple((self._assessed_component(seed, authority_symbols_by_participant) for seed in seeds))
-    def _reachable_participants(self, authority: CompactProductAuthority, root_edges: tuple[ConstructedProductCallEdge, ...]) -> tuple[frozenset[str], tuple[ForwardedProductCallEdge, ...]]:
-        participants = {edge.callee_symbol for edge in root_edges}
-        pending: deque[ParameterConveyorCallEdge] = deque(root_edges)
-        visited_mappings: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
-        edges: dict[tuple[CompactFunctionCallIdentity, tuple[tuple[str, str], ...]], ForwardedProductCallEdge] = {}
-        while pending:
-            if (mapping_identity := ((caller_symbol := (incoming_edge := pending.popleft()).callee_symbol), (caller_mapping := incoming_edge.field_mapping))) in visited_mappings: continue
-            visited_mappings.add(mapping_identity)
-            caller_parameters_by_field = dict(caller_mapping)
-            for call_edge in self.calls_by_value_projection.get((caller_symbol, LexicalValueReference(caller_parameters_by_field[authority.field_names[0]])), ()):
-                if (edge := self._forwarded_edge(authority, call_edge, caller_parameters_by_field)) is None: continue
-                edges[self.call_identity(call_edge), edge.field_mapping] = edge
-                if edge.callee_symbol not in participants: participants.add(edge.callee_symbol)
-                pending.append(edge)
-        return (frozenset(participants), tuple(edges.values()))
     def _constructed_edge(self, construction: CompactResolvedProductConstruction, call_edge: CompactResolvedFunctionCall, construction_arguments: dict[str, CompactValueUse]) -> ConstructedProductCallEdge | None:
         if call_edge.context.owner_symbol != construction.context.owner_symbol or (field_bindings := self._field_bindings(construction.authority, call_edge, {field_name: frozenset((*construction_arguments[field_name].reference_equivalents_in(construction.context.flow), LexicalValueReference(construction.construction.result_binding.root_name, (*construction.construction.result_binding.attribute_path, field_name)))) for field_name in construction.authority.field_names})) is None:
             return None
@@ -165,8 +164,28 @@ class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParam
         for edge in edges: field_mappings_by_participant[edge.callee_symbol].add(edge.field_mapping)
         exact_field_mapping_by_participant = {participant_symbol: next(iter(mappings)) for participant_symbol, mappings in field_mappings_by_participant.items() if len(mappings) == 1}
         callable_component = self.repository.callable_component_authority_proof({participant_symbol: frozenset((parameter_name for _field_name, parameter_name in exact_field_mapping_by_participant.get(participant_symbol, ()))) for participant_symbol in participant_symbols}, component_call_ids)
-        open_alias_call_ids, unresolved_product_call_ids = self._participant_product_call_hazards(participants, component_call_ids, exact_field_mapping_by_participant)
-        root_open_alias_ids, unresolved_root_call_ids = self._root_call_hazards(seed.authority, seed.root_edges)
+        _open_alias_call_ids: set[str] = set()
+        unresolved_call_ids: set[str] = set()
+        for _participant in participants:
+            if (caller_mapping := exact_field_mapping_by_participant.get(_participant.symbol)) is None: continue
+            product_projection = ParameterConveyorProductProjection.from_field_mapping(caller_mapping)
+            for resolution in self.resolutions_by_owner.get(_participant.symbol, ()):
+                if self._raw_call_identity(resolution.context, resolution.call) not in component_call_ids:
+                    self._record_call_hazard(product_projection, resolution, _open_alias_call_ids, unresolved_call_ids, source_alias_is_open=False)
+        open_alias_call_ids, unresolved_product_call_ids = (_open_alias_call_ids, unresolved_call_ids)
+        exact_root_identities = frozenset(((self.call_identity(_edge.resolved_call), _edge.construction.call.position) for _edge in seed.root_edges))
+        _open_alias_call_ids_2: set[str] = set()
+        _unresolved_call_ids: set[str] = set()
+        for construction in self.constructions_by_class.get(seed.authority.class_symbol, ()):
+            if frozenset((construction_arguments := construction.construction.field_values)) != frozenset(seed.authority.field_names): continue
+            construction_origin_resolutions = {field_name: value.origin_in(construction.context.flow) for field_name in seed.authority.field_names if (value := construction_arguments[field_name]).lexical_reference is not None}
+            if len(construction_origin_resolutions) != len(seed.authority.field_names): continue
+            _product_projection = ParameterConveyorProductProjection(tuple(((field_name, frozenset((construction_arguments[field_name].lexical_reference, *origin_resolution.possible_origins))) for field_name, origin_resolution in construction_origin_resolutions.items())))
+            construction_alias_is_open = any((_resolution.exact_origin is None for _resolution in construction_origin_resolutions.values()))
+            for _resolution in self.resolutions_by_owner.get(construction.context.owner_symbol, ()):
+                if not (not construction.call.position.dominates(_resolution.call.position) or (self._raw_call_identity(_resolution.context, _resolution.call), construction.call.position) in exact_root_identities):
+                    self._record_call_hazard(_product_projection, _resolution, _open_alias_call_ids_2, _unresolved_call_ids, source_alias_is_open=construction_alias_is_open)
+        root_open_alias_ids, unresolved_root_call_ids = (_open_alias_call_ids_2, _unresolved_call_ids)
         open_alias_call_ids.update(root_open_alias_ids)
         unresolved_product_call_ids.update(unresolved_root_call_ids)
         incomplete_consumption_symbols = {participant.symbol for participant in participants if participant.symbol not in exact_field_mapping_by_participant or not frozenset((parameter_name for _field_name, parameter_name in exact_field_mapping_by_participant[participant.symbol])).issubset(participant.context.flow.loaded_value_root_names)}
@@ -177,30 +196,6 @@ class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParam
         root_edges_by_call: dict[CompactFunctionCallIdentity, list[ConstructedProductCallEdge]] = defaultdict(list)
         for root_edge in seed.root_edges: root_edges_by_call[self.call_identity(root_edge.resolved_call)].append(root_edge)
         return ClosedParameterConveyorComponent(authority=seed.authority, participants=participants, root_edges=seed.root_edges, forwarding_edges=seed.forwarding_edges, proof=ClosedParameterConveyorAuthorityProof(authority_symbols=authority_symbols, authority_field_names=seed.authority.field_names, projected_field_names_by_edge=tuple((edge.field_names for edge in edges)), non_injective_edge_ids=tuple((self._edge_display_id(edge) for edge in edges if len({binding.parameter_name for binding in edge.field_bindings}) != len(edge.field_bindings))), ambiguous_root_call_ids=tuple((self._edge_display_id(root_edges[0]) for root_edges in root_edges_by_call.values() if len(root_edges) != 1)), incompletely_consuming_participant_symbols=tuple(sorted(incomplete_consumption_symbols)), open_value_alias_call_ids=tuple(sorted(open_alias_call_ids)), unresolved_complete_product_call_ids=tuple(sorted(unresolved_product_call_ids)), conflicting_mapping_symbols=tuple(sorted((participant_symbol for participant_symbol in participant_symbols if len(authority_symbols_by_participant[participant_symbol]) > 1 or len(field_mappings_by_participant[participant_symbol]) > 1))), non_dominating_root_symbols=tuple(sorted({edge.construction.context.owner_symbol for edge in seed.root_edges if not edge.carrier_binding_is_local or not edge.carrier_binding_dominates_call})), mutated_binding_symbols=tuple(sorted(mutated_binding_symbols)), observed_root_carrier_symbols=tuple(sorted({edge.construction.context.owner_symbol for edge in seed.root_edges if not edge.carrier_binding_is_unobserved})), reevaluated_source_expression_symbols=tuple(sorted({edge.construction.context.owner_symbol for edge in seed.root_edges if not edge.source_values_are_stable_local_loads})), callable_component=callable_component, batch_compression_delta=compression_delta))
-    def _participant_product_call_hazards(self, participants: tuple[CarrierCollapseParticipant, ...], component_call_ids: frozenset[CompactFunctionCallIdentity], field_mapping_by_participant: dict[str, tuple[tuple[str, str], ...]]) -> tuple[set[str], set[str]]:
-        open_alias_call_ids: set[str] = set()
-        unresolved_call_ids: set[str] = set()
-        for participant in participants:
-            if (caller_mapping := field_mapping_by_participant.get(participant.symbol)) is None: continue
-            product_projection = ParameterConveyorProductProjection.from_field_mapping(caller_mapping)
-            for resolution in self.resolutions_by_owner.get(participant.symbol, ()):
-                if self._raw_call_identity(resolution.context, resolution.call) not in component_call_ids:
-                    self._record_call_hazard(product_projection, resolution, open_alias_call_ids, unresolved_call_ids, source_alias_is_open=False)
-        return (open_alias_call_ids, unresolved_call_ids)
-    def _root_call_hazards(self, authority: CompactProductAuthority, exact_root_edges: tuple[ConstructedProductCallEdge, ...]) -> tuple[set[str], set[str]]:
-        exact_root_identities = frozenset(((self.call_identity(edge.resolved_call), edge.construction.call.position) for edge in exact_root_edges))
-        open_alias_call_ids: set[str] = set()
-        unresolved_call_ids: set[str] = set()
-        for construction in self.constructions_by_class.get(authority.class_symbol, ()):
-            if frozenset((construction_arguments := construction.construction.field_values)) != frozenset(authority.field_names): continue
-            construction_origin_resolutions = {field_name: value.origin_in(construction.context.flow) for field_name in authority.field_names if (value := construction_arguments[field_name]).lexical_reference is not None}
-            if len(construction_origin_resolutions) != len(authority.field_names): continue
-            product_projection = ParameterConveyorProductProjection(tuple(((field_name, frozenset((construction_arguments[field_name].lexical_reference, *origin_resolution.possible_origins))) for field_name, origin_resolution in construction_origin_resolutions.items())))
-            construction_alias_is_open = any((resolution.exact_origin is None for resolution in construction_origin_resolutions.values()))
-            for resolution in self.resolutions_by_owner.get(construction.context.owner_symbol, ()):
-                if not (not construction.call.position.dominates(resolution.call.position) or (self._raw_call_identity(resolution.context, resolution.call), construction.call.position) in exact_root_identities):
-                    self._record_call_hazard(product_projection, resolution, open_alias_call_ids, unresolved_call_ids, source_alias_is_open=construction_alias_is_open)
-        return (open_alias_call_ids, unresolved_call_ids)
     @staticmethod
     def _record_call_hazard(product_projection: ParameterConveyorProductProjection, resolution: CompactFunctionCallResolution, open_alias_call_ids: set[str], unresolved_call_ids: set[str], *, source_alias_is_open: bool) -> None:
         if not product_projection.is_covered_by(resolution.possible_argument_origins): return

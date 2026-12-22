@@ -128,8 +128,7 @@ class EnumSubsetSemanticMirrorRecipeBuilder(MappingSemanticMirrorRecipeBuilder, 
         except ValueError: return None
         return operation
     def recipe(self) -> RefactorRecipe | None:
-        operation = self.proven_operation
-        return None if operation is None or self.targets is None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-derive-enum-subset-mapping', reason='Move enum subset projection behind the enum authority.').with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.ENUM)).with_operation(operation)
+        return None if (operation := self.proven_operation) is None or self.targets is None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-derive-enum-subset-mapping', reason='Move enum subset projection behind the enum authority.').with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.ENUM)).with_operation(operation)
     def rejection_reason(self) -> str:
         if (operation := self.candidate_operation) is None: return 'semantic mirror finding does not resolve one enum authority and one projection module'
         try: operation.required_derivation(self)

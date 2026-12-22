@@ -14,39 +14,17 @@ from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFam
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeActionKey
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeActionKey, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
-from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 from typing import ClassVar
 CompactMethodSuperSite = declare_record('CompactMethodSuperSite', [('class_qualname', 'str'), ('method_name', 'str'), ('is_abstract', 'bool'), ('is_multi_parent', 'bool'), ('super_called_methods', 'frozenset[str]'), ('direct_class_calls', 'tuple[tuple[str, str], ...]'), ('called_own_helpers', 'frozenset[str]')], _bases=(RestatingSite,))
 CompactMethodSuperModule = declare_record('CompactMethodSuperModule', [('sites', 'tuple[CompactMethodSuperSite, ...]')], _bases=(RestatingSiteModule,))
 _SUPER_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom, ast.alias, ast.arg))
-
-def _extract_method_super_facts(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[frozenset[str], tuple[tuple[str, str], ...], frozenset[str]]:
-    receiver = _receiver_name(func)
-    func_name = func.name
-    super_methods: set[str] = set()
-    direct_calls: set[tuple[str, str]] = set()
-    called_own_helpers: set[str] = set()
-    skip_types = _SUPER_SKIP_TYPES
-    iter_children = ast.iter_child_nodes
-    stack: list[ast.AST] = list(func.body)
-    while stack:
-        if (node_type := type((node := stack.pop()))) in skip_types: continue
-        if node_type is ast.Call:
-            match node:
-                case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr_name)): super_methods.add(attr_name)
-                case ast.Call(func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)): direct_calls.add((owner_name, attr_name))
-        elif node_type is ast.Attribute:
-            assert isinstance(node, ast.Attribute)
-            if receiver and node.attr != func_name and (type((value := node.value)) is ast.Name) and (value.id == receiver) and (type(node.ctx) is ast.Load): called_own_helpers.add(node.attr)
-        stack.extend(iter_children(node))
-    return (frozenset(super_methods), tuple(sorted(direct_calls)), frozenset(called_own_helpers))
 
 class _SeveredSuperModuleCollector(ShallowMethodVisitor):
     def __init__(self, parsed_module: ParsedModule) -> None:
@@ -60,7 +38,26 @@ class _SeveredSuperModuleCollector(ShallowMethodVisitor):
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if not self._class_stack: return
         qual = '.'.join((name for name, _ in self._class_stack))
-        super_methods, direct_calls, called_own_helpers = _extract_method_super_facts(node)
+        func = node
+        receiver = _receiver_name(func)
+        func_name = func.name
+        _super_methods: set[str] = set()
+        _direct_calls: set[tuple[str, str]] = set()
+        _called_own_helpers: set[str] = set()
+        skip_types = _SUPER_SKIP_TYPES
+        iter_children = ast.iter_child_nodes
+        stack: list[ast.AST] = list(func.body)
+        while stack:
+            if (node_type := type((_node := stack.pop()))) in skip_types: continue
+            if node_type is ast.Call:
+                match _node:
+                    case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr_name)): _super_methods.add(attr_name)
+                    case ast.Call(func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)): _direct_calls.add((owner_name, attr_name))
+            elif node_type is ast.Attribute:
+                assert isinstance(_node, ast.Attribute)
+                if receiver and _node.attr != func_name and (type((value := _node.value)) is ast.Name) and (value.id == receiver) and (type(_node.ctx) is ast.Load): _called_own_helpers.add(_node.attr)
+            stack.extend(iter_children(_node))
+        super_methods, direct_calls, called_own_helpers = (frozenset(_super_methods), tuple(sorted(_direct_calls)), frozenset(_called_own_helpers))
         self.sites.append(CompactMethodSuperSite(file_path=self._module.file_path, lineno=node.lineno, symbol=f'{self._module.module_name}.{qual}.{node.name}', group=f'{self._module.module_name}.{qual}', detail=(node.name,), class_qualname=qual, method_name=node.name, is_abstract=_is_abstract_method(node), is_multi_parent=self._class_stack[-1][1], super_called_methods=super_methods, direct_class_calls=direct_calls, called_own_helpers=called_own_helpers))
 
 class SeveredCooperativeSuperProjectionFamily(RestatingSiteFamily[CompactMethodSuperModule]):
@@ -136,18 +133,16 @@ class SeveredCooperativeSuperDetector(SourceContextFindingRecipeSynthesizer, Nom
         if not (target_symbols := frozenset((sym for sym, indexed in class_index.classes_by_symbol.items() if indexed.file_path in target_paths))): return {}
         candidate_subs: set[str] = set(target_symbols)
         for sym in target_symbols: candidate_subs.update(class_index.descendant_symbols(sym))
-        ancestor_symbols: set[str] = {_item for sub in candidate_subs for _item in class_index.ancestor_symbols(sub)}
-        return {} if not ancestor_symbols else {SeveredCooperativeSuperProjectionFamily: scope_context.module_names_for_symbols(candidate_subs | ancestor_symbols)}
+        return {} if not (ancestor_symbols := {_item for sub in candidate_subs for _item in class_index.ancestor_symbols(sub)}) else {SeveredCooperativeSuperProjectionFamily: scope_context.module_names_for_symbols(candidate_subs | ancestor_symbols)}
     module_projection_families = (SeveredCooperativeSuperProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.SEVERED_COOPERATIVE_SUPER, 'Subclass override severs inherited cooperative mixin `super()` chain (IMPL-12)', 'A class inherits a pure cooperative capability mixin whose method chains through `super()`, yet overrides that method without invoking `super()` (directly or through a helper) or delegating to the mixin — silently turning the inherited mixin method into dead code in C3 MRO.', 'restore cooperative `super()` chaining or move the subclass specialization to a dedicated hook', 'concrete subclass overriding a method implemented by an inherited cooperative MI mixin without reaching `super()`', (CapabilityTag.MRO_ORDERING, CapabilityTag.PROVENANCE), (ObservationTag.CLASS_FAMILY,))
-    def _findings_from_sites(self, sites: Sequence[SeveredCooperativeSuperSite]) -> list[RefactorFinding]:
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        sites = _find_severed_supers_from_compact(CompactClassFamilyIndex.require(context), SeveredCooperativeSuperProjectionFamily.modules_in(projections_by_family))
         findings: list[RefactorFinding] = []
         for site in sites:
             spec = site.spec
             findings.append(self.build_finding(f'`{spec.subclass_qualname}.{spec.method_name}` overrides `{spec.method_name}` without calling `super().{spec.method_name}()` or `{spec.mixin_qualname}.{spec.method_name}()`, silently severing inherited cooperative mixin `{spec.mixin_qualname}` from C3 MRO (IMPL-12).', (SourceLocation(spec.file_path, spec.line, f'{spec.subclass_qualname}.{spec.method_name}'), SourceLocation(site.mixin_file_path, site.mixin_method_line, f'{spec.mixin_qualname}.{spec.method_name}'))))
         return findings
-    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        return self._findings_from_sites(_find_severed_supers_from_compact(CompactClassFamilyIndex.require(context), SeveredCooperativeSuperProjectionFamily.modules_in(projections_by_family)))
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]: return FindingRecipeActionKey.from_finding_file_subjects(finding, (((primary := finding.evidence[0]).file_path, f'{primary.symbol}@{primary.line}'),))
     missing_context_reason: ClassVar[str] = 'restoring cooperative super() requires subclass and mixin evidence locations'
     min_evidence_count = 2

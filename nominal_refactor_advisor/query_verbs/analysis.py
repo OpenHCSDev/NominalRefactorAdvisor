@@ -350,11 +350,6 @@ def _score_motif_pair(prof_a: _ScopeMotifProfile, prof_b: _ScopeMotifProfile, *,
 
 def _candidate_joins_seed_cluster(*, seed_neighbours: int, strong_edge: float, shares_sole_kernel: bool, min_similarity: float) -> bool: return seed_neighbours >= 2 or strong_edge >= min_similarity + 0.08 or shares_sole_kernel
 
-def _summarize_cluster_holes(member_profs: Sequence[_ScopeMotifProfile], shared_ops: Sequence[str]) -> tuple[str, ...]:
-    shared_set = set(shared_ops)
-    holes: list[str] = [f"{prof.scope_fqn.rsplit('.', 1)[-1]}: +{', +'.join(extras[:4])}" for prof in member_profs[:5] if (extras := sorted(prof.op_set - shared_set))]
-    return ('identical op-set (parameter/literal-only variation)',) if not holes else tuple(holes)
-
 def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str, min_ops: int, min_similarity: float, min_cluster: int, convergent_only: bool, edge_scope: type[_MotifEdgeScope], profiles: Sequence[_ScopeMotifProfile] | None=None, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None, cache_dir: Path | None=None) -> list[_MotifClusterRow]:
     if (n_scopes := len((profiles := (list(profiles) if profiles is not None else _extract_scope_motifs(index, subtrees, min_ops=min_ops))))) < 2: return []
     df: Counter[str] = Counter()
@@ -448,7 +443,9 @@ def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequenc
         for prof in member_profs[:4]:
             if (label := (f"{prof.enclosing_cls.rsplit('.', 1)[-1]}.{prof.method_name}" if prof.enclosing_cls else prof.method_name)) not in hint_targets: hint_targets.append(label)
         codemod_hint = SymbolQueryVerb.example_command(targets=tuple(hint_targets[:3]), root_override=str(index.root), source=True)
-        differing_holes = _summarize_cluster_holes(member_profs, shared_ops)
+        shared_set = set(shared_ops)
+        holes: list[str] = [f"{_prof.scope_fqn.rsplit('.', 1)[-1]}: +{', +'.join(extras[:4])}" for _prof in member_profs[:5] if (extras := sorted(_prof.op_set - shared_set))]
+        differing_holes = ('identical op-set (parameter/literal-only variation)',) if not holes else tuple(holes)
         pending_rows.append((f'{lead.rel_file}:{lead.line}', relation_cls.label, relation_detail, relation_cls.included_under(convergent_only=True), round(seed_score, 2), len(member_profs), shared_ops, shared_loop_ops, sole_loop_kernels, tuple(member_rows), codemod_hint, differing_holes))
     resolved_cache_dir = cache_dir if cache_dir is not None else advisor_cache_layout.analysis_cache_dir()
     region_matches = match_cluster_statement_regions_cached(index, [[scope_fqn for scope_fqn, _loc, _callers in item[9]] for item in pending_rows], locator_cache=locator_cache if locator_cache is not None else {}, cache_dir=resolved_cache_dir)

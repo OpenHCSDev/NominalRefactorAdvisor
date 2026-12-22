@@ -14,13 +14,13 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.collapse_mixin import _CollapseAstProbe, _bindings_for_parsed_module, _class_line_bounds, _non_direct_import_refusal_reason, _string_import_refusal_reason
+from nominal_refactor_advisor.refactors.collapse_mixin import _bindings_for_parsed_module, _class_line_bounds, _non_direct_import_refusal_reason, _string_import_refusal_reason
 from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _import_from_remaining_line
 from nominal_refactor_advisor.refactors.horizontal_collapse import _ModuleRefRewriteVisitor, _TextSpanEdit, _coalesce_line_span_edits, _import_from_matches_module
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind, _DECORATOR_BINDINGS
 from nominal_refactor_advisor.registration_facets import _string_constant
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-from nominal_refactor_advisor.semantic_match import as_ast, is_store_context, name_id
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin, visit_children
+from nominal_refactor_advisor.semantic_match import as_ast, is_store_context, name_id, is_load_context
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _DISALLOWED_METHOD_DECORATORS: frozenset[str] = frozenset({'property', 'cached_property', 'abstractmethod', 'abstractclassmethod', 'abstractstaticmethod'})
 _PASSTHROUGH_METHOD_DECORATORS: frozenset[str] = frozenset({'cache', 'lru_cache'})
@@ -42,36 +42,17 @@ def _prefixed_member_name(prefix: str, member_name: str) -> str:
 # Zero-type-check AST probe for stateless namespace-class inspection
 # ---------------------------------------------------------------------------
 
-class _NamespaceAstProbe:
-    @staticmethod
-    def is_empty_sequence(node: ast.AST) -> bool: return (seq := (as_ast(node, ast.Tuple) or as_ast(node, ast.List))) is not None and (not seq.elts)
-    @staticmethod
-    def is_store_ctx(ctx: ast.expr_context) -> bool: return is_store_context(ctx)
-    @staticmethod
-    def as_import(node: ast.AST) -> ast.Import | None: return as_ast(node, ast.Import)
-    @staticmethod
-    def simple_attr(node: ast.AST) -> tuple[str, str] | None: return None if (attr := as_ast(node, ast.Attribute)) is None else (base, attr.attr) if (base := name_id(attr.value)) else None
-    @staticmethod
-    def zero_arg_call(node: ast.AST) -> tuple[str, tuple[str, str] | None]: return ('', None) if (call := as_ast(node, ast.Call)) is None or call.args or call.keywords else (callee, None) if (callee := name_id(call.func)) else ('', _NamespaceAstProbe.simple_attr(call.func))
-    @staticmethod
-    def decorator_terminal(dec: ast.expr) -> tuple[str, str]:
-        return (bare, bare) if (bare := name_id((target := (dec if (call := as_ast(dec, ast.Call)) is None else call.func)))) is not None else (attr.attr, f'{base}.{attr.attr}' if (base := name_id(attr.value)) else attr.attr) if (attr := as_ast(target, ast.Attribute)) is not None else ('', '')
-    @staticmethod
-    def classvar_info(ann: ast.expr) -> tuple[bool, ast.expr | None]:
-        if (bare := name_id(ann)) is not None: return (bare == 'ClassVar', None)
-        if (attr := as_ast(ann, ast.Attribute)) is not None: return (attr.attr == 'ClassVar', None)
-        if (sub := as_ast(ann, ast.Subscript)) is not None:
-            term, _ = _NamespaceAstProbe.decorator_terminal(sub.value)
-            if term == 'ClassVar': return (True, sub.slice)
-        return (False, None)
-    @staticmethod
-    def top_level_class_defs(tree: ast.Module) -> dict[int, ast.ClassDef]: return {cls.lineno: cls for stmt in tree.body if (cls := as_ast(stmt, ast.ClassDef)) is not None}
-
-def top_level_class_defs_by_line(tree: ast.Module) -> dict[int, ast.ClassDef]: return _NamespaceAstProbe().top_level_class_defs(tree)
-
-def _is_load_ctx(ctx: ast.expr_context) -> bool: return _CollapseAstProbe().is_load_ctx(ctx)
-def _is_store_ctx(ctx: ast.expr_context) -> bool: return _NamespaceAstProbe().is_store_ctx(ctx)
-def _decorator_terminal(dec: ast.expr) -> tuple[str, str]: return _NamespaceAstProbe().decorator_terminal(dec)
+def _is_empty_sequence(node: ast.AST) -> bool: return (seq := (as_ast(node, ast.Tuple) or as_ast(node, ast.List))) is not None and (not seq.elts)
+def _simple_attr(node: ast.AST) -> tuple[str, str] | None: return None if (attr := as_ast(node, ast.Attribute)) is None else (base, attr.attr) if (base := name_id(attr.value)) else None
+def _zero_arg_call(node: ast.AST) -> tuple[str, tuple[str, str] | None]: return ('', None) if (call := as_ast(node, ast.Call)) is None or call.args or call.keywords else (callee, None) if (callee := name_id(call.func)) else ('', _simple_attr(call.func))
+def _decorator_terminal(dec: ast.expr) -> tuple[str, str]: return (bare, bare) if (bare := name_id((target := (dec if (call := as_ast(dec, ast.Call)) is None else call.func)))) is not None else (attr.attr, f'{base}.{attr.attr}' if (base := name_id(attr.value)) else attr.attr) if (attr := as_ast(target, ast.Attribute)) is not None else ('', '')
+def _classvar_info(ann: ast.expr) -> tuple[bool, ast.expr | None]:
+    if (bare := name_id(ann)) is not None: return (bare == 'ClassVar', None)
+    if (attr := as_ast(ann, ast.Attribute)) is not None: return (attr.attr == 'ClassVar', None)
+    if (sub := as_ast(ann, ast.Subscript)) is not None and _decorator_terminal(sub.value)[0] == 'ClassVar': return (True, sub.slice)
+    return (False, None)
+def top_level_class_defs_by_line(tree: ast.Module) -> dict[int, ast.ClassDef]: return {cls.lineno: cls for stmt in tree.body if (cls := as_ast(stmt, ast.ClassDef)) is not None}
+def _is_load_ctx(ctx: ast.expr_context) -> bool: return is_load_context(ctx)
 NamespaceMemberSpec = declare_record('NamespaceMemberSpec', [('name', 'str'), ('stmt', 'ast.stmt'), ('receiver_param', 'str', ''), ('strip_decorator_lines', 'tuple[int, ...]', ()), ('func_node', 'ast.FunctionDef | ast.AsyncFunctionDef | None', None), ('value_expr', 'ast.expr | None', None), ('ann_node', 'ast.expr | None', None), ('classvar_slice', 'ast.expr | None', None)], slots=True, namespace={'for_method': classmethod(lambda cls, node, *, receiver_param, strip_decorator_lines: cls(name=node.name, stmt=node, receiver_param=receiver_param, strip_decorator_lines=strip_decorator_lines, func_node=node)), 'for_constant': classmethod(lambda cls, name, stmt, *, value_expr, ann_node=None, classvar_slice=None: cls(name=name, stmt=stmt, value_expr=value_expr, ann_node=ann_node, classvar_slice=classvar_slice))})
 NamespaceClassInspection = declare_record('NamespaceClassInspection', [('ok', 'bool'), ('reason', 'str'), ('is_dataclass', 'bool'), ('members', 'tuple[NamespaceMemberSpec, ...]'), ('method_count', 'int'), ('constant_count', 'int')], slots=True)
 
@@ -126,11 +107,11 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
         if len(node.targets) != 1:
             self.refusal = f'multi-target assignment at line {node.lineno}'
             return
-        if not (target_name := (_CollapseAstProbe().name_id(node.targets[0]) or '')):
+        if not (target_name := (name_id(node.targets[0]) or '')):
             self.refusal = f'non-simple assignment target at line {node.lineno}'
             return
         if target_name == '__slots__':
-            if not _NamespaceAstProbe().is_empty_sequence(node.value): self.refusal = 'declares non-empty `__slots__` (instance state)'
+            if not _is_empty_sequence(node.value): self.refusal = 'declares non-empty `__slots__` (instance state)'
             return
         if target_name.startswith('__') and target_name.endswith('__'):
             self.refusal = f'declares dunder attribute `{target_name}`'
@@ -139,13 +120,13 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.constant_count += 1
         self.members.append(NamespaceMemberSpec.for_constant(target_name, node, value_expr=node.value))
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if not (target_name := (_CollapseAstProbe().name_id(node.target) or '')):
+        if not (target_name := (name_id(node.target) or '')):
             self.refusal = f'non-simple annotated target at line {node.lineno}'
             return
         if target_name.startswith('__') and target_name.endswith('__'):
             self.refusal = f'declares dunder attribute `{target_name}`'
             return
-        is_classvar, cv_slice = _NamespaceAstProbe().classvar_info(node.annotation)
+        is_classvar, cv_slice = _classvar_info(node.annotation)
         if self._is_dataclass and (not is_classvar):
             self.refusal = f'declares dataclass instance field `{target_name}`'
             return
@@ -182,12 +163,12 @@ class _MethodBodySafetyAndRewriteProbe(FunctionDefVisitorMixin, ast.NodeVisitor)
         self.generic_visit(node)
         self._nested_depth -= 1
     def visit_Call(self, node: ast.Call) -> None:
-        if _CollapseAstProbe().name_id(node.func) == 'super':
+        if name_id(node.func) == 'super':
             self.refusal = f'calls `super()` at line {node.lineno}'
             return
         self.generic_visit(node)
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        base = _CollapseAstProbe().name_id(node.value) or ''
+        base = name_id(node.value) or ''
         if self._receiver and base == self._receiver:
             if not _is_load_ctx(node.ctx):
                 self.refusal = f'mutates `{self._receiver}.{node.attr}` at line {node.lineno}'
@@ -212,7 +193,7 @@ class _MethodBodySafetyAndRewriteProbe(FunctionDefVisitorMixin, ast.NodeVisitor)
                 return
             self.span_edits.append(_TextSpanEdit.for_node(node, self._name_map[node.attr]))
             return
-        callee_name, _callee_attr = _NamespaceAstProbe().zero_arg_call(node.value)
+        callee_name, _callee_attr = _zero_arg_call(node.value)
         if callee_name == self._class_name:
             if not _is_load_ctx(node.ctx):
                 self.refusal = f'mutates `{self._class_name}().{node.attr}` at line {node.lineno}'
@@ -243,7 +224,7 @@ class _ConstantRhsRewriteProbe(ast.NodeVisitor):
         if self.refusal: return
         super().visit(node)
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if (_CollapseAstProbe().name_id(node.value) or '') == self._class_name:
+        if (name_id(node.value) or '') == self._class_name:
             if node.attr not in self._own or not _is_load_ctx(node.ctx):
                 self.refusal = f'unsupported `{self._class_name}.{node.attr}` in constant at line {node.lineno}'
                 return
@@ -279,7 +260,7 @@ def inspect_namespace_class_node(cls_node: ast.ClassDef) -> NamespaceClassInspec
     if cls_node.keywords: return NamespaceClassInspection(False, 'has class keywords/metaclass', False, (), 0, 0)
     if cls_node.bases:
         if len(cls_node.bases) != 1: return NamespaceClassInspection(False, 'inherits base classes', False, (), 0, 0)
-        if (_CollapseAstProbe().name_id(cls_node.bases[0]) or '') != 'object': return NamespaceClassInspection(False, 'inherits non-object base class', False, (), 0, 0)
+        if (name_id(cls_node.bases[0]) or '') != 'object': return NamespaceClassInspection(False, 'inherits non-object base class', False, (), 0, 0)
     is_dataclass = False
     for dec in cls_node.decorator_list:
         term, dotted = _decorator_terminal(dec)
@@ -339,7 +320,7 @@ class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
         self.used_members: set[str] = set()
         self.used_via_local: set[str] = set()
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if (base_id := (_CollapseAstProbe().name_id(node.value) or '')) in self._local_names:
+        if (base_id := (name_id(node.value) or '')) in self._local_names:
             if not _is_load_ctx(node.ctx):
                 self.unsafe_reason = f'mutates `{base_id}.{node.attr}` at line {node.lineno}'
                 return
@@ -353,7 +334,7 @@ class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
             self.used_via_local.add(node.attr)
             self.span_edits.append(_TextSpanEdit.for_node(node, self._name_map[node.attr]))
             return
-        callee_name, callee_attr = _NamespaceAstProbe().zero_arg_call(node.value)
+        callee_name, callee_attr = _zero_arg_call(node.value)
         if callee_name in self._local_names:
             if not _is_load_ctx(node.ctx):
                 self.unsafe_reason = f'mutates `{callee_name}().{node.attr}` at line {node.lineno}'
@@ -380,7 +361,7 @@ class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
                 self.used_members.add(node.attr)
                 self.span_edits.append(_TextSpanEdit.for_node(node, f'{mod_name}.{self._name_map[node.attr]}'))
                 return
-        if (pair := _NamespaceAstProbe().simple_attr(node.value)):
+        if (pair := _simple_attr(node.value)):
             mod_name, attr_cls = pair
             if mod_name in self._mod_aliases and attr_cls == self._class_name:
                 if not _is_load_ctx(node.ctx) or node.attr not in self._own:
@@ -407,26 +388,35 @@ class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
     def _check_string_annotation(self, ann: ast.expr) -> None:
         if (_probe_hit := _string_annotation_ref_probe_fn(ann, self._local_names)): self.unsafe_reason = f'references `{_probe_hit}` inside string annotation at line {ann.lineno}'
 
-class _MethodLocalNamesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, receiver_param: str) -> None:
-        self._receiver = receiver_param
-        self.names: set[str] = set()
-    def _collect_args(self, args: ast.arguments, *, skip_receiver: bool) -> None: self.names.update((arg.arg for idx, arg in enumerate((*args.posonlyargs, *args.args, *args.kwonlyargs, *((args.vararg,) if args.vararg else ()), *((args.kwarg,) if args.kwarg else ()))) if not (skip_receiver and idx == 0 and (arg.arg == self._receiver))))
-    def collect_method(self, fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._collect_args(fn_node.args, skip_receiver=bool(self._receiver))
-        for item in fn_node.body: self.visit(item)
-    def visit_Name(self, node: ast.Name) -> None:
-        if _is_store_ctx(node.ctx): self.names.add(node.id)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.names.add(node.name)
-        self._collect_args(node.args, skip_receiver=False)
-        self.generic_visit(node)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.names.add(node.name)
-        self.generic_visit(node)
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name: self.names.add(node.name)
-        self.generic_visit(node)
+def _method_local_names_collector(_root, receiver_param: str):
+    _s_names = set()
+    def _h__collect_args(args: ast.arguments, *, skip_receiver: bool) -> None: _s_names.update((arg.arg for idx, arg in enumerate((*args.posonlyargs, *args.args, *args.kwonlyargs, *((args.vararg,) if args.vararg else ()), *((args.kwarg,) if args.kwarg else ()))) if not (skip_receiver and idx == 0 and (arg.arg == receiver_param))))
+    def _h_collect_method(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        _h__collect_args(fn_node.args, skip_receiver=bool(receiver_param))
+        for item in fn_node.body: _visit(item)
+    def _visit(_node):
+        match _node:
+            case ast.Name() as node:
+                if is_store_context(node.ctx): _s_names.add(node.id)
+            case ast.FunctionDef() as node:
+                _s_names.add(node.name)
+                _h__collect_args(node.args, skip_receiver=False)
+                visit_children(node, _visit)
+            case ast.ClassDef() as node:
+                _s_names.add(node.name)
+                visit_children(node, _visit)
+            case ast.ExceptHandler() as node:
+                if node.name: _s_names.add(node.name)
+                visit_children(node, _visit)
+            case ast.AsyncFunctionDef() as node:
+                _s_names.add(node.name)
+                _h__collect_args(node.args, skip_receiver=False)
+                visit_children(node, _visit)
+            case _: visit_children(_node, _visit)
+    if isinstance(_root, ast.AST): _h_collect_method(_root)
+    else:
+        for _item in _root: _h_collect_method(_item)
+    return _s_names
 
 def _string_annotation_ref_probe_fn(_target: ast.AST, target_names: frozenset[str]):
     hit = ''
@@ -442,82 +432,6 @@ def _string_annotation_ref_probe_fn(_target: ast.AST, target_names: frozenset[st
 # ---------------------------------------------------------------------------
 
 def _char_offset(offsets: Sequence[int], lineno: int, col: int) -> int: return offsets[lineno - 1] + col
-
-def _receiver_removal_span(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, line_offsets: Sequence[int], member_start_offset: int, raw_member_text: str) -> tuple[int, int]:
-    posonly = fn_node.args.posonlyargs
-    first_arg = (*posonly, *fn_node.args.args)[0]
-    if (end_lineno := first_arg.end_lineno) is None or (end_col := first_arg.end_col_offset) is None: raise NeedsInput(f'cannot locate parameter span for `{fn_node.name}` receiver `{first_arg.arg}`', NeededInput.PROOF)
-    abs_start = _char_offset(line_offsets, first_arg.lineno, first_arg.col_offset)
-    abs_end = _char_offset(line_offsets, end_lineno, end_col)
-    rel_start = abs_start - member_start_offset
-    if (comma_match := _TRAILING_COMMA_RE.match(raw_member_text, (cursor := (abs_end - member_start_offset)))) is not None:
-        cursor = comma_match.end()
-        if (line_before_start := raw_member_text.rfind('\n', 0, rel_start)) != -1 and (not raw_member_text[line_before_start + 1:rel_start].strip()) and raw_member_text.startswith('\n', cursor):
-            rel_start = line_before_start + 1
-            cursor += 1
-    if len(posonly) == 1 and (slash_match := _SOLO_POSONLY_SLASH_RE.match(raw_member_text, cursor)) is not None: cursor = slash_match.end()
-    return (rel_start, cursor)
-
-def _render_unnested_member(*, member: NamespaceMemberSpec, new_name: str, class_name: str, own_member_names: frozenset[str], name_map: Mapping[str, str], src_lines: Sequence[str], line_offsets: Sequence[int], full_source: str) -> str:
-    stmt = member.stmt
-    start_line = statement_start_line(stmt)
-    end_line = stmt.end_lineno or start_line
-    strip_set = frozenset(member.strip_decorator_lines)
-    span_edits: list[_TextSpanEdit] = []
-    if (fn_node := member.func_node) is not None:
-        probe = _MethodBodySafetyAndRewriteProbe(receiver_param=member.receiver_param, class_name=class_name, own_member_names=own_member_names, name_map=name_map)
-        _visit_method_parts(probe, fn_node, strip_set, class_name=class_name, own_member_names=own_member_names, name_map=name_map)
-        if probe.refusal: raise NeedsInput(f'cannot un-nest `{member.name}`: {probe.refusal}', NeededInput.PROOF)
-        span_edits.extend(probe.span_edits)
-    else:
-        if (rhs_val := member.value_expr) is not None:
-            rhs_probe = _ConstantRhsRewriteProbe(class_name=class_name, own_member_names=own_member_names, name_map=name_map)
-            rhs_probe.visit(rhs_val)
-            if rhs_probe.refusal: raise NeedsInput(f'cannot un-nest constant `{member.name}`: {rhs_probe.refusal}', NeededInput.PROOF)
-            span_edits.extend(rhs_probe.span_edits)
-        cv_slice = member.classvar_slice
-        ann = member.ann_node
-        if cv_slice is not None and ann is not None and (ann.end_lineno == ann.lineno) and ann.end_col_offset and (slice_src := ast.get_source_segment(full_source, cv_slice)):
-            span_edits.append(_TextSpanEdit.for_node(ann, slice_src))
-    by_line: dict[int, list[_TextSpanEdit]] = defaultdict(list)
-    for edit in span_edits: by_line[edit.lineno].append(edit)
-    if fn_node is not None and member.receiver_param:
-        def_line = fn_node.lineno
-        prefix_lines: list[str] = []
-        for ln in range(start_line, def_line):
-            if ln in strip_set: continue
-            text = src_lines[ln - 1]
-            if ln in by_line:
-                ordered = sorted(by_line[ln], key=lambda item: (item.col_offset, item.end_col_offset), reverse=True)
-                for item in ordered: text = f'{text[:item.col_offset]}{item.replacement}{text[item.end_col_offset:]}'
-            prefix_lines.append(text)
-        def_block = ''.join(src_lines[def_line - 1:end_line])
-        def_block_start_offset = line_offsets[def_line - 1]
-        char_edits: list[tuple[int, int, str]] = []
-        recv_start, recv_end = _receiver_removal_span(fn_node, line_offsets, def_block_start_offset, def_block)
-        char_edits.append((recv_start, recv_end, ''))
-        for edit in span_edits:
-            if def_line <= edit.lineno <= end_line:
-                rel_s = _char_offset(line_offsets, edit.lineno, edit.col_offset) - def_block_start_offset
-                rel_e = _char_offset(line_offsets, edit.lineno, edit.end_col_offset) - def_block_start_offset
-                char_edits.append((rel_s, rel_e, edit.replacement))
-        for rel_s, rel_e, repl in sorted(char_edits, key=lambda item: (item[0], item[1]), reverse=True): def_block = f'{def_block[:rel_s]}{repl}{def_block[rel_e:]}'
-        raw_block = ''.join(prefix_lines) + def_block
-    else:
-        rendered_lines: list[str] = []
-        for ln in range(start_line, end_line + 1):
-            if ln in strip_set: continue
-            text = src_lines[ln - 1]
-            if ln in by_line:
-                ordered = sorted(by_line[ln], key=lambda item: (item.col_offset, item.end_col_offset), reverse=True)
-                for item in ordered: text = f'{text[:item.col_offset]}{item.replacement}{text[item.end_col_offset:]}'
-            rendered_lines.append(text)
-        raw_block = ''.join(rendered_lines)
-    dedented = textwrap.dedent(raw_block)
-    if new_name != member.name:
-        dedented = re.sub(f'^((?:async\\s+)?def\\s+){re.escape(member.name)}(\\s*\\()', f'\\g<1>{new_name}\\g<2>', dedented, count=1, flags=re.MULTILINE) if fn_node is not None else re.sub(f'^({re.escape(member.name)})(\\s*[:=])', f'{new_name}\\g<2>', dedented, count=1, flags=re.MULTILINE)
-    if dedented and (not dedented.endswith('\n')): dedented += '\n'
-    return dedented
 
 def _rewrite_import_from_replacing_class(imp_from: ast.ImportFrom, *, class_name: str, replacement_names: Sequence[str]) -> str:
     remaining_aliases: list[str] = []
@@ -559,7 +473,7 @@ def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: st
     mod_aliases: set[str] = set()
     matching_imports: list[ast.ImportFrom] = []
     for imp in bindings.import_nodes:
-        if (imp_from := _CollapseAstProbe().as_import_from(imp)) is not None:
+        if (imp_from := as_ast(imp, ast.ImportFrom)) is not None:
             if _import_from_matches_module(bindings, imp_from, source_module):
                 for alias in imp_from.names:
                     if alias.name.startswith('*'): return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'wildcard import from `{source_module}` in `{file_path}`')
@@ -567,14 +481,14 @@ def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: st
                         local_names.add(alias.asname or alias.name)
                         matching_imports.append(imp_from)
             continue
-        if (imp_plain := _NamespaceAstProbe().as_import(imp)) is not None:
+        if (imp_plain := as_ast(imp, ast.Import)) is not None:
             for alias in imp_plain.names:
                 if alias.name == source_module or alias.name.endswith(f'.{source_module}'):
                     if alias.asname: mod_aliases.add(alias.asname)
                     elif '.' not in alias.name: mod_aliases.add(alias.name)
                     else: return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'dotted module import `import {alias.name}` in `{file_path}` cannot be safely rewritten for `{class_name}`')
     for node in ast.walk(tree):
-        if not ((imp_from := _CollapseAstProbe().as_import_from(node)) is None or id(imp_from) in top_ids) and _import_from_matches_module(bindings, imp_from, source_module) and any((alias.name == class_name or alias.name.startswith('*') for alias in imp_from.names)):
+        if not ((imp_from := as_ast(node, ast.ImportFrom)) is None or id(imp_from) in top_ids) and _import_from_matches_module(bindings, imp_from, source_module) and any((alias.name == class_name or alias.name.startswith('*') for alias in imp_from.names)):
             return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'local import of `{class_name}` from `{source_module}` at `{file_path}:{imp_from.lineno}`')
     if local_names:
         caller_all = _AllExportFinder()
@@ -591,7 +505,7 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
     prefix: str | None = None
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
-        if not (qualname := self.target.qualname) or '.' in qualname: raise NeedsInput('collapse-namespace-class requires a top-level class name', NeededInput.OPERATION)
+        NeedsInput.fail_if(not (qualname := self.target.qualname) or '.' in qualname, 'collapse-namespace-class requires a top-level class name', NeededInput.OPERATION)
         cls_obj = OverlapClass.require(snapshot, self.target)
         cls_node = cls_obj.node
         parsed_source = snapshot.parsed_module_for_source_path(source_path)
@@ -599,8 +513,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         if (descendants := snapshot.compact_class_index.descendant_symbols(cls_obj.facts.symbol)):
             raise NeedsInput(f"`{qualname}` has {len(descendants)} subclass(es) ({', '.join(sorted(descendants)[:3])}); not a namespace bag.", NeededInput.PROOF)
         if not (inspection := inspect_namespace_class_node(cls_node)).ok: raise NeedsInput(f'`{qualname}` is not a stateless namespace class: {inspection.reason}.', NeededInput.PROOF)
-        if (non_direct := _non_direct_import_refusal_reason(snapshot, {source_module: frozenset({qualname})}, {qualname: source_path})): raise NeedsInput(non_direct, NeededInput.PROOF)
-        if (string_imp := _string_import_refusal_reason(snapshot, source_module, qualname)): raise NeedsInput(string_imp, NeededInput.PROOF)
+        NeedsInput.fail_if((non_direct := _non_direct_import_refusal_reason(snapshot, {source_module: frozenset({qualname})}, {qualname: source_path})), non_direct, NeededInput.PROOF)
+        NeedsInput.fail_if((string_imp := _string_import_refusal_reason(snapshot, source_module, qualname)), string_imp, NeededInput.PROOF)
         own_names = frozenset((m.name for m in inspection.members))
         cls_start_line, cls_end_line = _class_line_bounds(cls_node)
         source_leaf = source_module.rsplit('.', 1)[-1]
@@ -617,9 +531,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         blocked_names.update(_module_name_inventory_collector(parsed_source.module, frozenset({id(cls_node)})) - {qualname})
         for member in inspection.members:
             if (func_node := member.func_node) is not None:
-                local_collector = _MethodLocalNamesCollector(member.receiver_param)
-                local_collector.collect_method(func_node)
-                blocked_names.update(local_collector.names)
+                _local_collector_names = _method_local_names_collector(func_node, member.receiver_param)
+                blocked_names.update(_local_collector_names)
         identity_map = {name: name for name in own_names}
         caller_used_members: dict[str, set[str]] = {}
         for mod, local_set, mod_alias_set, _imps in referencing_modules:
@@ -632,8 +545,7 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         name_map: dict[str, str] = {}
         assigned_targets: set[str] = set()
         for member in inspection.members:
-            if (candidate := (_prefixed_member_name(auto_prefix, member.name) if self.prefix else member.name if member.name not in blocked_names and member.name not in assigned_targets else _prefixed_member_name(auto_prefix, member.name))) in blocked_names or candidate in assigned_targets:
-                raise NeedsInput(f'cannot collapse `{qualname}`: target top-level name `{candidate}` collides with an existing binding.', NeededInput.PROOF)
+            NeedsInput.fail_if((candidate := (_prefixed_member_name(auto_prefix, member.name) if self.prefix else member.name if member.name not in blocked_names and member.name not in assigned_targets else _prefixed_member_name(auto_prefix, member.name))) in blocked_names or candidate in assigned_targets, f'cannot collapse `{qualname}`: target top-level name `{candidate}` collides with an existing binding.', NeededInput.PROOF)
             name_map[member.name] = candidate
             assigned_targets.add(candidate)
         src_text = parsed_source.source
@@ -643,7 +555,79 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         line_offsets = offsets
         rendered_blocks: list[str] = []
         for member in inspection.members:
-            block = _render_unnested_member(member=member, new_name=name_map[member.name], class_name=qualname, own_member_names=own_names, name_map=name_map, src_lines=src_lines, line_offsets=line_offsets, full_source=src_text)
+            new_name = name_map[member.name]
+            stmt = member.stmt
+            start_line = statement_start_line(stmt)
+            end_line = stmt.end_lineno or start_line
+            strip_set = frozenset(member.strip_decorator_lines)
+            span_edits: list[_TextSpanEdit] = []
+            if (fn_node := member.func_node) is not None:
+                _probe = _MethodBodySafetyAndRewriteProbe(receiver_param=member.receiver_param, class_name=qualname, own_member_names=own_names, name_map=name_map)
+                _visit_method_parts(_probe, fn_node, strip_set, class_name=qualname, own_member_names=own_names, name_map=name_map)
+                if _probe.refusal: raise NeedsInput(f'cannot un-nest `{member.name}`: {_probe.refusal}', NeededInput.PROOF)
+                span_edits.extend(_probe.span_edits)
+            else:
+                if (rhs_val := member.value_expr) is not None:
+                    rhs_probe = _ConstantRhsRewriteProbe(class_name=qualname, own_member_names=own_names, name_map=name_map)
+                    rhs_probe.visit(rhs_val)
+                    if rhs_probe.refusal: raise NeedsInput(f'cannot un-nest constant `{member.name}`: {rhs_probe.refusal}', NeededInput.PROOF)
+                    span_edits.extend(rhs_probe.span_edits)
+                cv_slice = member.classvar_slice
+                ann = member.ann_node
+                if cv_slice is not None and ann is not None and (ann.end_lineno == ann.lineno) and ann.end_col_offset and (slice_src := ast.get_source_segment(src_text, cv_slice)):
+                    span_edits.append(_TextSpanEdit.for_node(ann, slice_src))
+            by_line: dict[int, list[_TextSpanEdit]] = defaultdict(list)
+            for edit in span_edits: by_line[edit.lineno].append(edit)
+            if fn_node is not None and member.receiver_param:
+                def_line = fn_node.lineno
+                prefix_lines: list[str] = []
+                for ln in range(start_line, def_line):
+                    if ln in strip_set: continue
+                    text = src_lines[ln - 1]
+                    if ln in by_line:
+                        ordered = sorted(by_line[ln], key=lambda _item: (_item.col_offset, _item.end_col_offset), reverse=True)
+                        for _item in ordered: text = f'{text[:_item.col_offset]}{_item.replacement}{text[_item.end_col_offset:]}'
+                    prefix_lines.append(text)
+                def_block = ''.join(src_lines[def_line - 1:end_line])
+                def_block_start_offset = line_offsets[def_line - 1]
+                char_edits: list[tuple[int, int, str]] = []
+                posonly = fn_node.args.posonlyargs
+                first_arg = (*posonly, *fn_node.args.args)[0]
+                if (end_lineno := first_arg.end_lineno) is None or (end_col := first_arg.end_col_offset) is None:
+                    raise NeedsInput(f'cannot locate parameter span for `{fn_node.name}` receiver `{first_arg.arg}`', NeededInput.PROOF)
+                abs_start = _char_offset(line_offsets, first_arg.lineno, first_arg.col_offset)
+                abs_end = _char_offset(line_offsets, end_lineno, end_col)
+                rel_start = abs_start - def_block_start_offset
+                if (comma_match := _TRAILING_COMMA_RE.match(def_block, (cursor := (abs_end - def_block_start_offset)))) is not None:
+                    cursor = comma_match.end()
+                    if (line_before_start := def_block.rfind('\n', 0, rel_start)) != -1 and (not def_block[line_before_start + 1:rel_start].strip()) and def_block.startswith('\n', cursor):
+                        rel_start = line_before_start + 1
+                        cursor += 1
+                if len(posonly) == 1 and (slash_match := _SOLO_POSONLY_SLASH_RE.match(def_block, cursor)) is not None: cursor = slash_match.end()
+                recv_start, recv_end = (rel_start, cursor)
+                char_edits.append((recv_start, recv_end, ''))
+                for edit in span_edits:
+                    if def_line <= edit.lineno <= end_line:
+                        rel_s = _char_offset(line_offsets, edit.lineno, edit.col_offset) - def_block_start_offset
+                        rel_e = _char_offset(line_offsets, edit.lineno, edit.end_col_offset) - def_block_start_offset
+                        char_edits.append((rel_s, rel_e, edit.replacement))
+                for rel_s, rel_e, _repl in sorted(char_edits, key=lambda _item: (_item[0], _item[1]), reverse=True): def_block = f'{def_block[:rel_s]}{_repl}{def_block[rel_e:]}'
+                raw_block = ''.join(prefix_lines) + def_block
+            else:
+                rendered_lines: list[str] = []
+                for ln in range(start_line, end_line + 1):
+                    if ln in strip_set: continue
+                    text = src_lines[ln - 1]
+                    if ln in by_line:
+                        ordered = sorted(by_line[ln], key=lambda _item: (_item.col_offset, _item.end_col_offset), reverse=True)
+                        for _item in ordered: text = f'{text[:_item.col_offset]}{_item.replacement}{text[_item.end_col_offset:]}'
+                    rendered_lines.append(text)
+                raw_block = ''.join(rendered_lines)
+            dedented = textwrap.dedent(raw_block)
+            if new_name != member.name:
+                dedented = re.sub(f'^((?:async\\s+)?def\\s+){re.escape(member.name)}(\\s*\\()', f'\\g<1>{new_name}\\g<2>', dedented, count=1, flags=re.MULTILINE) if fn_node is not None else re.sub(f'^({re.escape(member.name)})(\\s*[:=])', f'{new_name}\\g<2>', dedented, count=1, flags=re.MULTILINE)
+            if dedented and (not dedented.endswith('\n')): dedented += '\n'
+            block = dedented
             try: ast.parse(block)
             except SyntaxError as exc: raise NeedsInput(f'un-nested `{member.name}` failed syntax check: {exc}', NeededInput.PROOF) from exc
             rendered_blocks.append(block.rstrip('\n') + '\n')
@@ -678,7 +662,7 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         if prune_candidates:
             prune_set = frozenset(prune_candidates)
             for imp in source_bindings.import_nodes:
-                if not (imp_from := _CollapseAstProbe().as_import_from(imp)) or not (drop_here := frozenset((alias.name for alias in imp_from.names if alias.name in prune_set and (not alias.asname)))): continue
+                if not (imp_from := as_ast(imp, ast.ImportFrom)) or not (drop_here := frozenset((alias.name for alias in imp_from.names if alias.name in prune_set and (not alias.asname)))): continue
                 rem = _import_from_remaining_line(imp_from, drop_here)
                 edits.append(SourceSpanEdit.from_replacement_lines(file_path=source_path, start_line=imp_from.lineno, end_line=imp_from.end_lineno or imp_from.lineno, replacement_lines=(rem,) if rem else (), rationale=rationale))
         for mod, local_set, mod_alias_set, matching_imports in referencing_modules:

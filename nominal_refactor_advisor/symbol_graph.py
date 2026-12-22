@@ -22,8 +22,7 @@ class CycleClassification:
     semantic_symbol_sccs: tuple[tuple[str, ...], ...]
     cross_module_symbol_edges: tuple[SymbolEdge, ...]
     def summary_line(self) -> str:
-        if self.is_colocation_only: return f'co-location cycle ONLY (symbol graph across {len(self.file_scc)} files is a DAG — split unrelated strata sharing a file or __init__.py)'
-        return f"TRUE semantic symbol cycle ({len(self.semantic_symbol_sccs)} symbol SCC(s): {'; '.join((' <-> '.join(scc[:4]) + (f' (+{len(scc) - 4})' if len(scc) > 4 else '') for scc in self.semantic_symbol_sccs[:3]))})"
+        return f'co-location cycle ONLY (symbol graph across {len(self.file_scc)} files is a DAG — split unrelated strata sharing a file or __init__.py)' if self.is_colocation_only else f"TRUE semantic symbol cycle ({len(self.semantic_symbol_sccs)} symbol SCC(s): {'; '.join((' <-> '.join(scc[:4]) + (f' (+{len(scc) - 4})' if len(scc) > 4 else '') for scc in self.semantic_symbol_sccs[:3]))})"
 ModuleBridgeSummary = declare_record('ModuleBridgeSummary', [('module_name', 'str'), ('file_path', 'str'), ('clean_symbols', 'tuple[str, ...]'), ('bridge_symbols', 'tuple[str, ...]'), ('bridge_reasons', 'Mapping[str, tuple[str, ...]]')], namespace={'total_symbols': property(lambda self: len(self.clean_symbols) + len(self.bridge_symbols))})
 SymbolStratumBounds = declare_record('SymbolStratumBounds', [('symbol', 'SymbolNode'), ('declared_stratum', 'str | None'), ('min_legal_strata', 'tuple[str, ...]'), ('max_caller_strata', 'tuple[str, ...]'), ('feasible_strata', 'tuple[str, ...]'), ('transitive_dep_strata', 'frozenset[str]'), ('transitive_caller_strata', 'frozenset[str]'), ('transitive_external_roots', 'frozenset[str]'), ('is_inverted', 'bool'), ('is_misplaced', 'bool')])
 InversionSeam = declare_record('InversionSeam', [('symbol', 'SymbolNode'), ('crossing_targets', 'tuple[str, ...]'), ('forbidden_externals', 'tuple[str, ...]'), ('lower_callers', 'tuple[str, ...]')])
@@ -315,7 +314,14 @@ class SymbolDependencyGraph:
             if sym in active_sinks: _dinic_add_edge(_dinic__adj, v_out, snk_id, inf)
             for edge in self.outgoing_edges.get(sym, ()):
                 if (j := idx_of.get(edge.target)) is not None: _dinic_add_edge(_dinic__adj, v_out, 2 * j, inf)
-        _dinic_max_flow(2 * n + 2, _dinic__adj, src_id, snk_id)
+        _n = 2 * n + 2
+        flow = 0
+        while True:
+            if (level := _dinic_bfs(_n, _dinic__adj, src_id, snk_id))[snk_id] < 0: break
+            it = [0] * _n
+            while True:
+                if (pushed := _dinic_dfs(_dinic__adj, src_id, snk_id, 10 ** 9, level, it)) == 0: break
+                flow += pushed
         _adj, src = (_dinic__adj, src_id)
         seen: set[int] = {src}
         q: deque[int] = deque([src])
@@ -362,16 +368,6 @@ def _dinic_dfs(_adj: list[list[list[int]]], u: int, snk: int, pushed: int, level
             return tr
         it[u] += 1
     return 0
-
-def _dinic_max_flow(_n: int, _adj: list[list[list[int]]], src: int, snk: int) -> int:
-    flow = 0
-    while True:
-        if (level := _dinic_bfs(_n, _adj, src, snk))[snk] < 0: break
-        it = [0] * _n
-        while True:
-            if (pushed := _dinic_dfs(_adj, src, snk, 10 ** 9, level, it)) == 0: break
-            flow += pushed
-    return flow
 _EDGE_PRIORITY: dict[str, int] = {'same_module': 0, 'runtime': 1, 'local': 2, 'type_checking': 3}
 
 def _edge_priority(kind: str) -> int: return _EDGE_PRIORITY.get(kind, 3)

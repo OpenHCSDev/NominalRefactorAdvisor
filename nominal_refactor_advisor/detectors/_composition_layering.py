@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.composition_layering import LayerRead, CompositionLayeringModuleFacts, CompositionLayeringModuleFamily, CompositionRootLayering
+from nominal_refactor_advisor.composition_layering import CompositionLayeringModuleFacts, CompositionLayeringModuleFamily, CompositionRootLayering
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Sequence
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, ScanCache
@@ -12,12 +12,11 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
-from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.hidden_import_cuts import HiddenImportCuts, HubCut
 from nominal_refactor_advisor.refactors.class_overlap import MovedClosure
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
-from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 from typing import ClassVar
 LayeringViolationCandidate = declare_record('LayeringViolationCandidate', [('reads', 'tuple[LayerRead, ...]'), ('home', 'str | None')], _bases=(ModuleNameSite,), namespace={'home_layer_sentence': lambda self: f'; its home is the `{self.home}` layer.' if self.home is not None else '; no layer below every reader loads every one of them.'})
 

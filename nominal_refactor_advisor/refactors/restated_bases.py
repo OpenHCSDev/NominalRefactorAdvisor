@@ -23,7 +23,7 @@ class RestatedBaseDrop:
         ancestry = require_static_c3(snapshot, overlap.facts)
         listed = verdicts.bases(overlap.symbol)
         dropped_symbols = tuple((listed[index] for index, _supplier in restated))
-        if not ClassHeaderSpanSourceAuthority(node, snapshot.sources_by_file_path[overlap.file_path]).can_rewrite: raise NeedsInput(f'`{overlap.qualname}` has an unrewritable header', NeededInput.OPERATION)
+        NeedsInput.fail_if(not ClassHeaderSpanSourceAuthority(node, snapshot.sources_by_file_path[overlap.file_path]).can_rewrite, f'`{overlap.qualname}` has an unrewritable header', NeededInput.OPERATION)
         creation = ClassCreationProof.dropping(snapshot, overlap.facts, ancestry, dropped_symbols)
         creation.require_unchanged()
         BasesReaders(snapshot).require_unread(overlap.facts, dropped_symbols, creation.installed_packages())

@@ -384,10 +384,9 @@ class ParsedModule(ModulePathRecord):
         for attr in self._TRANSIENT_AST_CACHE_ATTRS: data.pop(attr, None)
     @contextmanager
     def transient_ast(self) -> Iterator[ast.Module]:
-        had_module = 'module' in self.__dict__
         try: yield self.module
         finally:
-            if not had_module:
+            if not 'module' in self.__dict__:
                 type(self)._live_ast_modules.pop(id(self), None)
                 self.__dict__.pop('module', None)
     def release_family_batches(self, *, keep: Collection[type[CollectedFamily]]=()) -> int:
@@ -597,8 +596,7 @@ def retains_python_ast(value: object, seen_ids: set[int] | None=None) -> bool:
     if isinstance(value, (ast.AST, ParsedModule)): return True
     if isinstance(value, (str, bytes, int, float, complex, bool, type(None))) or (value_id := id(value)) in (seen := (set() if seen_ids is None else seen_ids)): return False
     seen.add(value_id)
-    names = None if isinstance(value, type) else dataclass_field_names(type(value))
-    return any((retains_python_ast(getattr(value, name), seen) for name in names)) if names is not None else any((retains_python_ast(item, seen) for pair in value.items() for item in pair)) if isinstance(value, dict) else any((retains_python_ast(item, seen) for item in value)) if isinstance(value, (tuple, list, set, frozenset)) else False
+    return any((retains_python_ast(getattr(value, name), seen) for name in names)) if (names := (None if isinstance(value, type) else dataclass_field_names(type(value)))) is not None else any((retains_python_ast(item, seen) for pair in value.items() for item in pair)) if isinstance(value, dict) else any((retains_python_ast(item, seen) for item in value)) if isinstance(value, (tuple, list, set, frozenset)) else False
 
 class VariableAnnotationVisitorABC(ABC):
     @abstractmethod
@@ -1068,8 +1066,6 @@ class _FamilyEntryStore(_FamilySqliteStore[bytes]):
     _ZLIB_MAGIC: ClassVar[bytes] = b'\x00Z1\x00'
     _SCHEMA_SQL = 'CREATE TABLE IF NOT EXISTS family_entries (cache_token TEXT PRIMARY KEY, payload BLOB NOT NULL)'
     @classmethod
-    def _encode_value(cls, value: bytes) -> bytes: return cls._ZLIB_MAGIC + zlib.compress(value, 1)
-    @classmethod
     def _decode_value(cls, value: bytes) -> bytes | None:
         if value.startswith(cls._ZLIB_MAGIC):
             try: return zlib.decompress(value[len(cls._ZLIB_MAGIC):])
@@ -1090,7 +1086,7 @@ class _FamilyEntryStore(_FamilySqliteStore[bytes]):
     @classmethod
     def _write_pairs(cls, cache_dir: Path, pairs: Sequence[tuple[str, bytes]]) -> None:
         if not pairs: return
-        encoded = [(tok, cls._encode_value(val)) for tok, val in pairs]
+        encoded = [(tok, cls._ZLIB_MAGIC + zlib.compress(val, 1)) for tok, val in pairs]
         super()._write_pairs(cache_dir, encoded)
 
 def _collected_family_cache_path(cache_dir: Path, identity: CollectedFamilyCacheIdentity) -> Path: return cache_dir / (token := identity.cache_token)[:2] / f'{token}.pickle'
@@ -1368,8 +1364,7 @@ class _StableCacheWalk:
         if isinstance(value, (ast.AST, ParsedModule)):
             self.retains_syntax = True
             return ('repr', value_type.__module__, value_type.__qualname__, repr(value))
-        names = None if isinstance(value, type) else dataclass_field_names(value_type)
-        return ('dataclass', value_type.__module__, value_type.__qualname__, tuple(((name, self.normal_form(getattr(value, name))) for name in names))) if names is not None else ('dict', tuple(sorted(tuple(((self.normal_form(key), self.normal_form(item)) for key, item in value.items())), key=repr))) if isinstance(value, dict) else (value_type.__name__, tuple(sorted(tuple((self.normal_form(item) for item in value)), key=repr))) if isinstance(value, (set, frozenset)) else ('tuple', tuple((self.normal_form(item) for item in value))) if isinstance(value, tuple) else ('list', tuple((self.normal_form(item) for item in value))) if isinstance(value, list) else ('path', self.text(str(value))) if isinstance(value, Path) else ('enum', value_type.__module__, value_type.__qualname__, value.value) if isinstance(value, Enum) else ('str', value_type.__module__, value_type.__qualname__, self.text(value)) if isinstance(value, str) else value if isinstance(value, (bytes, int, float, bool)) else ('repr', value_type.__module__, value_type.__qualname__, repr(value))
+        return ('dataclass', value_type.__module__, value_type.__qualname__, tuple(((name, self.normal_form(getattr(value, name))) for name in names))) if (names := (None if isinstance(value, type) else dataclass_field_names(value_type))) is not None else ('dict', tuple(sorted(tuple(((self.normal_form(key), self.normal_form(item)) for key, item in value.items())), key=repr))) if isinstance(value, dict) else (value_type.__name__, tuple(sorted(tuple((self.normal_form(item) for item in value)), key=repr))) if isinstance(value, (set, frozenset)) else ('tuple', tuple((self.normal_form(item) for item in value))) if isinstance(value, tuple) else ('list', tuple((self.normal_form(item) for item in value))) if isinstance(value, list) else ('path', self.text(str(value))) if isinstance(value, Path) else ('enum', value_type.__module__, value_type.__qualname__, value.value) if isinstance(value, Enum) else ('str', value_type.__module__, value_type.__qualname__, self.text(value)) if isinstance(value, str) else value if isinstance(value, (bytes, int, float, bool)) else ('repr', value_type.__module__, value_type.__qualname__, repr(value))
 
 def _replace_atomically(path: Path, data: bytes) -> None:
     temp_path = path.with_name(f'.{path.name}.{os.getpid()}.{id(data):x}.tmp')
@@ -1414,8 +1409,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         header = _SplitCollectedFamilyCacheHeader(identity=payload.identity, ast_free=payload.ast_free, checkout_root=None if payload.portable or self.relocation is None else self.relocation.root_texts[0])
         if self.relocation is not None and payload.portable:
             header_bytes, header_portable = self.relocation.portable_dumps(header)
-            if header_portable: return prefix + header_bytes + payload.pickled_items
-            return prefix + pickle.dumps(_SplitCollectedFamilyCacheHeader(identity=payload.identity, ast_free=payload.ast_free, checkout_root=self.relocation.root_texts[0]), protocol=pickle.HIGHEST_PROTOCOL) + pickle.dumps(payload.items, protocol=pickle.HIGHEST_PROTOCOL)
+            return prefix + header_bytes + payload.pickled_items if header_portable else prefix + pickle.dumps(_SplitCollectedFamilyCacheHeader(identity=payload.identity, ast_free=payload.ast_free, checkout_root=self.relocation.root_texts[0]), protocol=pickle.HIGHEST_PROTOCOL) + pickle.dumps(payload.items, protocol=pickle.HIGHEST_PROTOCOL)
         return prefix + pickle.dumps(header, protocol=pickle.HIGHEST_PROTOCOL) + payload.pickled_items
     def accepts_metadata(self, metadata: _CollectedFamilyCacheMetadata) -> bool: return metadata.is_portable if self.relocation is None else metadata.accepts_relocation(self.relocation)
     def decode_portable_stream(self, raw_bytes: bytes, stream: io.BytesIO) -> object: return pickle.load(stream) if self.relocation is None else self.relocation.load_with_relocation_context(stream) if not self.relocation.stream_needs_relocation(raw_bytes, stream.tell()) else self.relocation.load(stream)
@@ -1846,8 +1840,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         identity = self.identity(family, demand_signature)
         payload: CollectedFamilyCachePayload[ShapeItemT] = stable.cache_payload(identity, items)
         try:
-            payload_bytes = self.payload_bytes(payload, stable.signature)
-            if len(payload_bytes) > max(family.resolved_cache_payload_max_bytes(identity.schema.max_payload_bytes), 3000000): return None
+            if len((payload_bytes := self.payload_bytes(payload, stable.signature))) > max(family.resolved_cache_payload_max_bytes(identity.schema.max_payload_bytes), 3000000): return None
             _FamilyEntryStore.record_one(self.family_cache_dir, identity.cache_token, payload_bytes)
             _FamilySignatureIndex.record_one(self.family_cache_dir, identity.cache_token, stable.signature)
             if ResidentRepoStore.is_enabled():
@@ -2205,8 +2198,7 @@ class ModuleSyntaxIndex:
     def parent_by_node(self) -> dict[ast.AST, ast.AST]:
         nodes = self.depth_first_nodes
         parent_indices = self.parent_indices
-        parents = {node: nodes[parent_index] for node, parent_index in zip(nodes, parent_indices) if parent_index >= 0}
-        return parents if len(parents) == len(nodes) - 1 else {node: nodes[parent_index] for node, parent_index in UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(((node, parent_index) for node, parent_index in zip(nodes, parent_indices, strict=True) if parent_index >= 0), lambda edge: edge[0]).values()}
+        return parents if len((parents := {node: nodes[parent_index] for node, parent_index in zip(nodes, parent_indices) if parent_index >= 0})) == len(nodes) - 1 else {node: nodes[parent_index] for node, parent_index in UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(((node, parent_index) for node, parent_index in zip(nodes, parent_indices, strict=True) if parent_index >= 0), lambda edge: edge[0]).values()}
     @cached_property
     def node_membership(self) -> frozenset[ast.AST]: return frozenset(self.depth_first_nodes)
     @cached_property
@@ -2481,8 +2473,7 @@ def _literal_match_case(pattern: ast.pattern, literal_type: type[LiteralDispatch
 
 def _literal_dispatch_observation_from_match(parsed_module: ParsedModule, node: ast.Match, literal_kind: LiteralKind, scope: _LiteralDispatchScope) -> LiteralDispatchObservation | None:
     literal_cases = tuple((literal_case for match_case in node.cases if (literal_case := _literal_match_case(match_case.pattern, literal_kind.literal_type)) is not None))
-    if len(literal_cases) < 2: return None
-    return LiteralDispatchObservation(file_path=parsed_module.file_path, line=node.lineno, symbol=scope.symbol_name(':literal-dispatch'), axis_fingerprint=ast.dump(node.subject, include_attributes=False), dispatch_axis_expression=ast.unparse(node.subject), literal_cases=literal_cases, literal_kind=literal_kind, execution_level=scope.execution_level, branch_lines=tuple((match_case.pattern.lineno for match_case in node.cases)), scope_owner=scope.scope_owner)
+    return None if len(literal_cases) < 2 else LiteralDispatchObservation(file_path=parsed_module.file_path, line=node.lineno, symbol=scope.symbol_name(':literal-dispatch'), axis_fingerprint=ast.dump(node.subject, include_attributes=False), dispatch_axis_expression=ast.unparse(node.subject), literal_cases=literal_cases, literal_kind=literal_kind, execution_level=scope.execution_level, branch_lines=tuple((match_case.pattern.lineno for match_case in node.cases)), scope_owner=scope.scope_owner)
 
 def _inline_literal_dispatch_groups(parsed_module: ParsedModule, scope: _LiteralDispatchScope, block: list[ast.stmt], literal_kind: LiteralKind) -> tuple[LiteralDispatchObservation, ...]:
     groups: dict[str, list[tuple[int, str, str]]] = {}
@@ -2493,7 +2484,7 @@ def _inline_literal_dispatch_groups(parsed_module: ParsedModule, scope: _Literal
     observations: list[LiteralDispatchObservation] = [LiteralDispatchObservation(file_path=parsed_module.file_path, line=min((line for line, _, _ in items)), symbol=scope.symbol_name(':inline-literal-dispatch'), axis_fingerprint=axis_fingerprint, dispatch_axis_expression=items[0][1], literal_cases=literal_cases, literal_kind=literal_kind, execution_level=scope.execution_level, branch_lines=sorted_tuple((line for line, _, _ in items)), scope_owner=scope.scope_owner) for axis_fingerprint, items in groups.items() if not len((literal_cases := sorted_tuple({literal_case for _, _, literal_case in items}, key=str))) < 2]
     return sorted_tuple(observations, key=lambda item: item.line)
 
-def _literal_dispatch_observations(parsed_module: ParsedModule, literal_kind: LiteralKind) -> tuple[LiteralDispatchObservation, ...]:
+def _literal_dispatch_observations_for_kind(parsed_module: ParsedModule, literal_kind: LiteralKind) -> tuple[LiteralDispatchObservation, ...]:
     syntax_index = parsed_module.syntax_index
     observations: list[LiteralDispatchObservation] = []
     for node_index, node in syntax_index.indexed_nodes_of_type(ast.If):
@@ -2502,20 +2493,15 @@ def _literal_dispatch_observations(parsed_module: ParsedModule, literal_kind: Li
     observations.extend((observation for node_index, node in syntax_index.indexed_nodes_of_type(ast.Match) if (observation := _literal_dispatch_observation_from_match(parsed_module, node, literal_kind, _LiteralDispatchScope.for_enclosing_name(syntax_index.enclosing_function_name(node_index)))) is not None))
     return sorted_tuple(observations, key=lambda item: item.line)
 
-def _literal_dispatch_observations_for_kind(parsed_module: ParsedModule, literal_kind: LiteralKind) -> tuple[LiteralDispatchObservation, ...]: return _literal_dispatch_observations(parsed_module, literal_kind)
-
-def _inline_literal_dispatch_observations(parsed_module: ParsedModule, literal_kind: LiteralKind) -> tuple[LiteralDispatchObservation, ...]:
+def _inline_literal_dispatch_observations_for_kind(parsed_module: ParsedModule, literal_kind: LiteralKind) -> tuple[LiteralDispatchObservation, ...]:
     return sorted_tuple([_item for scope, block in ((_MODULE_LITERAL_DISPATCH_SCOPE, parsed_module.module.body), *((_FunctionLiteralDispatchScope(owner_name), function.body) for owner_name, function in parsed_module.syntax_index.named_functions)) for _item in _inline_literal_dispatch_groups(parsed_module, scope, block, literal_kind)], key=lambda item: item.line)
-
-def _inline_literal_dispatch_observations_for_kind(parsed_module: ParsedModule, literal_kind: LiteralKind) -> tuple[LiteralDispatchObservation, ...]: return _inline_literal_dispatch_observations(parsed_module, literal_kind)
 
 def is_docstring_statement(statement: ast.stmt) -> bool: return isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str)
 
 def statements_without_docstring(body: Sequence[ast.stmt]) -> list[ast.stmt]: return statements[1:] if (statements := list(body)) and is_docstring_statement(statements[0]) else statements
 
 def _sentinel_type_observation(parsed_module: ParsedModule, node: ast.Assign) -> SentinelTypeObservation | None:
-    target = single_item(node.targets)
-    return None if not isinstance(target, ast.Name) or not bool(isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Call) and BuiltinCall.decoded(node.value.func).is_type_call) else SentinelTypeObservation(file_path=parsed_module.file_path, line=node.lineno, symbol=target.id, sentinel_name=target.id)
+    return None if not isinstance((target := single_item(node.targets)), ast.Name) or not bool(isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Call) and BuiltinCall.decoded(node.value.func).is_type_call) else SentinelTypeObservation(file_path=parsed_module.file_path, line=node.lineno, symbol=target.id, sentinel_name=target.id)
 
 def _sentinel_type_usage_observations(parsed_module: ParsedModule) -> tuple[SentinelTypeObservation, ...]:
     syntax_index = parsed_module.syntax_index

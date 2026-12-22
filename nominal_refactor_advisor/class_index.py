@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_creation_store import CreationCallee, FunctionNode, AUTO_REGISTER_META, MODELLED_BINDINGS, MODELLED_METACLASSES, NO_BINDINGS, CreatedClassStore, CreationBindings, _functions, module_callees
+from nominal_refactor_advisor.class_creation_store import AUTO_REGISTER_META, MODELLED_BINDINGS, MODELLED_METACLASSES, NO_BINDINGS, CreatedClassStore, CreationBindings, _functions, module_callees
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
@@ -136,8 +136,7 @@ class DataclassFrozenness(StrEnum):
     UNDECLARED = 'undeclared'
     @classmethod
     def of_keywords(cls, keywords: Iterable[ast.keyword]) -> DataclassFrozenness:
-        values = tuple((keyword.value for keyword in keywords if keyword.arg == 'frozen'))
-        return cls.MUTABLE if not values else cls.UNKNOWN if len(values) > 1 or not (isinstance(values[0], ast.Constant) and isinstance(values[0].value, bool)) else cls.FROZEN if values[0].value else cls.MUTABLE
+        return cls.MUTABLE if not (values := tuple((keyword.value for keyword in keywords if keyword.arg == 'frozen'))) else cls.UNKNOWN if len(values) > 1 or not (isinstance(values[0], ast.Constant) and isinstance(values[0].value, bool)) else cls.FROZEN if values[0].value else cls.MUTABLE
     @staticmethod
     def agree(frozenness: Iterable[DataclassFrozenness]) -> bool: return len((declared := (frozenset(frozenness) - {DataclassFrozenness.UNDECLARED}))) <= 1 and DataclassFrozenness.UNKNOWN not in declared
 
@@ -198,8 +197,7 @@ class CompactDataclassDeclaration(CompactDataclassFacet):
         if not all((field.role.has_known_field_position for field in self.fields)): return None
         own_names = tuple((field.name for field in self.fields if field.role.contributes_semantic_field))
         moved = frozenset(owner_fields)
-        before = [name for name in own_names if name not in inherited]
-        return (before, after) if before != (after := [name for name in dict.fromkeys((*owner_fields, *(name for name in own_names if name not in moved))) if name not in inherited]) else None
+        return (before, after) if (before := [name for name in own_names if name not in inherited]) != (after := [name for name in dict.fromkeys((*owner_fields, *(name for name in own_names if name not in moved))) if name not in inherited]) else None
 
 @dataclass(frozen=True, slots=True)
 class NoDataclassDeclaration(CompactDataclassFacet, SingletonValue):
@@ -422,8 +420,7 @@ class DataclassInitBinding(StrEnum):
     def allows_positional(self) -> bool: return self is not DataclassInitBinding.KEYWORD_ONLY
     @classmethod
     def of_keywords(cls, keywords: Iterable[ast.keyword], otherwise: DataclassInitBinding) -> DataclassInitBinding:
-        values = tuple((keyword.value for keyword in keywords if keyword.arg == 'kw_only'))
-        return otherwise if not values else cls.UNKNOWN if len(values) > 1 or not (isinstance(values[0], ast.Constant) and isinstance(values[0].value, bool)) else cls.KEYWORD_ONLY if values[0].value else cls.POSITIONAL
+        return otherwise if not (values := tuple((keyword.value for keyword in keywords if keyword.arg == 'kw_only'))) else cls.UNKNOWN if len(values) > 1 or not (isinstance(values[0], ast.Constant) and isinstance(values[0].value, bool)) else cls.KEYWORD_ONLY if values[0].value else cls.POSITIONAL
 
 class CompactDataclassFieldDeclaration(NamedTuple):
     name: str
@@ -636,8 +633,7 @@ class ResolvedStarImportOrigin(CompactModuleStarImportOrigin):
     resolved_module_name = AliasProperty[str]('module_name')
     def exposure_in(self, authority: RepositoryPublicExposureAuthority, binding_name: str) -> CompactPublicNameExposure: return authority.exposure_for(self.module_name, binding_name)
     def settlement_in(self, authority: CompactRepositoryPublicExposureIndex, name: str, untouched: UntouchedSettlement) -> StarNameSettlement:
-        exposure = self.exposure_in(authority, name)
-        return NameSettled(dict(authority.projections_by_module_name[self.module_name].import_aliases).get(name, f'{self.module_name}.{name}')) if exposure.proves_public_exposure else NameUncertain() if exposure.introduces_uncertainty else untouched
+        return NameSettled(dict(authority.projections_by_module_name[self.module_name].import_aliases).get(name, f'{self.module_name}.{name}')) if (exposure := self.exposure_in(authority, name)).proves_public_exposure else NameUncertain() if exposure.introduces_uncertainty else untouched
     def within(self, module_names: Collection[str]) -> bool: return self.module_name in module_names
     def leaves_open(self, consumer: CompactModuleClassHeader, name: str) -> bool: return False
 
@@ -1061,8 +1057,7 @@ class _ProductLineageComposer:
     def resolve(self, class_symbol: str, indexed_class: CompactIndexedClass, declaration: CompactDataclassDeclaration) -> CompactProductAuthorityResolution:
         lineage = self.compose(class_symbol, declaration, frozenset())
         role_failures = tuple((CompactProductAuthorityFailure(class_symbol=class_symbol, file_path=field.file_path, line=field.line, violation=violation) for field in lineage.effective_fields if (violation := field.role.authority_violation) is not None))
-        failures = tuple(dict.fromkeys((*lineage.failures, *role_failures)))
-        return OpenCompactProductAuthority(class_symbol, failures) if failures else ResolvedCompactProductAuthority(class_symbol, CompactProductAuthority(class_symbol=class_symbol, effective_fields=lineage.effective_fields, file_path=indexed_class.file_path, line=indexed_class.line))
+        return OpenCompactProductAuthority(class_symbol, failures) if (failures := tuple(dict.fromkeys((*lineage.failures, *role_failures)))) else ResolvedCompactProductAuthority(class_symbol, CompactProductAuthority(class_symbol=class_symbol, effective_fields=lineage.effective_fields, file_path=indexed_class.file_path, line=indexed_class.line))
 
 @dataclass(frozen=True)
 class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
@@ -1150,8 +1145,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         bare_spelled = spelled.split('[', 1)[0]
         if len((matched := tuple((ref for ref in owner.base_references if '.'.join(ref.source_parts) == bare_spelled or ref.qualified_name == bare_spelled)))) != 1: return ForeignBase(spelled).may_declare(member)
         authority = self.declared_mro_authority
-        entry = authority.bases.foreign_base(matched[0].builtin_qualified_name)
-        return True if entry is None or authority.bases.stops_lookup(entry, member) else any((authority.bases.stops_lookup(ancestor, member) for ancestor in entry.__mro__)) or self.creation.bindings(entry.declarations).may_bind(member) or any((self._binds_member(decl, member) for decl in entry.declarations)) if isinstance(entry, DeclarationMroType) else False
+        return True if (entry := authority.bases.foreign_base(matched[0].builtin_qualified_name)) is None or authority.bases.stops_lookup(entry, member) else any((authority.bases.stops_lookup(ancestor, member) for ancestor in entry.__mro__)) or self.creation.bindings(entry.declarations).may_bind(member) or any((self._binds_member(decl, member) for decl in entry.declarations)) if isinstance(entry, DeclarationMroType) else False
     @staticmethod
     def _reaches_opaque_base(owner_symbol: str, authority: ClassMroAuthority, member_name: str) -> bool: return (mro := authority.resolve(owner_symbol).mro_type) is not None and any((authority.bases.stops_lookup(entry, member_name) for entry in mro.__mro__))
     @staticmethod
@@ -1164,8 +1158,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         if not (target_modules := tuple((m for m in all_modules if includes_path(m.path)))) or (require_class_source and all(('class ' not in m.source for m in target_modules))): return None
         target_paths = frozenset((m.file_path for m in target_modules))
         class_index = cls.from_modules(all_modules)
-        if not (target_symbols := frozenset((sym for sym, indexed in class_index.classes_by_symbol.items() if indexed.file_path in target_paths))): return None
-        return (target_modules, target_paths, class_index, target_symbols)
+        return None if not (target_symbols := frozenset((sym for sym, indexed in class_index.classes_by_symbol.items() if indexed.file_path in target_paths))) else (target_modules, target_paths, class_index, target_symbols)
     @classmethod
     def remember_for_modules(cls, modules: tuple[ParsedModule, ...], index: CompactClassFamilyIndex) -> None: _remember_compact_class_family_index(CompactModuleClassHeader.from_modules(modules), index)
     def projected(self, previous_projections: Sequence[CompactModuleClassHeader], projected_projections: Sequence[CompactModuleClassHeader]) -> CompactClassFamilyIndex:
@@ -1306,13 +1299,11 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         composer = _ProductLineageComposer(self.classes_by_symbol)
         return {class_symbol: authority for class_symbol, indexed_class in self.classes_by_symbol.items() if isinstance((declaration := indexed_class.dataclass_declaration), CompactDataclassDeclaration) if not declaration.failures if not (direct_base_count := indexed_class.direct_base_count) > 1 if indexed_class.base_references_are_complete if indexed_class.product_base_bindings_are_exact if len(indexed_class.resolved_base_symbols) == direct_base_count if not (direct_base_count == 0 and len(declaration.fields) < 2) if (authority := composer.resolve(class_symbol, indexed_class, declaration).authority) is not None and len(authority.field_names) >= 2}
     def construction_parameters(self, symbol: str) -> tuple[str, ...]:
-        if (mro := (authority := self.declared_mro_authority).resolve(symbol).mro_type) is None: raise NeedsInput(f"`{symbol}`'s bases admit no MRO", NeededInput.PROOF)
-        if (outside := [entry.__name__ for entry in mro.__mro__ if authority.bases.is_opaque(entry)]):
-            raise NeedsInput(f"`{symbol}`'s MRO reaches {outside} outside the scan, which may define `__init__`", NeededInput.PROOF)
-        for declaration in mro.declarations:
-            if '__new__' in declaration.member_binding_names: raise NeedsInput(f'`{declaration.symbol}` defines `__new__`, which sees the arguments as passed', NeededInput.PROOF)
+        NeedsInput.fail_if((mro := (authority := self.declared_mro_authority).resolve(symbol).mro_type) is None, f"`{symbol}`'s bases admit no MRO", NeededInput.PROOF)
+        NeedsInput.fail_if((outside := [entry.__name__ for entry in mro.__mro__ if authority.bases.is_opaque(entry)]), f"`{symbol}`'s MRO reaches {outside} outside the scan, which may define `__init__`", NeededInput.PROOF)
+        for declaration in mro.declarations: NeedsInput.fail_if('__new__' in declaration.member_binding_names, f'`{declaration.symbol}` defines `__new__`, which sees the arguments as passed', NeededInput.PROOF)
         for entry in mro.declared_mro_entries:
-            if '__init__' in entry.declaration.member_binding_names: raise NeedsInput(f'`{entry.declaration.symbol}` defines the `__init__` `{symbol}` runs', NeededInput.PROOF)
+            NeedsInput.fail_if('__init__' in entry.declaration.member_binding_names, f'`{entry.declaration.symbol}` defines the `__init__` `{symbol}` runs', NeededInput.PROOF)
             if (facet := entry.declaration.dataclass_declaration).generates_construction and (not any((failure.violation is CompactProductAuthorityViolation.GENERATED_INIT_DISABLED for failure in facet.failures))):
                 return tuple((field.name for field in self.dataclass_fields(entry).values() if field.binds_by_position(symbol)))
         return ()
@@ -1404,8 +1395,7 @@ class ModuleNominalBindingAuthority:
     def nominal_annotation_name_at(self, annotation: ast.AST, *, line: int, class_bound_names: frozenset[str]=frozenset()) -> str | None:
         return None if (reference := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_or_none(annotation)) is None or nominal_reference_root_name(reference) in class_bound_names else self.qualified_name_at(reference, line=line)
     def class_annotation_name_at(self, annotation: ast.AST, *, line: int, class_bound_names: frozenset[str]=frozenset()) -> str | None:
-        envelope = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(annotation)
-        return None if envelope is None or not self._annotation_factory_is(envelope.value, ('builtins.type',), line=line, class_bound_names=class_bound_names) else self.nominal_annotation_name_at(envelope.slice, line=line, class_bound_names=class_bound_names)
+        return None if (envelope := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(annotation)) is None or not self._annotation_factory_is(envelope.value, ('builtins.type',), line=line, class_bound_names=class_bound_names) else self.nominal_annotation_name_at(envelope.slice, line=line, class_bound_names=class_bound_names)
     def _annotation_factory_is(self, reference: ast.AST, factory_names: tuple[str, ...], *, line: int, class_bound_names: frozenset[str]) -> bool:
         if (parts := ExpressionReference.decoded(reference).attribute_chain) is None or parts[0] in class_bound_names: return False
         resolved = self.snapshot_before(line).reference_for(parts)
@@ -1424,8 +1414,7 @@ class ModuleNominalBindingAuthority:
             return {statement.name: CompactNominalBinding(qualified_name=f'{namespace.import_name}.{statement.name}', kind=CompactNominalBindingKind.LOCAL_DECLARATION)}
         if not isinstance(statement, ast.Assign | ast.AnnAssign) or (local_name := _single_assignment_target_name(statement)) is None or (value := statement.value) is None: return {}
         if local_name in declared_assignment_authority_names: return {local_name: CompactNominalBinding(qualified_name=f'{namespace.import_name}.{local_name}', kind=CompactNominalBindingKind.LOCAL_DECLARATION)}
-        parts = ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(value)).attribute_chain
-        return {} if parts is None or (root_binding := preceding_bindings.get(parts[0])) is None else {local_name: CompactNominalBinding(qualified_name='.'.join((root_binding.qualified_name, *parts[1:])), kind=root_binding.kind)}
+        return {} if (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(value)).attribute_chain) is None or (root_binding := preceding_bindings.get(parts[0])) is None else {local_name: CompactNominalBinding(qualified_name='.'.join((root_binding.qualified_name, *parts[1:])), kind=root_binding.kind)}
 
 def nominal_reference_root(reference: ast.AST) -> ast.Name | None:
     while isinstance(reference, ast.Attribute):
@@ -1606,9 +1595,7 @@ class ClassBodyNormalForm:
         if isinstance(statement, ast.AnnAssign):
             if not isinstance(statement.target, ast.Name): return ()
             bound_others = class_bound_names - {statement.target.id}
-            if (semantic_role := CompactDataclassFieldRole.for_qualified_annotation(_class_scope_qualified_import_name(scope.declaration, {}, statement.annotation, bound_others) or _class_scope_qualified_import_name(scope.final, {}, statement.annotation, bound_others))) is not None and semantic_role.is_keyword_only_sentinel:
-                return ()
-            return (cls.of_called_field(statement, statement.value, scope, class_bound_names),) if isinstance(statement.value, ast.Call) else (replace(cls._of_statement(StatementValue.of(statement).answer(AnnotatedDeclarationKind()), statement.target.id, statement, statement, scope, class_bound_names - {statement.target.id}), field_declaration=StatementValue.of(statement).answer(AnnotatedFieldFact())),)
+            return () if (semantic_role := CompactDataclassFieldRole.for_qualified_annotation(_class_scope_qualified_import_name(scope.declaration, {}, statement.annotation, bound_others) or _class_scope_qualified_import_name(scope.final, {}, statement.annotation, bound_others))) is not None and semantic_role.is_keyword_only_sentinel else (cls.of_called_field(statement, statement.value, scope, class_bound_names),) if isinstance(statement.value, ast.Call) else (replace(cls._of_statement(StatementValue.of(statement).answer(AnnotatedDeclarationKind()), statement.target.id, statement, statement, scope, class_bound_names - {statement.target.id}), field_declaration=StatementValue.of(statement).answer(AnnotatedFieldFact())),)
         return tuple((cls._of_statement(ClassBodyDeclarationKind.VALUE, name, statement, statement, scope, class_bound_names - {name}) for name in tuple((target.id for target in statement.targets if isinstance(target, ast.Name)))))
     @classmethod
     def of_called_field(cls, statement: ast.AnnAssign, call: ast.Call, scope: ClassBodyModuleScope, class_bound_names: frozenset[str]) -> ClassBodyNormalForm:
@@ -1639,10 +1626,8 @@ class ClassBodyNormalForm:
         return cls(kind=kind, name=name, line=statement.lineno, syntax=syntax, global_bindings=tuple(global_bindings), class_scope_names=tuple(class_scope_names), deferred_names=tuple(deferred_names), unresolved_names=tuple(unresolved_names), reads_its_class=bool(class_scope_names) or (('__' in syntax or 'super' in syntax) and reads_class_cell_or_private_name(statement)))
     _ANNOTATION_INDEPENDENT_METHOD_DECORATORS = frozenset({'property', 'cached_property', 'classmethod', 'staticmethod', 'override', 'final'})
     @classmethod
-    def _is_annotation_independent_method_decorator(cls, decorator: ast.expr) -> bool: return isinstance(decorator, (ast.Name, ast.Attribute)) and _terminal_reference_name(decorator) in cls._ANNOTATION_INDEPENDENT_METHOD_DECORATORS
-    @classmethod
     def _strip_method_header_annotations(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.FunctionDef | ast.AsyncFunctionDef:
-        if not all((cls._is_annotation_independent_method_decorator(decorator) for decorator in method.decorator_list)): return method
+        if not all((isinstance(decorator, (ast.Name, ast.Attribute)) and _terminal_reference_name(decorator) in cls._ANNOTATION_INDEPENDENT_METHOD_DECORATORS for decorator in method.decorator_list)): return method
         args = copy.copy(method.args)
         args.posonlyargs = [replace_arg for arg in args.posonlyargs for replace_arg in (copy.copy(arg),)]
         args.args = [copy.copy(arg) for arg in args.args]
@@ -1875,8 +1860,7 @@ def _compact_class_binding_facets(node: ast.ClassDef, module_binding_snapshot: M
             enum_declaration: PythonEnumDeclarationFacet = PYTHON_ENUM_BASE_AUTHORITY.declaration_from_node(node, identity=f'{module_name}.{qualname}', qualified_reference=lambda reference, shadowed_names: _class_scope_qualified_import_name(module_binding_snapshot, {}, reference, shadowed_names))
         except ValueError: enum_declaration = NoEnumDeclaration()
     else: enum_declaration = NoEnumDeclaration()
-    base_references = _compact_base_references(node, module_binding_snapshot)
-    return CompactClassBindingFacets(base_references=base_references, base_references_are_complete=len(base_references) == len(node.bases), class_decorators_are_promotion_safe=all((ClassMethodPromotionSafeDecorator.for_qualified_name(_class_scope_qualified_import_name(module_binding_snapshot, {}, decorator.func if isinstance(decorator, ast.Call) else decorator, frozenset())) is not None for decorator in node.decorator_list)), dataclass_declaration=_dataclass_declaration(module_binding_snapshot, module_name, qualname, node, type_checking_import_aliases=type_checking_import_aliases, module_type_variable_names=module_type_variable_names, module_literal_constants=module_literal_constants) if include_body_facets else NoDataclassDeclaration(), enum_declaration=enum_declaration)
+    return CompactClassBindingFacets(base_references=(base_references := _compact_base_references(node, module_binding_snapshot)), base_references_are_complete=len(base_references) == len(node.bases), class_decorators_are_promotion_safe=all((ClassMethodPromotionSafeDecorator.for_qualified_name(_class_scope_qualified_import_name(module_binding_snapshot, {}, decorator.func if isinstance(decorator, ast.Call) else decorator, frozenset())) is not None for decorator in node.decorator_list)), dataclass_declaration=_dataclass_declaration(module_binding_snapshot, module_name, qualname, node, type_checking_import_aliases=type_checking_import_aliases, module_type_variable_names=module_type_variable_names, module_literal_constants=module_literal_constants) if include_body_facets else NoDataclassDeclaration(), enum_declaration=enum_declaration)
 
 _CLASS_BODY_IDENT_RE = re.compile('[A-Za-z_][A-Za-z0-9_]*')
 
@@ -1931,10 +1915,7 @@ def _compact_indexed_classes(parsed_module: ParsedModule, indexed_class_nodes: t
     module_type_vars = frozenset(_module_type_variable_names(parsed_module)) | frozenset((alias_name for alias_name, alias_rhs in _module_type_aliases(parsed_module) if not any((marker in alias_rhs for marker in ('ClassVar', 'InitVar', 'KW_ONLY'))))) if include_body_facets else frozenset()
     module_literal_names = (parsed_module.fact(_ModuleFieldDeclarationConstantsFact).literal_names if binding_snapshots[None] is parsed_module.fact(ClassLineBindingSnapshots).snapshots[None] else _collect_module_field_declaration_constants(parsed_module, binding_snapshots[None])[1]) if include_body_facets else frozenset()
     body_scopes = ClassBodyModuleScope.for_lines(parsed_module, (node.lineno for _qualname, node in indexed_class_nodes)) if include_body_facets else {}
-    return tuple((CompactIndexedClass(symbol=f'{parsed_module.module_name}.{qualname}', module_name=parsed_module.module_name, qualname=qualname, simple_name=qualname.rsplit('.', 1)[-1], file_path=file_path, line=node.lineno, declared_base_names=tuple((declared_name for base in node.bases if (declared_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None)), base_references=binding_facets.base_references, mro_bases_are_static=all((isinstance(base, ast.Name | ast.Attribute) for base in node.bases)), mro_bases_are_named_or_subscripted=all((isinstance(base, ast.Name | ast.Attribute) or (isinstance(base, ast.Subscript) and isinstance(base.value, ast.Name | ast.Attribute)) for base in node.bases)), subscripted_base_positions=tuple((pos for pos, base in enumerate(node.bases) if isinstance(base, ast.Subscript) and isinstance(base.value, ast.Name | ast.Attribute))), direct_base_count=sum((ClassSymbolResolutionAuthority.establishes_nominal_family(declared_base_name) for base in node.bases if (declared_base_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None)), base_references_are_complete=binding_facets.base_references_are_complete, product_base_bindings_are_exact=binding_facets.product_base_bindings_are_exact, direct_member_declarations=_compact_class_member_declarations(node), metaclass_names=tuple((terminal_name for keyword in node.keywords if keyword.arg == 'metaclass' if (terminal_name := _terminal_reference_name(keyword.value)) is not None)), class_keyword_names=tuple((keyword.spelled_name for keyword in CallKeywords.of(node.keywords).entries)), class_decorators_are_promotion_safe=binding_facets.class_decorators_are_promotion_safe, class_header_is_reconstructible=ClassHeaderSourceSpan(node, parsed_module.source_segments.lines).is_reconstructible, base_key_type_names=_compact_base_key_type_names(node), base_argument_sources=_compact_base_argument_sources(node), type_parameter_names=TYPE_PARAMETERS.names(node), is_final=binding_snapshots[node.lineno].decorated_by(node, (FINAL_DECORATOR,)), end_line=node.end_lineno, method_names=tuple((statement.name for statement in FunctionDefinition.within(node.body))), callable_member_declarations=_compact_callable_member_declarations(node, binding_snapshots[node.lineno]), init_attribute_annotations=_compact_init_attribute_annotations(node), init_attribute_calls=_compact_init_attribute_calls(node), abstract_method_names=sorted_tuple((statement.name for statement in FunctionDefinition.within(node.body) if binding_snapshots[node.lineno].decorated_by(statement, (ABSTRACT_METHOD_DECORATOR,)))), is_abstract=_is_abstract_class(node, binding_snapshots[node.lineno]), dataclass_declaration=binding_facets.dataclass_declaration, enum_declaration=binding_facets.enum_declaration, registry_facts=ClassRegistryFacts.of_class(node, module_binding_snapshot, parsed_module), is_registration_authority=_is_registration_authority(node), autoregister_registry_key_attr_name=_autoregister_registry_key_attr_name(parsed_module, node), autoregister_registry_projection_names=registry_methods[0], keyed_registry_lookup_method_names=registry_methods[1], keyed_registry_reverse_lookup_method_names=registry_methods[2], predicate_selected_methods=_compact_predicate_selected_methods(node) if include_body_facets else (), body_declarations=(_cached_class_body_digests_for_node(source_lines, node, body_scopes[node.lineno], body_cache) if body_cache is not None else tuple((declaration.compact() for declaration in ClassBodyNormalForm.of_class(node, body_scopes[node.lineno])))) if include_body_facets else (), star_resolution=None if star_snapshots is None else _star_resolved_facets(node, star_snapshots[node.lineno], parsed_module.module_name, qualname, include_body_facets=include_body_facets)) for qualname, node in indexed_class_nodes for module_binding_snapshot in (binding_snapshots[node.lineno],) for binding_facets in (_compact_class_binding_facets(node, module_binding_snapshot, parsed_module.module_name, qualname, include_body_facets=include_body_facets, type_checking_import_aliases=type_checking_aliases, module_type_variable_names=module_type_vars, module_literal_constants=module_literal_names),) for registry_methods in (_registry_method_names(node) if include_body_facets and 'registry' in parsed_module.source else ((), (), ()),)))
-
-def _star_resolved_facets(node: ast.ClassDef, star_snapshot: ModuleNominalBindingSnapshot, module_name: str, qualname: str, *, include_body_facets: bool) -> CompactStarResolvedFacets:
-    return CompactStarResolvedFacets(root_names=_class_reference_root_names(node), facets=_compact_class_binding_facets(node, star_snapshot, module_name, qualname, include_body_facets=include_body_facets))
+    return tuple((CompactIndexedClass(symbol=f'{parsed_module.module_name}.{qualname}', module_name=parsed_module.module_name, qualname=qualname, simple_name=qualname.rsplit('.', 1)[-1], file_path=file_path, line=node.lineno, declared_base_names=tuple((declared_name for base in node.bases if (declared_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None)), base_references=binding_facets.base_references, mro_bases_are_static=all((isinstance(base, ast.Name | ast.Attribute) for base in node.bases)), mro_bases_are_named_or_subscripted=all((isinstance(base, ast.Name | ast.Attribute) or (isinstance(base, ast.Subscript) and isinstance(base.value, ast.Name | ast.Attribute)) for base in node.bases)), subscripted_base_positions=tuple((pos for pos, base in enumerate(node.bases) if isinstance(base, ast.Subscript) and isinstance(base.value, ast.Name | ast.Attribute))), direct_base_count=sum((ClassSymbolResolutionAuthority.establishes_nominal_family(declared_base_name) for base in node.bases if (declared_base_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None)), base_references_are_complete=binding_facets.base_references_are_complete, product_base_bindings_are_exact=binding_facets.product_base_bindings_are_exact, direct_member_declarations=_compact_class_member_declarations(node), metaclass_names=tuple((terminal_name for keyword in node.keywords if keyword.arg == 'metaclass' if (terminal_name := _terminal_reference_name(keyword.value)) is not None)), class_keyword_names=tuple((keyword.spelled_name for keyword in CallKeywords.of(node.keywords).entries)), class_decorators_are_promotion_safe=binding_facets.class_decorators_are_promotion_safe, class_header_is_reconstructible=ClassHeaderSourceSpan(node, parsed_module.source_segments.lines).is_reconstructible, base_key_type_names=_compact_base_key_type_names(node), base_argument_sources=_compact_base_argument_sources(node), type_parameter_names=TYPE_PARAMETERS.names(node), is_final=binding_snapshots[node.lineno].decorated_by(node, (FINAL_DECORATOR,)), end_line=node.end_lineno, method_names=tuple((statement.name for statement in FunctionDefinition.within(node.body))), callable_member_declarations=_compact_callable_member_declarations(node, binding_snapshots[node.lineno]), init_attribute_annotations=_compact_init_attribute_annotations(node), init_attribute_calls=_compact_init_attribute_calls(node), abstract_method_names=sorted_tuple((statement.name for statement in FunctionDefinition.within(node.body) if binding_snapshots[node.lineno].decorated_by(statement, (ABSTRACT_METHOD_DECORATOR,)))), is_abstract=_is_abstract_class(node, binding_snapshots[node.lineno]), dataclass_declaration=binding_facets.dataclass_declaration, enum_declaration=binding_facets.enum_declaration, registry_facts=ClassRegistryFacts.of_class(node, module_binding_snapshot, parsed_module), is_registration_authority=_is_registration_authority(node), autoregister_registry_key_attr_name=_autoregister_registry_key_attr_name(parsed_module, node), autoregister_registry_projection_names=registry_methods[0], keyed_registry_lookup_method_names=registry_methods[1], keyed_registry_reverse_lookup_method_names=registry_methods[2], predicate_selected_methods=_compact_predicate_selected_methods(node) if include_body_facets else (), body_declarations=(_cached_class_body_digests_for_node(source_lines, node, body_scopes[node.lineno], body_cache) if body_cache is not None else tuple((declaration.compact() for declaration in ClassBodyNormalForm.of_class(node, body_scopes[node.lineno])))) if include_body_facets else (), star_resolution=None if star_snapshots is None else CompactStarResolvedFacets(root_names=_class_reference_root_names(node), facets=_compact_class_binding_facets(node, star_snapshots[node.lineno], parsed_module.module_name, qualname, include_body_facets=include_body_facets))) for qualname, node in indexed_class_nodes for module_binding_snapshot in (binding_snapshots[node.lineno],) for binding_facets in (_compact_class_binding_facets(node, module_binding_snapshot, parsed_module.module_name, qualname, include_body_facets=include_body_facets, type_checking_import_aliases=type_checking_aliases, module_type_variable_names=module_type_vars, module_literal_constants=module_literal_names),) for registry_methods in (_registry_method_names(node) if include_body_facets and 'registry' in parsed_module.source else ((), (), ()),)))
 
 def star_resolved_projections(projections: tuple[ClassProjectionT, ...]) -> tuple[ClassProjectionT, ...]:
     if not any((projection.star_import_origins for projection in projections)): return projections
@@ -2134,8 +2115,7 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
     def _collect_header_core(cls, parsed_module: ParsedModule) -> list[CompactModuleClassProjection]: return [CompactModuleClassProjection.declared_in(parsed_module, include_body_facets=False).header_core()]
     @classmethod
     def collect_stub(cls, parsed_module: ParsedModule) -> CompactModuleClassProjection:
-        declarations = CompactModuleClassHeader.from_module(parsed_module)
-        return CompactModuleClassProjection(module_name=declarations.module_name, file_path=declarations.file_path, import_aliases=declarations.import_aliases, public_export_contract=declarations.public_export_contract, star_import_origins=declarations.star_import_origins, classes=declarations.classes, field_declaration_wrappers=declarations.field_declaration_wrappers, field_declaration_constants=declarations.field_declaration_constants, type_checking_import_aliases=declarations.type_checking_import_aliases, top_level_definitions=tuple(((node.name, node.lineno) for node in parsed_module.module.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))), type_variable_names=_module_type_variable_names(parsed_module), type_aliases=_module_type_aliases(parsed_module), annotated_function_returns=tuple((CompactAnnotatedFunctionReturn(node.name, node.lineno, ast.unparse(returns), is_async=isinstance(node, ast.AsyncFunctionDef)) for node in FunctionDefinition.within(parsed_module.module.body) for returns in declared_annotations(node))))
+        return CompactModuleClassProjection(module_name=(declarations := CompactModuleClassHeader.from_module(parsed_module)).module_name, file_path=declarations.file_path, import_aliases=declarations.import_aliases, public_export_contract=declarations.public_export_contract, star_import_origins=declarations.star_import_origins, classes=declarations.classes, field_declaration_wrappers=declarations.field_declaration_wrappers, field_declaration_constants=declarations.field_declaration_constants, type_checking_import_aliases=declarations.type_checking_import_aliases, top_level_definitions=tuple(((node.name, node.lineno) for node in parsed_module.module.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))), type_variable_names=_module_type_variable_names(parsed_module), type_aliases=_module_type_aliases(parsed_module), annotated_function_returns=tuple((CompactAnnotatedFunctionReturn(node.name, node.lineno, ast.unparse(returns), is_async=isinstance(node, ast.AsyncFunctionDef)) for node in FunctionDefinition.within(parsed_module.module.body) for returns in declared_annotations(node))))
     @classmethod
     def _collect(cls, parsed_module: ParsedModule, *, include_autoregister_references: bool=True, class_method_names: frozenset[str] | None=None) -> list[CompactModuleClassProjection]:
         declarations = CompactModuleClassHeader.from_module(parsed_module)
@@ -2409,15 +2389,13 @@ def _is_none_constant_node(node: ast.AST) -> bool:
     return False
 
 def _is_abstract_class(node: ast.ClassDef, module_binding_snapshot: ModuleNominalBindingSnapshot) -> bool:
-    declared_name_value = CallKeywords.of(node.keywords).by_name.get('declared_name')
-    return True if declared_name_value is not None and _is_none_constant_node(declared_name_value) else True if {'ABC', 'ABCMeta'} & {terminal_name for base in node.bases if (terminal_name := _terminal_reference_name(base)) is not None} else any((module_binding_snapshot.decorated_by(statement, (ABSTRACT_METHOD_DECORATOR,)) for statement in FunctionDefinition.within(node.body)))
+    return True if (declared_name_value := CallKeywords.of(node.keywords).by_name.get('declared_name')) is not None and _is_none_constant_node(declared_name_value) else True if {'ABC', 'ABCMeta'} & {terminal_name for base in node.bases if (terminal_name := _terminal_reference_name(base)) is not None} else any((module_binding_snapshot.decorated_by(statement, (ABSTRACT_METHOD_DECORATOR,)) for statement in FunctionDefinition.within(node.body)))
 
 def _class_scope_qualified_import_name(module_binding_snapshot: ModuleNominalBindingSnapshot, class_aliases: dict[str, str], reference: ast.AST, preceding_class_bound_names: frozenset[str]) -> str | None:
     return None if (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(reference)).attribute_chain) is None else '.'.join((class_alias, *parts[1:])) if (class_alias := class_aliases.get(parts[0])) is not None else None if parts[0] in preceding_class_bound_names else None if (root_binding := module_binding_snapshot.binding_for(parts[0])) is None else '.'.join((root_binding.qualified_name, *parts[1:]))
 
 def _class_scope_qualified_reference_or_local_name(module_binding_snapshot: ModuleNominalBindingSnapshot, class_aliases: dict[str, str], reference: ast.AST, preceding_class_bound_names: frozenset[str], module_name: str) -> str | None:
-    qualified = _class_scope_qualified_import_name(module_binding_snapshot, class_aliases, reference, preceding_class_bound_names)
-    return qualified if qualified is not None else f'{module_name}.{reference.id}' if module_name and isinstance(reference, ast.Name) and (reference.id not in class_aliases) and (reference.id not in preceding_class_bound_names) and (reference.id in module_binding_snapshot.unresolved_bound_names) else None
+    return qualified if (qualified := _class_scope_qualified_import_name(module_binding_snapshot, class_aliases, reference, preceding_class_bound_names)) is not None else f'{module_name}.{reference.id}' if module_name and isinstance(reference, ast.Name) and (reference.id not in class_aliases) and (reference.id not in preceding_class_bound_names) and (reference.id in module_binding_snapshot.unresolved_bound_names) else None
 
 def _dataclass_field_role(module_binding_snapshot: ModuleNominalBindingSnapshot, class_aliases: dict[str, str], statement: ast.AnnAssign, preceding_class_bound_names: frozenset[str], module_name: str='', type_parameter_names: frozenset[str]=frozenset(), type_checking_import_aliases: Mapping[str, str]=_EMPTY_STR_MAPPING, module_literal_constants: frozenset[str]=frozenset()) -> CompactDataclassFieldRole:
     annotation_root = _dataclass_role_reference(module_binding_snapshot.annotation_mode.dataclass_field_annotation(statement.annotation))
@@ -2442,8 +2420,7 @@ class DataclassFieldDefaultRole(StatementValueQuestion[CompactDataclassFieldRole
         if isinstance(value, ast.Name | ast.Attribute):
             return CompactDataclassFieldRole.UNRESOLVED if _class_scope_qualified_reference_or_local_name(self.module_binding_snapshot, self.class_aliases, value, self.preceding_class_bound_names, self.module_name) is None else CompactDataclassFieldRole.DECLARED_BY_CALL
         if not isinstance(value, ast.Call):
-            refs = _constant_expr_references(value, self.module_binding_snapshot, self.class_aliases, self.preceding_class_bound_names, self.module_name)
-            return CompactDataclassFieldRole.UNRESOLVED if refs is None else CompactDataclassFieldRole.STORED_INIT if not refs else CompactDataclassFieldRole.DECLARED_BY_CALL
+            return CompactDataclassFieldRole.UNRESOLVED if (refs := _constant_expr_references(value, self.module_binding_snapshot, self.class_aliases, self.preceding_class_bound_names, self.module_name)) is None else CompactDataclassFieldRole.STORED_INIT if not refs else CompactDataclassFieldRole.DECLARED_BY_CALL
         if isinstance(value.func, ast.Name) and self.module_binding_snapshot.resolves_unshadowed_builtin(value.func.id, preceding_class_bound_names=self.preceding_class_bound_names) and isinstance(vars(builtins)[value.func.id], type) or ((qualified_default_factory := _class_scope_qualified_import_name(self.module_binding_snapshot, self.class_aliases, value.func, self.preceding_class_bound_names)) is not None and qualified_default_factory.startswith('math.')):
             return CompactDataclassFieldRole.STORED_INIT
         default_factory_declaration = DataclassRuntimeDeclaration.for_qualified_name(qualified_default_factory)
@@ -2554,8 +2531,7 @@ class CompactFieldDeclarationWrapper(NamedTuple):
         missing = tuple((argument.arg for argument, default in defaulted if fold.qualified(default) == _MISSING_QUALIFIED_NAME))
         fold = _FieldDeclarationFold(snapshot, frozenset(missing))
         value = fold.statements(statements_without_docstring(function.body)).returned()
-        returned = None if value is None else fold.returned_call(value)
-        return None if returned is None or (not missing and DataclassRuntimeDeclaration.for_qualified_name(returned.callee) is None) else cls(qualified_name=f'{module_name}.{function.name}', signature=FieldDeclarationSignature(positional=tuple((argument.arg for argument in positional)), missing=missing), returned=returned)
+        return None if (returned := (None if value is None else fold.returned_call(value))) is None or (not missing and DataclassRuntimeDeclaration.for_qualified_name(returned.callee) is None) else cls(qualified_name=f'{module_name}.{function.name}', signature=FieldDeclarationSignature(positional=tuple((argument.arg for argument in positional)), missing=missing), returned=returned)
 
 def module_field_declaration_wrappers(parsed_module: ParsedModule, snapshot: ModuleNominalBindingSnapshot) -> tuple[CompactFieldDeclarationWrapper, ...]:
     return tuple((wrapper for statement in parsed_module.module.body if isinstance(statement, ast.FunctionDef) if (wrapper := CompactFieldDeclarationWrapper.of_function(parsed_module.module_name, statement, snapshot)) is not None))
@@ -3063,8 +3039,7 @@ def is_nominal_non_protocol_class(qualified_name: str, scan: CompactRepositoryPu
 
 @sheddable_lru_cache(maxsize=1024)
 def _module_lookup(module_name: str, repo_root: Path | None) -> tuple[dict[str, CompactIndexedClass], dict[str, str], tuple[CompactModuleStarImportOrigin, ...], frozenset[str]] | None:
-    projection = _module(module_name, repo_root)
-    return None if projection is None else ({declared.symbol: declared for declared in projection.classes}, dict(projection.import_aliases), projection.star_import_origins, frozenset((constant.qualified_name for constant in projection.field_declaration_constants if constant.value_call is None)))
+    return None if (projection := _module(module_name, repo_root)) is None else ({declared.symbol: declared for declared in projection.classes}, dict(projection.import_aliases), projection.star_import_origins, frozenset((constant.qualified_name for constant in projection.field_declaration_constants if constant.value_call is None)))
 
 @sheddable_lru_cache(maxsize=2048)
 def _stub_aliases_map(module_name: str, repo_root: Path | None) -> Mapping[str, str]: return dict(stated.import_aliases) if (stated := _stub(module_name, repo_root)) is not None else {}
@@ -3292,7 +3267,7 @@ class ClassCreationOrderProof:
         except NeedsInput: return False
         return True
     def require_order(self, ancestry: tuple[CompactIndexedClass, ...]) -> None:
-        if self.stores_bases: raise NeedsInput('the scan stores a `__bases__`, so no declared order is proved to be the created one', NeededInput.PROOF)
+        NeedsInput.fail_if(self.stores_bases, 'the scan stores a `__bases__`, so no declared order is proved to be the created one', NeededInput.PROOF)
         self._walk(ancestry)
     def bindings(self, ancestry: tuple[CompactIndexedClass, ...]) -> CreationBindings:
         try: walked = self._walk(ancestry)
@@ -3326,11 +3301,11 @@ class ClassCreationOrderProof:
             if metaclass.symbol in MODELLED_METACLASSES:
                 modelled |= metaclass.symbol == AUTO_REGISTER_META
                 continue
-            if not metaclass.registry_facts.keeps_bases: raise NeedsInput(f'metaclass `{metaclass.symbol}` may change the bases it hands `type.__new__`, or defines `mro`', NeededInput.PROOF)
+            NeedsInput.fail_if(not metaclass.registry_facts.keeps_bases, f'metaclass `{metaclass.symbol}` may change the bases it hands `type.__new__`, or defines `mro`', NeededInput.PROOF)
             found_bindings |= metaclass.registry_facts.metaclass_bindings
             pending.extend(((base, metaclass.module_name) for base in metaclass.registry_facts.base_references))
         else:
-            if pending: raise NeedsInput(f'the metaclass ancestry is deeper than {self.MAX_METACLASS_ANCESTORS} classes', NeededInput.PROOF)
+            NeedsInput.fail_if(pending, f'the metaclass ancestry is deeper than {self.MAX_METACLASS_ANCESTORS} classes', NeededInput.PROOF)
         if modelled:
             found_bindings |= MODELLED_BINDINGS
             keys = found_bindings.key_attributes | frozenset((key for indexed in ancestry if (key := indexed.autoregister_registry_key_attr_name) is not None))

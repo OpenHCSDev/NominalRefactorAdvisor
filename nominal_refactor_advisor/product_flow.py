@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.native_compilation import NativeCaptureSite, NativeClassCapture, CPythonClassConstructionField, ExactNativeClassCapture, NativeClassCaptureResolverABC, NativeCompilationIdentity, NativeCompilationOutcome, NativeFunctionExecution, NativeItemStoreOperand, NativeItemStoreValue, NativeProducedValue, NativeReturn, OpenNativeClassCapture
+from nominal_refactor_advisor.native_compilation import CPythonClassConstructionField, ExactNativeClassCapture, NativeClassCaptureResolverABC, NativeCompilationIdentity, NativeCompilationOutcome, NativeFunctionExecution, NativeItemStoreOperand, NativeItemStoreValue, NativeProducedValue, NativeReturn, OpenNativeClassCapture
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import sys
 import ast
@@ -521,8 +521,7 @@ class CompactBindingResolverABC(CompactBindingValueResolverABC[TargetResolutionT
         if CompactBindingVisit(context, binding) in pending_bindings: return self._cyclic_binding_resolution(pending_bindings)
         operation = binding.kind.binding_operation
         pending = operation.pending_after(context, binding, pending_bindings)
-        alias = context.flow.exact_alias_for(binding)
-        return self._installed_alias_resolution(self._captured_alias_resolution(alias, context, reference, use_position, pending), alias, context) if alias is not None else operation.resolve_source(self, context, reference, binding, pending)
+        return self._installed_alias_resolution(self._captured_alias_resolution(alias, context, reference, use_position, pending), alias, context) if (alias := context.flow.exact_alias_for(binding)) is not None else operation.resolve_source(self, context, reference, binding, pending)
     @abstractmethod
     def _cyclic_binding_resolution(self, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT: raise NotImplementedError
     @abstractmethod
@@ -549,8 +548,7 @@ class ExactCompactBindingMutation(CompactBindingSource):
         mutation = self.selected_mutation
         possible_origins = flow._possible_alias_origins(reference, flow.mutations_by_root_name[reference.root_name])
         if (visit := CompactBindingVisit(flow, mutation)) in visited_bindings: return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.CYCLIC_ALIAS)
-        alias = flow.exact_alias_for(mutation)
-        return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.INTERVENING_REBINDING) if alias is None else flow._value_origin_for(alias.source, alias.source_position, visited_bindings | {visit}).through_alias(reference.attribute_path, mutation)
+        return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.INTERVENING_REBINDING) if (alias := flow.exact_alias_for(mutation)) is None else flow._value_origin_for(alias.source, alias.source_position, visited_bindings | {visit}).through_alias(reference.attribute_path, mutation)
 
 class UnresolvedCompactBindingSource(CompactBindingSource):
     __slots__ = ()
@@ -834,8 +832,7 @@ class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwne
         return signature.bind(positional_arguments, keyword_arguments)
     def for_declaration_through_receiver_binding(self, names, owner, resolution, position: CompactFlowPosition, context: CompactFlowContext):
         if self.nominal_receiver_name is None: return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
-        reference = LexicalValueReference(self.nominal_receiver_name)
-        return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING) if context.flow.value_origin_for(reference, position).exact_origin != reference else resolution
+        return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING) if context.flow.value_origin_for((reference := LexicalValueReference(self.nominal_receiver_name)), position).exact_origin != reference else resolution
 
 CompactNativeCapture = declare_record('CompactNativeCapture', [('site', 'NativeCaptureSite'), ('position', 'CompactFlowPosition')], _bases=(DataclassGraphNode,), slots=True)
 
@@ -1032,8 +1029,8 @@ class SourceProductFlowProjection:
         return operation
     def event_operation(self, event: object) -> SourceFlowOperation:
         if len((operations := self.operations_by_event_identity.get(id(event), ()))) != 1: raise ValueError('Source event has no unique original operation')
-        operation = operations[0]
-        if operation.event is not event or self.context_for_owner(operation.owner).flow.graph_nodes_by_identity.get(id(event)) is not event: raise ValueError('Source event belongs to a different canonical context')
+        if (operation := operations[0]).event is not event or self.context_for_owner(operation.owner).flow.graph_nodes_by_identity.get(id(event)) is not event:
+            raise ValueError('Source event belongs to a different canonical context')
         return operation
     def call_operation(self, span: SourceByteSpan) -> SourceFlowOperation:
         if (operation := self.call_operations_by_span.get(span)) is None: raise ValueError('Call span has no unique original operation')

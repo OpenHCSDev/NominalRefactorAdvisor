@@ -126,17 +126,14 @@ def _scan_config_file(file_path: str, source_text: str, pattern: re.Pattern[str]
     for lineno, line in enumerate(source_text.splitlines(), start=1): _append_reference_if_matched(refs, file_path=file_path, line=lineno, kind='config', text=line, pattern=pattern)
     return refs
 
-def _line_byte_offsets(source_bytes: bytes) -> list[int]:
-    offsets = [0]
-    for line in source_bytes.splitlines(keepends=True): offsets.append(offsets[-1] + len(line))
-    return offsets
-
 def _rewrite_python_string_literals(file_path: str, source_text: str, module_map: Mapping[str, str], pattern: re.Pattern[str]) -> tuple[str, int]:
     try: tree = ast.parse(source_text, filename=file_path)
     except SyntaxError: return (source_text, 0)
     collector = _string_literal_collector(tree)
     source_bytes = source_text.encode('utf-8')
-    offsets = _line_byte_offsets(source_bytes)
+    _offsets = [0]
+    for line in source_bytes.splitlines(keepends=True): _offsets.append(_offsets[-1] + len(line))
+    offsets = _offsets
     edits: list[tuple[int, int, bytes, int]] = []
     for item in collector:
         if item.in_joined_str or pattern.search(item.value) is None or item.lineno - 1 >= len(offsets) or (item.end_lineno - 1 >= len(offsets)): continue

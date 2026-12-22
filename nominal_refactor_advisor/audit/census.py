@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from dataclasses import dataclass, field
 from typing import ClassVar, Iterable

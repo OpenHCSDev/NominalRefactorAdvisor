@@ -2,7 +2,6 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjection, CompactModuleClassProjectionFamily
@@ -15,17 +14,7 @@ from nominal_refactor_advisor.models import HierarchyCandidateMetrics, RefactorF
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-
 UnderHoistedCapabilityCandidate = declare_record('UnderHoistedCapabilityCandidate', [('base_symbol', 'str'), ('base_name', 'str'), ('capability_symbol', 'str'), ('capability_name', 'str'), ('capability_file_path', 'str'), ('capability_line', 'int'), ('inheriting_names', 'tuple[str, ...]'), ('hand_wired_leaves', 'tuple[tuple[str, str, int], ...]')], namespace={'summary': lambda self: f"Under `{self.base_name}`, sibling(s) `{', '.join(self.inheriting_names[:5])}` inherit `{self.capability_name}` while peer(s) `{', '.join((name for name, _, _ in self.hand_wired_leaves[:5]))}` wire/reference `{self.capability_name}` by hand instead of inheriting it. Template: `class {self.hand_wired_leaves[0][0]}({self.capability_name}, {self.base_name}): ...` (or hoist `{self.capability_name}` onto `{self.base_name}`) and delete the manual wiring.", 'evidence': property(lambda self: tuple((SourceLocation(file_path, line, f'{name} (hand-wires {self.capability_name})') for name, file_path, line in self.hand_wired_leaves[:5])) + (SourceLocation(self.capability_file_path, self.capability_line, self.capability_name),)), 'metrics': lambda self: HierarchyCandidateMetrics(duplicate_group_count=1, class_count=len(self.inheriting_names) + len(self.hand_wired_leaves))})
-
-def _concrete_leaf_symbols_by_base(index: CompactClassFamilyIndex) -> dict[str, tuple[str, ...]]:
-    classes = index.classes_by_symbol
-    concrete_descendants: dict[str, list[str]] = defaultdict(list)
-    for symbol, indexed in classes.items():
-        if not (indexed.is_abstract or is_test_module_path(indexed.file_path)):
-            for ancestor in index.ancestor_symbols(symbol):
-                if ancestor in classes: concrete_descendants[ancestor].append(symbol)
-    return {base_symbol: leaves for base_symbol, descendants in concrete_descendants.items() if len((leaves := tuple(sorted((symbol for symbol in descendants if not concrete_descendants.get(symbol)))))) >= 2}
 
 def _body_referenced_classes_by_owner(projections: Sequence[CompactModuleClassProjection], index: CompactClassFamilyIndex, *, allowed_owners: frozenset[str] | None=None) -> dict[str, set[str]]:
     classes = index.classes_by_symbol
@@ -66,7 +55,13 @@ def _under_hoisted_capability_candidates_for_index(index: CompactClassFamilyInde
             for desc in index.descendant_symbols(sym):
                 if desc in classes: relevant_bases.update(index.ancestor_symbols(desc))
         if not relevant_bases: return ()
-    leaves_by_base = _concrete_leaf_symbols_by_base(index)
+    _classes_2 = index.classes_by_symbol
+    concrete_descendants: dict[str, list[str]] = defaultdict(list)
+    for _symbol_2, _indexed_2 in _classes_2.items():
+        if not (_indexed_2.is_abstract or is_test_module_path(_indexed_2.file_path)):
+            for _ancestor_2 in index.ancestor_symbols(_symbol_2):
+                if _ancestor_2 in _classes_2: concrete_descendants[_ancestor_2].append(_symbol_2)
+    leaves_by_base = {_base_symbol_2: _leaves for _base_symbol_2, descendants in concrete_descendants.items() if len((_leaves := tuple(sorted((_symbol_2 for _symbol_2 in descendants if not concrete_descendants.get(_symbol_2)))))) >= 2}
     if relevant_bases is not None:
         if not (base_items := [(base_symbol, leaves_by_base[base_symbol]) for base_symbol in sorted(relevant_bases) if base_symbol in leaves_by_base]): return ()
     else: base_items = sorted(leaves_by_base.items())
@@ -78,8 +73,7 @@ def _under_hoisted_capability_candidates_for_index(index: CompactClassFamilyInde
     framework_roots: set[str] = set()
     for _symbol, _indexed in _classes.items():
         if not (_indexed.declares_autoregister_meta or _indexed.has_class_creation_hook): continue
-        subfamily_roots = [child for child in direct_children.get(_symbol, ()) if direct_children.get(child)]
-        if len(subfamily_roots) >= 3 and len({_classes[child].module_name.rsplit('.', 1)[0] for child in subfamily_roots}) >= 2:
+        if len((subfamily_roots := [child for child in direct_children.get(_symbol, ()) if direct_children.get(child)])) >= 3 and len({_classes[child].module_name.rsplit('.', 1)[0] for child in subfamily_roots}) >= 2:
             framework_roots.add(_symbol)
             framework_roots.update((_ancestor for _ancestor in index.ancestor_symbols(_symbol) if _ancestor in _classes))
     framework_roots = frozenset(framework_roots)

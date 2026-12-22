@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import ClassVar, TypeAlias
+from typing import TypeAlias
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Sequence

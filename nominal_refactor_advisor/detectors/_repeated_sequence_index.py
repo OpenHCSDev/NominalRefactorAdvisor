@@ -29,13 +29,11 @@ def _loaded_names(node: ast.AST) -> set[str]:
                 if _is_load_ctx(_node.ctx): out.add(_node.id)
     return names
 
-def _collect_target_name(node: ast.AST, out: set[str]) -> None:
-    match node:
-        case ast.Name(): out.add(node.id)
-
 def _target_names(node: ast.AST) -> set[str]:
     names: set[str] = set()
-    for child in ast.walk(node): _collect_target_name(child, names)
+    for child in ast.walk(node):
+        match child:
+            case ast.Name(): names.add(child.id)
     return names
 
 def _is_trivial_literal_receiver(node: ast.expr) -> bool:

@@ -1,6 +1,5 @@
 from __future__ import annotations
-from abc import ABC, abstractmethod
-from nominal_refactor_advisor.codemod import RefactorRecipeOperation
+from abc import abstractmethod
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
@@ -62,7 +61,7 @@ class EnclosingProjectConsumers:
     @classmethod
     def outside_scan(cls, snapshot: CodemodSourceSnapshot, target_file_path: str, name: str) -> tuple[tuple[str, int], ...]:
         if not (target_path := Path(target_file_path)).is_file() or (root := cls._project_root(target_path)) is None: return ()
-        scanned_paths = cls._scanned_resolved_paths(snapshot)
+        scanned_paths = snapshot.retained_operation_derivation((cls, 'scanned_resolved_paths'), lambda: frozenset((Path(file_path).resolve() for file_path in snapshot.sources_by_file_path)))
         candidate_paths = snapshot.retained_operation_derivation((cls, str(root)), lambda: PythonSourcePathDiscovery(root, PythonSourcePathPolicy(include_tests=True)).paths())
         found: list[tuple[str, int]] = []
         for path in candidate_paths:
@@ -74,8 +73,6 @@ class EnclosingProjectConsumers:
         return tuple(found)
     @staticmethod
     def _project_root(target_path: Path) -> Path | None: return pyproject.parent.resolve() if (pyproject := DeclaredRoot.nearest_pyproject(target_path)) is not None else checkout.root.resolve() if (checkout := CheckoutRelocation.containing(target_path)) is not None else None
-    @classmethod
-    def _scanned_resolved_paths(cls, snapshot: CodemodSourceSnapshot) -> frozenset[Path]: return snapshot.retained_operation_derivation((cls, 'scanned_resolved_paths'), lambda: frozenset((Path(file_path).resolve() for file_path in snapshot.sources_by_file_path)))
     @staticmethod
     def _first_reference_line(source: str, name: str) -> int | None:
         try: tree = ast.parse(source)
@@ -358,9 +355,7 @@ class ExactKeySetDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynthesiz
         df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
         dc_matches = matching_dataclass_authorities(class_index, key_set)
         if not (candidates := (df_matches if len(df_matches) == 1 else dc_matches if len(dc_matches) == 1 and (not df_matches) else ())):
-            if len((all_matches := (*df_matches, *dc_matches))) > 1:
-                return self.rejected_evaluation(f"multiple scanned authorities match key set {sorted(key_set)} ({', '.join((c.qualname for c in all_matches[:4]))}); pick the owning declaration", (NeededInput.OWNER_PICK,))
-            return self.rejected_evaluation(f'no scanned dataclass or DeclaredFamily owns exact key set {sorted(key_set)}; declare a record class or family for these keys', (NeededInput.SOURCE_CHANGE,))
+            return self.rejected_evaluation(f"multiple scanned authorities match key set {sorted(key_set)} ({', '.join((c.qualname for c in all_matches[:4]))}); pick the owning declaration", (NeededInput.OWNER_PICK,)) if len((all_matches := (*df_matches, *dc_matches))) > 1 else self.rejected_evaluation(f'no scanned dataclass or DeclaredFamily owns exact key set {sorted(key_set)}; declare a record class or family for these keys', (NeededInput.SOURCE_CHANGE,))
         owner_target = source_rewrite_target(candidates[0])
         try:
             proof = ExactKeySetDerivationProof.proved(snapshot, site_loc.file_path, site_loc.line, owner_target)

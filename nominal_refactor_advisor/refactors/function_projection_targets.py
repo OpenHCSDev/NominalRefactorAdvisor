@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from dataclasses import dataclass
@@ -33,8 +32,7 @@ class ResolvedFunctionProjectionTarget(FunctionProjectionTarget):
         return ResolvedFunctionProjectionTarget(source_path=target.file_path, function_qualname=target.qualname, target=target, node=node)
     @staticmethod
     def from_function_identity(context: CodemodSelectorContext, *, source_path: str, function_qualname: str) -> ResolvedFunctionProjectionTarget | None:
-        target_ids = SourceIndexTargetSelector.for_function_or_method(file_path=source_path, qualname=function_qualname).target_ids(context)
-        return None if len(target_ids) != 1 else ResolvedFunctionProjectionTarget.from_target(context, source_path=source_path, target=context.source_index.target_by_id[target_ids[0]])
+        return None if len((target_ids := SourceIndexTargetSelector.for_function_or_method(file_path=source_path, qualname=function_qualname).target_ids(context))) != 1 else ResolvedFunctionProjectionTarget.from_target(context, source_path=source_path, target=context.source_index.target_by_id[target_ids[0]])
     @staticmethod
     def from_source_line(context: CodemodSelectorContext, *, source_path: str, line: int) -> ResolvedFunctionProjectionTarget | None:
         return None if (target := context.source_index.targets_by_file.smallest_enclosing_target(source_path, line, line)) is None else ResolvedFunctionProjectionTarget.from_target(context, source_path=source_path, target=target)
@@ -56,8 +54,7 @@ class FunctionReturnProjectionTarget(ResolvedFunctionProjectionTarget):
     @staticmethod
     def from_return_location(context: CodemodSelectorContext, *, source_path: str, function_qualname: str, line: int) -> FunctionReturnProjectionTarget | None:
         if (function := ResolvedFunctionProjectionTarget.from_function_identity(context, source_path=source_path, function_qualname=function_qualname)) is None: return None
-        matches = tuple((child for child in walk_function_body_nodes(function.node.body) if isinstance(child, ast.Return) and child.lineno == line))
-        return None if len(matches) != 1 else FunctionReturnProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, return_node=matches[0])
+        return None if len((matches := tuple((child for child in walk_function_body_nodes(function.node.body) if isinstance(child, ast.Return) and child.lineno == line)))) != 1 else FunctionReturnProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, return_node=matches[0])
 ProjectionTargetT = TypeVar('ProjectionTargetT', bound=FunctionProjectionTarget)
 DictProjectionTarget = declare_record('DictProjectionTarget', [('statement_node', 'ast.Return | ast.Assign | ast.AnnAssign'), ('dict_node', 'ast.Dict'), ('field_values', 'tuple[ReturnDictFieldValue, ...]')], _bases=(ResolvedFunctionProjectionTarget,))
 ReturnDictProjectionTarget = declare_record('ReturnDictProjectionTarget', [('return_node', 'ast.Return')], _bases=(DictProjectionTarget,))
@@ -67,8 +64,7 @@ ReturnCollectionProjectionTarget: TypeAlias = DictProjectionTarget | ReturnKeyVa
 ReturnDictFieldValueExtractor = declare_member('ReturnDictFieldValueExtractor', _annotations={'finding': 'RefactorFinding'}, field_values=lambda self, dict_node: return_dict_projection_target_authority_field_values(dict_node, self.finding.metrics.plan_field_names), string_key_value=staticmethod(lambda node: return_dict_projection_target_authority_string_key_value(node)))
 
 def return_dict_projection_target_authority_from_function_location(context: CodemodSelectorContext, *, source_path: str, function_qualname: str, line: int, field_names: tuple[str, ...]) -> ReturnDictProjectionTarget | None:
-    function_return = FunctionReturnProjectionTarget.from_return_location(context, source_path=source_path, function_qualname=function_qualname, line=line)
-    return None if function_return is None or not isinstance(function_return.return_node.value, ast.Dict) else return_dict_projection_target_authority_from_return_node(function_return, function_return.return_node, field_names)
+    return None if (function_return := FunctionReturnProjectionTarget.from_return_location(context, source_path=source_path, function_qualname=function_qualname, line=line)) is None or not isinstance(function_return.return_node.value, ast.Dict) else return_dict_projection_target_authority_from_return_node(function_return, function_return.return_node, field_names)
 
 def return_dict_projection_target_authority_from_return_node(function: ResolvedFunctionProjectionTarget, return_node: ast.Return, field_names: tuple[str, ...]) -> ReturnDictProjectionTarget | None:
     if not isinstance(return_node.value, ast.Dict): return None
@@ -97,8 +93,7 @@ def return_dict_projection_target_authority_field_values(dict_node: ast.Dict, fi
 def return_dict_projection_target_authority_string_key_value(node: ast.expr | None) -> str | None: return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 def from_function_location(context: CodemodSelectorContext, *, source_path: str, function_qualname: str, line: int, field_names: tuple[str, ...]) -> ReturnKeyValueSequenceProjectionTarget | None:
-    function_return = FunctionReturnProjectionTarget.from_return_location(context, source_path=source_path, function_qualname=function_qualname, line=line)
-    return None if function_return is None or not isinstance(function_return.return_node.value, ast.Tuple | ast.List) else from_return_node(function_return, function_return.return_node, field_names)
+    return None if (function_return := FunctionReturnProjectionTarget.from_return_location(context, source_path=source_path, function_qualname=function_qualname, line=line)) is None or not isinstance(function_return.return_node.value, ast.Tuple | ast.List) else from_return_node(function_return, function_return.return_node, field_names)
 
 def from_return_node(function: ResolvedFunctionProjectionTarget, return_node: ast.Return, field_names: tuple[str, ...]) -> ReturnKeyValueSequenceProjectionTarget | None:
     if not isinstance(return_node.value, ast.Tuple | ast.List): return None

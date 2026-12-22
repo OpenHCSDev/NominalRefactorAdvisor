@@ -144,9 +144,7 @@ class RegistrySingleSiteFamilySite(SingleSiteFamilySite):
     @property
     def confined_names(self) -> tuple[str, ...]: return (self.group, *self.detail)
     def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
-        if len(self.empty_key_siblings) >= 2:
-            return f"`{self.group}` is a module-local registry dispatch family with {len(self.detail)} members ({listed_members}), queried {self.query_count} time(s) in {listed_consumers}, with {len(self.empty_key_siblings)} empty key-only sibling(s) ({', '.join((f'`{name}`' for name in self.empty_key_siblings))}); no other module names it."
-        return f'`{self.group}` is a module-local registry dispatch family with {len(self.detail)} members ({listed_members}) queried only {self.query_count} time(s) in {listed_consumers}; no other module names it.'
+        return f"`{self.group}` is a module-local registry dispatch family with {len(self.detail)} members ({listed_members}), queried {self.query_count} time(s) in {listed_consumers}, with {len(self.empty_key_siblings)} empty key-only sibling(s) ({', '.join((f'`{name}`' for name in self.empty_key_siblings))}); no other module names it." if len(self.empty_key_siblings) >= 2 else f'`{self.group}` is a module-local registry dispatch family with {len(self.detail)} members ({listed_members}) queried only {self.query_count} time(s) in {listed_consumers}; no other module names it.'
 
 @dataclass(frozen=True)
 class OptionalWrapperFamilySite(SingleSiteFamilySite):
@@ -229,18 +227,6 @@ def _instance_field_count_probe(_roots: Iterable[ast.AST]):
                 if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar': count += 1
     return count
 
-def _module_use_collector_fn(_target: ast.AST) -> tuple[set[str], Counter[str]]:
-    named: set[str] = set()
-    attr_counts: Counter[str] = Counter()
-    for _ast_node in iter_ast_preorder(_target):
-        match _ast_node:
-            case ast.ImportFrom() as node: named.update((alias.name for alias in node.names))
-            case ast.Attribute() as node:
-                named.add(node.attr)
-                match node.ctx:
-                    case ast.Load(): attr_counts[node.attr] += 1
-    return (named, attr_counts)
-
 def is_load_context(ctx: ast.expr_context) -> bool:
     match ctx:
         case ast.Load(): return True
@@ -254,7 +240,16 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
     MAX_REGISTRY_SITES: ClassVar[int] = 2
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> SingleSiteModuleUses:
-        _collector_named, _collector_attr_counts = _module_use_collector_fn(parsed_module.module)
+        named: set[str] = set()
+        attr_counts: Counter[str] = Counter()
+        for _ast_node in iter_ast_preorder(parsed_module.module):
+            match _ast_node:
+                case ast.ImportFrom() as _node: named.update((alias.name for alias in _node.names))
+                case ast.Attribute() as _node:
+                    named.add(_node.attr)
+                    match _node.ctx:
+                        case ast.Load(): attr_counts[_node.attr] += 1
+        _collector_named, _collector_attr_counts = (named, attr_counts)
         index = parsed_module.syntax_index
         classes = frozenset((node.name for node in ClassDefinition.within(parsed_module.module.body)))
         reads: list[FamilyMethodRead] = []
@@ -328,23 +323,6 @@ def _non_str_attribute_collector(_roots: Iterable[ast.AST]):
                 if ast.unparse(_node.annotation).strip() not in {'str', 'builtins.str', "'str'", '"str"'}: names.add(attr_name)
     return names
 
-class _CoercedReceiverAttrProbe(ast.NodeVisitor):
-    def __init__(self, receiver: str, text_coercion: str) -> None:
-        self._receiver = receiver
-        self._text_coercion = text_coercion
-        self.attr_name = ''
-        self.via_str = False
-    def generic_visit(self, node: ast.AST) -> None: return
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if ExpressionReference.decoded(node.value).identifier == self._receiver: self.attr_name = node.attr
-    def visit_Call(self, node: ast.Call) -> None:
-        if ExpressionReference.decoded(node.func).identifier == self._text_coercion and len(node.args) == 1 and (not node.keywords):
-            inner = _CoercedReceiverAttrProbe(self._receiver, self._text_coercion)
-            inner.visit(node.args[0])
-            if inner.attr_name:
-                self.attr_name = inner.attr_name
-                self.via_str = True
-
 def _iter_class_defs(body: list[ast.stmt]) -> Iterator[ast.ClassDef]:
     stack: list[ast.stmt] = list(reversed(body))
     while stack:
@@ -390,8 +368,6 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
         for owner in _iter_class_defs(parsed_module.module.body):
             for statement in owner.body:
                 if isinstance(statement, FunctionNode): yield (owner, statement)
-    @staticmethod
-    def _declared_non_str_attributes(owner: ast.ClassDef) -> frozenset[str]: return frozenset(_non_str_attribute_collector(owner.body))
     @classmethod
     def aliased_attribute(cls, method: FunctionNode, owner: ast.ClassDef) -> str | None:
         match (method.args.args, statements_after_docstring(method.body)):
@@ -407,7 +383,7 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
                         case _: return None
                 for decorator in method.decorator_list:
                     if _decorator_disallows_alias(decorator): return None
-                return None if via_str and attr_name in cls._declared_non_str_attributes(owner) else attr_name
+                return None if via_str and attr_name in frozenset(_non_str_attribute_collector(owner.body)) else attr_name
         return None
     @classmethod
     def receiver_attribute(cls, value: ast.expr, receiver: str) -> str | None:

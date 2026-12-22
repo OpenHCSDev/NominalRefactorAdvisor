@@ -1,5 +1,4 @@
 from __future__ import annotations
-from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import json
 import subprocess

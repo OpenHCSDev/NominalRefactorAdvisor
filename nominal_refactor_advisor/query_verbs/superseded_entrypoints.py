@@ -66,10 +66,6 @@ def _concrete_hook_scopes_for_member(index: RepositoryQueryIndex, sub_rec: Query
         if (inherited := _concrete_hook_scopes(ancestor)): return inherited
     return ()
 
-def _command_family_key_attrs(mro_recs: Sequence[QueryClassRecord]) -> tuple[str, ...]:
-    member_names = {member[0] for rec in mro_recs for member in rec.members}
-    return () if not any((hook in member_names for hook in _COMMAND_HOOK_METHODS)) else (reg_key, *_COMMAND_KEY_ATTRS) if (reg_key := _extract_mro_attr_literal(mro_recs, ('__registry_key__',))) in _ALLOWED_REGISTRY_KEYS and reg_key in member_names else tuple((key for key in _COMMAND_KEY_ATTRS if key in member_names))
-
 def _is_declared_command_family(index: RepositoryQueryIndex, base_rec: QueryClassRecord, mro_recs: Sequence[QueryClassRecord]) -> bool:
     if not base_rec.is_nominal_family: return False
     member_names = {member[0] for rec in mro_recs for member in rec.members}
@@ -89,7 +85,8 @@ def discover_entrypoint_candidates(index: RepositoryQueryIndex, *, include_telem
     for base_fqn, base_rec in sorted(index.classes_by_fqn.items(), key=lambda item: (len(index.c3_mro(item[0])), item[0])):
         if any((ancestor in accepted_family_roots for ancestor in index.c3_mro(base_fqn)[1:])): continue
         mro_recs = _mro_records(index, base_fqn)
-        key_attrs = _command_family_key_attrs(mro_recs)
+        member_names = {member[0] for _rec in mro_recs for member in _rec.members}
+        key_attrs = () if not any((hook in member_names for hook in _COMMAND_HOOK_METHODS)) else (reg_key, *_COMMAND_KEY_ATTRS) if (reg_key := _extract_mro_attr_literal(mro_recs, ('__registry_key__',))) in _ALLOWED_REGISTRY_KEYS and reg_key in member_names else tuple((key for key in _COMMAND_KEY_ATTRS if key in member_names))
         is_declared = False if key_attrs else _is_declared_command_family(index, base_rec, mro_recs)
         if not key_attrs and (not is_declared): continue
         prefix = _extract_mro_command_prefix(mro_recs) or base_rec.short_name

@@ -35,8 +35,7 @@ class FieldOrderReads:
                     reordered_class = self.class_index.class_for(member)
                     return f'{read}: the move reorders the fields of `{(member if reordered_class is None else reordered_class.qualname)}`, which changes what it builds'
         return None
-    def require_unread(self, reordered: Iterable[str]) -> None:
-        if (read := self.read_of(reordered)) is not None: raise NeedsInput(read, NeededInput.SOURCE_CHANGE)
+    def require_unread(self, reordered: Iterable[str]) -> None: NeedsInput.fail_if((read := self.read_of(reordered)) is not None, read, NeededInput.SOURCE_CHANGE)
     def first_read(self, symbol: str) -> str | None:
         indexed_class = self.class_index.class_for(symbol)
         qualname = symbol if indexed_class is None else indexed_class.qualname

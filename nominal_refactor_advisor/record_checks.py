@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_index import CompactNominalReference, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
@@ -80,5 +80,4 @@ class DeclaredAttributeContractResolver:
         owner, member = field
         if (parts := member.annotation_reference_parts) is None: return None
         declared = self.modules[owner.module_name].bindings.reference_for(parts)
-        declared_symbol = self.class_resolver.symbol_for(module_name=owner.module_name, reference_parts=declared.resolved_parts, allow_unique_unqualified=False)
-        return None if not (declared_symbol == self.class_resolver.symbol_for(module_name=module_name, reference_parts=check.expected_type.resolved_parts, allow_unique_unqualified=False) if declared_symbol is not None else declared.names_builtin(check.expected_type.resolved_parts)) else (SourceLocation(owner.file_path, member.line, f'{owner.qualname}.{member.name}'), member.annotation_expression)
+        return None if not (declared_symbol == self.class_resolver.symbol_for(module_name=module_name, reference_parts=check.expected_type.resolved_parts, allow_unique_unqualified=False) if (declared_symbol := self.class_resolver.symbol_for(module_name=owner.module_name, reference_parts=declared.resolved_parts, allow_unique_unqualified=False)) is not None else declared.names_builtin(check.expected_type.resolved_parts)) else (SourceLocation(owner.file_path, member.line, f'{owner.qualname}.{member.name}'), member.annotation_expression)

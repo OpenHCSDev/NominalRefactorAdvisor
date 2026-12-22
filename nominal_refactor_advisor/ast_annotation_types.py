@@ -47,8 +47,6 @@ def _extract_imports(module_name: str, tree: ast.Module) -> dict[str, str]:
     return imports
 
 def _is_classmethod(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in fn.decorator_list))
-
-def _is_staticmethod(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((isinstance(dec, ast.Name) and dec.id == 'staticmethod' for dec in fn.decorator_list))
 _PROPERTY_DECORATOR_NAMES = frozenset({'property', 'cached_property'})
 
 def _parse_annotation_expr(node: ast.expr) -> ast.expr:
@@ -334,7 +332,7 @@ class AstAnnotationResolver:
         for fn_pos in range(len(fn_stack) - 1, -1, -1):
             fn = fn_stack[fn_pos]
             sub_fn_stack = fn_stack[:fn_pos + 1]
-            if fn_pos == len(fn_stack) - 1 and cls_stack and (not _is_staticmethod(fn)) and (positional := (*fn.args.posonlyargs, *fn.args.args)) and (positional[0].arg == name):
+            if fn_pos == len(fn_stack) - 1 and cls_stack and (not any((isinstance(dec, ast.Name) and dec.id == 'staticmethod' for dec in fn.decorator_list))) and (positional := (*fn.args.posonlyargs, *fn.args.args)) and (positional[0].arg == name):
                 cls_sym = f"{idx.module_name}.{'.'.join((c.name for c in cls_stack))}"
                 return InferredReceiverType(spelled=f'type[{cls_sym}]', classes=(cls_sym,), instances=False, families=(cls_sym,)) if _is_classmethod(fn) else InferredReceiverType(spelled=cls_sym, classes=(cls_sym,), instances=self._is_non_class_instance_symbol(cls_sym, idx.file_path), families=())
             for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs, *(arg for arg in (fn.args.vararg, fn.args.kwarg) if arg is not None)):

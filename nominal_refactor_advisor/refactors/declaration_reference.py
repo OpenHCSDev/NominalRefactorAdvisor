@@ -62,8 +62,7 @@ class InsertedImportsRewrite(ImportSpanRewrite):
 class DeclarationReferenceOperation(SourceReprovedOperation):
     position_tags: ClassVar[frozenset[str]] = frozenset()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if not (rewrites := self.proved_rewrites(snapshot, (path := self.required_source_path(snapshot, type(self).__name__)))):
-            raise NeedsInput(f'{path} spells no declaration this operation can reference', NeededInput.PROOF)
+        NeedsInput.fail_if(not (rewrites := self.proved_rewrites(snapshot, (path := self.required_source_path(snapshot, type(self).__name__)))), f'{path} spells no declaration this operation can reference', NeededInput.PROOF)
         return ((geometry := SourceTextGeometry(snapshot.sources_by_file_path[path])).nominal_edit(file_path=path, replacements=tuple((rewrite.replacement(geometry) for rewrite in rewrites)), rationale=self.rationale_text(self.default_rationale)),)
     def rewritten_lines(self, snapshot: CodemodSelectorContext) -> tuple[int, ...]: return tuple(sorted({rewrite.node.lineno for rewrite in self.proved_rewrites(snapshot, self.required_source_path(snapshot, type(self).__name__))}))
     default_rationale: ClassVar[str]

@@ -35,33 +35,6 @@ def _fast_expr_source(node: ast.expr) -> str:
 
 def _extract_require_mapping_key(node: ast.Call) -> tuple[str, bool]: return (_fast_expr_source(node.args[0]), True) if len(node.args) >= 2 and _is_string_literal(node.args[1]) else ('', False)
 
-def _mapping_source_for_expr(expr: ast.expr) -> tuple[str, bool]:
-    mapping_src = ''
-    uses_sentinel = False
-    if isinstance(expr, ast.Subscript):
-        if _is_string_literal(expr.slice): mapping_src = _fast_expr_source(expr.value)
-    elif isinstance(expr, ast.Call):
-        if isinstance((func := expr.func), ast.Attribute) and func.attr == 'get':
-            mapping_src, uses_sentinel = (_fast_expr_source(expr.func.value), False) if expr.args and _is_string_literal(expr.args[0]) and isinstance(expr.func, ast.Attribute) else ('', False)
-        elif isinstance(func, ast.Name) and func.id == '_require_mapping_key': mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
-        elif isinstance(func, ast.Attribute) and func.attr == '_require_mapping_key': mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
-    if not uses_sentinel: uses_sentinel = any((isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES for child in ast.walk(expr)))
-    return (mapping_src, uses_sentinel)
-
-def _collect_assigned_calls_and_usage(body_nodes: Sequence[ast.AST]) -> tuple[list[tuple[ast.stmt, str, ast.Call]], dict[str, set[int]], dict[str, set[int]]]:
-    assigned: list[tuple[ast.stmt, str, ast.Call]] = []
-    attr_value_ids: dict[str, set[int]] = {}
-    load_ids: dict[str, set[int]] = {}
-    for node in body_nodes:
-        if isinstance(node, ast.Assign):
-            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Call): assigned.append((node, node.targets[0].id, node.value))
-        elif isinstance(node, ast.AnnAssign):
-            if isinstance(node.target, ast.Name) and node.value is not None and isinstance(node.value, ast.Call): assigned.append((node, node.target.id, node.value))
-        elif isinstance(node, ast.Attribute):
-            if isinstance(node.value, ast.Name): attr_value_ids.setdefault(node.value.id, set()).add(id(node.value))
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load): load_ids.setdefault(node.id, set()).add(id(node))
-    return (assigned, attr_value_ids, load_ids)
-
 def _iter_scoped_functions(stmts: list[ast.stmt], prefix: str) -> Iterator[tuple[str, FunctionNode]]:
     for stmt in stmts:
         if isinstance(stmt, ast.ClassDef): yield from _iter_scoped_functions(stmt.body, f'{prefix}.{stmt.name}' if prefix else stmt.name)
@@ -87,14 +60,36 @@ class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for fn_symbol, fn in _iter_scoped_functions(parsed_module.module.body, parsed_module.module_name):
             if fn.name in _DECODER_FUNCTION_NAMES or fn.name.startswith(_DECODER_PREFIXES): continue
-            assigned_items, attr_value_ids, load_ids_map = _collect_assigned_calls_and_usage(walk_function_body_nodes(fn.body))
+            body_nodes = walk_function_body_nodes(fn.body)
+            assigned: list[tuple[ast.stmt, str, ast.Call]] = []
+            _attr_value_ids: dict[str, set[int]] = {}
+            load_ids: dict[str, set[int]] = {}
+            for node in body_nodes:
+                if isinstance(node, ast.Assign):
+                    if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Call): assigned.append((node, node.targets[0].id, node.value))
+                elif isinstance(node, ast.AnnAssign):
+                    if isinstance(node.target, ast.Name) and node.value is not None and isinstance(node.value, ast.Call): assigned.append((node, node.target.id, node.value))
+                elif isinstance(node, ast.Attribute):
+                    if isinstance(node.value, ast.Name): _attr_value_ids.setdefault(node.value.id, set()).add(id(node.value))
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load): load_ids.setdefault(node.id, set()).add(id(node))
+            assigned_items, attr_value_ids, load_ids_map = (assigned, _attr_value_ids, load_ids)
             if not assigned_items: continue
             for stmt, var_name, call in assigned_items:
                 if call.args or not call.keywords or (not (callee_name := _callee_class_name(call.func))): continue
                 mapping_counts: Counter[str] = Counter()
                 uses_sentinel = False
                 for kw in call.keywords:
-                    mapping_src, kw_sentinel = _mapping_source_for_expr(kw.value)
+                    _mapping_src = ''
+                    _uses_sentinel = False
+                    if isinstance(kw.value, ast.Subscript):
+                        if _is_string_literal(kw.value.slice): _mapping_src = _fast_expr_source(kw.value.value)
+                    elif isinstance(kw.value, ast.Call):
+                        if isinstance((func := kw.value.func), ast.Attribute) and func.attr == 'get':
+                            _mapping_src, _uses_sentinel = (_fast_expr_source(kw.value.func.value), False) if kw.value.args and _is_string_literal(kw.value.args[0]) and isinstance(kw.value.func, ast.Attribute) else ('', False)
+                        elif isinstance(func, ast.Name) and func.id == '_require_mapping_key': _mapping_src, _uses_sentinel = _extract_require_mapping_key(kw.value)
+                        elif isinstance(func, ast.Attribute) and func.attr == '_require_mapping_key': _mapping_src, _uses_sentinel = _extract_require_mapping_key(kw.value)
+                    if not _uses_sentinel: _uses_sentinel = any((isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES for child in ast.walk(kw.value)))
+                    mapping_src, kw_sentinel = (_mapping_src, _uses_sentinel)
                     if kw_sentinel: uses_sentinel = True
                     if mapping_src: mapping_counts[mapping_src] += 1
                 max_keys = max(mapping_counts.values(), default=0)

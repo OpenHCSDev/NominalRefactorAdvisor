@@ -72,11 +72,6 @@ def _collect_loop_target_names(node: ast.AST, out: set[str]) -> None:
         case ast.Tuple():
             for elt in node.elts: _collect_loop_target_names(elt, out)
 
-def _collect_called_ident(node: ast.AST, out: set[str]) -> None:
-    match node:
-        case ast.Call():
-            if (ident := _name_id(node.func)) is not None: out.add(ident)
-
 def _for_loop_invokes_target(node: ast.AST) -> bool:
     match node:
         case ast.For():
@@ -85,7 +80,10 @@ def _for_loop_invokes_target(node: ast.AST) -> bool:
             if not targets: return False
             called: set[str] = set()
             for stmt in node.body:
-                for child in ast.walk(stmt): _collect_called_ident(child, called)
+                for child in ast.walk(stmt):
+                    match child:
+                        case ast.Call():
+                            if (ident := _name_id(child.func)) is not None: called.add(ident)
             return bool(targets & called)
     return False
 

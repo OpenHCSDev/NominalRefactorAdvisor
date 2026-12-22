@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.analysis import plan_path, NO_GRAPH_DEMAND, NO_HELD_GRAPH, AnalysisResultQuestion, CachedGraphDemand, CachedPathAnalysisRequest, CompactPathAnalysisResult, DetectorTypePartition, EvidenceLocalPartialDetectorSelection, ExactCacheHit, FastCachedPathAnalysisAuthority, FastCacheQuestion, FastCacheReusePolicy, HeldSemanticDescentGraph, PartialCacheReuse, PersistedAnalysisResult, ReusedCacheResult, SemanticDescentGraphAnalysisSource, SemanticDescentGraphCacheContext, SemanticDescentGraphDemand, SemanticDescentGraphHolding, SemanticDescentGraphQuestion, UnpersistedAnalysisResult, analyze_compact_roots_with_cache, analyze_lean_export, analyze_module_detector_types_with_cache, analyze_modules, analyze_modules_with_cache, default_detector_types_for_analysis, sort
+from nominal_refactor_advisor.analysis import NO_GRAPH_DEMAND, NO_HELD_GRAPH, AnalysisResultQuestion, CachedGraphDemand, CachedPathAnalysisRequest, CompactPathAnalysisResult, DetectorTypePartition, EvidenceLocalPartialDetectorSelection, ExactCacheHit, FastCachedPathAnalysisAuthority, FastCacheQuestion, FastCacheReusePolicy, HeldSemanticDescentGraph, PartialCacheReuse, PersistedAnalysisResult, ReusedCacheResult, SemanticDescentGraphAnalysisSource, SemanticDescentGraphCacheContext, SemanticDescentGraphHolding, SemanticDescentGraphQuestion, UnpersistedAnalysisResult, analyze_compact_roots_with_cache, analyze_lean_export, analyze_module_detector_types_with_cache, analyze_modules, analyze_modules_with_cache, default_detector_types_for_analysis, sort
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
 import ast
@@ -783,21 +783,18 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand, DiffRequestIn
     def requested(cls, args: argparse.Namespace) -> bool: return args.diff_base is not None
     @cached_property
     def effective_policy(self) -> RepoCompressionDefaults:
-        requested_paths = self.requested_paths
-        return resolve_diff_base_policy(start_path=requested_paths[0] if requested_paths else ExecutionWorkingDirectory.current(), require_compression=self.args.require_compression, min_net_reduction=self.args.min_net_reduction or 0, allow_zero_compression=self.args.allow_zero_compression, min_gone=self.args.min_gone or 0, drain_plan=self.args.drain_plan, fail_on_new=self.args.fail_on_new, fail_on_partial_sweep=self.args.fail_on_partial_sweep, allow_partial_sweep=self.args.allow_partial_sweep)
+        return resolve_diff_base_policy(start_path=requested_paths[0] if (requested_paths := self.requested_paths) else ExecutionWorkingDirectory.current(), require_compression=self.args.require_compression, min_net_reduction=self.args.min_net_reduction or 0, allow_zero_compression=self.args.allow_zero_compression, min_gone=self.args.min_gone or 0, drain_plan=self.args.drain_plan, fail_on_new=self.args.fail_on_new, fail_on_partial_sweep=self.args.fail_on_partial_sweep, allow_partial_sweep=self.args.allow_partial_sweep)
     @cached_property
     def report(self) -> DiffBaseReport:
-        requested_paths = self.requested_paths
         policy = self.effective_policy
         try:
-            return run_diff_base_analysis(requested_paths, context_roots=tuple(self.args.context_roots), base_ref=self.args.diff_base, config=self.detector_config, source_policy=self.source_policy, cache_dir=self.configured_parse_cache_dir, use_parse_cache=self.args.use_parse_cache, analysis_workers=self.args.analysis_workers, auto_context_root=True, class_complete=self.args.class_complete, target_class_tokens=tuple(self.args.target_classes or ()), require_compression=policy.require_compression, min_net_reduction=policy.optional_min_net_reduction, prove_recipes=self.args.prove_recipes, min_gone=policy.optional_min_gone, drain_plan=policy.drain_plan)
+            return run_diff_base_analysis(self.requested_paths, context_roots=tuple(self.args.context_roots), base_ref=self.args.diff_base, config=self.detector_config, source_policy=self.source_policy, cache_dir=self.configured_parse_cache_dir, use_parse_cache=self.args.use_parse_cache, analysis_workers=self.args.analysis_workers, auto_context_root=True, class_complete=self.args.class_complete, target_class_tokens=tuple(self.args.target_classes or ()), require_compression=policy.require_compression, min_net_reduction=policy.optional_min_net_reduction, prove_recipes=self.args.prove_recipes, min_gone=policy.optional_min_gone, drain_plan=policy.drain_plan)
         except DiffBaseArgumentError as error: self.parser.error(str(error))
     @property
     def markdown(self) -> str: return self.report.format_markdown()
     @property
     def exit_code(self) -> int:
-        policy = self.effective_policy
-        return 1 if policy.fail_on_new and any((self.report.new_findings, self.report.omitted_changed_files, () if policy.allow_partial_sweep else self.report.partial_class_survivors, () if policy.allow_partial_sweep else self.report.blocking_partial_family_callouts)) or (policy.fail_on_partial_sweep and (not policy.allow_partial_sweep) and self.report.partial_family_callouts) or (self.report.class_complete is not None and self.report.class_complete.survivors) or (self.report.compression_gate is not None and (not self.report.compression_gate.passed)) else 1 if self.report.yield_gate is not None and (not self.report.yield_gate.passed) else 0
+        return 1 if (policy := self.effective_policy).fail_on_new and any((self.report.new_findings, self.report.omitted_changed_files, () if policy.allow_partial_sweep else self.report.partial_class_survivors, () if policy.allow_partial_sweep else self.report.blocking_partial_family_callouts)) or (policy.fail_on_partial_sweep and (not policy.allow_partial_sweep) and self.report.partial_family_callouts) or (self.report.class_complete is not None and self.report.class_complete.survivors) or (self.report.compression_gate is not None and (not self.report.compression_gate.passed)) else 1 if self.report.yield_gate is not None and (not self.report.yield_gate.passed) else 0
     def run(self) -> int:
         if (code := super().run()) == 0 and self.effective_policy.fail_on_new: write_clean_diff_base_receipt(self.report, self.requested_paths)
         return code
@@ -810,9 +807,8 @@ class ClassZeroCliCommand(CliReportCommand):
     def report(self) -> ClassCompleteAuditReport:
         if self.args.class_complete: self.parser.error('--class-complete requires --diff-base (or use --class PATTERNS --expect-zero for a standalone scan)')
         if not self.args.target_classes: self.parser.error('--expect-zero without --diff-base requires --class PATTERNS')
-        requested_paths = self.requested_paths
         try:
-            return run_class_zero_audit(requested_paths, context_roots=tuple(self.args.context_roots), target_class_tokens=tuple(self.args.target_classes), config=self.detector_config, source_policy=self.source_policy, cache_dir=self.configured_parse_cache_dir, use_parse_cache=self.args.use_parse_cache, auto_context_root=True)
+            return run_class_zero_audit(self.requested_paths, context_roots=tuple(self.args.context_roots), target_class_tokens=tuple(self.args.target_classes), config=self.detector_config, source_policy=self.source_policy, cache_dir=self.configured_parse_cache_dir, use_parse_cache=self.args.use_parse_cache, auto_context_root=True)
         except DiffBaseArgumentError as error: self.parser.error(str(error))
     @property
     def markdown(self) -> str: return self.report.format_standalone_markdown()
@@ -1106,8 +1102,7 @@ class CodemodSynthesisExecutionCliCommand(NativeSourceCliCommand, CodemodPlanPro
     def run(self) -> int: return self.synthesis_execution(self.required_source_snapshot(), self.picked_findings(tuple(self.findings))).run()
     def synthesis_execution(self, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...]) -> CodemodSynthesisExecution:
         workflow_scan = CodemodWorkflowScan(modules=self.modules, findings=findings)
-        execution = self.build_synthesis_execution(snapshot=snapshot, findings=findings, detector_ids=tuple(self.args.codemod_goal_detectors), workflow_scan=workflow_scan)
-        return replace(execution, execution_request=self.execution_request.for_sequence(CodemodPlanSequence.from_document(execution.finding_plan.document)), summary_apply_command=None if self.args.json else self.apply_command)
+        return replace((execution := self.build_synthesis_execution(snapshot=snapshot, findings=findings, detector_ids=tuple(self.args.codemod_goal_detectors), workflow_scan=workflow_scan)), execution_request=self.execution_request.for_sequence(CodemodPlanSequence.from_document(execution.finding_plan.document)), summary_apply_command=None if self.args.json else self.apply_command)
     @abstractmethod
     def build_synthesis_execution(self, *, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...], detector_ids: tuple[str, ...], workflow_scan: CodemodWorkflowScan) -> CodemodSynthesisExecution: raise NotImplementedError
     @classmethod
@@ -1189,8 +1184,7 @@ class CodemodSynthesisExecution(CodemodPlanExecutionPresenter):
         synthesis_report = self.finding_plan.report
         if self.summary_apply_command is not None: print(finding_recipe_plan_summary_render(self.finding_plan, self.summary_apply_command, self.execution_request.mode.applies_changes, 20))
         if self.owner_picks_template_out is not None:
-            owner_pick_reasons = {record.finding_id: record.reason for record in synthesis_report.records if NeededInput.OWNER_PICK in record.needs}
-            write_cli_json_artifact(self.owner_picks_template_out, OwnerPicks.template_payload(self.workflow_scan.findings, owner_pick_reasons))
+            write_cli_json_artifact(self.owner_picks_template_out, OwnerPicks.template_payload(self.workflow_scan.findings, {record.finding_id: record.reason for record in synthesis_report.records if NeededInput.OWNER_PICK in record.needs}))
         if self.execution_request.mode.applies_changes and self.finding_plan.application_blocked: return self._emit_application_blocked(synthesis_report)
         if self.plan_out is not None:
             if (exportable := self.finding_plan.exportable_plan_document) is None: return self._emit_application_blocked(synthesis_report)
@@ -1415,13 +1409,11 @@ class FullScanOutcome(AnalysisResultQuestion[ScanAnalysisOutcome]):
     parsed: UnanalysedScan
     path_scope: AnalysisPathScope
     def _full_scan(self, findings: list[RefactorFinding], cache_status: type[AnalysisCacheStatus], cache_identity: AnalysisCacheIdentity) -> ScanAnalysisOutcome:
-        parsed = self.parsed
-        return FullScan(modules=parsed.modules, findings=self.path_scope.filter_findings(findings), parse_seconds=parsed.parse_seconds, analysis_seconds=parsed.analysis_seconds, semantic_descent_graph=parsed.semantic_descent_graph, analysis_cache_status=cache_status, cache_identity=cache_identity)
+        return FullScan(modules=(parsed := self.parsed).modules, findings=self.path_scope.filter_findings(findings), parse_seconds=parsed.parse_seconds, analysis_seconds=parsed.analysis_seconds, semantic_descent_graph=parsed.semantic_descent_graph, analysis_cache_status=cache_status, cache_identity=cache_identity)
     def persisted(self, result: PersistedAnalysisResult) -> ScanAnalysisOutcome: return self._full_scan(result.findings, result.cache_status, result.cache_identity)
     def reused(self, result: ReusedCacheResult) -> ScanAnalysisOutcome: return self._full_scan(result.findings, result.cache_status, result.cache_identity)
     def unpersisted(self, result: UnpersistedAnalysisResult) -> ScanAnalysisOutcome:
-        parsed = self.parsed
-        return UnpersistedFullScan(modules=parsed.modules, findings=self.path_scope.filter_findings(result.findings), parse_seconds=parsed.parse_seconds, analysis_seconds=parsed.analysis_seconds, semantic_descent_graph=parsed.semantic_descent_graph, analysis_cache_status=result.cache_status)
+        return UnpersistedFullScan(modules=(parsed := self.parsed).modules, findings=self.path_scope.filter_findings(result.findings), parse_seconds=parsed.parse_seconds, analysis_seconds=parsed.analysis_seconds, semantic_descent_graph=parsed.semantic_descent_graph, analysis_cache_status=result.cache_status)
 
 @dataclass(frozen=True)
 class CompactGlobalAnalysis(SemanticDescentGraphQuestion[ScanAnalysisOutcome]):
@@ -1449,8 +1441,7 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
         served = ServedScan(modules=ParsedModuleSet(()), findings=self.cold.path_scope.filter_findings(result.findings), parse_seconds=0.0, analysis_seconds=0.0, semantic_descent_graph=result.semantic_descent_graph, analysis_cache_status=result.cache_status, cache_identity=result.cache_identity, scan_status=scan_status)
         if not self.source_context_cache_lookup_enabled: return replace(served, analysis_seconds=round(perf_counter() - self.started, 3))
         lookup = codemod_source_context_cache_load(self.cold.analysis_cache_dir, result.cache_identity)
-        source_context = lookup.status.cached_execution_plan(lookup.context)
-        return ServedScanWithSourceContext(modules=served.modules, findings=served.findings, parse_seconds=0.0, analysis_seconds=round(perf_counter() - self.started, 3), semantic_descent_graph=served.semantic_descent_graph, analysis_cache_status=served.analysis_cache_status, cache_identity=served.cache_identity, scan_status=scan_status, source_context=source_context) if source_context is not None else FullScanOutcome(replace(self.cold.parsed(), analysis_seconds=round(perf_counter() - self.started, 3), semantic_descent_graph=served.semantic_descent_graph), self.cold.path_scope).reused(result)
+        return ServedScanWithSourceContext(modules=served.modules, findings=served.findings, parse_seconds=0.0, analysis_seconds=round(perf_counter() - self.started, 3), semantic_descent_graph=served.semantic_descent_graph, analysis_cache_status=served.analysis_cache_status, cache_identity=served.cache_identity, scan_status=scan_status, source_context=source_context) if (source_context := lookup.status.cached_execution_plan(lookup.context)) is not None else FullScanOutcome(replace(self.cold.parsed(), analysis_seconds=round(perf_counter() - self.started, 3), semantic_descent_graph=served.semantic_descent_graph), self.cold.path_scope).reused(result)
 
 @TypeCheckerTimingLedger.scope()
 @heavy_run

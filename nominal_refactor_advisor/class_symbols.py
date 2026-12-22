@@ -260,9 +260,7 @@ def referenced_bases(node: ast.ClassDef) -> Iterator[tuple[ast.expr, tuple[str, 
     for base in node.bases:
         if (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(base)).attribute_chain) is not None: yield (base, parts)
 
-def _terminal_reference_name(node: ast.AST) -> str | None:
-    parts = ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(node)).attribute_chain
-    return None if parts is None else parts[-1]
+def _terminal_reference_name(node: ast.AST) -> str | None: return None if (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(node)).attribute_chain) is None else parts[-1]
 
 def followed_reexports(target: str, import_aliases_by_module_name: Mapping[str, Mapping[str, str]]) -> str:
     """The name `target` finally binds, through every module that re-binds it.
@@ -305,20 +303,18 @@ class ClassSymbolResolutionAuthority:
     def symbol_for_node(self, node: ast.AST) -> str | None:
         reference = self.reference_node(node)
         if (parts := ExpressionReference.decoded(reference).attribute_chain) is None: return None
-        if (outer_symbol := self._import_alias_symbol(parts)) is None: outer_symbol = self._module_local_symbol(parts)
+        if (outer_symbol := self._import_alias_symbol(parts)) is None: outer_symbol = candidate if (candidate := '.'.join((self.parsed_module.module_name, *parts))) in self.known_symbols else None
         if outer_symbol is None and self.allow_unique_unqualified: outer_symbol = None if len(parts) != 1 else self.unique_symbols_by_name.get(parts[0])
         if outer_symbol is None and parts[0] not in self.parsed_module.fact(_InnerScopeBoundNameSuperset).imported_names: return None
         if (scope := self._inner_binding_scope(reference, parts[0])) is not None:
-            imported_name = self._scoped_imports.imported_names[scope].get(parts[0])
-            return None if imported_name is None else self._imported_symbol(imported_name, parts[1:])
+            return None if (imported_name := self._scoped_imports.imported_names[scope].get(parts[0])) is None else self._imported_symbol(imported_name, parts[1:])
         return outer_symbol
     def imported_name_for_node(self, node: ast.AST) -> str | None:
         """The qualified name `node` spells through the import binding its root name, read in the scope whose variable that name is; `None` when no import binds it."""
         reference = self.reference_node(node)
         if (parts := ExpressionReference.decoded(reference).attribute_chain) is None: return None
         scope = self._inner_binding_scope(reference, parts[0])
-        imported_name = self.import_aliases.get(parts[0]) if scope is None else self._scoped_imports.imported_names[scope].get(parts[0])
-        return None if imported_name is None else '.'.join((imported_name, *parts[1:]))
+        return None if (imported_name := (self.import_aliases.get(parts[0]) if scope is None else self._scoped_imports.imported_names[scope].get(parts[0]))) is None else '.'.join((imported_name, *parts[1:]))
     @property
     def _scoped_imports(self) -> ScopedImportBindings: return self.parsed_module.fact(ScopedImportBindings)
     def _inner_binding_scope(self, reference: ast.AST, name: str) -> ast.AST | None:
@@ -332,19 +328,13 @@ class ClassSymbolResolutionAuthority:
     def reference_node(node: ast.AST) -> ast.AST: return node.value if isinstance(node, ast.Subscript) else node
     def _import_alias_symbol(self, parts: tuple[str, ...]) -> str | None:
         first, *rest = parts
-        alias_target = self.import_aliases.get(first)
-        return None if alias_target is None else self._imported_symbol(alias_target, tuple(rest))
+        return None if (alias_target := self.import_aliases.get(first)) is None else self._imported_symbol(alias_target, tuple(rest))
     def _imported_symbol(self, imported_name: str, rest: tuple[str, ...]) -> str | None:
         candidate = '.'.join((imported_name, *rest)) if rest else imported_name
         if self.import_aliases_by_module_name: candidate = followed_reexports(candidate, self.import_aliases_by_module_name)
         return candidate if candidate in self.known_symbols else _unique_known_symbol_by_suffix(self.known_symbols).root_relative_match(candidate)
-    def _module_local_symbol(self, parts: tuple[str, ...]) -> str | None:
-        candidate = '.'.join((self.parsed_module.module_name, *parts))
-        return candidate if candidate in self.known_symbols else None
     @classmethod
-    def declared_base_name(cls, node: ast.AST) -> str | None:
-        reference_node = cls.reference_node(node)
-        return None if ExpressionReference.decoded(reference_node).attribute_chain is None else ast.unparse(reference_node)
+    def declared_base_name(cls, node: ast.AST) -> str | None: return None if ExpressionReference.decoded((reference_node := cls.reference_node(node))).attribute_chain is None else ast.unparse(reference_node)
     @classmethod
     def establishes_nominal_family(cls, declared_base_name: str) -> bool:
         """Return whether a base declaration can own a domain class family."""

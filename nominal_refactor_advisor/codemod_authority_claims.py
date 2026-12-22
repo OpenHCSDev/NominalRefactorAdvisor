@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
@@ -35,8 +34,6 @@ class AuthorityClaimSourceIndexResolver:
     source_index: SourceIndex
     declared_claims: tuple[AuthorityClaim, ...] = ()
     def resolve(self, claim: AuthorityClaim) -> AuthorityClaimResolution:
-        candidates = self._candidate_targets(claim)
+        candidates = (() if (_target := self.source_index.target_by_id.get(claim.authority_id)) is None else (_target,) if claim.matches_source_identity(authority_id=_target.target_id, name=_target.name, file_path=_target.file_path, qualname=_target.qualname) else ()) if claim.authority_id else tuple((_target for _target in {_target.target_id: _target for symbol in claim.searched_symbols for _target in self.source_index.targets_matching_symbol(symbol)}.values() if not _target.node_kind.is_module and claim.matches_source_identity(authority_id=_target.target_id, name=_target.name, file_path=_target.file_path, qualname=_target.qualname)))
         searched_symbols = claim.searched_symbols
         return AuthorityClaimResolution.from_proof_edges(claim, tuple((AuthorityProofEdge(edge_kind=AuthorityProofEdgeKind.SOURCE_INDEX_TARGET, authority_id=target.target_id, authority_kind=claim.authority_kind, file_path=target.file_path, line=target.line, symbol=target.qualname, detail='claim matched source-index AST target') for target in candidates)), searched_symbols=searched_symbols, ambiguity_reason='multiple source-index targets match the authority claim') if candidates else AuthorityClaimResolution.declared(claim, detail='recipe operation declares this authority boundary') if any((claim.matches_declared_claim(declared_claim) for declared_claim in self.declared_claims)) else AuthorityClaimResolution.unresolved(claim, searched_symbols=searched_symbols, reason='no source-index target or declaring operation matched the claim')
-    def _candidate_targets(self, claim: AuthorityClaim) -> tuple[AstTargetDigest, ...]:
-        return (() if (target := self.source_index.target_by_id.get(claim.authority_id)) is None else (target,) if claim.matches_source_identity(authority_id=target.target_id, name=target.name, file_path=target.file_path, qualname=target.qualname) else ()) if claim.authority_id else tuple((target for target in {target.target_id: target for symbol in claim.searched_symbols for target in self.source_index.targets_matching_symbol(symbol)}.values() if not target.node_kind.is_module and claim.matches_source_identity(authority_id=target.target_id, name=target.name, file_path=target.file_path, qualname=target.qualname)))

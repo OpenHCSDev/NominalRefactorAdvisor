@@ -9,11 +9,10 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.detectors._base import CompactModuleProjectionDetectorMixin, ImpureFocusedCompactProjectionMixin, DetectorConfig
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.stage_proof import OperationCertifiedStages
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
-from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 from typing import ClassVar
 
 class FlatModulePackageDestinationDetector(ImpureFocusedCompactProjectionMixin, PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, RefactorConcept, CompactModuleProjectionDetectorMixin[CompactModuleClassProjection]):
@@ -26,8 +25,8 @@ class FlatModulePackageDestinationDetector(ImpureFocusedCompactProjectionMixin, 
     @classmethod
     def prebuild_in_memory_shared_context(cls, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: MutableMapping[Hashable, object], config: DetectorConfig) -> None: pass
     def detect_with_prepared_projections(self, modules: ParsedModuleSet, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: Mapping[Hashable, object], config: DetectorConfig) -> list[RefactorFinding]: return self.detect(modules, config)
-    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]: return self._findings_from_compact_projections(DestinationTable.from_texts(config.package_destination_tables).module_headers(tuple(modules), type(self).compact_module_projections), config)
-    def _findings_from_compact_projections(self, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> list[RefactorFinding]:
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
+        projections = DestinationTable.from_texts(config.package_destination_tables).module_headers(tuple(modules), type(self).compact_module_projections)
         return [self.build_finding(f'`{destination.source_path}` belongs in `{destination.destination_path}`, the package its destination table declares.', (SourceLocation(destination.source_path, 1, '<module>'),), metrics=destination.metrics()) for destination in DestinationTable.from_texts(config.package_destination_tables).destinations(projections)]
     @classmethod
     def scan_policy(cls, policy: PythonSourcePathPolicy, roots: tuple[Path, ...], config: DetectorConfig) -> PythonSourcePathPolicy: return DestinationTable.from_texts(config.package_destination_tables).scan_domain(policy, roots)
@@ -36,9 +35,8 @@ class FlatModulePackageDestinationDetector(ImpureFocusedCompactProjectionMixin, 
     missing_evidence_reason = 'a package move needs source context and its destination metrics'
     required_metrics_type = PackageDestinationMetrics
     def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
-        evidence = finding.evidence[0]
         metrics = finding.metrics
-        if (source_path := evidence.file_path) not in (layers := ClusterLayers(context, metrics.cluster_paths, metrics.cluster_destination_paths, metrics.cluster_merge_source_paths)).present_paths:
+        if (source_path := finding.evidence[0].file_path) not in (layers := ClusterLayers(context, metrics.cluster_paths, metrics.cluster_destination_paths, metrics.cluster_merge_source_paths)).present_paths:
             return self.rejected_evaluation(f'{source_path!r} is already gone', (NeededInput.PROOF,))
         if layers.mutual_imports:
             return self.rejected_evaluation('; '.join((f'{left} and {right} import each other' for left, right in layers.mutual_imports)) + ', so no move order keeps either importable: declare one merging into the other (`a.py` merges into `b.py`)', (NeededInput.OWNER_PICK,))

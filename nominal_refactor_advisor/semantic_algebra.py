@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import ClassVar, Generic, Self, TypeAlias, TypeVar
+from typing import Generic, Self, TypeAlias, TypeVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 from collections import deque

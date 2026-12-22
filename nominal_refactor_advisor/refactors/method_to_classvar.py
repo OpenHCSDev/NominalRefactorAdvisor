@@ -55,12 +55,6 @@ class _ConstantMethod:
     def _require_constant(self, snapshot: CodemodSourceSnapshot, value: ast.expr) -> None:
         if next(_MutableValue.within((value,)), None) is not None:
             raise NeedsInput(f'{self.where} `{self.method.name}` returns a fresh `{ast.unparse(value)}` on every call; a class attribute would share one, so it needs an immutable value (a tuple) first', NeededInput.SOURCE_CHANGE)
-        classes = self._classes_before_class(snapshot)
-        if next(_MutableValue.within((nodes := tuple(ast.walk(value)))), None) is not None or next(_ComputedValue.within(nodes), None) is not None:
-            raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which is computed, not a constant', NeededInput.SOURCE_CHANGE)
-        if (read := sorted({node.id for node in NameExpression.within(nodes)} - classes)):
-            raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which reads `{read[0]}`, not a class bound before this one: if it is a module import, declare the import on the family once and derive the value from it instead', NeededInput.SOURCE_CHANGE)
-    def _classes_before_class(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]:
         module = snapshot.module_nodes_by_file_path[self.file_path]
         identity = snapshot.parsed_module_for_source_path(self.file_path).module_path_identity
         known = snapshot.required_class_family_index.classes_by_symbol
@@ -70,10 +64,13 @@ class _ConstantMethod:
         for statement in module.body:
             if statement.lineno >= self.class_node.lineno: continue
             collector.visit(statement)
-            declared.update((node.name for node in ClassDefinition.within((statement,)) if f'{module_name}.{node.name}' in known))
-        return frozenset(declared) | frozenset((bound for statement in collector.imports for bound, qualified in ImportBoundNameProjection(statement).qualified_origins(identity) if qualified in known))
-    def require_value(self) -> None:
-        if self.value is None: raise NeedsInput(f'{self.where} `{self.method.name}` is abstract below the base', NeededInput.SOURCE_CHANGE)
+            declared.update((_node.name for _node in ClassDefinition.within((statement,)) if f'{module_name}.{_node.name}' in known))
+        classes = frozenset(declared) | frozenset((bound for statement in collector.imports for bound, qualified in ImportBoundNameProjection(statement).qualified_origins(identity) if qualified in known))
+        if next(_MutableValue.within((nodes := tuple(ast.walk(value)))), None) is not None or next(_ComputedValue.within(nodes), None) is not None:
+            raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which is computed, not a constant', NeededInput.SOURCE_CHANGE)
+        if (read := sorted({node.id for node in NameExpression.within(nodes)} - classes)):
+            raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which reads `{read[0]}`, not a class bound before this one: if it is a module import, declare the import on the family once and derive the value from it instead', NeededInput.SOURCE_CHANGE)
+    def require_value(self) -> None: NeedsInput.fail_if(self.value is None, f'{self.where} `{self.method.name}` is abstract below the base', NeededInput.SOURCE_CHANGE)
     def _value_text(self, source: str) -> str: return '' if self.value is None else ast.get_source_segment(source, self.value) or ast.unparse(self.value)
     def declaration(self, source: str, declared_type: str) -> str:
         value = self._value_text(source)
@@ -88,7 +85,7 @@ class _ConstantMethod:
 @dataclass(frozen=True, kw_only=True)
 class MethodToClassVarOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if (qualname := self.target.qualname) is None or '.' not in qualname: raise NeedsInput('method_to_classvar needs a Class.method target', NeededInput.OPERATION)
+        NeedsInput.fail_if((qualname := self.target.qualname) is None or '.' not in qualname, 'method_to_classvar needs a Class.method target', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         class_name, name = qualname.rsplit('.', 1)
         if (declared_type := (base_method := self._declared((base := ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))).node, name, f'{source_path}:{base.node.lineno}')).returns) is None:
@@ -125,6 +122,5 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
     @staticmethod
     def _declared(class_node: ast.ClassDef, name: str, where: str) -> ast.FunctionDef:
-        if (method := next((node for node in FunctionDefinition.within(class_node.body) if node.name == name), None)) is None or not isinstance(method, ast.FunctionDef):
-            raise NeedsInput(f'{where} declares no plain method `{name}`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((method := next((node for node in FunctionDefinition.within(class_node.body) if node.name == name), None)) is None or not isinstance(method, ast.FunctionDef), f'{where} declares no plain method `{name}`', NeededInput.SOURCE_CHANGE)
         return method

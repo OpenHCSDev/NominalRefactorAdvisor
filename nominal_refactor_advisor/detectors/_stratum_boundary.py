@@ -11,7 +11,7 @@ from nominal_refactor_advisor.models import CapabilityTag, ObservationTag, Refac
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph, SymbolStratumBounds
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children
 _StratumImportSite = declare_record('_StratumImportSite', [('target_module', 'str'), ('lineno', 'int'), ('import_kind', 'str'), ('enclosing_symbol', 'str')])
 
 def _type_checking_test_probe(node: ast.AST):
@@ -20,42 +20,49 @@ def _type_checking_test_probe(node: ast.AST):
         case ast.Attribute(): return True if node.attr == 'TYPE_CHECKING' else False
         case _: return False
 
-class _AllImportSitesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, module: ParsedModule) -> None:
-        self._identity = module.module_path_identity
-        self.sites: list[_StratumImportSite] = []
-        self._in_type_checking = False
-        self._enclosing_symbol = ''
-        self._depth = 0
-    def _current_kind(self) -> str: return 'TYPE_CHECKING' if self._in_type_checking else 'local' if self._depth > 0 else 'top-level'
-    def visit_If(self, node: ast.If) -> None:
-        if _type_checking_test_probe(node.test):
-            prev = self._in_type_checking
-            self._in_type_checking = True
-            for stmt in node.body: self.visit(stmt)
-            self._in_type_checking = prev
-            for stmt in node.orelse: self.visit(stmt)
-            return
-        self.generic_visit(node)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if not (prev_sym := self._enclosing_symbol): self._enclosing_symbol = node.name
-        self._depth += 1
-        self.generic_visit(node)
-        self._depth -= 1
-        self._enclosing_symbol = prev_sym
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if not (prev_sym := self._enclosing_symbol): self._enclosing_symbol = node.name
-        self._depth += 1
-        self.generic_visit(node)
-        self._depth -= 1
-        self._enclosing_symbol = prev_sym
-    def visit_Import(self, node: ast.Import) -> None:
-        kind = self._current_kind()
-        self.sites.extend((_StratumImportSite(target_module=alias.name, lineno=node.lineno, import_kind=kind, enclosing_symbol=self._enclosing_symbol) for alias in node.names))
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        mods = import_modules(node)
-        if not (resolved := self._identity.resolve_import_from_module(imported_module=mods[0] if mods else None, level=node.level)): return
-        self.sites.append(_StratumImportSite(target_module=resolved, lineno=node.lineno, import_kind=self._current_kind(), enclosing_symbol=self._enclosing_symbol))
+def _all_import_sites_collector(_root, module: ParsedModule):
+    _s__identity = module.module_path_identity
+    _s_sites = []
+    _s__in_type_checking = False
+    _s__enclosing_symbol = ''
+    _s__depth = 0
+    def _h__current_kind():
+        nonlocal _s__depth, _s__enclosing_symbol, _s__in_type_checking
+        return 'TYPE_CHECKING' if _s__in_type_checking else 'local' if _s__depth > 0 else 'top-level'
+    def _visit(_node):
+        nonlocal _s__depth, _s__enclosing_symbol, _s__in_type_checking
+        match _node:
+            case ast.If() as node:
+                if _type_checking_test_probe(node.test):
+                    prev = _s__in_type_checking
+                    _s__in_type_checking = True
+                    for stmt in node.body: _visit(stmt)
+                    _s__in_type_checking = prev
+                    for stmt in node.orelse: _visit(stmt)
+                    return
+                visit_children(node, _visit)
+            case ast.ClassDef() as node:
+                if not (prev_sym := _s__enclosing_symbol): _s__enclosing_symbol = node.name
+                _s__depth += 1
+                visit_children(node, _visit)
+                _s__depth -= 1
+                _s__enclosing_symbol = prev_sym
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
+                if not (prev_sym := _s__enclosing_symbol): _s__enclosing_symbol = node.name
+                _s__depth += 1
+                visit_children(node, _visit)
+                _s__depth -= 1
+                _s__enclosing_symbol = prev_sym
+            case ast.Import() as node:
+                kind = _h__current_kind()
+                _s_sites.extend((_StratumImportSite(target_module=alias.name, lineno=node.lineno, import_kind=kind, enclosing_symbol=_s__enclosing_symbol) for alias in node.names))
+            case ast.ImportFrom() as node:
+                mods = import_modules(node)
+                if not (resolved := _s__identity.resolve_import_from_module(imported_module=mods[0] if mods else None, level=node.level)): return
+                _s_sites.append(_StratumImportSite(target_module=resolved, lineno=node.lineno, import_kind=_h__current_kind(), enclosing_symbol=_s__enclosing_symbol))
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return _s_sites
 
 def _format_symbol_bounds_note(module_name: str, site: _StratumImportSite, sym_graph: SymbolDependencyGraph, bounds_map: dict[str, SymbolStratumBounds], stratum_graph: StratumGraph) -> str:
     notes: list[str] = []
@@ -90,10 +97,9 @@ class StratumBoundaryViolationDetector(IssueDetector):
         raw_violations: list[tuple[ParsedModule, _StratumImportSite, str]] = []
         for mod in modules.modules:
             if mod.module_name not in target_modules or 'import' not in mod.source: continue
-            collector = _AllImportSitesCollector(mod)
-            with mod.transient_ast() as tree: collector.visit(tree)
+            with mod.transient_ast() as tree: _collector_sites = _all_import_sites_collector(tree, mod)
             seen_keys: set[tuple[str, int, str]] = set()
-            for site in collector.sites:
+            for site in _collector_sites:
                 if (reason := stratum_graph.violation_reason(mod.module_name, site.target_module)) is None or (dedup := (site.target_module, site.lineno, site.import_kind)) in seen_keys: continue
                 seen_keys.add(dedup)
                 raw_violations.append((mod, site, reason))

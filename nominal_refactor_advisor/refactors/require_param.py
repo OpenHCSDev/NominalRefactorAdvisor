@@ -10,9 +10,9 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanEdit, SourceTextGeometry
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit, SourceTextGeometry
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.foreign_family import FunctionDefinition, IfStatement, StarredArgument, Statement
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, StarredArgument, Statement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.parameter_rename import parameter_body_names
@@ -33,7 +33,6 @@ class _NoneTest(ForeignAdapter):
     def absent_when_true(self, name: str) -> bool | None: return None
     @property
     def line(self) -> int: return cast(ast.expr, self.node).lineno
-
 _ComparisonTest = declare_member('_ComparisonTest', (_NoneTest,), adapts=ast.Compare, absent_when_true=lambda self, name: None if len((compare := cast(ast.Compare, self.node)).ops) != 1 or ExpressionReference.decoded(compare.left).identifier != name or (not spells_none(compare.comparators[0])) else None if (operator := _IdentityOperator.decoded(compare.ops[0])) is None else operator.absent_when_true)
 _OtherTest = declare_member('_OtherTest', (_NoneTest,), adapts=object)
 
@@ -44,34 +43,7 @@ class _Guard(ForeignAdapter):
     def absent_when_true(self, name: str) -> bool | None: return None
     def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit: raise NeedsInput(f'{file_path}: only conditionals are guards', NeededInput.OPERATION)
     def test_node(self) -> ast.expr | None: return None
-
 _ConditionalGuard = declare_member('_ConditionalGuard', (_Guard,), absent_when_true=lambda self, name: _none_test(cast(ast.If, self.node).test).absent_when_true(name), test_node=lambda self: cast(ast.If, self.node).test, edit=abstractmethod(lambda self, file_path, source, geometry, blocks, absent_when_true, rationale: None))
-
-class _IfStatementGuard(_ConditionalGuard):
-    adapts = ast.If
-    def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit:
-        guard = cast(ast.If, self.node)
-        lines = source.splitlines(keepends=True)
-        if any((lines[nested.lineno - 1].lstrip().startswith('elif') for nested in IfStatement.within(guard.orelse[:1]))):
-            raise NeedsInput(f'{file_path}:{guard.lineno} needs its `elif` chain split first', NeededInput.SOURCE_CHANGE)
-        kept = guard.orelse if absent_when_true else guard.body
-        span = geometry.node_line_span(SourceNodeSpan(guard, Include))
-        replacement: tuple[str, ...] = blocks.emptied(guard)
-        if kept:
-            first = geometry.node_line_span(SourceNodeSpan(kept[0], Include))
-            last = geometry.node_line_span(SourceNodeSpan(kept[-1], Include))
-            shift = kept[0].col_offset - guard.col_offset
-            replacement = tuple((line[shift:] if line.strip() else line for line in lines[first.start_line - 1:last.end_line]))
-        return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=span.start_line, end_line=span.end_line, replacement_lines=replacement, rationale=rationale)
-
-class _ConditionalExpressionGuard(_ConditionalGuard):
-    adapts = ast.IfExp
-    def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit:
-        if (guard := cast(ast.IfExp, self.node)).lineno != guard.end_lineno: raise NeedsInput(f'{file_path}:{guard.lineno} needs the conditional on one line', NeededInput.SOURCE_CHANGE)
-        kept = guard.orelse if absent_when_true else guard.body
-        text = ast.get_source_segment(source, kept) or ast.unparse(kept)
-        line = source.splitlines(keepends=True)[guard.lineno - 1]
-        return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=guard.lineno, end_line=guard.lineno, replacement_lines=(line[:guard.col_offset] + text + line[guard.end_col_offset:],), rationale=rationale)
 _NotAGuard = declare_member('_NotAGuard', (_Guard,), adapts=object)
 
 class _StatementList(ForeignAdapter):
@@ -92,7 +64,6 @@ class StatementBlocks:
                 block_of.update(((id(statement), statements) for statement in statements))
         return cls(block_of)
     def emptied(self, statement: ast.stmt) -> tuple[str, ...]: return (f"{' ' * statement.col_offset}pass\n",) if len(self.block_of.get(id(statement), ())) == 1 else ()
-
 _Slot = declare_member('_Slot', passed=abstractmethod(lambda self, call, keywords, name: None), bound=abstractmethod(lambda self: None))
 
 @dataclass(frozen=True)
@@ -108,16 +79,6 @@ _KeywordOnlySlot = declare_member('_KeywordOnlySlot', (_Slot,), passed=lambda se
 class _OptionalAnnotation(ForeignAdapter):
     __registry_key__ = 'adapts'
     def present(self, source: str) -> str: return f': {ast.get_source_segment(source, self.node) or ast.unparse(cast(ast.expr, self.node))}'
-
-class _UnionAnnotation(_OptionalAnnotation):
-    adapts = ast.BinOp
-    def present(self, source: str) -> str:
-        union = cast(ast.BinOp, self.node)
-        return f': {ast.unparse(kept[0])}' if len((kept := [side for side in (union.left, union.right) if not spells_none(side)])) == 1 else super().present(source)
-
-class _SubscriptAnnotation(_OptionalAnnotation):
-    adapts = ast.Subscript
-    def present(self, source: str) -> str: return f': {ast.unparse(subscript.slice)}' if ExpressionReference.decoded((subscript := cast(ast.Subscript, self.node)).value).terminal_name == 'Optional' else super().present(source)
 _NoAnnotation = declare_member('_NoAnnotation', (_OptionalAnnotation,), adapts=type(None), present=lambda self, source: '')
 _OtherAnnotation = declare_member('_OtherAnnotation', (_OptionalAnnotation,), adapts=object)
 
@@ -126,7 +87,7 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
     parameter_name: str
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _target_id, target, node = self.target_node_from_context(snapshot)
-        if (function := next(FunctionDefinition.within((node,)), None)) is None: raise NeedsInput(f'{target.qualname!r} is not a function', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((function := next(FunctionDefinition.within((node,)), None)) is None, f'{target.qualname!r} is not a function', NeededInput.SOURCE_CHANGE)
         where = f'{target.file_path}:{function.lineno} `{target.qualname}`'
         slot, argument, default = self._located(function, where)
         source = snapshot.sources_by_file_path[target.file_path]
@@ -167,7 +128,7 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if(not spells_none(default), f'{where}: {self.parameter_name!r} has no `= None` default to remove', NeededInput.SOURCE_CHANGE)
         return default
     def _signature_edit(self, file_path: str, source: str, argument: ast.arg, default: ast.expr) -> NominalSourceEdit:
-        if argument.lineno != default.end_lineno: raise NeedsInput(f'{file_path}:{argument.lineno} needs `{self.parameter_name}` and its default on one line', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(argument.lineno != default.end_lineno, f'{file_path}:{argument.lineno} needs `{self.parameter_name}` and its default on one line', NeededInput.SOURCE_CHANGE)
         line = source.splitlines(keepends=True)[argument.lineno - 1]
         return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=argument.lineno, end_line=argument.lineno, replacement_lines=(line[:argument.col_offset] + self.parameter_name + cast(_OptionalAnnotation, _OptionalAnnotation.decoded(argument.annotation)).present(source) + line[default.end_col_offset:],), rationale=self.rationale_text(f'`{self.parameter_name}` is required.'))
     def _guards(self, function: FunctionDefinition, where: str) -> tuple[tuple[_Guard, bool], ...]:
@@ -182,5 +143,5 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
             if (test := _none_test(node)).absent_when_true(self.parameter_name) is not None and id(node) not in tests:
                 raise NeedsInput(f'{where} line {test.line} reads whether {self.parameter_name!r} is None outside an `if`; rewrite it first', NeededInput.SOURCE_CHANGE)
         for name in parameter_body_names(cast(ast.FunctionDef, function), self.parameter_name):
-            if not LoadContextProbe.is_load_context(name.ctx): raise NeedsInput(f'{where} line {name.lineno} rebinds {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(not LoadContextProbe.is_load_context(name.ctx), f'{where} line {name.lineno} rebinds {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
         return tuple(guards)

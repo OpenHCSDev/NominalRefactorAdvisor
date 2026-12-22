@@ -1,5 +1,5 @@
 from __future__ import annotations
-from dataclasses import replace, dataclass
+from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import re
 from abc import ABC, abstractmethod
@@ -32,7 +32,7 @@ import ast
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.observation_shapes import BuilderCallShape
-from nominal_refactor_advisor.semantic_match import as_ast, assigned_named_value_binding, attribute_call_match, constant_value, Maybe, name_id, named_call_assignment, named_value_binding, NamedCallAssignment, return_call, single_assign_target, single_item, single_named_call_argument, single_return_call, single_return_value, iter_ast_nodes
+from nominal_refactor_advisor.semantic_match import as_ast, assigned_named_value_binding, attribute_call_match, constant_value, Maybe, name_id, named_call_assignment, named_value_binding, return_call, single_assign_target, single_item, single_named_call_argument, single_return_call, single_return_value, iter_ast_nodes
 from nominal_refactor_advisor.detectors._base import _is_classmethod, _module_builder_call_shapes, _PIPELINE_ASSIGN_STAGE, _PIPELINE_RETURN_STAGE, _self_attr_name, CANDIDATE_COLLECTION_AUTHORITY, ClassFamilyWitnessCarrier, ClassMethodLineWitnessCandidate, ConcreteCandidateDetectorShape, ConcreteConfigFieldProbeCandidate, ConcreteTypeUnionContractCandidate, DerivedQueryIndexCandidate, DetectorConfig, DynamicSelfFieldSelectionCandidate, EnumMetadataTableCandidate, FindingAssemblyPipelineCandidate, FragmentedFamilyAuthorityCandidate, GuardedDelegatorCandidate, GuardedWrapperSpecPair, IssueDetector, MethodFamilyLatticeMetricsCarrier, MethodFamilyRelationSpecCarrier, NamedFunctionNode, NominalAuthorityShape, OverlappingInheritanceFamiliesCandidate, PipelineAssemblyStage, PropertyAliasHookGroup, ReflectiveSelfAttributeCandidate, RegisteredUnionSurfaceCandidate, RepeatedBaseBundleCandidate, RepeatedResultAssemblyPipelineCandidate, ResultAssemblyPipelineFunction, SchemaAccessorFamilyCandidate, SemanticOverlapMethodCandidate, SemanticOverlapMethodFamilyCandidate, SemanticOverlapResidueAxisCandidate, StaticModulePatternDetector, StaticTypedObservationDetectorCandidate, StringBackedReflectiveNominalLookupCandidate, StructuralObservationPropertyCandidate, SUPPORT_PROJECTION_AUTHORITY, TupleIndexSemanticOpacityCandidate, TypedCandidateCastBoilerplateCandidate
 from nominal_refactor_advisor.detectors._substrate_support import _constant_string, _IGNORED_ANCESTOR_NAMES, _IGNORED_BASE_NAMES, _is_abstract_method, _is_private_symbol_name, _module_class_defs_by_name, _selector_attribute_name, CLASS_INDEX_PROJECTION, CLASS_NODE_AUTHORITY, _class_ancestor_name_map
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
@@ -175,8 +175,7 @@ def _linear_query_loop(body: list[ast.stmt]) -> ast.For | None: return None if l
 def _loop_if_tests(loop: ast.For) -> tuple[ast.expr, ...]: return tuple([node.test for node in iter_ast_nodes(loop, ast.If)])
 
 def _linear_query_return_expr(loop: ast.For, result_name: str) -> ast.AST | None:
-    return_exprs = StatementValues.of((current for current in _walk_nodes(loop) if isinstance(current, ast.Return))).values
-    return None if len(return_exprs) != 1 or not _name_mentions(return_exprs[0], result_name) or (not any((_name_mentions(test, result_name) for test in _loop_if_tests(loop)))) else return_exprs[0]
+    return None if len((return_exprs := StatementValues.of((current for current in _walk_nodes(loop) if isinstance(current, ast.Return))).values)) != 1 or not _name_mentions(return_exprs[0], result_name) or (not any((_name_mentions(test, result_name) for test in _loop_if_tests(loop)))) else return_exprs[0]
 
 def _linear_query_raised_exception(body: list[ast.stmt]) -> tuple[str, tuple[str, ...]] | None:
     if (raised := next((_raised_exception_name(statement) for statement in body if _raised_exception_name(statement) is not None), None)) is None: return None
@@ -484,9 +483,6 @@ def _parameter_class_call_attribute_names(function: ast.FunctionDef | ast.AsyncF
 def _base_defines_contract_attributes(class_defs_by_name: dict[str, ast.ClassDef], base_name: str, observed_attribute_names: tuple[str, ...]) -> bool:
     return False if (base_node := class_defs_by_name.get(base_name)) is None else all((CLASS_NODE_AUTHORITY.method_named(base_node, attribute_name) is not None for attribute_name in observed_attribute_names))
 
-def _common_contract_base_names(class_defs_by_name: dict[str, ast.ClassDef], ancestor_names_by_class: dict[str, tuple[str, ...]], member_type_names: tuple[str, ...], observed_attribute_names: tuple[str, ...]) -> tuple[str, ...]:
-    return sorted_tuple((base_name for base_name in set.intersection(*tuple((set(CLASS_NODE_AUTHORITY.declared_base_names(class_defs_by_name[member_type_name])) | set(ancestor_names_by_class[member_type_name]) for member_type_name in member_type_names))) - _CONCRETE_UNION_CONTRACT_IGNORED_BASE_NAMES if _base_defines_contract_attributes(class_defs_by_name, base_name, observed_attribute_names)))
-
 def _shared_edge_tokens(member_type_names: tuple[str, ...]) -> tuple[str, ...]:
     if not (token_rows := tuple((CLASS_NAME_ALGEBRA.ordered_tokens(member_type_name) for member_type_name in member_type_names))) or not all(token_rows): return ()
     prefix_tokens: list[str] = []
@@ -501,14 +497,13 @@ def _shared_edge_tokens(member_type_names: tuple[str, ...]) -> tuple[str, ...]:
 
 def _concrete_union_contract_name(member_type_names: tuple[str, ...], observed_attribute_names: tuple[str, ...]) -> str:
     edge_tokens = _shared_edge_tokens(member_type_names)
-    base_name = ''.join((token.title() for token in edge_tokens)) if edge_tokens else f'{member_type_names[0]}Family'
-    return base_name if base_name.endswith((role_suffix := ('Factory' if any((attribute_name.startswith(_CONCRETE_UNION_FACTORY_ATTRIBUTE_PREFIXES) for attribute_name in observed_attribute_names)) else 'Contract'))) else f'{base_name}{role_suffix}'
+    return base_name if (base_name := (''.join((token.title() for token in edge_tokens)) if edge_tokens else f'{member_type_names[0]}Family')).endswith((role_suffix := ('Factory' if any((attribute_name.startswith(_CONCRETE_UNION_FACTORY_ATTRIBUTE_PREFIXES) for attribute_name in observed_attribute_names)) else 'Contract'))) else f'{base_name}{role_suffix}'
 
 def _concrete_type_union_contract_candidates_for_function(module: ParsedModule, function_name: str, function: ast.FunctionDef | ast.AsyncFunctionDef, class_defs_by_name: dict[str, ast.ClassDef], ancestor_names_by_class: dict[str, tuple[str, ...]]) -> Iterable[ConcreteTypeUnionContractCandidate]:
     for argument in ParameterAnnotations.of((*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs)).annotated:
         if argument.arg in _IMPLICIT_METHOD_PARAMETER_NAMES or len((member_type_names := _concrete_class_object_union_member_names(argument.annotation))) < 2 or any((member_type_name not in class_defs_by_name for member_type_name in member_type_names)) or (not (observed_attribute_names := _parameter_class_call_attribute_names(function, argument.arg))):
             continue
-        common_base_names = _common_contract_base_names(class_defs_by_name, ancestor_names_by_class, member_type_names, observed_attribute_names)
+        common_base_names = sorted_tuple((base_name for base_name in set.intersection(*tuple((set(CLASS_NODE_AUTHORITY.declared_base_names(class_defs_by_name[member_type_name])) | set(ancestor_names_by_class[member_type_name]) for member_type_name in member_type_names))) - _CONCRETE_UNION_CONTRACT_IGNORED_BASE_NAMES if _base_defines_contract_attributes(class_defs_by_name, base_name, observed_attribute_names)))
         yield ConcreteTypeUnionContractCandidate(file_path=module.file_path, line=argument.node.lineno, function_name=function_name, parameter_name=argument.arg, member_type_names=member_type_names, observed_attribute_names=observed_attribute_names, suggested_contract_name=common_base_names[0] if common_base_names else _concrete_union_contract_name(member_type_names, observed_attribute_names), common_base_names=common_base_names)
 
 def _concrete_type_union_contract_candidates(module: ParsedModule) -> tuple[ConcreteTypeUnionContractCandidate, ...]:
@@ -536,11 +531,6 @@ class _MethodFamilyMethodGroupProfile(ResidueHookNamesCarrier):
                 grouped[key].add(coordinate.value)
                 representatives.setdefault(key, coordinate)
         return tuple((representatives[key] for key, values in sorted(grouped.items(), key=lambda item: item[0]) if len(values) >= 2))
-    @staticmethod
-    def _residue_names(method_name: str, varying_coordinates: tuple[CompactMethodSemanticCoordinate, ...]) -> ResidueHookNamesCarrier:
-        names_by_role: dict[MethodFamilyResidueRole, list[str]] = defaultdict(list)
-        for index, coordinate in enumerate(varying_coordinates, start=1): names_by_role[coordinate.kind.residue_role].append(coordinate.kind.residue_name(method_name, index))
-        return ResidueHookNamesCarrier(classvar_names=tuple(dict.fromkeys(names_by_role[MethodFamilyResidueRole.CLASS_VARIABLE])), property_hook_names=tuple(dict.fromkeys(names_by_role[MethodFamilyResidueRole.PROPERTY_HOOK])), behavior_hook_names=tuple(dict.fromkeys(names_by_role[MethodFamilyResidueRole.BEHAVIOR_HOOK])))
     @classmethod
     def from_class_methods(cls, method_name: str, class_methods: tuple[tuple[CompactIndexedClass, CompactClassMethod], ...]) -> _MethodFamilyMethodGroupProfile | None:
         if len(class_methods) < 2: return None
@@ -548,7 +538,9 @@ class _MethodFamilyMethodGroupProfile(ResidueHookNamesCarrier):
         if len((statement_counts := {method.statement_count for method in methods})) != 1 or (shared_statement_count := next(iter(statement_counts))) < 3: return None
         profiles = tuple((method.semantic_profile for method in methods))
         if len({profile.skeleton for profile in profiles}) != 1 or not (varying_coordinates := cls._varying_coordinates(profiles)) or len(varying_coordinates) > max(4, shared_statement_count * 2): return None
-        residue_names = cls._residue_names(method_name, varying_coordinates)
+        names_by_role: dict[MethodFamilyResidueRole, list[str]] = defaultdict(list)
+        for index, coordinate in enumerate(varying_coordinates, start=1): names_by_role[coordinate.kind.residue_role].append(coordinate.kind.residue_name(method_name, index))
+        residue_names = ResidueHookNamesCarrier(classvar_names=tuple(dict.fromkeys(names_by_role[MethodFamilyResidueRole.CLASS_VARIABLE])), property_hook_names=tuple(dict.fromkeys(names_by_role[MethodFamilyResidueRole.PROPERTY_HOOK])), behavior_hook_names=tuple(dict.fromkeys(names_by_role[MethodFamilyResidueRole.BEHAVIOR_HOOK])))
         certificate = ClassFamilyCompressionProfile.from_repeated_method_family(class_count=len({indexed_class.symbol for indexed_class, _ in class_methods}), shared_statement_count=shared_statement_count, hook_count=len(residue_names.property_hook_names) + len(residue_names.behavior_hook_names), classvar_count=len(residue_names.classvar_names)).compression_certificate
         return None if not certificate.pays_rent else cls(shared_statement_count=shared_statement_count, varying_coordinates=varying_coordinates, classvar_names=residue_names.classvar_names, property_hook_names=residue_names.property_hook_names, behavior_hook_names=residue_names.behavior_hook_names, compression_certificate=certificate)
 _MethodFamilyPlanBaseline = declare_record('_MethodFamilyPlanBaseline', [('by_path', 'dict[str, CompactModuleClassProjection]'), ('methods_by_class', 'dict[str, dict[str, CompactClassMethod]]'), ('class_symbols_by_base', 'dict[tuple[str, str], tuple[str, ...]]'), ('plans_by_base', 'dict[tuple[str, str], tuple[_MethodFamilyMethodPlan, ...]]'), ('all_plans', 'tuple[_MethodFamilyMethodPlan, ...]')])
@@ -703,8 +695,7 @@ class _MethodFamilyEvidence(_MethodPlanEvidenceABC, MethodFamilyLatticeMetricsCa
         return certificate if certificate.pays_rent else None
     def family_candidate(self) -> SemanticOverlapMethodFamilyCandidate | None:
         if len(self.method_plans) < 2: return None
-        certificate = self.compression_certificate()
-        return None if certificate is None else SemanticOverlapMethodFamilyCandidate(file_path=self.file_paths[0], line=min(self.line_numbers), base_name=self.base_name, class_names=self.class_names, method_names=self.method_names, file_paths=self.file_paths, line_numbers=self.line_numbers, method_symbols=self.method_symbols, shared_statement_count=self.shared_statement_count, residue_declaration_count=self.residue_declaration_count, classvar_names=self.classvar_names, property_hook_names=self.property_hook_names, behavior_hook_names=self.behavior_hook_names, leaf_residue_names=self.leaf_residue_names, shared_to_residue_ratio=self.shared_to_residue_ratio, strict_subset_family_specs=self.strict_subset_family_specs, partial_overlap_family_specs=self.partial_overlap_family_specs, lattice_node_count=self.lattice_node_count, lattice_edge_count=self.lattice_edge_count, line_count=self.line_count, compression_certificate=certificate)
+        return None if (certificate := self.compression_certificate()) is None else SemanticOverlapMethodFamilyCandidate(file_path=self.file_paths[0], line=min(self.line_numbers), base_name=self.base_name, class_names=self.class_names, method_names=self.method_names, file_paths=self.file_paths, line_numbers=self.line_numbers, method_symbols=self.method_symbols, shared_statement_count=self.shared_statement_count, residue_declaration_count=self.residue_declaration_count, classvar_names=self.classvar_names, property_hook_names=self.property_hook_names, behavior_hook_names=self.behavior_hook_names, leaf_residue_names=self.leaf_residue_names, shared_to_residue_ratio=self.shared_to_residue_ratio, strict_subset_family_specs=self.strict_subset_family_specs, partial_overlap_family_specs=self.partial_overlap_family_specs, lattice_node_count=self.lattice_node_count, lattice_edge_count=self.lattice_edge_count, line_count=self.line_count, compression_certificate=certificate)
     def residue_axis_candidate(self) -> SemanticOverlapResidueAxisCandidate | None:
         if len(self.method_plans) < 2 or len((residue_kind_signatures := {method_plan.residue_kinds for method_plan in self.method_plans})) != 1 or (not (residue_kinds := next(iter(residue_kind_signatures)))):
             return None
@@ -782,8 +773,7 @@ class _MethodFamilyBaseEvidence(_MethodPlanEvidenceABC):
     def certificate(self) -> CompressionCertificate:
         return CompressionCertificate.from_object_family(manual_object_count=sum((len(method_plan.class_names) * method_plan.profile.shared_statement_count for method_plan in self.method_plans)), replacement_shape=ObjectFamilyShape(shared_objects=('inheritance_lattice', 'abc_base'), per_axis_objects=('residue_declaration',)), semantic_axes=(*(method_plan.method_name for method_plan in self.method_plans), *(family.group_spec for family in self.families)), residual_object_count=self.residue_declaration_count, provenance_object_count=len(self.families), independent_source_count=len({class_name for method_plan in self.method_plans for class_name in method_plan.class_names}))
     def candidate(self) -> OverlappingInheritanceFamiliesCandidate | None:
-        if len(self.families) < 2 or not self.has_global_structure or (not (certificate := self.certificate).pays_rent): return None
-        return OverlappingInheritanceFamiliesCandidate(file_path=self.file_paths[0], line=min(self.line_numbers), base_name=self.base_name, class_names=sorted_tuple({class_name for method_plan in self.method_plans for class_name in method_plan.class_names}), method_names=self.method_names, family_specs=tuple((family.group_spec for family in self.families)), strict_subset_family_specs=sorted_tuple((axis_spec for family in self.families for axis_spec in family.strict_subset_family_specs)), partial_overlap_family_specs=sorted_tuple((axis_spec for family in self.families for axis_spec in family.partial_overlap_family_specs)), file_paths=self.file_paths, line_numbers=self.line_numbers, method_symbols=self.method_symbols, shared_statement_count=self.shared_statement_count, residue_declaration_count=self.residue_declaration_count, leaf_residue_names=self.leaf_residue_names, lattice_node_count=len({family.class_names for family in self.families} | {sorted_tuple(set(left.class_names) & set(right.class_names)) for left in self.families for right in self.families if set(left.class_names) & set(right.class_names)}), lattice_edge_count=self.lattice_edge_count, line_count=self.line_count, compression_certificate=certificate)
+        return None if len(self.families) < 2 or not self.has_global_structure or (not (certificate := self.certificate).pays_rent) else OverlappingInheritanceFamiliesCandidate(file_path=self.file_paths[0], line=min(self.line_numbers), base_name=self.base_name, class_names=sorted_tuple({class_name for method_plan in self.method_plans for class_name in method_plan.class_names}), method_names=self.method_names, family_specs=tuple((family.group_spec for family in self.families)), strict_subset_family_specs=sorted_tuple((axis_spec for family in self.families for axis_spec in family.strict_subset_family_specs)), partial_overlap_family_specs=sorted_tuple((axis_spec for family in self.families for axis_spec in family.partial_overlap_family_specs)), file_paths=self.file_paths, line_numbers=self.line_numbers, method_symbols=self.method_symbols, shared_statement_count=self.shared_statement_count, residue_declaration_count=self.residue_declaration_count, leaf_residue_names=self.leaf_residue_names, lattice_node_count=len({family.class_names for family in self.families} | {sorted_tuple(set(left.class_names) & set(right.class_names)) for left in self.families for right in self.families if set(left.class_names) & set(right.class_names)}), lattice_edge_count=self.lattice_edge_count, line_count=self.line_count, compression_certificate=certificate)
 
 @dataclass(frozen=True)
 class CompactMethodFamilyCandidates(Generic[MethodFamilyCandidateItemT]):
@@ -880,7 +870,8 @@ _PipelineStageSource = declare_record('_PipelineStageSource', [('kind', 'str'), 
 def _pipeline_stage_source(statement: ast.stmt) -> _PipelineStageSource | None:
     if (assignment := as_ast(statement, ast.Assign)) is not None:
         call = as_ast(assignment.value, ast.Call)
-        output_arity = _assignment_target_arity(single_assign_target(assignment))
+        target = single_assign_target(assignment)
+        output_arity = 1 if isinstance(target, ast.Name) else (None if not target.elts or not all((isinstance(item, ast.Name) for item in target.elts)) else len(target.elts)) if isinstance(target, (ast.Tuple, ast.List)) else None
         return None if call is None or output_arity is None else _PipelineStageSource(_PIPELINE_ASSIGN_STAGE, call, output_arity)
     return None if (call := return_call(statement)) is None else _PipelineStageSource(_PIPELINE_RETURN_STAGE, call, 0)
 
@@ -903,37 +894,25 @@ def _typed_observation_collection_call(method: ast.FunctionDef | ast.AsyncFuncti
         if family_name is not None and observation_type_name is not None: collection_calls.append((family_name, observation_type_name))
     return single_item(tuple(collection_calls))
 
-def _static_minimum_evidence_count(node: ast.ClassDef) -> int | None:
-    return 1 if (minimum_method := CLASS_NODE_AUTHORITY.method_named(node, '_minimum_evidence')) is None else None if (returned := single_item(tuple((child for child in _walk_nodes(minimum_method) if isinstance(child, ast.Return))))) is None else value if isinstance((value := constant_value(returned.value)), int) and (not isinstance(value, bool)) else None
-
-def _static_summary_expression(module: ParsedModule, node: ast.ClassDef) -> str | None:
-    return Maybe.of(CLASS_NODE_AUTHORITY.method_named(node, '_summary')).map(lambda summary_method: tuple((child for child in _walk_nodes(summary_method) if isinstance(child, ast.Return)))).project(single_item).project(lambda returned: returned.value).project(lambda value: module.source_segments.segment_for_node(value) or ast.unparse(value)).unwrap_or_none()
-
 def _static_typed_observation_detector_candidates(module: ParsedModule) -> tuple[StaticTypedObservationDetectorCandidate, ...]:
     candidates: list[StaticTypedObservationDetectorCandidate] = []
     for node in module.module.body:
         if not isinstance(node, ast.ClassDef) or not (end_lines := end_line_numbers(node)) or (not _STATIC_OBSERVATION_DETECTOR_BASE_NAMES & set(CLASS_NODE_AUTHORITY.declared_base_names(node))) or ((evidence_method := CLASS_NODE_AUTHORITY.method_named(node, '_module_evidence')) is None) or ((collection := _typed_observation_collection_call(evidence_method)) is None) or (not any((False if not isinstance(child, ast.Call) or name_id(child.func) != SourceLocation.__name__ or len(child.args) < 3 else all((isinstance(argument, ast.Attribute) and argument.attr == expected_attribute for argument, expected_attribute in zip(child.args[:3], ('file_path', 'line', 'symbol'), strict=True))) for child in _walk_nodes(evidence_method)))):
             continue
-        minimum_evidence = _static_minimum_evidence_count(node)
-        summary_expression = _static_summary_expression(module, node)
+        minimum_evidence = 1 if (minimum_method := CLASS_NODE_AUTHORITY.method_named(node, '_minimum_evidence')) is None else None if (returned := single_item(tuple((_child for _child in _walk_nodes(minimum_method) if isinstance(_child, ast.Return))))) is None else value if isinstance((value := constant_value(returned.value)), int) and (not isinstance(value, bool)) else None
+        summary_expression = Maybe.of(CLASS_NODE_AUTHORITY.method_named(node, '_summary')).map(lambda summary_method: tuple((_child_2 for _child_2 in _walk_nodes(summary_method) if isinstance(_child_2, ast.Return)))).project(single_item).project(lambda returned: returned.value).project(lambda value: module.source_segments.segment_for_node(value) or ast.unparse(value)).unwrap_or_none()
         if minimum_evidence is None or summary_expression is None: continue
         family_name, observation_type_name = collection
         candidates.append(StaticTypedObservationDetectorCandidate(file_path=module.file_path, line=node.lineno, class_name=node.name, observation_family_name=family_name, observation_type_name=observation_type_name, minimum_evidence_count=minimum_evidence, summary_expression=summary_expression, line_count=end_lines[0] - node.lineno + 1))
     return tuple(candidates)
 
-def _single_payload_parameter_name(method: ast.FunctionDef) -> str | None:
-    payload_names = tuple((argument.arg for argument in (*method.args.posonlyargs, *method.args.args) if argument.arg not in {'self', 'cls'}))
-    return None if variadic_parameters(method.args) else single_item(payload_names) if len(payload_names) == 1 else None
-
-def _first_named_call_assignment(statements: Sequence[ast.stmt]) -> NamedCallAssignment | None: return named_call_assignment(assignment) if (assignment := as_ast(single_item(statements[:1]), ast.Assign)) is not None else None
-
 def _typed_candidate_cast_assignment(method: ast.FunctionDef) -> tuple[str, str, str] | None:
-    parameter_name = _single_payload_parameter_name(method)
+    payload_names = tuple((argument.arg for argument in (*method.args.posonlyargs, *method.args.args) if argument.arg not in {'self', 'cls'}))
+    parameter_name = None if variadic_parameters(method.args) else single_item(payload_names) if len(payload_names) == 1 else None
     body = statements_without_docstring(method.body)
-    call_assignment = _first_named_call_assignment(body)
+    call_assignment = named_call_assignment(assignment) if (assignment := as_ast(single_item(body[:1]), ast.Assign)) is not None else None
     if parameter_name is None or call_assignment is None: return None
-    cast_call = call_assignment.call
-    return None if not (ExpressionReference.decoded(cast_call.func).terminal_name == 'cast' and len(cast_call.args) == 2 and (name_id(cast_call.args[1]) == parameter_name)) or any((isinstance(node, ast.Name) and node.id == parameter_name for statement in body[1:] for node in _walk_nodes(statement))) else (parameter_name, call_assignment.target_name, ast.unparse(cast_call.args[0]))
+    return None if not (ExpressionReference.decoded((cast_call := call_assignment.call).func).terminal_name == 'cast' and len(cast_call.args) == 2 and (name_id(cast_call.args[1]) == parameter_name)) or any((isinstance(node, ast.Name) and node.id == parameter_name for statement in body[1:] for node in _walk_nodes(statement))) else (parameter_name, call_assignment.target_name, ast.unparse(cast_call.args[0]))
 
 def _typed_candidate_cast_boilerplate_candidates(module: ParsedModule) -> tuple[TypedCandidateCastBoilerplateCandidate, ...]:
     candidates: list[TypedCandidateCastBoilerplateCandidate] = []
@@ -1104,8 +1083,6 @@ def _argument_spec_field_name(node: ast.AST) -> str | None:
 
 def _cli_argument_spec_fields(module: ParsedModule) -> NamedStringSequenceSpecs:
     return tuple(((binding.name, binding.line, field_names) for statement in module.module.body if not ((binding := named_value_binding(statement)) is None or not isinstance(binding.value, ast.Tuple)) if (field_names := tuple((field_name for field_name in (_argument_spec_field_name(element) for element in binding.value.elts) if field_name is not None)))))
-
-def _assignment_target_arity(target: ast.AST) -> int | None: return 1 if isinstance(target, ast.Name) else (None if not target.elts or not all((isinstance(item, ast.Name) for item in target.elts)) else len(target.elts)) if isinstance(target, (ast.Tuple, ast.List)) else None
 
 def _result_assembly_pipeline_functions(module: ParsedModule) -> tuple[ResultAssemblyPipelineFunction, ...]:
     functions: list[ResultAssemblyPipelineFunction] = [ResultAssemblyPipelineFunction(file_path=module.file_path, qualname=qualname, lineno=function.lineno, stages=stages) for qualname, function in module.syntax_index.named_functions if (stages := _pipeline_body_stages(function)) is not None]

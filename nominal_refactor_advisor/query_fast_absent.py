@@ -96,8 +96,7 @@ class _NamedImportsFilter(_ImportFilter):
     def with_base_identifiers(self, base_idents: set[str]) -> _ImportFilter: return self if not base_idents else _NamedImportsFilter(self.names | base_idents)
     def mark_visited(self, mod_name: str, visited_all: set[str], visited_names: dict[str, set[str]]) -> bool:
         if mod_name in visited_all: return False
-        seen_set = visited_names.setdefault(mod_name, set())
-        if self.names.issubset(seen_set): return False
+        if self.names.issubset((seen_set := visited_names.setdefault(mod_name, set()))): return False
         seen_set.update(self.names)
         return True
 _ALL_IMPORTS = _AllImportsFilter()

@@ -4,7 +4,6 @@ import ast
 import hashlib
 import pickle
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path

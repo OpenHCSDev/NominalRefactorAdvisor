@@ -63,12 +63,9 @@ def _functions(parsed_module: ParsedModule) -> dict[str, ast.FunctionDef]:
                     if isinstance(member, ast.FunctionDef): found[f'{parsed_module.module_name}.{class_name}.{member.name}'] = member
     return found
 
-def _positions(function: ast.FunctionDef) -> dict[str, int]:
-    if (parameters := [*function.args.posonlyargs, *function.args.args]) and parameters[0].arg in {'self', 'cls'}: parameters = parameters[1:]
-    return {parameter.arg: position for position, parameter in enumerate(parameters)}
-
 def _walker(function: ast.FunctionDef, local: dict[str, Walker]) -> Walker | None:
-    positions = _positions(function)
+    if (parameters := [*function.args.posonlyargs, *function.args.args]) and parameters[0].arg in {'self', 'cls'}: parameters = parameters[1:]
+    positions = {parameter.arg: position for position, parameter in enumerate(parameters)}
     for node in ast.walk(function):
         if not isinstance(node, ast.Call) or not node.args: continue
         called = _called_name(node.func)

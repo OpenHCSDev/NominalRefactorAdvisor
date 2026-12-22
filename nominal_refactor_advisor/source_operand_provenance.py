@@ -67,7 +67,7 @@ class _OriginalSourceDocument:
     def scopes(self) -> dict[tuple[str, int, bytes], CodeType]:
         result: dict[tuple[str, int, bytes], CodeType] = {}
         for code in BindingProbe.code_scopes(compile(self.source, str(self.path), 'exec', dont_inherit=True)):
-            if (key := self.scope_key(code)) in result: raise NeedsInput('Original caller has an ambiguous code scope', NeededInput.PROOF)
+            NeedsInput.fail_if((key := self.scope_key(code)) in result, 'Original caller has an ambiguous code scope', NeededInput.PROOF)
             result[key] = code
         return result
     @cached_property
@@ -75,7 +75,7 @@ class _OriginalSourceDocument:
         result: dict[tuple[int, int | None, int, int | None], ast.Call] = {}
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Call):
-                if (key := (node.lineno, node.end_lineno, node.col_offset, node.end_col_offset)) in result: raise NeedsInput('Original source has an ambiguous call span', NeededInput.PROOF)
+                NeedsInput.fail_if((key := (node.lineno, node.end_lineno, node.col_offset, node.end_col_offset)) in result, 'Original source has an ambiguous call span', NeededInput.PROOF)
                 result[key] = node
         return result
     @cached_property
@@ -89,17 +89,15 @@ class _OriginalSourceDocument:
 
 def source_operand_origins(function: object) -> tuple[SourceOperandOrigin, ...]:
     if not inspect.isfunction(function): raise TypeError('Source operand capture needs an actual Python function')
-    if (activation := sys._getframe(1)).f_code is not function.__code__ or activation.f_globals is not function.__globals__:
-        raise NeedsInput('Source operand capture needs its actual factory activation', NeededInput.PROOF)
+    NeedsInput.fail_if((activation := sys._getframe(1)).f_code is not function.__code__ or activation.f_globals is not function.__globals__, 'Source operand capture needs its actual factory activation', NeededInput.PROOF)
     caller = NeedsInput.require_some(activation.f_back, 'Source operand capture needs the original caller', NeededInput.PROOF)
-    if not (path := Path(caller.f_code.co_filename)).is_file(): raise NeedsInput('Source operand capture needs the original physical caller source', NeededInput.PROOF)
+    NeedsInput.fail_if(not (path := Path(caller.f_code.co_filename)).is_file(), 'Source operand capture needs the original physical caller source', NeededInput.PROOF)
     path = path.resolve()
     document = _OriginalSourceDocument.current(path)
     document.require_code(caller.f_code)
     factory_document = _OriginalSourceDocument.current(Path(function.__code__.co_filename).resolve())
     factory_document.require_code(function.__code__)
-    if (position := document.positions[document.scope_key(caller.f_code)].get(caller.f_lasti)) is None or position.lineno is None or position.col_offset is None:
-        raise NeedsInput('Source operand capture needs the original call instruction', NeededInput.PROOF)
+    NeedsInput.fail_if((position := document.positions[document.scope_key(caller.f_code)].get(caller.f_lasti)) is None or position.lineno is None or position.col_offset is None, 'Source operand capture needs the original call instruction', NeededInput.PROOF)
     call = NeedsInput.require_some(document.calls.get((position.lineno, position.end_lineno, position.col_offset, position.end_col_offset)), 'Source operand capture needs one original invocation', NeededInput.PROOF)
     NeedsInput.fail_if(any((isinstance(node, ast.Starred) for node in call.args)) or any((keyword.arg is None for keyword in call.keywords)), 'Source operand capture needs unpacked-argument provenance', NeededInput.PROOF)
     binding = inspect.signature(function).bind(*call.args, **{cast(str, keyword.arg): keyword.value for keyword in call.keywords})
@@ -107,6 +105,6 @@ def source_operand_origins(function: object) -> tuple[SourceOperandOrigin, ...]:
     result: list[SourceOperandOrigin] = []
     for name, annotation in annotations.items():
         if get_origin(annotation) is not Annotated or not any((isinstance(item, SnapshotSourceOperand) for item in get_args(annotation)[1:])): continue
-        if not isinstance((argument := binding.arguments.get(name)), ast.expr): raise NeedsInput('Source operand capture needs an explicit source argument', NeededInput.PROOF)
+        NeedsInput.fail_if(not isinstance((argument := binding.arguments.get(name)), ast.expr), 'Source operand capture needs an explicit source argument', NeededInput.PROOF)
         result.append(SourceOperandOrigin(span=ReceiverSpan.of(str(path), argument), source_sha256=document.digest, factory_file=str(factory_document.path), factory_sha256=factory_document.digest, factory_qualname=function.__qualname__, parameter=name))
     return tuple(result)

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
@@ -45,5 +44,4 @@ class ExtractAuthorityOperation(AuthoritySourceOperation):
 class DeclareAuthorityOperation(AuthoritySourceOperation):
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         authority_claim = self.required_authority_claim(context)
-        source_path = authority_claim.file_path
-        return (SourceInsertion(file_path=source_path, insertion_line=ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number, inserted_lines=SourceTargetEditor.source_lines(self.authority_source), rationale=self.rationale or f'Declare authority {authority_claim.claimed_symbol!r}.'),)
+        return (SourceInsertion(file_path=(source_path := authority_claim.file_path), insertion_line=ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number, inserted_lines=SourceTargetEditor.source_lines(self.authority_source), rationale=self.rationale or f'Declare authority {authority_claim.claimed_symbol!r}.'),)

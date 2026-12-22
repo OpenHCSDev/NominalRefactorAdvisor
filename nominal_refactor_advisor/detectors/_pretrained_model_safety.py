@@ -1,6 +1,6 @@
 from __future__ import annotations
 import ast
-from collections.abc import Iterator, Sequence, Iterable
+from collections.abc import Iterator, Sequence
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -78,38 +78,34 @@ class CpuStagedPretrainedLoadDetector(SingleFamilyRestatedFactDetector):
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         return f"`{sites[0].symbol}` stages pretrained weights on host CPU ({_listed((detail for site in sites for detail in site.detail))}) without `device_map=` or `low_cpu_mem_usage=True` — load straight onto the target device with `low_cpu_mem_usage=True, device_map={{'': str(device)}}`."
 
-def _loop_tensor_hash_probe(_roots: Iterable[ast.AST]):
-    has_hash_feed = False
-    has_on_device_reduction = False
-    for _root in _roots:
-        for _node in iter_ast_preorder(_root):
-            match _node:
-                case ast.Call():
-                    if (terminal := (ExpressionReference.decoded(_node.func).terminal_name or '')) in _HASH_FEED_NAMES: has_hash_feed = True
-                    if terminal in _ON_DEVICE_REDUCTION_ATTRS: has_on_device_reduction = True
-    return (has_hash_feed, has_on_device_reduction)
-
-def _state_dict_hash_visitor(_roots: Iterable[ast.AST]):
-    has_hash_builder = False
-    raw_hash_loops: list[tuple[ast.For, str]] = []
-    for _root in _roots:
-        for _node in iter_ast_preorder(_root):
-            match _node:
-                case ast.Call():
-                    if (ExpressionReference.decoded(_node.func).terminal_name or '') in _HASH_BUILDER_NAMES: has_hash_builder = True
-                case ast.For():
-                    if '.state_dict()' in (iter_source := ast.unparse(_node.iter)):
-                        _probe_has_hash_feed, _probe_has_on_device_reduction = _loop_tensor_hash_probe(_node.body)
-                        if _probe_has_hash_feed and (not _probe_has_on_device_reduction): raw_hash_loops.append((_node, iter_source))
-    return (has_hash_builder, raw_hash_loops)
-
 class StateDictCpuHashSiteFamily(RestatingSiteFamily):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'state_dict' not in parsed_module.source: return
         for definition in scoped_definitions(parsed_module):
             if definition.node.name.startswith('test_') or definition.node.name in _EXEMPT_STATE_DICT_HASH_OWNERS: continue
-            _visitor_has_hash_builder, _visitor_raw_hash_loops = _state_dict_hash_visitor(definition.node.body)
+            _roots = definition.node.body
+            has_hash_builder = False
+            raw_hash_loops: list[tuple[ast.For, str]] = []
+            for _root in _roots:
+                for _node in iter_ast_preorder(_root):
+                    match _node:
+                        case ast.Call():
+                            if (ExpressionReference.decoded(_node.func).terminal_name or '') in _HASH_BUILDER_NAMES: has_hash_builder = True
+                        case ast.For():
+                            if '.state_dict()' in (iter_source := ast.unparse(_node.iter)):
+                                __roots = _node.body
+                                has_hash_feed = False
+                                has_on_device_reduction = False
+                                for __root in __roots:
+                                    for __node in iter_ast_preorder(__root):
+                                        match __node:
+                                            case ast.Call():
+                                                if (terminal := (ExpressionReference.decoded(__node.func).terminal_name or '')) in _HASH_FEED_NAMES: has_hash_feed = True
+                                                if terminal in _ON_DEVICE_REDUCTION_ATTRS: has_on_device_reduction = True
+                                _probe_has_hash_feed, _probe_has_on_device_reduction = (has_hash_feed, has_on_device_reduction)
+                                if _probe_has_hash_feed and (not _probe_has_on_device_reduction): raw_hash_loops.append((_node, iter_source))
+            _visitor_has_hash_builder, _visitor_raw_hash_loops = (has_hash_builder, raw_hash_loops)
             if _visitor_has_hash_builder and _visitor_raw_hash_loops:
                 loop_node, iter_src = _visitor_raw_hash_loops[0]
                 yield cls.site(parsed_module, loop_node, definition.qualname, definition.node.name, (iter_src,))

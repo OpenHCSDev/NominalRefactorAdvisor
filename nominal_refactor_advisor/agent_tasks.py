@@ -1,5 +1,4 @@
 from __future__ import annotations
-from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Iterable
 AgentTask = declare_record('AgentTask', [('question', 'str'), ('command', 'str')], namespace={'line': lambda self, width: f'  {self.question:<{width}}  {self.command}'})

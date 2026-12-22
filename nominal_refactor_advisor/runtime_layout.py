@@ -199,8 +199,7 @@ def _referenced_runtime_names(proc_root: Path, runtimes_root: Path) -> set[str]:
     return referenced
 
 def _active_mountpoints(proc_root: Path) -> tuple[Path, ...]:
-    mountinfo = proc_root / 'self' / 'mountinfo'
-    try: lines = mountinfo.read_text(encoding='utf-8', errors='ignore').splitlines()
+    try: lines = (proc_root / 'self' / 'mountinfo').read_text(encoding='utf-8', errors='ignore').splitlines()
     except OSError: return ()
     return tuple((Path(fields[4].replace('\\040', ' ')) for line in lines if len((fields := line.split(' '))) >= 5))
 

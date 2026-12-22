@@ -132,7 +132,7 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         return statement if isinstance((statement := matching_statements[0]), ast.Assign | ast.AnnAssign) else None
     def target_node_for_rewrite_target(self, target: SourceRewriteTarget) -> tuple[str, AstTargetDigest, AstTargetNode]:
         target_identifier = target.required_target_id(self.source_index)
-        if (node := self.ast_target_nodes_by_id.get(target_identifier)) is None: raise NeedsInput(f'Exact source target {target_identifier!r} is absent from current source', NeededInput.PROOF)
+        NeedsInput.fail_if((node := self.ast_target_nodes_by_id.get(target_identifier)) is None, f'Exact source target {target_identifier!r} is absent from current source', NeededInput.PROOF)
         return (target_identifier, self.source_index.target_by_id[target_identifier], node)
     def required_class_target_for_authority_evidence(self, evidence: SourceLocation) -> AstTargetDigest: return self.required_target_for_evidence(evidence, node_kind=AstTargetNodeKind.CLASS)
     def required_target_for_evidence(self, evidence: SourceLocation, *, node_kind: AstTargetNodeKind) -> AstTargetDigest:

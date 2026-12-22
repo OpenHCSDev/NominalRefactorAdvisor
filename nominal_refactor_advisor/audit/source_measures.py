@@ -25,7 +25,7 @@ from nominal_refactor_advisor.audit.measures import ForeignAttributeProbe, Headl
 from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.gate import CleanChangedLines, LocatedSource, NamePosition, OccurrenceMeasure, OncePerSite, PerFileMeasure, PerFileModuleMeasure, PerFileOccurrenceMeasure, RosterPosition
 from nominal_refactor_advisor.audit.repository import ChangedSource
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children
 MetadataKeys = declare_member('MetadataKeys', (ast.NodeVisitor,), generic_visit=lambda self, node: 1, visit_Dict=lambda self, node: sum((typing.cast(int, self.visit(key)) if key else 1 for key in node.keys)), visit_Constant=lambda self, node: int(isinstance(node.value, str)))
 
 class StringFieldMetadata(PerFileOccurrenceMeasure):
@@ -56,16 +56,19 @@ class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
                     case ast.Subscript(value=ast.Name(id=TypePositions.annotated) | ast.Attribute(attr=TypePositions.annotated), slice=ast.Tuple(elts=[inner, *_])): annotation = inner
                     case _: break
 
-class OwnInstanceWrites(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, instance: str) -> None:
-        self.instance = instance
-        self.found: list[ast.Call] = []
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: """A nested scope's writes are its own."""
-    def visit_Lambda(self, node: ast.Lambda) -> None: """A nested scope's writes are its own."""
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: """A nested scope's writes are its own."""
-    def visit_Call(self, node: ast.Call) -> None:
-        if FrozenFieldWrite.occurrences(node) and [*map(ast.unparse, node.args[:1])] == [self.instance]: self.found.append(node)
-        self.generic_visit(node)
+def _own_instance_writes(_roots, instance: str):
+    _s_found = []
+    def _visit(_node):
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: pass
+            case ast.Lambda() as node: pass
+            case ast.ClassDef() as node: pass
+            case ast.Call() as node:
+                if FrozenFieldWrite.occurrences(node) and [*map(ast.unparse, node.args[:1])] == [instance]: _s_found.append(node)
+                visit_children(node, _visit)
+            case _: visit_children(_node, _visit)
+    for _item in _roots: _visit(_item)
+    return _s_found
 
 class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
     construction: typing.ClassVar[str] = '__post_init__'
@@ -80,9 +83,8 @@ class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
                 for member in members:
                     match member:
                         case ast.FunctionDef(name=FrozenFieldWrite.construction, args=ast.arguments(args=[instance, *_]), body=body):
-                            writes = OwnInstanceWrites(instance.arg)
-                            for statement in body: writes.visit(statement)
-                            yield from writes.found
+                            _writes_found = _own_instance_writes(body, instance.arg)
+                            yield from _writes_found
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
@@ -233,8 +235,16 @@ class ForeignFieldSpellings(PerFileOccurrenceMeasure):
         return 0
     position = RosterPosition()
 
-class BroadExceptDefault(PerFileOccurrenceMeasure):
-    broad_names: typing.ClassVar[frozenset[str]] = frozenset({'Exception', 'BaseException'})
+class BroadExcept(PatternMeasure):
+    weight = 2
+    node_types = (ast.ExceptHandler,)
+    @classmethod
+    def matches(cls, node: ast.AST) -> bool:
+        match node:
+            case ast.ExceptHandler(type=caught): return BroadSwallow.broad(caught)
+        return False
+
+class BroadSwallow(CleanChangedLines, PerFileOccurrenceMeasure):
     @classmethod
     def broad(cls, node: ast.AST | None, *, names: frozenset[str] | None=None) -> bool:
         names = cls.broad_names if names is None else names
@@ -255,19 +265,6 @@ class BroadExceptDefault(PerFileOccurrenceMeasure):
             case ast.Return(value=value): return cls.default(value)
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda(): return False
         return any((cls.returns_default(child) for child in ast.iter_child_nodes(node)))
-    @classmethod
-    def occurrences(cls, node: ast.AST) -> int: return int(isinstance(node, ast.ExceptHandler) and cls.broad(node.type) and any((cls.returns_default(statement) for statement in node.body)))
-
-class BroadExcept(PatternMeasure):
-    weight = 2
-    node_types = (ast.ExceptHandler,)
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        match node:
-            case ast.ExceptHandler(type=caught): return BroadExceptDefault.broad(caught)
-        return False
-
-class BroadSwallow(CleanChangedLines, BroadExceptDefault):
     broad_names = frozenset({'Exception', 'BaseException', 'ValueError', 'RuntimeError', 'OSError', 'TypeError', 'KeyError', 'AttributeError', 'LookupError'})
     suppressed_names = broad_names | {'ConnectionError', 'TimeoutError'}
     @classmethod

@@ -1,11 +1,9 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from collections.abc import Callable
 from pathlib import Path
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
-from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, finding_spec_template
-from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
+from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassRepositoryCandidateDetector, finding_spec_template
+from nominal_refactor_advisor.models import MappingMetrics
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -20,8 +18,7 @@ def _enum_member_names(cls: CompactIndexedClass) -> frozenset[str] | None:
     return frozenset(direct_members) if len((direct_members := cls.direct_enum_member_names)) >= 2 else names if any((base.rsplit('.', 1)[-1] in _ENUM_BASE_LEAF_NAMES for base in cls.declared_base_names)) and len((names := frozenset((name for name, expr_text in cls.direct_assignment_expressions if expr_text is not None and (not name.startswith('_')))))) >= 2 else None
 
 def _enum_key_and_member(val: LexicalValueReference) -> tuple[str, str] | None:
-    path = val.attribute_path
-    return (val.root_name, path[0]) if len(path) == 1 else ((val.root_name, path[0]) if path[1] in _ENUM_VALUE_ATTR_NAMES else (f'{val.root_name}.{path[0]}', path[1])) if len(path) == 2 else (f'{val.root_name}.{path[0]}', path[1]) if len(path) == 3 and path[2] in _ENUM_VALUE_ATTR_NAMES else None
+    return (val.root_name, path[0]) if len((path := val.attribute_path)) == 1 else ((val.root_name, path[0]) if path[1] in _ENUM_VALUE_ATTR_NAMES else (f'{val.root_name}.{path[0]}', path[1])) if len(path) == 2 else (f'{val.root_name}.{path[0]}', path[1]) if len(path) == 3 and path[2] in _ENUM_VALUE_ATTR_NAMES else None
 
 def _covers_enum_members(leaf_count: int, total_enum_members: int) -> bool: return True if leaf_count == total_enum_members else total_enum_members >= 3 and leaf_count == total_enum_members - 1
 

@@ -20,7 +20,7 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.runtime_dependency_sources import distribution_name
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import ModuleNameSite
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 _REQ_NAME_RE = re.compile('^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
 _MAX_SIBLING_PARENT_ENTRIES = 64
@@ -256,9 +256,7 @@ def _cached_discover_sibling_consumers(repo_root_str: str, pyproject_mtime_ns: i
                 _register(InstalledConsumerRepository(project_name=dist_name, display_name=f'{dist_name} (installed in {site_packages.parent.parent.parent.name})', repo_root=site_packages, source_roots=dist_roots, entry_points=dist_eps, top_packages=top_packages, with_hint=f'<path-to-{dist_name}-checkout>'))
     return tuple(sorted(by_project.values(), key=lambda c: c.project_name))
 
-def discover_sibling_consumer_repositories(repo_root: Path) -> tuple[SiblingConsumerRepository, ...]:
-    resolved = lexical_absolute_path(repo_root)
-    return _cached_discover_sibling_consumers(str(resolved), _dir_mtime_ns(resolved / 'pyproject.toml'), _dir_mtime_ns(resolved.parent), _dir_mtime_ns(_git_main_checkout_root(resolved).parent))
+def discover_sibling_consumer_repositories(repo_root: Path) -> tuple[SiblingConsumerRepository, ...]: return _cached_discover_sibling_consumers(str((resolved := lexical_absolute_path(repo_root))), _dir_mtime_ns(resolved / 'pyproject.toml'), _dir_mtime_ns(resolved.parent), _dir_mtime_ns(_git_main_checkout_root(resolved).parent))
 
 @singledispatch
 def _ast_string_literal(node: object) -> str | None: return None
@@ -266,15 +264,15 @@ def _ast_string_literal(node: object) -> str | None: return None
 @_ast_string_literal.register
 def _ast_string_literal_from_constant(node: ast.Constant) -> str | None: return _nonempty_str(node.value)
 
-class _DirectNameCollector(ast.NodeVisitor):
-    def __init__(self) -> None: self.names: list[str] = []
-    def visit_Name(self, node: ast.Name) -> None: self.names.append(node.id)
-    def generic_visit(self, node: ast.AST) -> None: return None
+def _direct_name_collector(_roots):
+    _s_names = []
+    def _visit(_node):
+        match _node:
+            case ast.Name() as node: _s_names.append(node.id)
+    for _item in _roots: _visit(_item)
+    return _s_names
 
-def _direct_name_ids(nodes: Iterable[ast.expr]) -> tuple[str, ...]:
-    collector = _DirectNameCollector()
-    for node in nodes: collector.visit(node)
-    return tuple(collector.names)
+def _direct_name_ids(nodes: Iterable[ast.expr]) -> tuple[str, ...]: return tuple(_direct_name_collector(nodes))
 
 def _class_base_names(node: ast.ClassDef) -> frozenset[str]:
     (collected): set[str] = set()
@@ -330,65 +328,71 @@ def _dotted_expr_name(expr: ast.expr) -> str | None:
     _extractor_valid, _extractor_parts = _dotted_name_extractor(expr)
     return None if not _extractor_valid or not _extractor_parts else '.'.join(_extractor_parts)
 
-class _ClassBodySurfaceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.members: set[str] = set()
-        self.entry_point_groups: set[str] = set()
-    def _record_def(self, name: str) -> None:
-        if not name.startswith('_'): self.members.add(name)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._record_def(node.name)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self._record_def(node.name)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        names = _direct_name_ids(node.targets)
-        self.members.update((name for name in names if not name.startswith('_')))
-        if 'entry_point_group' in names and (val := _ast_string_literal(node.value)) is not None: self.entry_point_groups.add(val)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        names = _direct_name_ids((node.target,))
-        self.members.update((name for name in names if not name.startswith('_')))
-        if 'entry_point_group' in names and (val := _ast_string_literal(node.value)) is not None: self.entry_point_groups.add(val)
-    def generic_visit(self, node: ast.AST) -> None: return None
+def _class_body_surface_visitor(_roots):
+    _s_members = set()
+    _s_entry_point_groups = set()
+    def _h__record_def(name: str):
+        if not name.startswith('_'): _s_members.add(name)
+    def _visit(_node):
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _h__record_def(node.name)
+            case ast.ClassDef() as node: _h__record_def(node.name)
+            case ast.Assign() as node:
+                names = _direct_name_ids(node.targets)
+                _s_members.update((name for name in names if not name.startswith('_')))
+                if 'entry_point_group' in names and (val := _ast_string_literal(node.value)) is not None: _s_entry_point_groups.add(val)
+            case ast.AnnAssign() as node:
+                names = _direct_name_ids((node.target,))
+                _s_members.update((name for name in names if not name.startswith('_')))
+                if 'entry_point_group' in names and (val := _ast_string_literal(node.value)) is not None: _s_entry_point_groups.add(val)
+    for _item in _roots: _visit(_item)
+    return (_s_entry_point_groups, _s_members)
 
-class _ModuleTopLevelSurfaceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.symbols: set[str] = set()
-        self.private_symbols: set[str] = set()
-        self.class_members: dict[str, frozenset[str]] = {}
-        self.class_bases: dict[str, frozenset[str]] = {}
-        self.class_ep_groups: dict[str, frozenset[str]] = {}
-        self.has_dynamic_exports: bool = False
-    def _record_top_level_name(self, name: str) -> None:
-        if not name.startswith('_'): self.symbols.add(name)
-        elif _is_private_symbol(name): self.private_symbols.add(name)
-    def _visit_func(self, name: str) -> None:
-        if name == '__getattr__': self.has_dynamic_exports = True
-        else: self._record_top_level_name(name)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_func(node.name)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node.name.startswith('_'):
-            if _is_private_symbol(node.name): self.private_symbols.add(node.name)
-            return
-        self.symbols.add(node.name)
-        body_visitor = _ClassBodySurfaceVisitor()
-        for stmt in node.body: body_visitor.visit(stmt)
-        for kw in node.keywords:
-            if kw.arg == 'entry_point_group' and (val := _ast_string_literal(kw.value)) is not None: body_visitor.entry_point_groups.add(val)
-        self.class_members[node.name] = frozenset(body_visitor.members)
-        self.class_bases[node.name] = _class_base_names(node)
-        if body_visitor.entry_point_groups: self.class_ep_groups[node.name] = frozenset(body_visitor.entry_point_groups)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        for name in _direct_name_ids(node.targets): self._record_top_level_name(name)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        for name in _direct_name_ids((node.target,)): self._record_top_level_name(name)
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None: self._record_top_level_name(node.name.id)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        for alias in node.names:
-            if alias.name == '*':
-                self.has_dynamic_exports = True
-                continue
-            self._record_top_level_name(alias.asname or alias.name)
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names: self._record_top_level_name(alias.asname or alias.name.split('.', 1)[0])
-    def generic_visit(self, node: ast.AST) -> None: return None
+def _module_top_level_surface_visitor(_roots):
+    _s_symbols = set()
+    _s_private_symbols = set()
+    _s_class_members = {}
+    _s_class_bases = {}
+    _s_class_ep_groups = {}
+    _s_has_dynamic_exports = False
+    def _h__record_top_level_name(name: str):
+        nonlocal _s_has_dynamic_exports
+        if not name.startswith('_'): _s_symbols.add(name)
+        elif _is_private_symbol(name): _s_private_symbols.add(name)
+    def _h__visit_func(name: str):
+        nonlocal _s_has_dynamic_exports
+        if name == '__getattr__': _s_has_dynamic_exports = True
+        else: _h__record_top_level_name(name)
+    def _visit(_node):
+        nonlocal _s_has_dynamic_exports
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _h__visit_func(node.name)
+            case ast.ClassDef() as node:
+                if node.name.startswith('_'):
+                    if _is_private_symbol(node.name): _s_private_symbols.add(node.name)
+                    return
+                _s_symbols.add(node.name)
+                _body_visitor_entry_point_groups, _body_visitor_members = _class_body_surface_visitor(node.body)
+                for kw in node.keywords:
+                    if kw.arg == 'entry_point_group' and (val := _ast_string_literal(kw.value)) is not None: _body_visitor_entry_point_groups.add(val)
+                _s_class_members[node.name] = frozenset(_body_visitor_members)
+                _s_class_bases[node.name] = _class_base_names(node)
+                if _body_visitor_entry_point_groups: _s_class_ep_groups[node.name] = frozenset(_body_visitor_entry_point_groups)
+            case ast.Assign() as node:
+                for name in _direct_name_ids(node.targets): _h__record_top_level_name(name)
+            case ast.AnnAssign() as node:
+                for name in _direct_name_ids((node.target,)): _h__record_top_level_name(name)
+            case ast.TypeAlias() as node: _h__record_top_level_name(node.name.id)
+            case ast.ImportFrom() as node:
+                for alias in node.names:
+                    if alias.name == '*':
+                        _s_has_dynamic_exports = True
+                        continue
+                    _h__record_top_level_name(alias.asname or alias.name)
+            case ast.Import() as node:
+                for alias in node.names: _h__record_top_level_name(alias.asname or alias.name.split('.', 1)[0])
+    for _item in _roots: _visit(_item)
+    return (_s_class_bases, _s_class_ep_groups, _s_class_members, _s_has_dynamic_exports, _s_private_symbols, _s_symbols)
 
 @dataclass(frozen=True)
 class _ModulePublicSurface:
@@ -409,20 +413,19 @@ class _ModulePublicSurface:
         return members_by_name
     @classmethod
     def from_ast(cls, tree: ast.Module) -> _ModulePublicSurface:
-        visitor = _ModuleTopLevelSurfaceVisitor()
-        for stmt in tree.body: visitor.visit(stmt)
-        inherited_ep_groups: dict[str, set[str]] = {name: set(groups) for name, groups in visitor.class_ep_groups.items()}
+        _visitor_class_bases, _visitor_class_ep_groups, _visitor_class_members, _visitor_has_dynamic_exports, _visitor_private_symbols, _visitor_symbols = _module_top_level_surface_visitor(tree.body)
+        inherited_ep_groups: dict[str, set[str]] = {name: set(groups) for name, groups in _visitor_class_ep_groups.items()}
         changed = True
         while changed:
             changed = False
-            for cls_name, bases in visitor.class_bases.items():
+            for cls_name, bases in _visitor_class_bases.items():
                 for base_name in bases:
                     if not (base_groups := inherited_ep_groups.get(base_name)): continue
                     target_set = inherited_ep_groups.setdefault(cls_name, set())
                     before_len = len(target_set)
                     target_set.update(base_groups)
                     if len(target_set) > before_len: changed = True
-        return cls(top_level_symbols=frozenset(visitor.symbols), private_top_level_symbols=frozenset(visitor.private_symbols), class_members=visitor.class_members, class_base_names=visitor.class_bases, class_entry_point_groups={name: frozenset(groups) for name, groups in inherited_ep_groups.items() if groups}, has_dynamic_exports=visitor.has_dynamic_exports)
+        return cls(top_level_symbols=frozenset(_visitor_symbols), private_top_level_symbols=frozenset(_visitor_private_symbols), class_members=_visitor_class_members, class_base_names=_visitor_class_bases, class_entry_point_groups={name: frozenset(groups) for name, groups in inherited_ep_groups.items() if groups}, has_dynamic_exports=_visitor_has_dynamic_exports)
 
 @dataclass(frozen=True)
 class _RemovedPublicSurface:
@@ -508,20 +511,6 @@ def _removed_public_surfaces_by_repo(before_modules: tuple[ParsedModule, ...], r
     all_repos = sorted(set(deleted_by_repo) | set(symbols_by_repo) | set(private_symbols_by_repo) | set(members_by_repo) | set(ep_groups_by_repo))
     return tuple((surface_diff for repo_root in all_repos if (surface_diff := _RemovedPublicSurface(repo_root=repo_root, deleted_modules=frozenset(deleted_by_repo.get(repo_root, ())), removed_symbols=frozenset(symbols_by_repo.get(repo_root, ())), removed_private_symbols=frozenset(private_symbols_by_repo.get(repo_root, ())), removed_members=frozenset(members_by_repo.get(repo_root, ())), removed_entry_point_groups=ep_groups_by_repo.get(repo_root, {}))).has_same_repo_removals))
 
-def _snapshot_coverage(before_modules: tuple[ParsedModule, ...]) -> tuple[frozenset[str], frozenset[Path], frozenset[str]]:
-    covered_project_names: set[str] = set()
-    covered_repos: set[Path] = set()
-    covered_top_packages: set[str] = set()
-    seen_dirs: set[Path] = set()
-    for mod in before_modules:
-        covered_top_packages.add(mod.module_name.split('.', 1)[0])
-        if (parent := Path(mod.file_path).parent) in seen_dirs: continue
-        seen_dirs.add(parent)
-        if (repo_root := _enclosing_repo_root(parent)) is None or repo_root in covered_repos: continue
-        covered_repos.add(repo_root)
-        if (name := _project_name_from_pyproject(_load_pyproject(repo_root / 'pyproject.toml'))) is not None: covered_project_names.add(name)
-    return (frozenset(covered_project_names), frozenset(covered_repos), frozenset(covered_top_packages))
-
 def _check_entry_points(consumer: SiblingConsumerRepository, removed: _RemovedPublicSurface) -> list[CrossRepoConsumerReference]:
     hits: list[CrossRepoConsumerReference] = []
     location = consumer.entry_point_location
@@ -575,24 +564,25 @@ class _ConsumerImportVisitor(ast.NodeVisitor):
                 self.hits.append(self.consumer.build_reference(module=alias.name, name=alias.name, file_path=self.rel_display, lineno=node.lineno, reason=f'imports deleted module {alias.name}'))
             self.imported_modules[alias.asname or alias.name] = alias.name
 
-class _ConsumerAttributeVisitor(ast.NodeVisitor):
-    def __init__(self, import_visitor: _ConsumerImportVisitor, watched_member_names: frozenset[str]) -> None:
-        self.imports = import_visitor
-        self.watched_member_names = watched_member_names
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if (chain := _dotted_expr_name(node.value)) is not None and chain in self.imports.imported_modules:
-            if ((resolved_mod := self.imports.imported_modules[chain]), node.attr) in self.imports.removed.removed_symbols:
-                self.imports.hits.append(self.imports.consumer.build_reference(module=resolved_mod, name=node.attr, file_path=self.imports.rel_display, lineno=node.lineno, reason=f'references {resolved_mod}.{node.attr}'))
-        elif chain is not None and chain in self.imports.imported_classes:
-            target_mod, target_cls = self.imports.imported_classes[chain]
-            if (target_mod, target_cls, node.attr) in self.imports.removed.removed_members:
-                self.imports.hits.append(self.imports.consumer.build_reference(module=target_mod, name=f'{target_cls}.{node.attr}', file_path=self.imports.rel_display, lineno=node.lineno, reason=f'references {target_cls}.{node.attr} from {target_mod}'))
-        elif node.attr in self.watched_member_names:
-            for target_mod, target_cls in self.imports.imported_classes.values():
-                if (target_mod, target_cls, node.attr) in self.imports.removed.removed_members:
-                    self.imports.hits.append(self.imports.consumer.build_reference(module=target_mod, name=f'{target_cls}.{node.attr}', file_path=self.imports.rel_display, lineno=node.lineno, reason=f'accesses .{node.attr} while importing {target_cls} from {target_mod}'))
-                    break
-        self.generic_visit(node)
+def _consumer_attribute_visitor(_root, import_visitor: _ConsumerImportVisitor, watched_member_names: frozenset[str]):
+    def _visit(_node):
+        match _node:
+            case ast.Attribute() as node:
+                if (chain := _dotted_expr_name(node.value)) is not None and chain in import_visitor.imported_modules:
+                    if ((resolved_mod := import_visitor.imported_modules[chain]), node.attr) in import_visitor.removed.removed_symbols:
+                        import_visitor.hits.append(import_visitor.consumer.build_reference(module=resolved_mod, name=node.attr, file_path=import_visitor.rel_display, lineno=node.lineno, reason=f'references {resolved_mod}.{node.attr}'))
+                elif chain is not None and chain in import_visitor.imported_classes:
+                    target_mod, target_cls = import_visitor.imported_classes[chain]
+                    if (target_mod, target_cls, node.attr) in import_visitor.removed.removed_members:
+                        import_visitor.hits.append(import_visitor.consumer.build_reference(module=target_mod, name=f'{target_cls}.{node.attr}', file_path=import_visitor.rel_display, lineno=node.lineno, reason=f'references {target_cls}.{node.attr} from {target_mod}'))
+                elif node.attr in watched_member_names:
+                    for target_mod, target_cls in import_visitor.imported_classes.values():
+                        if (target_mod, target_cls, node.attr) in import_visitor.removed.removed_members:
+                            import_visitor.hits.append(import_visitor.consumer.build_reference(module=target_mod, name=f'{target_cls}.{node.attr}', file_path=import_visitor.rel_display, lineno=node.lineno, reason=f'accesses .{node.attr} while importing {target_cls} from {target_mod}'))
+                            break
+                visit_children(node, _visit)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
 
 @ScanCache.cached
 def _consumer_files_mentioning_package(source_roots: tuple[Path, ...], top_package: str) -> tuple[tuple[Path, str], ...]:
@@ -610,7 +600,7 @@ def _scan_consumer_python_text(file_path: Path, text: str, consumer: SiblingCons
     import_visitor = _ConsumerImportVisitor(consumer, str(file_path.relative_to(consumer.repo_root)) if file_path.is_relative_to(consumer.repo_root) else str(file_path), removed, removed_members_by_class, consumer_package=consumer_package)
     import_visitor.visit(tree)
     if import_visitor.imported_modules or import_visitor.imported_classes:
-        _ConsumerAttributeVisitor(import_visitor, frozenset((member for cls_key in import_visitor.imported_classes.values() for member in removed_members_by_class.get(cls_key, ())))).visit(tree)
+        _consumer_attribute_visitor(tree, import_visitor, frozenset((member for cls_key in import_visitor.imported_classes.values() for member in removed_members_by_class.get(cls_key, ()))))
     return import_visitor.hits
 
 def path_within_writable_roots(file_path: str | Path, writable_roots: tuple[Path, ...]) -> bool:
@@ -630,7 +620,18 @@ def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritt
     if not (removed_surfaces := _removed_public_surfaces_by_repo(before_modules, rewritten_sources_by_path, deleted_file_paths)): return None
     writable_modules = tuple((mod for mod in before_modules if path_within_writable_roots(mod.file_path, writable_roots))) if writable_roots else before_modules
     read_only_modules = _read_only_sibling_modules(before_modules, rewritten_sources_by_path, deleted_file_paths, writable_roots)
-    covered_project_names, covered_repos, covered_top_packages = _snapshot_coverage(writable_modules)
+    _covered_project_names: set[str] = set()
+    _covered_repos: set[Path] = set()
+    _covered_top_packages: set[str] = set()
+    seen_dirs: set[Path] = set()
+    for _mod in writable_modules:
+        _covered_top_packages.add(_mod.module_name.split('.', 1)[0])
+        if (parent := Path(_mod.file_path).parent) in seen_dirs: continue
+        seen_dirs.add(parent)
+        if (repo_root := _enclosing_repo_root(parent)) is None or repo_root in _covered_repos: continue
+        _covered_repos.add(repo_root)
+        if (name := _project_name_from_pyproject(_load_pyproject(repo_root / 'pyproject.toml'))) is not None: _covered_project_names.add(name)
+    covered_project_names, covered_repos, covered_top_packages = (frozenset(_covered_project_names), frozenset(_covered_repos), frozenset(_covered_top_packages))
     covered_files: frozenset[Path] = frozenset((lexical_absolute_path(Path(mod.file_path)) for mod in writable_modules))
     references: list[CrossRepoConsumerReference] = []
     for removed in removed_surfaces:

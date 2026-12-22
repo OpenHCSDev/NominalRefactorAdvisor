@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.query_records import CallSiteTuple, FieldAccessTuple, QueryModuleRecord, ReferenceSiteTuple
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import hashlib

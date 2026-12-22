@@ -50,8 +50,7 @@ class CandidateCollectorMigration:
             raise ValueError(f'{self.node.name!r} already declares {self.candidate.collector_declaration_name}')
         return (*(() if self.import_source is None else EnsureImportOperation(target=SourceRewriteTarget(file_path=self.target.file_path), import_source=self.import_source, rationale=self.rationale).source_edits(context)), *self.class_header_replacements(), self.candidate_declaration_insertion(), self.candidate_method_deletion())
     def class_header_replacements(self) -> tuple[PhysicalSourceEdit, ...]:
-        header = ClassHeaderSpanSourceAuthority(node=self.node, source=self.source)
-        return header.source_edits(header.with_replaced_base(ast.unparse(self.replaced_base), self.contextual_base_source), file_path=self.target.file_path, rationale=self.rationale or f'Derive {self.node.name!r} candidate traversal from its collector.')
+        return (header := ClassHeaderSpanSourceAuthority(node=self.node, source=self.source)).source_edits(header.with_replaced_base(ast.unparse(self.replaced_base), self.contextual_base_source), file_path=self.target.file_path, rationale=self.rationale or f'Derive {self.node.name!r} candidate traversal from its collector.')
     def candidate_declaration_insertion(self) -> SourceInsertion:
         body = ClassBodySourceAuthority(node=self.node, source=self.source)
         anchor = next((statement for statement in self.node.body if isinstance(statement, ast.FunctionDef) and statement.name == IssueDetector._collect_findings.__name__), None)

@@ -150,43 +150,40 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         target_scope = f'{owner_cls.fqn}.{method_name}'
         return tuple(sorted({name for name, _line, scope, mode, hint, _loop, _recv, _chain in index.field_accesses_by_path.get(owner_mod.source_path, ()) if not (mode != 'write' or hint != 'self') if scope == target_scope}))
     @classmethod
-    def _source_callee_effects(cls, index: RepositoryQueryIndex, path: str, first_line: int, last_line: int) -> tuple[list[str], list[dict[str, object]]]:
-        rel = index.relpath(path)
-        accesses_by_line_name: dict[tuple[int, str], str] = {}
-        for site in index.field_accesses_by_path.get(path, ()):
-            name, line = (site[0], site[1])
-            if first_line <= line <= last_line and (recv := index.resolve_access_receiver(site)) in index.classes_by_fqn: accesses_by_line_name[line, name] = recv
-        seen: set[tuple[int, str]] = set()
-        entries: list[dict[str, object]] = []
-        effect_lines: list[str] = []
-        for callee_leaf, dotted, line, _scope, _depth, expr in index.call_sites_by_path.get(path, ()):
-            if not first_line <= line <= last_line or (key := (line, expr)) in seen: continue
-            produces = ''
-            mutates: tuple[str, ...] = ()
-            if len((direct_classes := index.classes_by_short_name.get(callee_leaf, ()))) == 1 and '.' not in dotted: produces = direct_classes[0].fqn
-            else:
-                if (not (receiver := accesses_by_line_name.get((line, callee_leaf), '')) and '.' in dotted) and len((owner_matches := index.classes_by_short_name.get(dotted.rsplit('.', 1)[0].rsplit('.', 1)[-1], ()))) == 1:
-                    receiver = owner_matches[0].fqn
-                if receiver in index.classes_by_fqn:
-                    if (ret_type := index.class_member_types(receiver).get(callee_leaf, ('', ''))[0]) in index.classes_by_fqn: produces = ret_type
-                    mutates = cls._callee_self_mutations(index, receiver, callee_leaf)
-            if not produces and (not mutates): continue
-            seen.add(key)
-            parts: list[str] = []
-            if produces: parts.append(f"produces {produces.rsplit('.', 1)[-1]}")
-            if mutates: parts.append(f"mutates self.{', self.'.join(mutates[:4])}")
-            effect_lines.append(f"    {rel}:{line} {expr} -> {'; '.join(parts)}")
-            entries.append({'location': f'{rel}:{line}', 'expr': expr, 'callee': dotted or callee_leaf, 'produces': produces, 'mutates_self': list(mutates)})
-            if len(entries) >= 20: break
-        return ([], []) if not effect_lines else ([f'  callee effects ({len(entries)} repo call(s)):'] + effect_lines, entries)
-    @classmethod
     def _source_result(cls, inspector: StaleReferences, include_source: bool, path: str, first_line: int, last_line: int, lines: list[str], payload: dict[str, object]) -> QueryResult:
         if include_source:
             payload['source_start_line'] = first_line
             coverage = inspector.source_coverage(path, first_line, last_line)
             lines.extend(coverage.lines())
             payload['member_read_coverage'] = coverage.to_payload()
-            effect_lines, effect_entries = cls._source_callee_effects(inspector.index, path, first_line, last_line)
+            rel = inspector.index.relpath(path)
+            accesses_by_line_name: dict[tuple[int, str], str] = {}
+            for site in inspector.index.field_accesses_by_path.get(path, ()):
+                name, line = (site[0], site[1])
+                if first_line <= line <= last_line and (recv := inspector.index.resolve_access_receiver(site)) in inspector.index.classes_by_fqn: accesses_by_line_name[line, name] = recv
+            seen: set[tuple[int, str]] = set()
+            entries: list[dict[str, object]] = []
+            _effect_lines: list[str] = []
+            for callee_leaf, dotted, line, _scope, _depth, expr in inspector.index.call_sites_by_path.get(path, ()):
+                if not first_line <= line <= last_line or (key := (line, expr)) in seen: continue
+                produces = ''
+                mutates: tuple[str, ...] = ()
+                if len((direct_classes := inspector.index.classes_by_short_name.get(callee_leaf, ()))) == 1 and '.' not in dotted: produces = direct_classes[0].fqn
+                else:
+                    if (not (receiver := accesses_by_line_name.get((line, callee_leaf), '')) and '.' in dotted) and len((owner_matches := inspector.index.classes_by_short_name.get(dotted.rsplit('.', 1)[0].rsplit('.', 1)[-1], ()))) == 1:
+                        receiver = owner_matches[0].fqn
+                    if receiver in inspector.index.classes_by_fqn:
+                        if (ret_type := inspector.index.class_member_types(receiver).get(callee_leaf, ('', ''))[0]) in inspector.index.classes_by_fqn: produces = ret_type
+                        mutates = cls._callee_self_mutations(inspector.index, receiver, callee_leaf)
+                if not produces and (not mutates): continue
+                seen.add(key)
+                parts: list[str] = []
+                if produces: parts.append(f"produces {produces.rsplit('.', 1)[-1]}")
+                if mutates: parts.append(f"mutates self.{', self.'.join(mutates[:4])}")
+                _effect_lines.append(f"    {rel}:{line} {expr} -> {'; '.join(parts)}")
+                entries.append({'location': f'{rel}:{line}', 'expr': expr, 'callee': dotted or callee_leaf, 'produces': produces, 'mutates_self': list(mutates)})
+                if len(entries) >= 20: break
+            effect_lines, effect_entries = ([], []) if not _effect_lines else ([f'  callee effects ({len(entries)} repo call(s)):'] + _effect_lines, entries)
             if effect_lines:
                 lines.extend(effect_lines)
                 payload['callee_effects'] = effect_entries
@@ -201,11 +198,6 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
     def _member_signature_lines(owner: QueryClassRecord, name: str) -> list[str]: return [] if len((signatures := owner.member_signatures(name))) < 2 else [f'  declared signatures ({len(signatures)}):', *(f'    {signature}' for signature in signatures)]
     @staticmethod
     def _member_signature_payload(owner: QueryClassRecord, name: str) -> dict[str, object]: return {'declared_signatures': list(owner.member_signatures(name))}
-    @staticmethod
-    def _collect_subclass_overrides(index: RepositoryQueryIndex, owner_cls: QueryClassRecord, member_name: str) -> list[tuple[QueryClassRecord, ClassMemberTuple]]:
-        overrides: list[tuple[QueryClassRecord, ClassMemberTuple]] = [(sub, entry) for sub in index.all_subclasses(owner_cls.fqn) if (entry := sub.member_named(member_name)) is not None]
-        overrides.sort(key=lambda item: item[0].fqn)
-        return overrides
     @staticmethod
     def _group_member_matches_by_family(index: RepositoryQueryIndex, direct_matches: Sequence[tuple[QueryClassRecord, ClassMemberTuple, str]]) -> list[tuple[QueryClassRecord, ClassMemberTuple, list[tuple[QueryClassRecord, ClassMemberTuple]]]]:
         by_fqn = {owner_cls.fqn: (owner_cls, member_row) for owner_cls, member_row, _src in direct_matches}
@@ -230,7 +222,10 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         mod_path = owner_source_path or index.module_source_path(owner_cls.owner_module)
         cls_file = mod_path if is_external_owner else index.relpath(mod_path)
-        if not (overrides := list(family_overrides)) and (not is_external_owner) and (requested_cls.fqn == owner_cls.fqn): overrides = cls._collect_subclass_overrides(index, owner_cls, m_name)
+        if not (overrides := list(family_overrides)) and (not is_external_owner) and (requested_cls.fqn == owner_cls.fqn):
+            _overrides: list[tuple[QueryClassRecord, ClassMemberTuple]] = [(sub, entry) for sub in index.all_subclasses(owner_cls.fqn) if (entry := sub.member_named(m_name)) is not None]
+            _overrides.sort(key=lambda item: item[0].fqn)
+            overrides = _overrides
         if subtrees and overrides: overrides = [(ov_cls, ov_row) for ov_cls, ov_row in overrides if matches_subtrees(index.relpath(index.module_source_path(ov_cls.owner_module)), subtrees)]
         ref_list = list(index.references_to(f'{owner_cls.fqn}.{m_name}', short_name=''))
         seen_refs = set(ref_list)

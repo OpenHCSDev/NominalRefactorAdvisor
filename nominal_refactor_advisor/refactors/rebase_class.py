@@ -34,7 +34,30 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
             NeedsInput.fail_if(verdicts.ancestor(spelled) is None, f'Rebasing {target_symbol!r} needs {spelled!r} declared in the scan or an installed `.py` source', NeededInput.PROOF)
         if self.old_base not in (current_bases := verdicts.bases(target_symbol)): raise ValueError(f"{target_symbol!r} does not list {self.old_base!r} as a direct base (it lists {', '.join(current_bases)})")
         if self.new_base in current_bases: raise ValueError(f'{target_symbol!r} already lists {self.new_base!r}')
-        self._prove_rebase(snapshot, target_symbol, current_bases, tuple((self.new_base if base == self.old_base else base for base in current_bases)))
+        rebased = tuple((self.new_base if base == self.old_base else base for base in current_bases))
+        _verdicts = snapshot.class_overlap_verdicts
+        family_index = snapshot.required_class_family_index
+        overrides = {target_symbol: rebased}
+        try:
+            new_order = _verdicts.linearized_with(target_symbol, overrides)
+            descendant_orders = tuple((_verdicts.linearized_with(descendant, overrides) for descendant in sorted(family_index.descendant_symbols(target_symbol))))
+        except (NeedsInput, ValueError) as refused: raise NeedsInput(f'Rebasing {target_symbol!r} onto {self.new_base!r} breaks C3: {refused}', NeededInput.PROOF) from refused
+        dc_violation = next((violation for order in (new_order, *descendant_orders) if (violation := dataclass_mro_inheritance_violation(snapshot, order)) is not None), None)
+        NeedsInput.fail_if(dc_violation is not None, f'Rebasing {target_symbol!r} onto {self.new_base!r}: {dc_violation}', NeededInput.PROOF)
+        old_order = _verdicts.linearized(target_symbol)
+        old_lineage = frozenset(_verdicts.linearized(self.old_base))
+        new_lineage = frozenset(_verdicts.linearized(self.new_base))
+        kept_lineage = frozenset((symbol for _base in current_bases if _base != self.old_base for symbol in _verdicts.linearized(_base)))
+        resolver = MemberResolver(snapshot)
+        own = resolver.own_members(target_symbol)
+        offered = resolver.offered_members(tuple(old_lineage | new_lineage))
+        missing: list[str] = []
+        moved: list[str] = []
+        for member in sorted(offered):
+            if not resolver.preserves(member, old_order=old_order, new_order=new_order, own_before=own, own_after=own, dropped=(dropped := (resolver.answer(member, old_order, own) in old_lineage - kept_lineage)), mixin_lineage=new_lineage):
+                (missing if dropped else moved).append(member)
+        if missing or moved:
+            raise NeedsInput(f'Rebasing {target_symbol!r} from {self.old_base!r} onto {self.new_base!r} ' + '; '.join((part for part in (f"loses {', '.join(map(repr, missing))} (the new base does not declare them)" if missing else '', f"changes which class answers {', '.join(map(repr, moved))}" if moved else '') if part)), NeededInput.PROOF)
         parsed = snapshot.parsed_module_for_source_path(target_class.file_path)
         if not (header := ClassHeaderSpanSourceAuthority(target_class.node, snapshot.sources_by_file_path[target_class.file_path])).can_rewrite:
             raise ValueError(f'Class header for {target_class.qualname!r} is not reconstructible')
@@ -58,30 +81,6 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         header_edits = header.geometry.physical_edits(file_path=target_class.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=new_name),), rationale=self.rationale_text(f'Rebase {target_class.qualname!r} from {self.old_base!r} onto {self.new_base!r}.'))
         import_edits = () if replacement.has_bound_name(self.new_base) else self.required_import_mutations(target_class.file_path, import_source=import_source, default_rationale=f'Import new base {new_name!r}.')
         return (*import_edits, *header_edits, *prune_unused_imports_for_removed_nodes(snapshot, removed_root_names_by_file={target_class.file_path: {bound_name or self.old_base.rpartition('.')[2]}}, removed_node_ids_by_file={target_class.file_path: {id(old_node)}}, rationale_for_name=lambda bound_name: self.rationale_text(f'Remove import {bound_name!r}: the rebased class no longer reads it.')))
-    def _prove_rebase(self, snapshot: CodemodSourceSnapshot, target_symbol: str, current_bases: tuple[str, ...], rebased: tuple[str, ...]) -> None:
-        verdicts = snapshot.class_overlap_verdicts
-        family_index = snapshot.required_class_family_index
-        overrides = {target_symbol: rebased}
-        try:
-            new_order = verdicts.linearized_with(target_symbol, overrides)
-            descendant_orders = tuple((verdicts.linearized_with(descendant, overrides) for descendant in sorted(family_index.descendant_symbols(target_symbol))))
-        except (NeedsInput, ValueError) as refused: raise NeedsInput(f'Rebasing {target_symbol!r} onto {self.new_base!r} breaks C3: {refused}', NeededInput.PROOF) from refused
-        dc_violation = next((violation for order in (new_order, *descendant_orders) if (violation := dataclass_mro_inheritance_violation(snapshot, order)) is not None), None)
-        NeedsInput.fail_if(dc_violation is not None, f'Rebasing {target_symbol!r} onto {self.new_base!r}: {dc_violation}', NeededInput.PROOF)
-        old_order = verdicts.linearized(target_symbol)
-        old_lineage = frozenset(verdicts.linearized(self.old_base))
-        new_lineage = frozenset(verdicts.linearized(self.new_base))
-        kept_lineage = frozenset((symbol for base in current_bases if base != self.old_base for symbol in verdicts.linearized(base)))
-        resolver = MemberResolver(snapshot)
-        own = resolver.own_members(target_symbol)
-        offered = resolver.offered_members(tuple(old_lineage | new_lineage))
-        missing: list[str] = []
-        moved: list[str] = []
-        for member in sorted(offered):
-            if not resolver.preserves(member, old_order=old_order, new_order=new_order, own_before=own, own_after=own, dropped=(dropped := (resolver.answer(member, old_order, own) in old_lineage - kept_lineage)), mixin_lineage=new_lineage):
-                (missing if dropped else moved).append(member)
-        if missing or moved:
-            raise NeedsInput(f'Rebasing {target_symbol!r} from {self.old_base!r} onto {self.new_base!r} ' + '; '.join((part for part in (f"loses {', '.join(map(repr, missing))} (the new base does not declare them)" if missing else '', f"changes which class answers {', '.join(map(repr, moved))}" if moved else '') if part)), NeededInput.PROOF)
 
 def _is_shadowing_default_member(snapshot: CodemodSourceSnapshot, owner_symbol: str, member_name: str) -> bool:
     return False if owner_symbol not in snapshot.overlap_class_index.classes_by_symbol else False if (func := _find_method_on_class(OverlapClass.for_symbol(snapshot, owner_symbol).node, member_name)) is None else True if _is_abstract_method(func) else any(_MethodBodyDefaultProbe().classify(func))

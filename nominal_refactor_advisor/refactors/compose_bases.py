@@ -67,8 +67,7 @@ class ListedBases:
         return cls(owner, tuple(node.bases), listed[:written], listed[written:])
     def bundle_order(self, bundle: frozenset[str]) -> tuple[str, ...]:
         if (missing := sorted(bundle - frozenset(self.symbols))):
-            if 'typing.Generic' in missing and 'typing.Generic' in self.implicit:
-                raise NeedsInput(f'`{self.owner.qualname}` inherits `typing.Generic` implicitly from PEP 695 type parameters, not its direct base list; omit `typing.Generic` from `--bases`', NeededInput.OPERATION)
+            NeedsInput.fail_if('typing.Generic' in missing and 'typing.Generic' in self.implicit, f'`{self.owner.qualname}` inherits `typing.Generic` implicitly from PEP 695 type parameters, not its direct base list; omit `typing.Generic` from `--bases`', NeededInput.OPERATION)
             raise NeedsInput(f'`{self.owner.qualname}` does not list {missing} as direct bases', NeededInput.SOURCE_CHANGE)
         return tuple((symbol for symbol in self.symbols if symbol in bundle))
     def bundle_type_args(self, bundle: frozenset[str]) -> tuple[tuple[str, str], ...]:
@@ -125,7 +124,6 @@ def _dotted_name_parts(expr: ast.expr) -> tuple[str, ...]:
                 parts.append(attr)
                 cur = inner
             case _: return ()
-
 DirectBaseIntrospectionSite = declare_record('DirectBaseIntrospectionSite', [('lineno', 'int'), ('snippet', 'str'), ('reason', 'str')], _bases=(ABC,), slots=True, namespace={'matched_bundle_symbols': abstractmethod(lambda self, *, readers, parsed, bundle, lineage_by_base: None), 'record_query_targets': abstractmethod(lambda self, *, resolve_parts, probed, cls_probed_roots: None)})
 
 @dataclass(frozen=True, slots=True)
@@ -257,7 +255,7 @@ class CompositeGenericLayout:
                 if parameter in parameters: continue
                 module_name, _dot, name = parameter.rpartition('.')
                 module = NeedsInput.require_some(modules.get(module_name), f'The defining module of parameter `{parameter}` is outside the source snapshot', NeededInput.PROOF)
-                if len((definitions := module.fact(GlobalTypeVariableSources).bindings.get(name, ()))) != 1: raise NeedsInput(f'`{parameter}` needs one proved global TypeVar declaration', NeededInput.PROOF)
+                NeedsInput.fail_if(len((definitions := module.fact(GlobalTypeVariableSources).bindings.get(name, ()))) != 1, f'`{parameter}` needs one proved global TypeVar declaration', NeededInput.PROOF)
                 match definitions[0]:
                     case ast.Assign(targets=[ast.Name(id=target)], value=ast.Call(func=callee)): constructor = _dotted_name_parts(callee) if target == name else ()
                     case ast.AnnAssign(target=ast.Name(id=target), value=ast.Call(func=callee)): constructor = _dotted_name_parts(callee) if target == name else ()
@@ -273,10 +271,10 @@ class CompositeGenericLayout:
         arguments = listed.bundle_argument_nodes(bundle)
         bindings: dict[str, str] = {}
         for symbol, parameters in self.base_parameters:
-            if len((written := arguments[symbol])) != len(parameters): raise NeedsInput(f'`{listed.owner.qualname}` has a different bare/parameterized shape for `{symbol}`', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(len((written := arguments[symbol])) != len(parameters), f'`{listed.owner.qualname}` has a different bare/parameterized shape for `{symbol}`', NeededInput.SOURCE_CHANGE)
             for parameter, argument in zip(parameters, written, strict=True):
-                if not isinstance(argument, ast.Name): raise NeedsInput(f'`{listed.owner.qualname}` needs a proved plain reference for `{parameter}`', NeededInput.PROOF)
-                if bindings.setdefault(parameter, argument.id) != argument.id: raise NeedsInput(f'`{listed.owner.qualname}` binds shared parameter `{parameter}` differently', NeededInput.SOURCE_CHANGE)
+                NeedsInput.fail_if(not isinstance(argument, ast.Name), f'`{listed.owner.qualname}` needs a proved plain reference for `{parameter}`', NeededInput.PROOF)
+                NeedsInput.fail_if(bindings.setdefault(parameter, argument.id) != argument.id, f'`{listed.owner.qualname}` binds shared parameter `{parameter}` differently', NeededInput.SOURCE_CHANGE)
         return bindings
     def base_spellings(self, listed: ListedBases, source: str) -> tuple[str, ...]:
         nodes = dict(zip(listed.symbols, listed.nodes, strict=True))
@@ -408,43 +406,37 @@ class CompositeSlot:
     def _reference(cls, snapshot: CodemodSourceSnapshot, listed: ListedBases, composite_listed: ListedBases, bundle: frozenset[str]) -> str:
         composite = composite_listed.owner
         if any((composite_type_args := dict(composite_listed.bundle_type_args(bundle))).values()) and (parameters := (typing := DeclaredReceiverTyping.from_modules(snapshot.module_set)).type_parameters(composite.symbol)):
-            return cls._generic_reference(snapshot, listed, composite_listed, bundle, parameters, typing)
+            if (_composite := composite_listed.owner).node.type_params or any((not isinstance(statement, ast.Pass) and (not is_docstring_statement(statement)) for statement in _composite.node.body)):
+                raise NeedsInput(f'`{_composite.qualname}` must be an empty composite forwarding existing parameters', NeededInput.PROOF)
+            NeedsInput.fail_if(_composite.name in LEXICAL_SCOPE_BINDING_AUTHORITY.type_parameter_names(listed.owner.node), f'`{_composite.name}` would be shadowed by a class-local type parameter', NeededInput.SOURCE_CHANGE)
+            original_arguments = listed.bundle_argument_nodes(bundle)
+            forwarded_arguments = composite_listed.bundle_argument_nodes(bundle)
+            module = snapshot.parsed_module_for_source_path(_composite.file_path).module_name
+            bindings: dict[str, str] = {}
+            for _symbol_2 in sorted(bundle):
+                original = original_arguments[_symbol_2]
+                _forwarded = forwarded_arguments[_symbol_2]
+                declared = typing.type_parameters(_symbol_2)
+                NeedsInput.fail_if(len(original) != len(_forwarded) or (_forwarded and len(_forwarded) != len(declared)), f'`{_symbol_2}` has incompatible explicit argument arity in the source and composite', NeededInput.SOURCE_CHANGE)
+                for parameter, _argument, source_argument in zip(declared, _forwarded, original):
+                    NeedsInput.fail_if(not isinstance(_argument, ast.Name) or not isinstance(source_argument, ast.Name), 'Generic composite forwarding needs proved plain argument references', NeededInput.PROOF)
+                    NeedsInput.fail_if(parameter not in parameters or typing.qualified(module, (_argument.id,)) != parameter, f'`{_composite.qualname}` does not forward `{parameter}` unchanged', NeededInput.PROOF)
+                    NeedsInput.fail_if(bindings.setdefault(parameter, source_argument.id) != source_argument.id, f'`{listed.owner.qualname}` binds shared parameter `{parameter}` differently', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(set(bindings) != set(parameters), f'Not every parameter of `{_composite.qualname}` has a proved source binding', NeededInput.PROOF)
+            verdicts = snapshot.class_overlap_verdicts
+            require_static_c3(snapshot, _composite.facts)
+            order = verdicts.linearized(_composite.symbol)
+            resolver = MemberResolver(snapshot)
+            subscription_owner = resolver.answer('__class_getitem__', order, resolver.own_members(_composite.symbol))
+            if 'typing.Generic' not in order or subscription_owner != 'typing.Generic':
+                raise NeedsInput(f'`{_composite.qualname}` has no proved standard Generic subscription: MRO {list(order)}, subscription owner {subscription_owner!r}', NeededInput.PROOF)
+            ancestry = tuple((indexed for _symbol in order[1:] if NativeMroBase.for_qualified_name(_symbol) is None and (indexed := verdicts.ancestor(_symbol)) is not None))
+            ClassCreationProof.constructing(snapshot, _composite.facts, ancestry).require_unmodified_metaclass_lookup(frozenset({'__getitem__', '__class_getitem__'}))
+            return f"{_composite.name}[{', '.join((bindings[parameter] for parameter in parameters))}]"
         mismatched_generics = [f"{symbol.rpartition('.')[2]}[{argument}] vs {symbol.rpartition('.')[2]}[{forwarded}]" for symbol, argument in dict(listed.bundle_type_args(bundle)).items() if (forwarded := composite_type_args.get(symbol, '')) != argument]
         if mismatched_generics:
             raise NeedsInput(f"`{listed.owner.qualname}` parameterizes generic base(s) differently from composite `{composite.qualname}` ({', '.join(mismatched_generics)}): rebasing onto `{composite.name}` would clobber generic type arguments", NeededInput.SOURCE_CHANGE)
         return composite.name
-    @staticmethod
-    def _require_native_generic_subscription(snapshot: CodemodSourceSnapshot, composite: OverlapClass) -> None:
-        verdicts = snapshot.class_overlap_verdicts
-        require_static_c3(snapshot, composite.facts)
-        order = verdicts.linearized(composite.symbol)
-        resolver = MemberResolver(snapshot)
-        subscription_owner = resolver.answer('__class_getitem__', order, resolver.own_members(composite.symbol))
-        if 'typing.Generic' not in order or subscription_owner != 'typing.Generic':
-            raise NeedsInput(f'`{composite.qualname}` has no proved standard Generic subscription: MRO {list(order)}, subscription owner {subscription_owner!r}', NeededInput.PROOF)
-        ancestry = tuple((indexed for symbol in order[1:] if NativeMroBase.for_qualified_name(symbol) is None and (indexed := verdicts.ancestor(symbol)) is not None))
-        ClassCreationProof.constructing(snapshot, composite.facts, ancestry).require_unmodified_metaclass_lookup(frozenset({'__getitem__', '__class_getitem__'}))
-    @classmethod
-    def _generic_reference(cls, snapshot: CodemodSourceSnapshot, listed: ListedBases, composite_listed: ListedBases, bundle: frozenset[str], parameters: tuple[str, ...], typing: DeclaredReceiverTyping) -> str:
-        if (composite := composite_listed.owner).node.type_params or any((not isinstance(statement, ast.Pass) and (not is_docstring_statement(statement)) for statement in composite.node.body)):
-            raise NeedsInput(f'`{composite.qualname}` must be an empty composite forwarding existing parameters', NeededInput.PROOF)
-        if composite.name in LEXICAL_SCOPE_BINDING_AUTHORITY.type_parameter_names(listed.owner.node): raise NeedsInput(f'`{composite.name}` would be shadowed by a class-local type parameter', NeededInput.SOURCE_CHANGE)
-        original_arguments = listed.bundle_argument_nodes(bundle)
-        forwarded_arguments = composite_listed.bundle_argument_nodes(bundle)
-        module = snapshot.parsed_module_for_source_path(composite.file_path).module_name
-        bindings: dict[str, str] = {}
-        for symbol in sorted(bundle):
-            original = original_arguments[symbol]
-            forwarded = forwarded_arguments[symbol]
-            declared = typing.type_parameters(symbol)
-            NeedsInput.fail_if(len(original) != len(forwarded) or (forwarded and len(forwarded) != len(declared)), f'`{symbol}` has incompatible explicit argument arity in the source and composite', NeededInput.SOURCE_CHANGE)
-            for parameter, argument, source_argument in zip(declared, forwarded, original):
-                NeedsInput.fail_if(not isinstance(argument, ast.Name) or not isinstance(source_argument, ast.Name), 'Generic composite forwarding needs proved plain argument references', NeededInput.PROOF)
-                if parameter not in parameters or typing.qualified(module, (argument.id,)) != parameter: raise NeedsInput(f'`{composite.qualname}` does not forward `{parameter}` unchanged', NeededInput.PROOF)
-                if bindings.setdefault(parameter, source_argument.id) != source_argument.id: raise NeedsInput(f'`{listed.owner.qualname}` binds shared parameter `{parameter}` differently', NeededInput.SOURCE_CHANGE)
-        if set(bindings) != set(parameters): raise NeedsInput(f'Not every parameter of `{composite.qualname}` has a proved source binding', NeededInput.PROOF)
-        cls._require_native_generic_subscription(snapshot, composite)
-        return f"{composite.name}[{', '.join((bindings[parameter] for parameter in parameters))}]"
     @staticmethod
     def _is_order_independent_mro_read(attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST]) -> bool:
         if isinstance((parent := parents.get(attr_node)), ast.Compare):
@@ -458,21 +450,6 @@ class CompositeSlot:
                     case ast.Attribute(value=ast.Name(id=recv), attr='update' | 'union'):
                         if _local_var_initialized_as_set(call, recv, parents): return True
         return False
-    @classmethod
-    def _is_mro_read_invariant(cls, attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST], *, snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, before: tuple[str, ...], after: tuple[str, ...], swapped: set[str], resolver: MemberResolver, inert_external: frozenset[str]) -> bool:
-        return True if cls._is_order_independent_mro_read(attr_node, parents) or _is_first_own_member_mro_read_invariant(attr_node, parents, snapshot=snapshot, before=before, after=after, swapped=swapped, resolver=resolver, inert_external=inert_external) or _is_unique_keyed_dict_mro_read(attr_node, parents) or _is_annotation_matched_mro_loop_invariant(attr_node, parents, snapshot=snapshot, before=before, after=after) else bool(_is_subclass_filtered_mro_comp_invariant(attr_node, parents, snapshot=snapshot, owner_module=owner_module, before=before, after=after) or _is_first_family_member_mro_read_invariant(attr_node, parents, snapshot=snapshot, owner_module=owner_module, before=before, after=after))
-    @classmethod
-    def _class_body_nodes(cls, class_node: ast.ClassDef) -> tuple[list[ast.AST], dict[ast.AST, ast.AST]]:
-        nodes: list[ast.AST] = []
-        stack: list[ast.AST] = list(class_node.body)
-        parents: dict[ast.AST, ast.AST] = {stmt: class_node for stmt in class_node.body}
-        while stack:
-            if isinstance((current := stack.pop()), ast.ClassDef): continue
-            nodes.append(current)
-            for child in ast.iter_child_nodes(current):
-                parents[child] = current
-                stack.append(child)
-        return (nodes, parents)
     @classmethod
     def mro_change_reason(cls, snapshot: CodemodSourceSnapshot, changed: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]) -> str | None:
         resolver = MemberResolver(snapshot)
@@ -505,7 +482,16 @@ class CompositeSlot:
                 if class_index.class_for(cls_sym) is None: continue
                 overlap_cls = OverlapClass.for_symbol(snapshot, cls_sym)
                 owner_module = snapshot.parsed_module_for_source_path(overlap_cls.file_path)
-                nodes, parents = cls._class_body_nodes(overlap_cls.node)
+                _nodes: list[ast.AST] = []
+                stack: list[ast.AST] = list(overlap_cls.node.body)
+                _parents: dict[ast.AST, ast.AST] = {stmt: overlap_cls.node for stmt in overlap_cls.node.body}
+                while stack:
+                    if isinstance((current := stack.pop()), ast.ClassDef): continue
+                    _nodes.append(current)
+                    for child in ast.iter_child_nodes(current):
+                        _parents[child] = current
+                        stack.append(child)
+                nodes, parents = (_nodes, _parents)
                 old_tail = before[pos_before[cls_sym] + 1:]
                 new_tail = after[pos_after[cls_sym] + 1:]
                 for node in nodes:
@@ -515,7 +501,7 @@ class CompositeSlot:
                             return f"`{cls_sym}`'s `super().{parent.attr}` would resolve to `{new_next}` instead of `{old_next}`"
                     elif isinstance(node, ast.Attribute):
                         if node.attr == 'mro': return f'`{cls_sym}` reads `.mro()` under changed MRO'
-                        if node.attr == '__mro__' and (not cls._is_mro_read_invariant(node, parents, snapshot=snapshot, owner_module=owner_module, before=before, after=after, swapped=swapped, resolver=resolver, inert_external=inert_external)):
+                        if node.attr == '__mro__' and (not (True if cls._is_order_independent_mro_read(node, parents) or _is_first_own_member_mro_read_invariant(node, parents, snapshot=snapshot, before=before, after=after, swapped=swapped, resolver=resolver, inert_external=inert_external) or _is_unique_keyed_dict_mro_read(node, parents) or _is_annotation_matched_mro_loop_invariant(node, parents, snapshot=snapshot, before=before, after=after) else bool(_is_subclass_filtered_mro_comp_invariant(node, parents, snapshot=snapshot, owner_module=owner_module, before=before, after=after) or _is_first_family_member_mro_read_invariant(node, parents, snapshot=snapshot, owner_module=owner_module, before=before, after=after)))):
                             return f'`{cls_sym}` reads `.__mro__` in an order-sensitive way under changed MRO'
         return None
     def require_creation_unchanged(self, snapshot: CodemodSourceSnapshot) -> None:
@@ -538,13 +524,11 @@ class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
         rationale = self.rationale_text(f'`{owner.qualname}` composes `{composite.name}` in place of its bases ' + ', '.join((f"`{base.rpartition('.')[2]}`" for base in self.bases)) + '.')
         replaced = tuple((node for node, symbol in zip(slot.listed.nodes, slot.listed.symbols) if symbol in slot.bundle))
         header = ClassHeaderSpanSourceAuthority.require_rewritable(owner.node, snapshot.sources_by_file_path[owner.file_path], owner.qualname)
-        owner_meta = _explicit_metaclass_identity(owner)
-        if owner_meta and owner_meta == _explicit_metaclass_identity(composite):
+        if (owner_meta := _explicit_metaclass_identity(owner)) and owner_meta == _explicit_metaclass_identity(composite):
             replaced = (*replaced, *tuple((kw.value for kw in owner.node.keywords if kw.arg == 'metaclass')))
             header_lines = header.with_items(slot.items, tuple((item for kw, item in zip(owner.node.keywords, header.keyword_items) if kw.arg != 'metaclass')))
         else: header_lines = header.with_base_items(slot.items)
         return (*(() if composite.file_path == owner.file_path else owner_import(snapshot, composite, owner, rationale).edits()), *header.source_edits(header_lines, file_path=owner.file_path, rationale=rationale), *obsolete_import_edits(snapshot, owner.file_path, replaced, rationale))
-
 _CompositePlacement = declare_member('_CompositePlacement', (ABC,), destination_path=property(abstractmethod(lambda self: None)), relocation=property(abstractmethod(lambda self: None)), steps=abstractmethod(lambda self, declaration, rebases: None))
 _InPlaceComposite = declare_record('_InPlaceComposite', [('file_path', 'str')], _bases=(_CompositePlacement,), namespace={'destination_path': AliasProperty[str]('file_path'), 'relocation': ConstantProperty[None](None), 'steps': lambda self, declaration, rebases: (declaration, *rebases)})
 _RelocatedComposite = declare_record('_RelocatedComposite', [('move', 'RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation')], _bases=(_CompositePlacement,), namespace={'destination_path': AliasProperty[str]('move.destination_path'), 'relocation': AliasProperty[RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation]('move'), 'steps': lambda self, declaration, rebases: (declaration, self.move, *rebases)})
@@ -575,46 +559,44 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
         rebases = tuple((RebaseOntoCompositeOperation(target=SourceRewriteTarget.for_symbol(source.file_path, source.qualname), composite=composite, bases=bundle.order) for source in bundle.sources))
         return in_order_edits(snapshot, placement.steps(self.declaration(snapshot), rebases), f'compose-{self.composite_name}', self.rationale_text(f"Name the bases {', '.join((base.rpartition('.')[2] for base in bundle.order))} once as `{self.composite_name}`." + skipped_note))
     def _with_subset(self, sources: tuple[SourceRewriteTarget, ...]) -> ComposeBasesOperation: return replace(self, target=sources[0], sources=sources, partial=False)
-    def _execute_partial(self, snapshot: CodemodSourceSnapshot, original_error: NeedsInput) -> tuple[NominalSourceEdit, ...]:
-        if len((bundle_set := frozenset(self.bases))) < 2: raise original_error
-        NeedsInput.refuse_all(_direct_base_introspection_refusals(snapshot, bundle_set))
-        groups: dict[tuple[tuple[str, ...], tuple[tuple[str, str], ...]], list[SourceRewriteTarget]] = {}
-        skipped: list[tuple[str, str]] = []
-        for source in self.sources:
-            try:
-                listed = ListedBases.of(snapshot, OverlapClass.require(snapshot, source))
-                order = listed.bundle_order(bundle_set)
-                if (local_refs := listed.bundle_local_type_param_refs(bundle_set)): raise NeedsInput(f"uses class type parameter(s) {', '.join(local_refs)} in composed generic base", NeededInput.SOURCE_CHANGE)
-                type_args = listed.bundle_type_args(bundle_set)
-            except NeedsInput as exc:
-                skipped.append((source.qualname or str(source), str(exc)))
-                continue
-            groups.setdefault((order, type_args), []).append(source)
-        if len((best_group := max(groups.values(), key=len, default=[]))) < 2: raise original_error
-        seed_op = self._with_subset(tuple(best_group[:2]))
-        seed_bundle = seed_op.bundle(snapshot)
-        seed_bundle.require_inert_creation(snapshot, composite_name=self.composite_name)
-        seed_placement = seed_op.placement(snapshot)
-        composite = SourceRewriteTarget.for_symbol(seed_placement.destination_path, self.composite_name)
-        post_decl_state = in_order_states(snapshot, seed_placement.steps(seed_op.declaration(snapshot), ()), f'compose-{self.composite_name}-probe')[-1]
-        clean: list[SourceRewriteTarget] = []
-        for source in best_group:
-            rebase_op = RebaseOntoCompositeOperation(target=source, composite=composite, bases=seed_bundle.order)
-            try: rebase_op.source_edits_from_snapshot(post_decl_state)
-            except NeedsInput as exc: skipped.append((source.qualname or str(source), str(exc)))
-            else:
-                clean.append(source)
-        if len(clean) < 2: raise original_error
-        skipped_note = ''
-        if skipped:
-            details = '; '.join((f'`{name}` ({reason})' for name, reason in skipped))
-            skipped_note = f' Skipped {len(skipped)} blocked source(s): {details}.'
-        return self._with_subset(tuple(clean))._execute_full(snapshot, skipped_note=skipped_note)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         try: return self._execute_full(snapshot)
         except NeedsInput as exc:
             if not self.partial or len(self.sources) < 3: raise
-            return self._execute_partial(snapshot, exc)
+            if len((bundle_set := frozenset(self.bases))) < 2: raise exc
+            NeedsInput.refuse_all(_direct_base_introspection_refusals(snapshot, bundle_set))
+            groups: dict[tuple[tuple[str, ...], tuple[tuple[str, str], ...]], list[SourceRewriteTarget]] = {}
+            skipped: list[tuple[str, str]] = []
+            for source in self.sources:
+                try:
+                    listed = ListedBases.of(snapshot, OverlapClass.require(snapshot, source))
+                    order = listed.bundle_order(bundle_set)
+                    if (local_refs := listed.bundle_local_type_param_refs(bundle_set)): raise NeedsInput(f"uses class type parameter(s) {', '.join(local_refs)} in composed generic base", NeededInput.SOURCE_CHANGE)
+                    type_args = listed.bundle_type_args(bundle_set)
+                except NeedsInput as _exc:
+                    skipped.append((source.qualname or str(source), str(_exc)))
+                    continue
+                groups.setdefault((order, type_args), []).append(source)
+            if len((best_group := max(groups.values(), key=len, default=[]))) < 2: raise exc
+            seed_op = self._with_subset(tuple(best_group[:2]))
+            seed_bundle = seed_op.bundle(snapshot)
+            seed_bundle.require_inert_creation(snapshot, composite_name=self.composite_name)
+            seed_placement = seed_op.placement(snapshot)
+            composite = SourceRewriteTarget.for_symbol(seed_placement.destination_path, self.composite_name)
+            post_decl_state = in_order_states(snapshot, seed_placement.steps(seed_op.declaration(snapshot), ()), f'compose-{self.composite_name}-probe')[-1]
+            clean: list[SourceRewriteTarget] = []
+            for source in best_group:
+                rebase_op = RebaseOntoCompositeOperation(target=source, composite=composite, bases=seed_bundle.order)
+                try: rebase_op.source_edits_from_snapshot(post_decl_state)
+                except NeedsInput as _exc: skipped.append((source.qualname or str(source), str(_exc)))
+                else:
+                    clean.append(source)
+            if len(clean) < 2: raise exc
+            skipped_note = ''
+            if skipped:
+                details = '; '.join((f'`{name}` ({reason})' for name, reason in skipped))
+                skipped_note = f' Skipped {len(skipped)} blocked source(s): {details}.'
+            return self._with_subset(tuple(clean))._execute_full(snapshot, skipped_note=skipped_note)
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]: return tuple((ast_target_authority_claim_from_target(source, authority_kind=SemanticAuthorityKind.CLASS_FAMILY) for source in self.bundle(context.execution_snapshot()).sources))
 _SAFE_COMPOSITE_HOOK_CALLS: frozenset[str] = frozenset({'all', 'any', 'bool', 'decoded', 'dict', 'dir', 'fromkeys', 'frozenset', 'get', 'getattr', 'hasattr', 'isalnum', 'iscoroutinefunction', 'isinstance', 'issubclass', 'isupper', 'items', 'keys', 'len', 'list', 'lower', 'lstrip', 'members_with', 'methodcaller', 'name', 'partialmethod', 'replace', 'reversed', 'set', 'signature', 'split', 'startswith', 'strip', 'tuple', 'values', 'vars'})
 _SAFE_LOCAL_CONTAINER_MUTATORS: frozenset[str] = frozenset({'add', 'append', 'clear', 'extend', 'setdefault', 'update'})
@@ -771,45 +753,6 @@ def _same_package_imported_modules(snapshot: CodemodSourceSnapshot, owner_module
         frontier = next_frontier
     return tuple(found)
 
-def _pure_class_helper_methods(snapshot: CodemodSourceSnapshot, composite_mro: tuple[str, ...], owner_module: ParsedModule) -> frozenset[str]:
-    related_modules = (owner_module, *_same_package_imported_modules(snapshot, owner_module))
-    allowed: set[str] = set()
-    methods: list[tuple[str | None, ast.FunctionDef]] = []
-    for mod in related_modules:
-        for stmt in mod.module.body:
-            if isinstance(stmt, ast.FunctionDef): methods.append((None, stmt))
-            elif isinstance(stmt, ast.ClassDef): methods.extend(((stmt.name, member) for member in stmt.body if isinstance(member, ast.FunctionDef) and member.name not in _CREATION_HOOK_METHOD_NAMES))
-    mro_seen: set[str] = set()
-    mro_queue: deque[str] = deque(composite_mro)
-    verdicts = snapshot.class_overlap_verdicts
-    while mro_queue:
-        if (mro_sym := mro_queue.popleft()) in mro_seen: continue
-        mro_seen.add(mro_sym)
-        if (located := _class_def_and_module(snapshot, mro_sym)) is None: continue
-        cls_node, cls_mod = located
-        methods.extend(((cls_node.name, stmt) for stmt in cls_node.body if isinstance(stmt, ast.FunctionDef) and stmt.name not in _CREATION_HOOK_METHOD_NAMES))
-        if (indexed := verdicts.ancestor(mro_sym)) is not None: mro_queue.extend((base_sym for ref in indexed.base_references if (base_sym := '.'.join(ref.resolved_parts)) and base_sym not in mro_seen))
-        imported_symbols = {alias.asname or alias.name: f'{imp.module}.{alias.name}' for imp in ImportFromStatement.within(cls_mod.module.body) if imp.module and imp.level == 0 for alias in imp.names}
-        for base_expr in cls_node.bases:
-            match base_expr:
-                case ast.Subscript(value=ast.Name(id=base_name)) | ast.Name(id=base_name):
-                    if (resolved_sym := imported_symbols.get(base_name)) and resolved_sym not in mro_seen: mro_queue.append(resolved_sym)
-    for _pass in range(6):
-        changed = False
-        for mod in related_modules:
-            if not (new_ctors := _pure_init_class_names(mod, extra_calls=frozenset(allowed))) <= allowed:
-                allowed.update(new_ctors)
-                changed = True
-        snapshot_allowed = frozenset(allowed)
-        for owner_cls_name, method in methods:
-            if method.name in allowed: continue
-            call_set = snapshot_allowed | {params[0]} if owner_cls_name is not None and owner_cls_name in snapshot_allowed and (params := [a.arg for a in (*method.args.posonlyargs, *method.args.args)]) else snapshot_allowed
-            if _method_body_is_pure_read(method, allowed_calls=call_set):
-                allowed.add(method.name)
-                changed = True
-        if not changed: break
-    return frozenset(allowed)
-
 def _metaclass_inherits_family_meta(snapshot: CodemodSourceSnapshot, meta: str) -> bool:
     verdicts = snapshot.class_overlap_verdicts
     pending = [meta]
@@ -958,25 +901,6 @@ def _is_super_init_subclass_stmt(statement: ast.stmt) -> bool:
         case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__init_subclass__'))): return True
         case _: return False
 
-def _default_falsy_hook_params(hook: ast.FunctionDef) -> tuple[frozenset[str], frozenset[str]]:
-    none_defaults: set[str] = set()
-    falsy_defaults: set[str] = set()
-    pos_args = hook.args.args[1:]
-    pos_defaults = hook.args.defaults
-    for arg, default in zip(pos_args[len(pos_args) - len(pos_defaults):], pos_defaults, strict=True):
-        if isinstance(default, ast.Constant):
-            if default.value is None:
-                none_defaults.add(arg.arg)
-                falsy_defaults.add(arg.arg)
-            elif not default.value: falsy_defaults.add(arg.arg)
-    for arg, kw_default in zip(hook.args.kwonlyargs, hook.args.kw_defaults, strict=True):
-        if isinstance(kw_default, ast.Constant):
-            if kw_default.value is None:
-                none_defaults.add(arg.arg)
-                falsy_defaults.add(arg.arg)
-            elif not kw_default.value: falsy_defaults.add(arg.arg)
-    return (frozenset(none_defaults), frozenset(falsy_defaults))
-
 def _expr_names_cls_name(expr: ast.expr, cls_param: str, name_aliases: frozenset[str]) -> bool:
     match expr:
         case ast.Name(id=alias) if alias in name_aliases: return True
@@ -1067,11 +991,63 @@ def _init_subclass_safe_for_empty_composite(snapshot: CodemodSourceSnapshot, res
     cls_param = hook.args.args[0].arg
     ancestor_name = symbol.rsplit('.', 1)[-1]
     is_direct_base = symbol in direct_bases
-    none_defaults, falsy_defaults = _default_falsy_hook_params(hook)
+    _none_defaults: set[str] = set()
+    _falsy_defaults: set[str] = set()
+    pos_args = hook.args.args[1:]
+    pos_defaults = hook.args.defaults
+    for arg, default in zip(pos_args[len(pos_args) - len(pos_defaults):], pos_defaults, strict=True):
+        if isinstance(default, ast.Constant):
+            if default.value is None:
+                _none_defaults.add(arg.arg)
+                _falsy_defaults.add(arg.arg)
+            elif not default.value: _falsy_defaults.add(arg.arg)
+    for arg, kw_default in zip(hook.args.kwonlyargs, hook.args.kw_defaults, strict=True):
+        if isinstance(kw_default, ast.Constant):
+            if kw_default.value is None:
+                _none_defaults.add(arg.arg)
+                _falsy_defaults.add(arg.arg)
+            elif not kw_default.value: _falsy_defaults.add(arg.arg)
+    none_defaults, falsy_defaults = (frozenset(_none_defaults), frozenset(_falsy_defaults))
     none_defaults = none_defaults | frozenset(creation_keywords)
     falsy_defaults = falsy_defaults | frozenset(creation_keywords)
     verdicts = snapshot.class_overlap_verdicts
-    allowed_calls = _pure_class_helper_methods(snapshot, composite_mro, hook_module)
+    related_modules = (hook_module, *_same_package_imported_modules(snapshot, hook_module))
+    allowed: set[str] = set()
+    methods: list[tuple[str | None, ast.FunctionDef]] = []
+    for mod in related_modules:
+        for stmt in mod.module.body:
+            if isinstance(stmt, ast.FunctionDef): methods.append((None, stmt))
+            elif isinstance(stmt, ast.ClassDef): methods.extend(((stmt.name, member) for member in stmt.body if isinstance(member, ast.FunctionDef) and member.name not in _CREATION_HOOK_METHOD_NAMES))
+    mro_seen: set[str] = set()
+    mro_queue: deque[str] = deque(composite_mro)
+    _verdicts = snapshot.class_overlap_verdicts
+    while mro_queue:
+        if (mro_sym := mro_queue.popleft()) in mro_seen: continue
+        mro_seen.add(mro_sym)
+        if (_located := _class_def_and_module(snapshot, mro_sym)) is None: continue
+        cls_node, cls_mod = _located
+        methods.extend(((cls_node.name, stmt) for stmt in cls_node.body if isinstance(stmt, ast.FunctionDef) and stmt.name not in _CREATION_HOOK_METHOD_NAMES))
+        if (indexed := _verdicts.ancestor(mro_sym)) is not None: mro_queue.extend((base_sym for ref in indexed.base_references if (base_sym := '.'.join(ref.resolved_parts)) and base_sym not in mro_seen))
+        imported_symbols = {alias.asname or alias.name: f'{imp.module}.{alias.name}' for imp in ImportFromStatement.within(cls_mod.module.body) if imp.module and imp.level == 0 for alias in imp.names}
+        for base_expr in cls_node.bases:
+            match base_expr:
+                case ast.Subscript(value=ast.Name(id=base_name)) | ast.Name(id=base_name):
+                    if (resolved_sym := imported_symbols.get(base_name)) and resolved_sym not in mro_seen: mro_queue.append(resolved_sym)
+    for _pass in range(6):
+        changed = False
+        for mod in related_modules:
+            if not (new_ctors := _pure_init_class_names(mod, extra_calls=frozenset(allowed))) <= allowed:
+                allowed.update(new_ctors)
+                changed = True
+        snapshot_allowed = frozenset(allowed)
+        for owner_cls_name, method in methods:
+            if method.name in allowed: continue
+            call_set = snapshot_allowed | {params[0]} if owner_cls_name is not None and owner_cls_name in snapshot_allowed and (params := [a.arg for a in (*method.args.posonlyargs, *method.args.args)]) else snapshot_allowed
+            if _method_body_is_pure_read(method, allowed_calls=call_set):
+                allowed.add(method.name)
+                changed = True
+        if not changed: break
+    allowed_calls = frozenset(allowed)
     local_containers: set[str] = set()
     name_aliases: set[str] = set()
     checked_validation = False

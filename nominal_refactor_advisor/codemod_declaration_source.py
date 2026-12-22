@@ -104,7 +104,7 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
     def base_items(self) -> tuple[str, ...]: return tuple((self.item_source_in(self.source, base) for base in self.node.bases))
     @classmethod
     def require_rewritable(cls, node: ast.ClassDef, source: str, qualname: str) -> ClassHeaderSpanSourceAuthority:
-        if not (header := cls(node, source)).can_rewrite: raise NeedsInput(f'`{qualname}` has an unrewritable header', NeededInput.OPERATION)
+        NeedsInput.fail_if(not (header := cls(node, source)).can_rewrite, f'`{qualname}` has an unrewritable header', NeededInput.OPERATION)
         return header
     @property
     def can_rewrite(self) -> bool: return self.source_span.is_reconstructible and 1 <= self.start_line <= self.end_line <= len(self.source_lines) and self.rendered_header_is_parseable
@@ -225,8 +225,7 @@ class ClassMemberInsertion(NominalSourceEdit):
             raise ValueError(f'Class member insertion target {self.target_id!r} is unavailable')
         if (collisions := LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body).intersection((member.name for member in self.members))):
             raise ValueError(f'Class {target.qualname!r} already binds members {tuple(sorted(collisions))!r}')
-        insertion_point = ClassBodySourceAuthority(node=node, source=context.sources_by_file_path[target.file_path])
-        return replace(insertion_point.geometry.nominal_edit(file_path=target.file_path, replacements=(insertion_point.member_insertion_replacement(tuple((member.source for member in self.members))),), rationale=self.rationale), contributors=self.contributors, origins=self.origins)
+        return replace((insertion_point := ClassBodySourceAuthority(node=node, source=context.sources_by_file_path[target.file_path])).geometry.nominal_edit(file_path=target.file_path, replacements=(insertion_point.member_insertion_replacement(tuple((member.source for member in self.members))),), rationale=self.rationale), contributors=self.contributors, origins=self.origins)
 
 @dataclass(frozen=True)
 class _SingleLogicalLineSource:
@@ -268,8 +267,8 @@ _LINE_BREAK_CHARS = ('\n', '\r')
 class DeclarationDecoratorsSourceAuthority(DeclarationRegionSourceAuthority):
     def replacement(self, decorators_source: str, /) -> SourceTextSpanReplacement:
         first_line = self.geometry.node_start_line(SourceNodeSpan(self.node, Include))
-        span = SourceTextSpan(self.geometry.line_offsets[first_line - 1], self.geometry.line_offsets[self.node.lineno - 1])
-        if self.geometry.span_contains_comment(span): raise ValueError('Declaration decorator replacement would discard comments')
+        if self.geometry.span_contains_comment((span := SourceTextSpan(self.geometry.line_offsets[first_line - 1], self.geometry.line_offsets[self.node.lineno - 1]))):
+            raise ValueError('Declaration decorator replacement would discard comments')
         header = _SingleLogicalLineSource.parse(self.geometry.lines[self.node.lineno - 1], 'Declaration header')
         if (prefix := decorators_source) and (not prefix.endswith(_LINE_BREAK_CHARS)): prefix += header.newline or '\n'
         if len((module := (scaffold := PythonBlockSource(prefix + 'def _decorated(): pass\n')).parsed_module).body) != 1 or not isinstance(module.body[0], ast.FunctionDef):
@@ -280,8 +279,7 @@ FunctionDecoratorsSourceAuthority = declare_record('FunctionDecoratorsSourceAuth
 @dataclass(frozen=True)
 class FunctionSignatureSourceAuthority(FunctionRegionSourceAuthority):
     def replacement(self, signature_suffix: str, /) -> SourceTextSpanReplacement:
-        span = self.geometry.function_signature_suffix_span(self.node)
-        if self.geometry.span_contains_comment(span): raise ValueError('Function signature replacement would discard comments')
+        if self.geometry.span_contains_comment((span := self.geometry.function_signature_suffix_span(self.node))): raise ValueError('Function signature replacement would discard comments')
         if not (suffix := _SingleLogicalLineSource.parse(signature_suffix, 'function signature suffix').body.strip()).startswith('(') or not suffix.endswith(':'):
             raise ValueError("Replacement function signature suffix must start with '(' and end with ':'")
         prefix = self.source[self.geometry.required_node_offsets(self.node)[0]:span.start_offset]

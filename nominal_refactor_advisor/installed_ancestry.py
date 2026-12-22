@@ -1,5 +1,4 @@
 from __future__ import annotations
-from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import abc
 import ast
@@ -8,7 +7,7 @@ import enum
 import typing
 from functools import lru_cache
 from pathlib import Path
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe, iter_ast_preorder
+from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import CollectedFamily
 from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, installed_class_declarations_declaration
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -17,19 +16,16 @@ from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from collections.abc import Iterable
 _TRIVIAL_EXTERNAL_BASES = frozenset((f'{module.__name__}.{name}' for module, markers in ((builtins, (object,)), (abc, (abc.ABC,)), (typing, (typing.Generic, typing.Protocol, typing.NamedTuple, typing.TypedDict)), (enum, (enum.Enum, enum.IntEnum, enum.StrEnum))) for name, value in vars(module).items() if any((value is marker for marker in markers))))
 
-class _StoreContext(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.stores = False
-    def visit_Store(self, node: ast.Store) -> None: self.stores = True
-
 def _self_attribute_writes(_roots: Iterable[ast.AST]):
     names: set[str] = set()
     for _root in _roots:
         for _node in iter_ast_preorder(_root):
             match _node:
                 case ast.Attribute():
-                    context = _StoreContext()
-                    context.visit(_node.ctx)
-                    if context.stores and ExpressionReference.decoded(_node.value).identifier == 'self': names.add(_node.attr)
+                    _s_stores = False
+                    match _node.ctx:
+                        case ast.Store() as node: _s_stores = True
+                    if (_context_stores := _s_stores) and ExpressionReference.decoded(_node.value).identifier == 'self': names.add(_node.attr)
     return names
 
 @lru_cache(maxsize=256)
@@ -97,8 +93,7 @@ def _annotation_is_plural_collection(node: ast.expr | None) -> bool:
         except SyntaxError: return False
     if isinstance(node, ast.Subscript):
         base = node.value
-        base_name = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else ''
-        return isinstance(node.slice, ast.Tuple) and len(node.slice.elts) == 2 and isinstance(node.slice.elts[1], ast.Constant) and (node.slice.elts[1].value is Ellipsis) if base_name in ('tuple', 'Tuple') else base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
+        return isinstance(node.slice, ast.Tuple) and len(node.slice.elts) == 2 and isinstance(node.slice.elts[1], ast.Constant) and (node.slice.elts[1].value is Ellipsis) if (base_name := (base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else '')) in ('tuple', 'Tuple') else base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
     return (node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else '') in _PLURAL_COLLECTION_ANNOTATION_NAMES
 
 def external_method_declares_plural_return(qualified_name: str, method_name: str, unscanned: CompactRepositoryPublicExposureIndex) -> bool:

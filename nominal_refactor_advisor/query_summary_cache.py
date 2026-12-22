@@ -223,8 +223,7 @@ class _ModuleSummaries:
     def inputs_for(self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str], *, source_digest: str) -> ModuleSummaryInput: return ModuleSummaryInput.from_digest(identity, syntax_digest, roots, source_digest=source_digest, producer_revision=query_cache_revision(_summarize_module.__module__))
     def prepare_tree(self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str], *, source_text: QuerySourceText) -> tuple[ModuleSummaryInput, ModuleSummaryPreparation]:
         syntax = ModuleSummaryInput.syntax_bytes(tree)
-        inputs = self.inputs_for(identity, hashlib.sha256(syntax).hexdigest(), roots, source_digest=source_text.digest)
-        return (inputs, summary if (summary := self.get(inputs)) is not None else ModuleSummaryRequest(inputs=inputs, syntax=syntax, source_text=source_text))
+        return ((inputs := self.inputs_for(identity, hashlib.sha256(syntax).hexdigest(), roots, source_digest=source_text.digest)), summary if (summary := self.get(inputs)) is not None else ModuleSummaryRequest(inputs=inputs, syntax=syntax, source_text=source_text))
     def iter_prepared(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
         for source in sources: yield (source, source.prepare_summary(self, roots))
     def prepare_all(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> tuple[ModuleSummaryPreparation, ...]: return tuple((prep for _, prep in self.iter_prepared(sources, roots)))

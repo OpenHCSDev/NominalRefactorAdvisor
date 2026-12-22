@@ -172,8 +172,7 @@ class HiddenImportCuts:
         source = self.snapshot.module_import_graph.unique_source_file_for_module_name(hub)
         declarations = None if source is None else self.snapshot.retained_operation_derivation((SourceTopLevelDeclarationIndex, source.file_path), lambda: SourceTopLevelDeclarationIndex(source_path=source.file_path, module=self.snapshot.module_nodes_by_file_path[source.file_path]))
         for name in names:
-            if (owner := ImportedNameOwner.declaring_module(self.snapshot, hub, name)) == f'{hub}.{name}':
-                raise NeedsInput(f'`from {hub} import {name}` imports the submodule `{owner}` itself, and a cut moves declarations, not modules', NeededInput.OPERATION)
+            NeedsInput.fail_if((owner := ImportedNameOwner.declaring_module(self.snapshot, hub, name)) == f'{hub}.{name}', f'`from {hub} import {name}` imports the submodule `{owner}` itself, and a cut moves declarations, not modules', NeededInput.OPERATION)
             NeedsInput.fail_if(owner != hub, f'`{name}` is declared in `{owner}`, not `{hub}`: import it from its owner first', NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(declarations is None or declarations.declaration_if_unambiguous(name) is None, f'`{hub}` binds `{name}` by more than one movable top-level declaration', NeededInput.OPERATION)
         return HubEdge(refusal, names)

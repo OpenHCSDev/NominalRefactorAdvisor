@@ -19,7 +19,6 @@ from nominal_refactor_advisor.query_report_rows import CallSiteRow
 from nominal_refactor_advisor.query_records import _CALLABLE_MEMBER_KINDS, CallSiteTuple, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.sinks import _ProcSinkCategory, _resolve_entrypoint_scopes
-from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily, ProjectEntryPoints
 _EntryPoint = declare_record('_EntryPoint', [('scope', 'str'), ('how', 'str'), ('location', 'str')])
 
 class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
@@ -31,34 +30,6 @@ class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     @abstractmethod
     def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]: pass
-
-class _MainGuardEntry(_EntryPointKind):
-    label = 'main-guard'
-    @classmethod
-    def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]:
-        for import_name, path in own_modules:
-            if '__main__' in (source := path.read_text(encoding='utf-8', errors='replace')):
-                for statement in ast.parse(source).body:
-                    if ModuleReferenceFamily.is_main_guard(statement): yield _EntryPoint(import_name, 'if __name__ == "__main__"', f'{index.relpath(str(path))}:{statement.lineno}')
-
-class _PackageMainEntry(_EntryPointKind):
-    label = 'package-main'
-    @classmethod
-    def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]:
-        for import_name, path in own_modules:
-            if path.name == '__main__.py': yield _EntryPoint(import_name, '__main__.py', f'{index.relpath(str(path))}:1')
-
-class _ProjectScriptEntry(_EntryPointKind):
-    label = 'project-script'
-    @classmethod
-    def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]:
-        directories = {directory for _name, path in own_modules for directory in (path.parent, *path.parent.parents) if directory.is_relative_to(index.root)}
-        declared_lines = {sym.fqn: f'{index.relpath(mod.source_path)}:{sym.start_line}' for mod in index.modules for sym in mod.symbols}
-        for pyproject in sorted((directory / 'pyproject.toml' for directory in directories if (directory / 'pyproject.toml').is_file())):
-            for name, target in ProjectEntryPoints.declared_targets(pyproject):
-                module, _colon, attr = target.partition('[')[0].strip().partition(':')
-                scope = f'{module.strip()}.{attr.strip()}' if attr.strip() else module.strip()
-                yield _EntryPoint(scope, f'pyproject {name} = {target!r}', declared_lines.get(scope, index.relpath(str(pyproject))))
 
 def _string_argument(call: ast.Call, position: int) -> str: return ''.join((text for argument in ExpressionReference.decoded(call).arguments[position:position + 1] for text in _constant_str_values(argument)))
 
@@ -102,26 +73,6 @@ class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
 _GetattrOpen = declare_member('_GetattrOpen', (_OpenEdgeKind,), label='getattr', meaning='a member fetched by name and called where it is fetched (`getattr(obj, name)(...)`); a literal name counts only when it names a method that reaches the target. A fetched member bound to a name and called later is a callable-value site', matches=classmethod(lambda cls, src_path, site, probe: site[1] in {'getattr', 'builtins.getattr'} and any((probe.syntax.called_on_the_spot(src_path, call) for call in probe.syntax.calls(src_path, site[2], 'getattr')))), applies=classmethod(lambda cls, src_path, site, view, probe: any((_string_argument(call, 1) in {'', *view.reacher_leaves} for call in probe.syntax.calls(src_path, site[2], 'getattr')))))
 _ComputedImportOpen = declare_member('_ComputedImportOpen', (_OpenEdgeKind,), label='computed-import', meaning='a module named by a value computed at run time (a literal name is a static import)', matches=classmethod(lambda cls, src_path, site, probe: site[0] in {'import_module', '__import__'} and any((not _string_argument(call, 0) for call in probe.syntax.calls(src_path, site[2], site[0])))))
 _SubprocessOpen = declare_member('_SubprocessOpen', (_OpenEdgeKind,), label='subprocess', meaning="starts another process; that process's own entry point is reported on its own", matches=classmethod(lambda cls, src_path, site, probe: bool(_ProcSinkCategory.matched_category(site[0], site[1], site[5]))))
-
-class _CallableValueOpen(_OpenEdgeKind):
-    label = 'callable-value'
-    meaning = 'a call of a parameter, local or data member holding a callable; open only when a def that reaches the target is itself used as a value somewhere'
-    @classmethod
-    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
-        leaf, dotted, _line, scope, _loop, _expr = site
-        return all((probe.names_a_value(callee) for callee in callees)) if (callees := probe.callees(src_path, site)) else '.' not in dotted and (not probe.declares_bare_name(scope, leaf))
-    @classmethod
-    def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool: return bool(view.escapes)
-
-class _UntypedReceiverOpen(_OpenEdgeKind):
-    label = 'untyped-receiver'
-    meaning = 'a method call on a receiver of unknown class, named like a method that reaches the target'
-    @classmethod
-    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
-        _leaf, dotted, _line, _scope, _loop, _expr = site
-        return '.' in dotted and (not probe.callees(src_path, site))
-    @classmethod
-    def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool: return site[0] in view.reacher_leaves
 _OpenSite = declare_record('_OpenSite', [('kind', 'str'), ('via', 'tuple[str, ...]')], _bases=(CallSiteRow,))
 
 class _ReachStatus(ABC, metaclass=AutoRegisterMeta):
@@ -186,10 +137,6 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         parser.add_argument('--entry-points', action='store_true', help='Report each entry point (`if __name__ == "__main__"` module, `__main__.py`, [project.scripts]/entry-points target) as REACHES / OPEN / DOES NOT REACH')
         ResultLimit.add_argument(parser, default=20, what='Max rows per section and open sites per entry point')
     @classmethod
-    def _resolve_target(cls, index: RepositoryQueryIndex, target: str) -> tuple[tuple[tuple[str, str, int], ...], QueryResult]:
-        scopes, error = _resolve_entrypoint_scopes(index, target)
-        return (scopes, QueryResult.from_lines((), {})) if scopes else ((((found := classes[0]).fqn, index.relpath(index.module_source_path(found.owner_module)), found.start_line),), QueryResult.from_lines((), {})) if len((classes := index.find_classes(target))) == 1 else ((), error or QueryResult.not_found('callable', target, index.root))
-    @classmethod
     def execute_one(cls, index: RepositoryQueryIndex, target: str, args: argparse.Namespace) -> QueryResult: return cls._report(index, (target,), args)
     @classmethod
     def execute_targets(cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace) -> QueryResult: return cls._report(index, targets, args)
@@ -197,7 +144,8 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
     def _report(cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace) -> QueryResult:
         resolved: list[tuple[str, tuple[tuple[str, str, int], ...]]] = []
         for target in targets:
-            scopes, error = cls._resolve_target(index, target)
+            _scopes_2, _error = _resolve_entrypoint_scopes(index, target)
+            scopes, error = (_scopes_2, QueryResult.from_lines((), {})) if _scopes_2 else ((((found := classes[0]).fqn, index.relpath(index.module_source_path(found.owner_module)), found.start_line),), QueryResult.from_lines((), {})) if len((classes := index.find_classes(target))) == 1 else ((), _error or QueryResult.not_found('callable', target, index.root))
             if not scopes: return error
             resolved.append((target, scopes))
         callers = StaticCallers.build(index)
@@ -209,7 +157,57 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         lines.append('  edges followed (static, from the cached index):')
         lines.extend((f'    {kind.label}: {kind.meaning}' for kind in callers.kinds))
         payload: dict[str, object] = {'root': str(index.root), 'targets': [{'target': target, 'scopes': [{'scope': scope, 'file': rel, 'line': line} for scope, rel, line in scopes]} for target, scopes in resolved], 'edges_followed': {kind.label: kind.meaning for kind in callers.kinds}}
-        if args.entry_points: return cls._entry_point_report(index, callers, resolved, reachers_by_target, subtrees, limit, lines, payload)
+        if args.entry_points:
+            entries_by_scope: dict[str, list[_EntryPoint]] = defaultdict(list)
+            for _kind in _EntryPointKind.__registry__.values():
+                for entry in _kind.found(index):
+                    if matches_subtrees(entry.location, subtrees): entries_by_scope[entry.scope].append(entry)
+            entries = tuple((_EntryPoint(_scope, '; '.join((entry.how for entry in _found)), _found[0].location) for _scope, _found in sorted(entries_by_scope.items())))
+            sites_by_scope: dict[str, list[tuple[str, CallSiteTuple]]] = defaultdict(list)
+            for src_path, sites in index.call_sites_by_path.items():
+                for site in sites: sites_by_scope[site[3]].append((src_path, site))
+            callable_scopes = StaticCallers.callable_scopes(index)
+            defs = callable_scopes | frozenset((_scope for _scope in sites_by_scope if _scope.rpartition('.')[0] in callable_scopes))
+            probe = _OpenProbe(index, callers, defs | frozenset(sites_by_scope) | frozenset(index.classes_by_fqn))
+            entry_reaches = {entry.scope: _EntryReach.of(entry, callers, sites_by_scope, probe) for entry in entries}
+            value_uses = _ValueUses.of(index, callers)
+            lines.append('  open call sites (not followed; an entry point with no static chain but')
+            lines.append('  one of these in its static reach is OPEN, not DOES NOT REACH):')
+            lines.extend((f'    {_kind.label}: {_kind.meaning}' for _kind in _OpenEdgeKind.members()))
+            lines.append("  caveat: a static over-approximation. REACHES names a chain the index sees; DOES NOT REACH means no chain and no open site in the entry point's static reach.")
+            target_payloads: list[dict[str, object]] = []
+            for _target, _scopes_3 in resolved:
+                _reachers = reachers_by_target[_target]
+                reaching_defs = (*(_row[0] for _row in _scopes_3), *_reachers)
+                view = _TargetView(reacher_leaves=frozenset((_scope.rsplit('.', 1)[-1] for _scope in reaching_defs if _scope in callable_scopes)), escapes=value_uses.of_defs(reaching_defs, defs))
+                verdicts = []
+                for entry in entries:
+                    chain = StaticCallers.chain(_reachers, entry.scope)
+                    open_sites = () if chain else entry_reaches[entry.scope].open_sites(index, view, probe)
+                    verdicts.append(_EntryVerdict(entry, _Reaches if chain else _Open if open_sites else _DoesNotReach, chain, open_sites))
+                verdicts.sort(key=lambda _row: (_row.status.rank, len(_row.chain), _row.entry.scope))
+                counts = {status.label: 0 for status in _ReachStatus.__registry__.values()}
+                for verdict in verdicts: counts[verdict.status.label] += 1
+                lines.append('')
+                lines.append(f'[{_target}] entry points: {len(verdicts)} | ' + ' | '.join((f'{label} {count}' for label, count in counts.items())))
+                lines.append(f'  defs reaching it used as values ({len(view.escapes)}): ' + (', '.join(view.escapes[:5]) + (' ...' if len(view.escapes) > 5 else '') if view.escapes else 'none, so callable-value sites cannot reach it'))
+                by_status: dict[str, list[_EntryVerdict]] = defaultdict(list)
+                for _verdict in verdicts: by_status[_verdict.status.label].append(_verdict)
+                for _label, _rows in by_status.items():
+                    for _verdict in limit.take(_rows):
+                        _entry = _verdict.entry
+                        lines.append(f'  [{_label}] {_entry.scope}  ({_entry.how}; {_entry.location})')
+                        if _verdict.chain:
+                            lines.append(f'    chain ({len(_verdict.chain)} hops):')
+                            lines.extend((f'      {_edge_2.report_line(index)}' for _edge_2 in _verdict.chain))
+                        if (_sites := _verdict.open_sites): lines.append(f'    open sites in its static reach ({len(_sites)}):')
+                        lines.extend((f"      [{_site.kind}] {_site.location} in {_site.scope} :: {_site.expr}  (via {' -> '.join(_site.via)})" for _site in limit.take(_sites)))
+                        lines.extend(limit.more(len(_sites), '      '))
+                    lines.extend(limit.more(len(_rows), '  '))
+                target_payloads.append({'target': _target, 'counts': counts, 'defs_used_as_values': list(view.escapes), 'entry_points': [{'scope': verdict.entry.scope, 'how': verdict.entry.how, 'location': verdict.entry.location, 'status': verdict.status.label, 'chain': [_edge.report_payload(index) for _edge in verdict.chain], 'open_sites': [site.to_payload() for site in verdict.open_sites]} for verdict in verdicts]})
+            payload['open_kinds'] = {_kind.label: _kind.meaning for _kind in _OpenEdgeKind.members()}
+            payload['entry_point_reports'] = target_payloads
+            return QueryResult.from_lines(lines, payload)
         reacher_payloads: list[dict[str, object]] = []
         for target, _scopes in resolved:
             reachers = reachers_by_target[target]
@@ -221,58 +219,3 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
             reacher_payloads.append({'target': target, 'reachers': [{'scope': scope, 'hops': hops, 'first_hop': edge.report_payload(index)} for hops, scope, edge in rows]})
         payload['reacher_reports'] = reacher_payloads
         return QueryResult.from_lines(lines, payload)
-    @classmethod
-    def _entry_point_report(cls, index: RepositoryQueryIndex, callers: StaticCallers, resolved: Sequence[tuple[str, tuple[tuple[str, str, int], ...]]], reachers_by_target: Mapping[str, Mapping[str, CallerEdge]], subtrees: tuple[str, ...], limit: ResultLimit, lines: list[str], payload: dict[str, object]) -> QueryResult:
-        entries_by_scope: dict[str, list[_EntryPoint]] = defaultdict(list)
-        for kind in _EntryPointKind.__registry__.values():
-            for entry in kind.found(index):
-                if matches_subtrees(entry.location, subtrees): entries_by_scope[entry.scope].append(entry)
-        entries = tuple((_EntryPoint(scope, '; '.join((entry.how for entry in found)), found[0].location) for scope, found in sorted(entries_by_scope.items())))
-        sites_by_scope: dict[str, list[tuple[str, CallSiteTuple]]] = defaultdict(list)
-        for src_path, sites in index.call_sites_by_path.items():
-            for site in sites: sites_by_scope[site[3]].append((src_path, site))
-        callable_scopes = StaticCallers.callable_scopes(index)
-        defs = callable_scopes | frozenset((scope for scope in sites_by_scope if scope.rpartition('.')[0] in callable_scopes))
-        probe = _OpenProbe(index, callers, defs | frozenset(sites_by_scope) | frozenset(index.classes_by_fqn))
-        entry_reaches = {entry.scope: _EntryReach.of(entry, callers, sites_by_scope, probe) for entry in entries}
-        value_uses = _ValueUses.of(index, callers)
-        lines.append('  open call sites (not followed; an entry point with no static chain but')
-        lines.append('  one of these in its static reach is OPEN, not DOES NOT REACH):')
-        lines.extend((f'    {kind.label}: {kind.meaning}' for kind in _OpenEdgeKind.members()))
-        lines.append("  caveat: a static over-approximation. REACHES names a chain the index sees; DOES NOT REACH means no chain and no open site in the entry point's static reach.")
-        target_payloads: list[dict[str, object]] = []
-        for target, scopes in resolved:
-            reachers = reachers_by_target[target]
-            reaching_defs = (*(row[0] for row in scopes), *reachers)
-            view = _TargetView(reacher_leaves=frozenset((scope.rsplit('.', 1)[-1] for scope in reaching_defs if scope in callable_scopes)), escapes=value_uses.of_defs(reaching_defs, defs))
-            verdicts = []
-            for entry in entries:
-                chain = StaticCallers.chain(reachers, entry.scope)
-                open_sites = () if chain else entry_reaches[entry.scope].open_sites(index, view, probe)
-                verdicts.append(_EntryVerdict(entry, _Reaches if chain else _Open if open_sites else _DoesNotReach, chain, open_sites))
-            verdicts.sort(key=lambda row: (row.status.rank, len(row.chain), row.entry.scope))
-            counts = {status.label: 0 for status in _ReachStatus.__registry__.values()}
-            for verdict in verdicts: counts[verdict.status.label] += 1
-            lines.append('')
-            lines.append(f'[{target}] entry points: {len(verdicts)} | ' + ' | '.join((f'{label} {count}' for label, count in counts.items())))
-            lines.append(f'  defs reaching it used as values ({len(view.escapes)}): ' + (', '.join(view.escapes[:5]) + (' ...' if len(view.escapes) > 5 else '') if view.escapes else 'none, so callable-value sites cannot reach it'))
-            cls._append_verdicts(index, verdicts, limit, lines)
-            target_payloads.append({'target': target, 'counts': counts, 'defs_used_as_values': list(view.escapes), 'entry_points': [{'scope': verdict.entry.scope, 'how': verdict.entry.how, 'location': verdict.entry.location, 'status': verdict.status.label, 'chain': [edge.report_payload(index) for edge in verdict.chain], 'open_sites': [site.to_payload() for site in verdict.open_sites]} for verdict in verdicts]})
-        payload['open_kinds'] = {kind.label: kind.meaning for kind in _OpenEdgeKind.members()}
-        payload['entry_point_reports'] = target_payloads
-        return QueryResult.from_lines(lines, payload)
-    @staticmethod
-    def _append_verdicts(index: RepositoryQueryIndex, verdicts: Sequence[_EntryVerdict], limit: ResultLimit, lines: list[str]) -> None:
-        by_status: dict[str, list[_EntryVerdict]] = defaultdict(list)
-        for verdict in verdicts: by_status[verdict.status.label].append(verdict)
-        for label, rows in by_status.items():
-            for verdict in limit.take(rows):
-                entry = verdict.entry
-                lines.append(f'  [{label}] {entry.scope}  ({entry.how}; {entry.location})')
-                if verdict.chain:
-                    lines.append(f'    chain ({len(verdict.chain)} hops):')
-                    lines.extend((f'      {edge.report_line(index)}' for edge in verdict.chain))
-                if (sites := verdict.open_sites): lines.append(f'    open sites in its static reach ({len(sites)}):')
-                lines.extend((f"      [{site.kind}] {site.location} in {site.scope} :: {site.expr}  (via {' -> '.join(site.via)})" for site in limit.take(sites)))
-                lines.extend(limit.more(len(sites), '      '))
-            lines.extend(limit.more(len(rows), '  '))

@@ -92,31 +92,25 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
         if (parent := (parents := snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents).get((call_node := use.node))) is None:
             raise ValueError(f'{use.where} calls `{self.method_name}` but the call has no parent in the AST')
         if isinstance(parent, ast.For) and parent.iter is call_node:
-            self._rewrite_for_loop(use, parent, geometry, replacements)
+            if parent.orelse: raise ValueError(f'{use.where} has an else clause on the for loop; flatten_tuple_return cannot rewrite for/else')
+            target_src = ast.unparse(parent.target)
+            call_src = ast.unparse(use.node)
+            start, _end = geometry.required_node_offsets(parent)
+            header_line = geometry.source[start:].split('\n', 1)[0]
+            new_header = f'{header_line[:len(header_line) - len(header_line.lstrip())]}if ({target_src} := {call_src}) is not None:'
+            replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=start + len(header_line), replacement_source=new_header))
             return
         if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and (parent.func.id == 'iter') and (len(parent.args) == 1) and isinstance((grandparent := parents.get(parent)), ast.Call) and isinstance(grandparent.func, ast.Name) and (grandparent.func.id == 'next') and (len(grandparent.args) >= 1):
-            self._rewrite_next_iter(use, grandparent, geometry, replacements)
+            _call_src = ast.unparse(use.node)
+            _start, end = geometry.required_node_offsets(grandparent)
+            replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=_start, end_offset=end, replacement_source=_call_src))
             return
         if isinstance(parent, (ast.If, ast.BoolOp)): return
         if isinstance(parent, ast.Return) and parent.value is call_node:
-            self._rewrite_return(use, parent, geometry, replacements)
+            _call_src_2 = ast.unparse(use.node)
+            assert parent.value is not None
+            _start_2, _end_2 = geometry.required_node_offsets(parent.value)
+            replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=_start_2, end_offset=_end_2, replacement_source=f'((_r := {_call_src_2}),) if _r is not None else ()'))
             return
         if isinstance(parent, ast.Starred) and parent.value is call_node: return
         raise ValueError(f"{use.where} reads `{self.method_name}` in a context this operation cannot rewrite: {type(parent).__name__} at line {getattr(parent, 'lineno', '?')}")
-    def _rewrite_for_loop(self, use: AnsweredUse, for_node: ast.For, geometry: SourceTextGeometry, replacements: dict[str, list[SourceTextSpanReplacement]]) -> None:
-        if for_node.orelse: raise ValueError(f'{use.where} has an else clause on the for loop; flatten_tuple_return cannot rewrite for/else')
-        target_src = ast.unparse(for_node.target)
-        call_src = ast.unparse(use.node)
-        start, _end = geometry.required_node_offsets(for_node)
-        header_line = geometry.source[start:].split('\n', 1)[0]
-        new_header = f'{header_line[:len(header_line) - len(header_line.lstrip())]}if ({target_src} := {call_src}) is not None:'
-        replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=start + len(header_line), replacement_source=new_header))
-    def _rewrite_next_iter(self, use: AnsweredUse, next_call: ast.Call, geometry: SourceTextGeometry, replacements: dict[str, list[SourceTextSpanReplacement]]) -> None:
-        call_src = ast.unparse(use.node)
-        start, end = geometry.required_node_offsets(next_call)
-        replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=call_src))
-    def _rewrite_return(self, use: AnsweredUse, return_node: ast.Return, geometry: SourceTextGeometry, replacements: dict[str, list[SourceTextSpanReplacement]]) -> None:
-        call_src = ast.unparse(use.node)
-        assert return_node.value is not None
-        start, end = geometry.required_node_offsets(return_node.value)
-        replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'((_r := {call_src}),) if _r is not None else ()'))

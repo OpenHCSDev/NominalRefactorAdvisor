@@ -23,10 +23,9 @@ from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflight
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.refactors.class_overlap import ComposeExistingClassOperation, ComposeExistingClassesOperation, ComposeMovedOwnerOperation, CreateMixinOperation, CreateMixinsInOrderOperation, ExtendOwnerOperation, FoldSharedDeclarationsIntoBaseOperation, KeywordizeConstructionOperation, MovedClosure, PrewarmSynthesizerMixin, _auto_pick_existing_owner, annotation_modes, source_rewrite_target
 from nominal_refactor_advisor.owner_candidates import ComposeExistingOwner, ExistingClassOwner, HoistingMixinOwner, HoldSourceOwner, ModuleImportGraph, NewMixinOwner, NewModuleMixinOwner, PickedOwner, SharedBaseOwner, common_package
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey, ReadOnlyFindingRecipeActionKey
 from nominal_refactor_advisor.audit.family import snake_case
-from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 _HEADER_FIELD_NAMES = tuple((declaration.name for declaration in dataclass_fields(CompactModuleClassHeader)))
 _FIELD_ORDER_TOKENS = ('fields(', 'astuple', 'asdict', '__dataclass_fields__')
 _IDENT_RE = re.compile('\\b[A-Za-z_]\\w*\\b')
@@ -270,7 +269,7 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
                 base = NeedsInput.require_some(verdicts.class_index.class_for(owner.symbol), 'the picked base left the source', NeededInput.OWNER_PICK)
                 return (FoldSharedDeclarationsIntoBaseOperation(target=source_rewrite_target(base), member_names=owner.block),)
             case HoldSourceOwner():
-                if (source := verdicts.class_index.class_for(owner.symbol)) is None or not composers: raise NeedsInput('the picked source left the source', NeededInput.OWNER_PICK)
+                NeedsInput.fail_if((source := verdicts.class_index.class_for(owner.symbol)) is None or not composers, 'the picked source left the source', NeededInput.OWNER_PICK)
                 NeedsInput.fail_if(not (pick.name or '').isidentifier(), "a hold-source pick needs the held field's `name`", NeededInput.OWNER_PICK)
                 for copier in composers:
                     if source.file_path != copier.file_path and (shadowing := next((cls.symbol for cls in verdicts.class_index.classes_by_symbol.values() if cls.file_path == copier.file_path and cls.qualname == source.qualname and (cls.symbol != source.symbol)), None)) is not None:
@@ -287,7 +286,7 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
         pair = frozenset(owner.composers[:2])
         verdict_match = next((v for v in verdicts.candidates_touching(pair) if v.move is ExtractMixin and frozenset((v.owner.symbol, *v.restating_symbols)) == pair and (frozenset(owner.block) <= frozenset(v.shared_names))), None)
         inherited = verdict_match.inherited_names if verdict_match else frozenset()
-        if not (block := tuple((name for name in owner.block if name not in inherited))): raise NeedsInput('every shared declaration is inherited; nothing to extract', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(not (block := tuple((name for name in owner.block if name not in inherited))), 'every shared declaration is inherited; nothing to extract', NeededInput.OWNER_PICK)
         return (CreateMixinOperation(target=source_rewrite_target(anchor), member_names=block, mixin_name=pick.name, docstring=pick.judgement[:1].upper() + pick.judgement[1:].rstrip('.') + '.', composers=tuple((source_rewrite_target(indexed_class) for indexed_class in composers)), home_module=home_module, partial=len(composers) >= 3),)
     @staticmethod
     def owner_home(snapshot: CodemodSourceSnapshot, owner: CompactIndexedClass, composers: tuple[CompactIndexedClass, ...]) -> str | None:
@@ -305,7 +304,7 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
         return home_module
     @staticmethod
     def keywordings(symbols: tuple[str, ...], verdicts: ClassOverlapVerdicts) -> tuple[RepositorySourceReprovedOperation, ...]:
-        if None in (classes := tuple((verdicts.class_index.class_for(symbol) for symbol in symbols))): raise NeedsInput('a class built by position left the source', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(None in (classes := tuple((verdicts.class_index.class_for(symbol) for symbol in symbols))), 'a class built by position left the source', NeededInput.SOURCE_CHANGE)
         return tuple((KeywordizeConstructionOperation(target=source_rewrite_target(indexed_class)) for indexed_class in classes if indexed_class is not None))
     def keywording_evaluation(self, finding: RefactorFinding, symbols: tuple[str, ...], verdicts: ClassOverlapVerdicts, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         try: operations = self.keywordings(symbols, verdicts)

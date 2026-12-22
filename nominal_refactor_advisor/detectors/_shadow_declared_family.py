@@ -82,8 +82,7 @@ def _keyword_expr(stmt: ast.ClassDef, keyword_name: str) -> ast.expr | None: ret
 def _keyword_constant_equals(stmt: ast.ClassDef, keyword_name: str, expected: object) -> bool: return isinstance((expr := _keyword_expr(stmt, keyword_name)), ast.Constant) and expr.value is expected
 
 def _class_header_family_metadata(stmt: ast.ClassDef) -> tuple[str, bool, str, bool]:
-    decl_expr = _keyword_expr(stmt, 'declared_name')
-    return (_extract_str_constant(decl_expr) if decl_expr is not None else '', _keyword_constant_equals(stmt, 'declared_name', None), _extract_str_constant(affix_expr) if (affix_expr := _keyword_expr(stmt, 'affix')) is not None else '', any((_keyword_constant_equals(stmt, key, True) for key in _OPEN_EXTENSION_KEYWORDS)))
+    return (_extract_str_constant(decl_expr) if (decl_expr := _keyword_expr(stmt, 'declared_name')) is not None else '', _keyword_constant_equals(stmt, 'declared_name', None), _extract_str_constant(affix_expr) if (affix_expr := _keyword_expr(stmt, 'affix')) is not None else '', any((_keyword_constant_equals(stmt, key, True) for key in _OPEN_EXTENSION_KEYWORDS)))
 
 def _collect_var_sources(func: ast.FunctionDef | ast.AsyncFunctionDef, params: Mapping[str, str]) -> dict[str, list[tuple[str, str]]]:
     var_sources: dict[str, list[tuple[str, str]]] = defaultdict(list)

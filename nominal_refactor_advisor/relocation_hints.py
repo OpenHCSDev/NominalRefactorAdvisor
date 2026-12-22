@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 import ast
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
@@ -11,22 +12,26 @@ def package_of_module(module_name: str) -> str:
 
 def _is_test_module(module: ParsedModule) -> bool: return True if any((part in ('tests', 'test') for part in module.path.parts)) else (name := module.path.name).startswith('test_') or name.endswith('_test.py')
 
-class _ModuleAttrReadCollector(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.attr_reads: set[str] = set()
-        self._pending_attr: str = ''
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._pending_attr = node.attr
-        self.visit(node.ctx)
-        self._pending_attr = ''
-        self.visit(node.value)
-    def visit_Load(self, node: ast.Load) -> None:
-        if self._pending_attr: self.attr_reads.add(self._pending_attr)
+def _module_attr_read_collector(_root):
+    _s_attr_reads = set()
+    _s__pending_attr = ''
+    def _visit(_node):
+        nonlocal _s__pending_attr
+        match _node:
+            case ast.Attribute() as node:
+                _s__pending_attr = node.attr
+                _visit(node.ctx)
+                _s__pending_attr = ''
+                _visit(node.value)
+            case ast.Load() as node:
+                if _s__pending_attr: _s_attr_reads.add(_s__pending_attr)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return _s_attr_reads
 
 def _module_attr_reads(mod: ParsedModule) -> set[str]:
-    collector = _ModuleAttrReadCollector()
-    with mod.transient_ast() as tree: collector.visit(tree)
-    return collector.attr_reads
+    with mod.transient_ast() as tree: _collector_attr_reads = _module_attr_read_collector(tree)
+    return _collector_attr_reads
 
 @dataclass(frozen=True)
 class MemberReaderIndex:

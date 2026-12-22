@@ -613,8 +613,7 @@ class EmptySubclassIndex:
     def ancestor_names(lineage: tuple[str, ...]) -> Iterator[str]:
         for symbol in lineage[1:]: yield symbol.rpartition('.')[2]
     def closed_and_unregistered(self, symbol: str) -> bool:
-        indexed = self.class_index.classes_by_symbol.get(symbol)
-        return False if indexed is None else sum((1 for reference in indexed.base_references if self.builtin(reference))) + len(indexed.resolved_base_symbols) == len(indexed.base_references) and (not indexed.declares_autoregister_meta) and (not indexed.is_registration_authority) and (not indexed.registry_facts.stores_subclass) and (not indexed.metaclass_names) and (not indexed.class_keyword_names)
+        return False if (indexed := self.class_index.classes_by_symbol.get(symbol)) is None else sum((1 for reference in indexed.base_references if self.builtin(reference))) + len(indexed.resolved_base_symbols) == len(indexed.base_references) and (not indexed.declares_autoregister_meta) and (not indexed.is_registration_authority) and (not indexed.registry_facts.stores_subclass) and (not indexed.metaclass_names) and (not indexed.class_keyword_names)
     @staticmethod
     def builtin(reference: object) -> bool:
         match reference:

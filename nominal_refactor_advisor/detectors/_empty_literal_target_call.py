@@ -2,7 +2,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Mapping, Sequence
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._relocation_escapes import GroupMembershipEscapeDetector, is_test_module_path
@@ -26,38 +26,40 @@ def _with_call_arg_probe(node: ast.AST):
     _r_call: ast.Call | None = None
     return (_r_call, '', False) if not node.args or not (projection := ExpressionReference.decoded(node.func).attribute_projection) else (node, projection[1], _empty_collection_probe(node.args[0]))
 
-class _TargetContextVisitor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.declared: set[str] = set()
-        self.nonempty: set[str] = set()
-        self.empty_calls: list[tuple[ast.Call, str]] = []
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.declared.update((fn.name for fn in FunctionDefinition.within(node.body) if not fn.name.startswith('_')))
-        self.generic_visit(node)
-    def _inspect_with(self, node: ast.With | ast.AsyncWith) -> None:
+def _target_context_visitor(_root):
+    _s_declared = set()
+    _s_nonempty = set()
+    _s_empty_calls = []
+    def _h__inspect_with(node: ast.With | ast.AsyncWith):
         for item in node.items:
             _probe_call, _probe_method_name, _probe_first_arg_empty = _with_call_arg_probe(item.context_expr)
             if _probe_call and _probe_method_name:
-                if _probe_first_arg_empty: self.empty_calls.append((_probe_call, _probe_method_name))
-                else: self.nonempty.add(_probe_method_name)
-        self.generic_visit(node)
-    def visit_With(self, node: ast.With) -> None: self._inspect_with(node)
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None: self._inspect_with(node)
+                if _probe_first_arg_empty: _s_empty_calls.append((_probe_call, _probe_method_name))
+                else: _s_nonempty.add(_probe_method_name)
+        visit_children(node, _visit)
+    def _visit(_node):
+        match _node:
+            case ast.ClassDef() as node:
+                _s_declared.update((fn.name for fn in FunctionDefinition.within(node.body) if not fn.name.startswith('_')))
+                visit_children(node, _visit)
+            case ast.With() as node: _h__inspect_with(node)
+            case ast.AsyncWith() as node: _h__inspect_with(node)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return (_s_declared, _s_empty_calls, _s_nonempty)
 
 class EmptyLiteralTargetCallSiteFamily(ScanSiteFamily[RestatingSite, TargetContextFacts]):
     item_type = ScanModule
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> TargetContextFacts:
         if 'class ' not in (source := parsed_module.source) and 'with ' not in source: return TargetContextFacts(frozenset(), frozenset())
-        visitor = _TargetContextVisitor()
-        visitor.visit(parsed_module.module)
-        return TargetContextFacts(frozenset(visitor.declared), frozenset(visitor.nonempty))
+        _visitor_declared, _, _visitor_nonempty = _target_context_visitor(parsed_module.module)
+        return TargetContextFacts(frozenset(_visitor_declared), frozenset(_visitor_nonempty))
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'with ' not in parsed_module.source: return
-        visitor = _TargetContextVisitor()
-        visitor.visit(parsed_module.module)
-        for call_node, method_name in visitor.empty_calls: yield cls.site(parsed_module, call_node, method_name, method_name, (ast.unparse(call_node),))
+        _, _visitor_empty_calls, _ = _target_context_visitor(parsed_module.module)
+        for call_node, method_name in _visitor_empty_calls: yield cls.site(parsed_module, call_node, method_name, method_name, (ast.unparse(call_node),))
 
 class EmptyLiteralTargetCallDetector(GroupMembershipEscapeDetector[TargetContextFacts]):
     module_projection_family = EmptyLiteralTargetCallSiteFamily

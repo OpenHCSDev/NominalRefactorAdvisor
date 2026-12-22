@@ -28,27 +28,6 @@ class _ConstantValueAdapter(ForeignValueAdapter):
 _FallbackConstantAdapter = declare_record('_FallbackConstantAdapter', _bases=(_ConstantValueAdapter,), namespace={'adapts': object})
 _IntConstantAdapter = declare_record('_IntConstantAdapter', [('value', 'int')], _bases=(_ConstantValueAdapter,), namespace={'adapts': int, 'is_revision_literal': lambda self: True})
 
-@dataclass(frozen=True)
-class _StrConstantAdapter(_ConstantValueAdapter):
-    adapts = str
-    value: str
-    def as_str_tuple(self) -> tuple[str, ...]: return (self.value,)
-    def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None: probe.explicit_name = self.value
-    def is_revision_literal(self) -> bool: return not _COMMIT_PIN.match(self.value)
-
-@dataclass(frozen=True)
-class _BoolConstantAdapter(_ConstantValueAdapter):
-    adapts = bool
-    value: bool
-    def record_true_keyword(self, arg_name: str, target: set[str]) -> None:
-        if self.value: target.add(arg_name)
-
-@dataclass(frozen=True)
-class _NoneConstantAdapter(_ConstantValueAdapter):
-    adapts = type(None)
-    value: None
-    def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None: probe.is_unnamed = True
-
 def _constant_str_probe(node: ast.AST) -> list[str]:
     if (node := as_ast(node, ast.Constant)) is None: return []
     _result: list[str] = []
@@ -67,24 +46,21 @@ def argparse_dest(call: ast.Call) -> str:
     options = [text for argument in call.args for text in _constant_str_values(argument)]
     return next((text for text in options if text.startswith('--')), next(iter(options), '')).lstrip('-').replace('-', '_')
 
-def _dotted_name_step_probe_fn(_target: ast.AST, parts: list[str]):
-    next_expr: list[ast.expr] = []
-    done = False
-    match _target:
-        case ast.Name() as node:
-            parts.append(node.id)
-            done = True
-        case ast.Attribute() as node:
-            parts.append(node.attr)
-            next_expr.append(node.value)
-        case ast.Subscript() as node: next_expr.append(node.value)
-    return (next_expr, done)
-
 def _dotted_name(expr: ast.expr) -> str:
     parts: list[str] = []
     cur = expr
     while True:
-        _step_next_expr, _step_done = _dotted_name_step_probe_fn(cur, parts)
+        next_expr: list[ast.expr] = []
+        done = False
+        match cur:
+            case ast.Name() as node:
+                parts.append(node.id)
+                done = True
+            case ast.Attribute() as node:
+                parts.append(node.attr)
+                next_expr.append(node.value)
+            case ast.Subscript() as node: next_expr.append(node.value)
+        _step_next_expr, _step_done = (next_expr, done)
         if _step_done:
             parts.reverse()
             return '.'.join(parts)
@@ -130,14 +106,16 @@ class _DeclaredNameKwProbe(ShallowAstNodeProbe):
     def visit_Constant(self, node: ast.Constant) -> None: _ConstantValueAdapter.decode(node.value).record_declared_name(self)
 _TupleDescentProbe = declare_member('_TupleDescentProbe', (ShallowAstNodeProbe,), visit_Tuple=lambda self, node: (ast.NodeVisitor.generic_visit(self, node), None)[1])
 
-class _BoundTargetCollector(_TupleDescentProbe):
-    def __init__(self, bound: set[str]) -> None: self._bound = bound
-    def visit_Name(self, node: ast.Name) -> None: self._bound.add(node.id)
-    def visit_List(self, node: ast.List) -> None:
-        for elt in node.elts: self.visit(elt)
-    def visit_Starred(self, node: ast.Starred) -> None: self.visit(node.value)
+def _bound_target_collector(_root, bound: set[str]):
+    def _visit(_node):
+        match _node:
+            case ast.Name() as node: bound.add(node.id)
+            case ast.List() as node:
+                for elt in node.elts: _visit(elt)
+            case ast.Starred() as node: _visit(node.value)
+    _visit(_root)
 
-def _collect_bound_targets(target: ast.expr, bound: set[str]) -> None: _BoundTargetCollector(bound).visit(target)
+def _collect_bound_targets(target: ast.expr, bound: set[str]) -> None: _bound_target_collector(target, bound)
 
 class _CtxModeProbe(ShallowAstNodeProbe):
     def __init__(self) -> None:
@@ -364,8 +342,8 @@ def _answering_statement_probe(node: ast.AST, leading: str) -> tuple[str, str]:
             return _result
         case ast.Try():
             _result: tuple[str, str] = ('', '')
-            returned = _ReturnedValueProbe.of(node.body)
-            if returned is not None and [_ReturnedValueProbe.returns(handler.body) for handler in node.handlers] == [True]: _result = (_self_call(returned, leading), 'default on exception')
+            if (returned := _ReturnedValueProbe.of(node.body)) is not None and [_ReturnedValueProbe.returns(handler.body) for handler in node.handlers] == [True]:
+                _result = (_self_call(returned, leading), 'default on exception')
             return _result
         case _: return ('', '')
 

@@ -98,8 +98,7 @@ def _unwrap_call_or_await_target(expr: ast.AST | None) -> ast.AST | None:
 
 def _method_delegates_to_owner(method: ast.FunctionDef | ast.AsyncFunctionDef, owner_field: str) -> bool:
     if len((stmts := _strip_leading_docstring(method.body))) != 1: return False
-    stmt = stmts[0]
-    return _is_owner_member(_unwrap_call_or_await_target(stmt.value), owner_field) if isinstance(stmt, (ast.Expr, ast.Return)) else len(stmt.targets) == 1 and _is_owner_member(stmt.targets[0], owner_field) if isinstance(stmt, ast.Assign) else _is_owner_member(stmt.target, owner_field) if isinstance(stmt, ast.AugAssign) else False
+    return _is_owner_member(_unwrap_call_or_await_target(stmt.value), owner_field) if isinstance((stmt := stmts[0]), (ast.Expr, ast.Return)) else len(stmt.targets) == 1 and _is_owner_member(stmt.targets[0], owner_field) if isinstance(stmt, ast.Assign) else _is_owner_member(stmt.target, owner_field) if isinstance(stmt, ast.AugAssign) else False
 
 def _method_mutates_other_self_attr(method: ast.FunctionDef | ast.AsyncFunctionDef, owner_field: str) -> bool:
     for node in ast.walk(method):

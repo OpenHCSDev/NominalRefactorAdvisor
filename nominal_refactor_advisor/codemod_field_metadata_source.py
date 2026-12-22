@@ -52,8 +52,7 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
 class PrunedFieldMetadataKeywordRemoval(FieldMetadataKeywordRemoval):
     @cached_property
     def annotation(self) -> ast.Subscript:
-        annotation = self.field.annotation
-        if not isinstance(annotation, ast.Subscript) or self.stable_name(annotation.value) != f'{Annotated.__module__}.{Annotated.__qualname__}':
+        if not isinstance((annotation := self.field.annotation), ast.Subscript) or self.stable_name(annotation.value) != f'{Annotated.__module__}.{Annotated.__qualname__}':
             raise ValueError('Selected field must directly use the original typing.Annotated')
         if not isinstance(annotation.slice, ast.Tuple) or len(annotation.slice.elts) < 2: raise ValueError('Selected annotation has no metadata entries')
         return annotation

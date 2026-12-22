@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Sequence, Mapping
+from collections.abc import Mapping
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import json
 from dataclasses import dataclass
@@ -70,8 +70,7 @@ class _StdioJsonRpcTransport:
     def write_message(self, payload: object) -> None:
         encoded = json.dumps(payload, separators=(',', ':'), sort_keys=True).encode('utf-8')
         if self._use_content_length:
-            header = f'Content-Length: {len(encoded)}\r\n\r\n'.encode('ascii')
-            self._writer.write(header)
+            self._writer.write(f'Content-Length: {len(encoded)}\r\n\r\n'.encode('ascii'))
             self._writer.write(encoded)
         else:
             self._writer.write(encoded)

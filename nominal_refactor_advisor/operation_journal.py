@@ -36,8 +36,7 @@ class OriginalCapacity:
     @classmethod
     def observed(cls, request: HeavyRequest, record: ExecutionRecord, endpoint_owner: ProcessIdentity | None) -> OriginalCapacity:
         if record.subject_id != request.operation.hex: raise ValueError('The capacity observer received another operation identity')
-        repository = repository_of(request.resource_directory)
-        return cls(repository=repository, minimum_forecast_kib=HeavyJobMemoryCost.at(repository).forecast_kib(0), host_budget_kib=request.admission_lane.budget_kib(HostMemory.read()), reservations=HostMemoryReservations.here().snapshot(), endpoint_owner=endpoint_owner, execution=record)
+        return cls(repository=(repository := repository_of(request.resource_directory)), minimum_forecast_kib=HeavyJobMemoryCost.at(repository).forecast_kib(0), host_budget_kib=request.admission_lane.budget_kib(HostMemory.read()), reservations=HostMemoryReservations.here().snapshot(), endpoint_owner=endpoint_owner, execution=record)
 
 @dataclass(frozen=True)
 class RunReceipt:

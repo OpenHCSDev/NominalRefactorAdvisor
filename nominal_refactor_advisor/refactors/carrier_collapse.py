@@ -83,7 +83,12 @@ class _ClosedCarrierCollapseSourceRewrite:
     def participant_rewrites(self) -> tuple[_CarrierCollapseParticipantRewrite, ...]:
         rewrites = []
         for participant in self.component.participants:
-            target, node = self._participant_target(participant)
+            declaration = participant.declaration
+            if len((matches := tuple((_target for _target in self.context.source_index.ast_targets if _target.node_kind.is_function_like and _target.file_path == participant.context.file_path and (_target.qualname == declaration.identity.qualname) and (_target.line == declaration.line))))) != 1:
+                raise ValueError(f'Participant {participant.symbol!r} has {len(matches)} source targets')
+            _target = matches[0]
+            if not isinstance((_node := self.context.ast_target_nodes_by_id.get(_target.target_id)), (ast.FunctionDef, ast.AsyncFunctionDef)): raise ValueError(f'Participant {participant.symbol!r} has no function node')
+            target, node = (_target, _node)
             field_mapping = self.component.field_mapping_by_participant[participant.symbol]
             if (geometry := self.geometries_by_file_path[target.file_path]).span_contains_comment(geometry.function_parameter_span(node)): raise ValueError(f'Participant {node.name!r} has comments inside its signature')
             if tuple((nested for nested in walk_function_body_nodes(node.body) if isinstance(nested, self._nested_scope_types))): raise ValueError(f'Participant {node.name!r} contains nested lexical scopes')
@@ -113,16 +118,8 @@ class _ClosedCarrierCollapseSourceRewrite:
     def import_mutations(self) -> tuple[ModuleImportMutation, ...]:
         imports_by_path_and_source = {(rewrite.target.file_path, import_source): ModuleImportMutation.from_source(file_path=rewrite.target.file_path, import_source=import_source, rationale=self.rationale or 'Import the nominal carrier used by a collapsed signature.') for rewrite in self.participant_rewrites if (import_source := ClassAuthorityReferenceProof.from_context(self.context, self.authority_target, rewrite.target.file_path).required_import_source(self.context)) is not None}
         return tuple(imports_by_path_and_source.values())
-    def _participant_target(self, participant: CarrierCollapseParticipant) -> tuple[AstTargetDigest, ast.FunctionDef | ast.AsyncFunctionDef]:
-        declaration = participant.declaration
-        if len((matches := tuple((target for target in self.context.source_index.ast_targets if target.node_kind.is_function_like and target.file_path == participant.context.file_path and (target.qualname == declaration.identity.qualname) and (target.line == declaration.line))))) != 1:
-            raise ValueError(f'Participant {participant.symbol!r} has {len(matches)} source targets')
-        target = matches[0]
-        if not isinstance((node := self.context.ast_target_nodes_by_id.get(target.target_id)), (ast.FunctionDef, ast.AsyncFunctionDef)): raise ValueError(f'Participant {participant.symbol!r} has no function node')
-        return (target, node)
     def _carrier_parameter_name(self, participant: CarrierCollapseParticipant, node: ast.FunctionDef | ast.AsyncFunctionDef, mapped_parameter_names: frozenset[str]) -> str:
-        class_name = self.component.authority.class_symbol.rsplit('.', 1)[-1]
-        stem = '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(class_name)) or 'carrier'
+        stem = '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(self.component.authority.class_symbol.rsplit('.', 1)[-1])) or 'carrier'
         occupied_names = {argument.arg for argument in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *variadic_parameters(node.args)) if argument.arg not in mapped_parameter_names}
         occupied_names.update((name.id for name in walk_function_body_nodes(node.body) if isinstance(name, ast.Name) and name.id not in mapped_parameter_names))
         occupied_names.update(participant.context.flow.mutations_by_root_name.keys() - mapped_parameter_names)

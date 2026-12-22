@@ -1,5 +1,4 @@
 from __future__ import annotations
-from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
@@ -52,8 +51,6 @@ def _top_level_constant_declarations_for_expression(module_node: ast.Module, fil
         found.append((file_path, name, stmt, value))
     return found
 
-def _module_already_imports_symbol(module_node: ast.Module, owner_module_name: str, symbol_name: str) -> bool: return any((alias.name == symbol_name and alias.asname is None for stmt in module_node.body if isinstance(stmt, ast.ImportFrom) and stmt.module == owner_module_name for alias in stmt.names))
-
 def _resolve_expression_key_from_finding(finding: RefactorFinding, snapshot: CodemodSourceSnapshot) -> tuple[str, str] | None:
     if not finding.evidence or (module_node := snapshot.module_nodes_by_file_path.get((first := finding.evidence[0]).file_path)) is None or (not (module_names := _top_level_imported_module_names(module_node))):
         return None
@@ -81,10 +78,8 @@ class ReuseModuleExpressionConstantProof:
     import_edits: tuple[NominalSourceEdit, ...]
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, owner_file_path: str, constant_name: str, expression_key: str) -> ReuseModuleExpressionConstantProof:
-        if (owner_module := snapshot.module_nodes_by_file_path.get(owner_file_path)) is None or owner_file_path not in snapshot.sources_by_file_path:
-            raise NeedsInput(f'owner module {owner_file_path} is unavailable', NeededInput.PROOF)
-        if len((owner_decls := [decl for decl in _top_level_constant_declarations_for_expression(owner_module, owner_file_path, expression_key) if decl[1] == constant_name])) != 1:
-            raise NeedsInput(f'`{constant_name}` in {owner_file_path} is not a unique immutable top-level constant for this module expression', NeededInput.PROOF)
+        NeedsInput.fail_if((owner_module := snapshot.module_nodes_by_file_path.get(owner_file_path)) is None or owner_file_path not in snapshot.sources_by_file_path, f'owner module {owner_file_path} is unavailable', NeededInput.PROOF)
+        NeedsInput.fail_if(len((owner_decls := [decl for decl in _top_level_constant_declarations_for_expression(owner_module, owner_file_path, expression_key) if decl[1] == constant_name])) != 1, f'`{constant_name}` in {owner_file_path} is not a unique immutable top-level constant for this module expression', NeededInput.PROOF)
         _fp, _name, owner_stmt, owner_value_node = owner_decls[0]
         owner_stmt_index = owner_module.body.index(owner_stmt)
         expression_text = ast.unparse(owner_value_node)
@@ -108,14 +103,13 @@ class ReuseModuleExpressionConstantProof:
                             inside_deferred_scope = True
                             break
                         cur = parents.get(id(cur))
-                    if not inside_deferred_scope and module_node.body.index(enclosing) <= owner_stmt_index:
-                        raise NeedsInput(f'same-module site {file_path}:{occ.lineno} evaluates before `{constant_name}`', NeededInput.SOURCE_CHANGE)
+                    NeedsInput.fail_if(not inside_deferred_scope and module_node.body.index(enclosing) <= owner_stmt_index, f'same-module site {file_path}:{occ.lineno} evaluates before `{constant_name}`', NeededInput.SOURCE_CHANGE)
                 consumer_nodes.append(occ)
             if not consumer_nodes: continue
             if file_path != owner_file_path:
                 NeedsInput.fail_if(constant_name.startswith('_'), f'constant `{constant_name}` in {owner_file_path} is private; export a public name to reuse across modules', NeededInput.SOURCE_CHANGE)
                 NeedsInput.fail_if(snapshot.module_import_graph.import_would_create_cycle(importing_file_path=file_path, imported_file_path=owner_file_path), f'importing `{constant_name}` from `{owner_module_name}` into `{file_path}` would create a module cycle', NeededInput.SOURCE_CHANGE)
-                if not _module_already_imports_symbol(module_node, owner_module_name, constant_name):
+                if not any((alias.name == constant_name and alias.asname is None for stmt in module_node.body if isinstance(stmt, ast.ImportFrom) and stmt.module == owner_module_name for alias in stmt.names)):
                     NeedsInput.fail_if(_top_level_binding_count(module_node, constant_name) > 0, f'module `{file_path}` already binds `{constant_name}` to another target', NeededInput.SOURCE_CHANGE)
                     import_edits.append(ModuleImportMutation.from_source(file_path=file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=file_path, imported_file_path=owner_file_path, imported_name=constant_name, bound_name=constant_name), rationale=f'Import `{constant_name}` from `{owner_module_name}` to replace repeated `{expression_text}`.'))
             nodes_by_file[file_path].extend(consumer_nodes)

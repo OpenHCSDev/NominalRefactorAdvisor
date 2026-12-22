@@ -1,5 +1,4 @@
 from __future__ import annotations
-from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import difflib
@@ -47,9 +46,6 @@ def _known_member_names_for_classes(snapshot: CodemodSourceSnapshot, class_index
     return frozenset(names)
 _STMT_LIST_FIELDS = frozenset({'body', 'orelse', 'finalbody'})
 
-def _enclosing_if_with_sole_test(scope_nodes: Sequence[ast.AST], call_node: ast.Call) -> tuple[ast.If, list[ast.stmt]] | None:
-    return next(((stmt, stmts) for node in scope_nodes for field_name, stmts in ast.iter_fields(node) if not (field_name not in _STMT_LIST_FIELDS or not isinstance(stmts, list)) for stmt in stmts if isinstance(stmt, ast.If) and stmt.test is call_node), None)
-
 def _fold_dead_if_statement(geometry: SourceTextGeometry, if_node: ast.If, parent_stmts: list[ast.stmt]) -> tuple[int, int, str] | None:
     if (offsets := geometry.node_offsets(if_node)) is None: return None
     start, end = offsets
@@ -79,11 +75,9 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
         NeedsInput.fail_if(not site_lines, 'absent attribute probe folding requires at least one site line', NeededInput.PROOF)
         _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
         file_path = digest.file_path
-        if (module_node := snapshot.module_nodes_by_file_path.get(file_path)) is None or (source_text := snapshot.sources_by_file_path.get(file_path)) is None:
-            raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
+        NeedsInput.fail_if((module_node := snapshot.module_nodes_by_file_path.get(file_path)) is None or (source_text := snapshot.sources_by_file_path.get(file_path)) is None, f'source for {file_path} is unavailable', NeededInput.PROOF)
         enclosing_func = target_node if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
-        if not (calls := _collect_attribute_calls((scope_nodes := ((enclosing_func, *walk_function_body_nodes(enclosing_func.body)) if enclosing_func is not None else tuple(ast.walk(module_node)))), receiver_source, frozenset(site_lines))):
-            raise NeedsInput(f'no literal attribute probe on `{receiver_source}` matched at line(s) {site_lines}', NeededInput.PROOF)
+        NeedsInput.fail_if(not (calls := _collect_attribute_calls((scope_nodes := ((enclosing_func, *walk_function_body_nodes(enclosing_func.body)) if enclosing_func is not None else tuple(ast.walk(module_node)))), receiver_source, frozenset(site_lines))), f'no literal attribute probe on `{receiver_source}` matched at line(s) {site_lines}', NeededInput.PROOF)
         for shadowed in sorted({builtin for call in calls if (builtin := call.shadow_checked_builtin) is not None}):
             NeedsInput.fail_if(name_is_shadowed_in_scope(module_node, enclosing_func, shadowed), f'`{shadowed}` is shadowed in scope', NeededInput.SOURCE_CHANGE)
         spans = tuple((ReceiverSpan.of(file_path, call.receiver_node) for call in calls))
@@ -93,19 +87,15 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
         offset_replacements: list[tuple[int, int, str]] = []
         attributes: list[str] = []
         for call, span in zip(calls, spans, strict=True):
-            if not _is_pure_receiver(call.receiver_node):
-                raise NeedsInput(f'receiver `{receiver_source}` at line {call.call_node.lineno} may have side effects; cannot fold probe automatically', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(not _is_pure_receiver(call.receiver_node), f'receiver `{receiver_source}` at line {call.call_node.lineno} may have side effects; cannot fold probe automatically', NeededInput.SOURCE_CHANGE)
             attr_name, line_number, answer = (call.attr_name, call.call_node.lineno, inferred_map.get(span))
             NeedsInput.fail_if(not isinstance(answer, InferredReceiverType), f'receiver `{receiver_source}` has no inferred type at line {line_number}', NeededInput.PROOF)
-            if not answer.instances or _NONE_WORD_RE.search(answer.spelled):
-                raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}`, which is not a closed non-None scanned instance', NeededInput.PROOF)
-            if not answer.classes or any((sym not in class_index.classes_by_symbol for sym in answer.classes)):
-                raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the scanned graph', NeededInput.PROOF)
+            NeedsInput.fail_if(not answer.instances or _NONE_WORD_RE.search(answer.spelled), f'receiver `{receiver_source}` has inferred type `{answer.spelled}`, which is not a closed non-None scanned instance', NeededInput.PROOF)
+            NeedsInput.fail_if(not answer.classes or any((sym not in class_index.classes_by_symbol for sym in answer.classes)), f'receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the scanned graph', NeededInput.PROOF)
             reachable = tuple(sorted({reached for sym in answer.classes for reached in (sym, *class_index.descendant_symbols(sym))}))
             concrete = tuple((sym for sym in reachable if (indexed := class_index.class_for(sym)) is not None and (not is_effectively_abstract_class(class_index, indexed))))
             checked = concrete or reachable
-            if not all((_class_provably_lacks_attribute(snapshot, class_index, sym, attr_name) for sym in checked)):
-                raise NeedsInput(f'attribute `{attr_name}` is not provably absent from every concrete class of `{answer.spelled}`', NeededInput.PROOF)
+            NeedsInput.fail_if(not all((_class_provably_lacks_attribute(snapshot, class_index, sym, attr_name) for sym in checked)), f'attribute `{attr_name}` is not provably absent from every concrete class of `{answer.spelled}`', NeededInput.PROOF)
             if (close := difflib.get_close_matches(attr_name, sorted(_known_member_names_for_classes(snapshot, class_index, checked)), n=1, cutoff=_TYPO_CUTOFF)):
                 raise NeedsInput(f'absent attribute `{attr_name}` on `{receiver_source}` closely matches declared member `{close[0]}`; fix the attribute name or confirm deletion in source', NeededInput.PROOF)
             offset_replacements.append(cls._replacement_for_call(geometry, scope_nodes, call, receiver_source))
@@ -117,10 +107,9 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
     def _replacement_for_call(cls, geometry: SourceTextGeometry, scope_nodes: Sequence[ast.AST], call: _ResolvedAttributeCall, receiver_source: str) -> tuple[int, int, str]:
         if (call_offsets := geometry.node_offsets(call.call_node)) is None: raise NeedsInput(f'could not locate source span for absent probe at line {call.call_node.lineno}', NeededInput.PROOF)
         if call.builtin_name == _HASATTR_BUILTIN:
-            return folded if (enclosing_if := _enclosing_if_with_sole_test(scope_nodes, call.call_node)) is not None and (folded := _fold_dead_if_statement(geometry, enclosing_if[0], enclosing_if[1])) is not None else (call_offsets[0], call_offsets[1], 'False')
+            return folded if (enclosing_if := next(((stmt, stmts) for node in scope_nodes for field_name, stmts in ast.iter_fields(node) if not (field_name not in _STMT_LIST_FIELDS or not isinstance(stmts, list)) for stmt in stmts if isinstance(stmt, ast.If) and stmt.test is call.call_node), None)) is not None and (folded := _fold_dead_if_statement(geometry, enclosing_if[0], enclosing_if[1])) is not None else (call_offsets[0], call_offsets[1], 'False')
         if (default_expr := call.default_arg()) is None:
-            if call.builtin_name == _GETATTR_BUILTIN:
-                raise NeedsInput(f'2-argument `getattr({receiver_source}, {call.attr_name!r})` on an absent attribute always raises AttributeError; fix the attribute name or remove the call in source', NeededInput.PROOF)
+            NeedsInput.fail_if(call.builtin_name == _GETATTR_BUILTIN, f'2-argument `getattr({receiver_source}, {call.attr_name!r})` on an absent attribute always raises AttributeError; fix the attribute name or remove the call in source', NeededInput.PROOF)
             raise NeedsInput(f'absent probe `{call.builtin_name}` on `{receiver_source}` has no foldable fallback value', NeededInput.SOURCE_CHANGE)
         return (call_offsets[0], call_offsets[1], _format_default_replacement(geometry, default_expr))
     def rationale(self) -> str: return f"Fold provably-absent attribute probe(s) ({', '.join((repr(name) for name in self.attributes))}) on `{self.receiver_source}` whose closed receiver family never binds or stores the attribute."

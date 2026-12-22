@@ -73,9 +73,8 @@ class BuiltinCallName(StrEnum):
     def is_unshadowed(self, resolves_unshadowed_builtin: Callable[[str], bool], local_scopes: Iterable[Container[str]]=()) -> bool: return not any((self in scope for scope in local_scopes)) and resolves_unshadowed_builtin(self)
     def resolves_unshadowed(self, func: ast.AST | None, resolves_unshadowed_builtin: Callable[[str], bool], local_scopes: Iterable[Container[str]]=()) -> bool: return self.is_callee(func) and self.is_unshadowed(resolves_unshadowed_builtin, local_scopes)
     @classmethod
-    def type_test_arguments(cls, node: ast.AST) -> tuple[ast.expr, ast.expr] | None: return cls._two_argument_call(node, cls.type_test_names())
-    @classmethod
-    def _two_argument_call(cls, node: ast.AST, callee_names: frozenset[BuiltinCallName]) -> tuple[ast.expr, ast.expr] | None:
+    def type_test_arguments(cls, node: ast.AST) -> tuple[ast.expr, ast.expr] | None:
+        callee_names = cls.type_test_names()
         match node:
             case ast.Call(func=callee, args=[subject, type_argument], keywords=[]):
                 if ExpressionReference.decoded(callee).terminal_name in callee_names: return (subject, type_argument)

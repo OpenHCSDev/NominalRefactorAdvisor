@@ -37,8 +37,7 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
         return None if not isinstance((origin := getattr(origin, '__origin__', None)), type) else (origin.__module__, origin.__qualname__)
     def means_same_object(self, other: ModuleImportBindingIdentity) -> bool:
         if self == other: return True
-        self_origin = self.runtime_origin or self.own_origin
-        return self_origin is not None and self_origin == (other.runtime_origin or other.own_origin)
+        return (self_origin := (self.runtime_origin or self.own_origin)) is not None and self_origin == (other.runtime_origin or other.own_origin)
     @property
     def own_origin(self) -> tuple[str, str] | None: return None if self.imported_name is None else (self.module_name, self.imported_name)
     def is_destination_declaration(self, import_graph: SourceModuleImportGraph, *, destination_path: str, bound_name: str) -> bool: return False
@@ -92,5 +91,4 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
     def is_destination_declaration(self, import_graph: SourceModuleImportGraph, *, destination_path: str, bound_name: str) -> bool: return self.imported_name == bound_name and self.module_name == import_graph.module_name_for_file_path(destination_path)
     def _alias_source_names(self) -> tuple[str, str]: return (self.imported_name, self.imported_name)
     def _render_source_for_alias(self, import_graph: SourceModuleImportGraph, *, importing_file_path: str, scope: ModuleImportScope, alias: ast.alias) -> str:
-        imported_file = import_graph.unique_source_file_for_module_name(self.module_name)
-        return ImportFromSource(module_name=scope.required_module_reference(import_graph, importing_file_path=importing_file_path, imported_file_path=imported_file.file_path, imported_name=self.imported_name) if imported_file is not None else self.module_name, aliases=(alias,), layout=ImportLayout.fitted(importing_file_path)).source
+        return ImportFromSource(module_name=scope.required_module_reference(import_graph, importing_file_path=importing_file_path, imported_file_path=imported_file.file_path, imported_name=self.imported_name) if (imported_file := import_graph.unique_source_file_for_module_name(self.module_name)) is not None else self.module_name, aliases=(alias,), layout=ImportLayout.fitted(importing_file_path)).source

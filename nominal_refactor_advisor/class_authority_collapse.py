@@ -23,16 +23,13 @@ class ClassMethodBehaviorAuthority:
     def from_declaration(cls, context: ClassBehaviorProofContext, method: ast.FunctionDef | ast.AsyncFunctionDef) -> ClassMethodBehaviorAuthority:
         if (safety_profile := ClassMethodPromotionSafetyProfile.from_method(method, context.binding_snapshot, context.class_bound_names, source_lines=context.source_lines)).hazards:
             raise ValueError(f'Method {context.owner.qualname}.{method.name} has ownership-sensitive behavior: {tuple((hazard.value for hazard in safety_profile.hazards))!r}')
-        cls._require_flat_lexical_scope(method)
-        if (unbound := (*(normal_form := ClassBodyNormalForm.of_method(method, context.scope, context.class_bound_names)).unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))):
-            raise ValueError(f'Method {context.owner.qualname}.{method.name} has unresolved global binding {unbound[0]!r}')
-        return cls(normal_form.digest, normal_form)
-    @staticmethod
-    def _require_flat_lexical_scope(method: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for node in ast.walk(method):
             if node is method: continue
             if isinstance(node, _NESTED_METHOD_SCOPES): raise ValueError(f'Method {method.name!r} has a nested lexical scope')
             if isinstance(node, (ast.Global, ast.Import, ast.ImportFrom, ast.Nonlocal)): raise ValueError(f'Method {method.name!r} mutates its lexical binding surface')
+        if (unbound := (*(normal_form := ClassBodyNormalForm.of_method(method, context.scope, context.class_bound_names)).unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))):
+            raise ValueError(f'Method {context.owner.qualname}.{method.name} has unresolved global binding {unbound[0]!r}')
+        return cls(normal_form.digest, normal_form)
 ObsoleteClassAuthorityImport = declare_record('ObsoleteClassAuthorityImport', [('module_name', 'str'), ('imported_name', 'str')])
 
 @dataclass(frozen=True)
@@ -146,7 +143,12 @@ class RedundantClassAuthorityCollapseProof:
         displaced_context = ClassBehaviorProofContext.from_declaration(displaced_module, displaced)
         replacement_context = ClassBehaviorProofContext.from_declaration(replacement_module, replacement)
         if ClassBaseBehaviorAuthority.from_declaration(displaced_context) != ClassBaseBehaviorAuthority.from_declaration(replacement_context): raise ValueError('Class authorities do not have equivalent base mechanics')
-        cls._require_equivalent_methods(displaced_context, replacement_context)
+        displaced_methods = cls._methods_by_name(displaced_context.owner)
+        replacement_methods = cls._methods_by_name(replacement_context.owner)
+        if displaced_methods.keys() != replacement_methods.keys(): raise ValueError('Class authorities do not declare the same method set')
+        for method_name in displaced_methods:
+            if ClassMethodBehaviorAuthority.from_declaration(displaced_context, displaced_methods[method_name]) != ClassMethodBehaviorAuthority.from_declaration(replacement_context, replacement_methods[method_name]):
+                raise ValueError(f'Class method {method_name!r} does not have equivalent behavior')
         return cls(obsolete_imports=context.obsolete_imports())
     @staticmethod
     def _require_standalone_authority(indexed_class: IndexedClass) -> None:
@@ -155,14 +157,6 @@ class RedundantClassAuthorityCollapseProof:
         if node.decorator_list or node.keywords: raise ValueError(f'Class authority {indexed_class.qualname!r} has class-creation semantics')
         if tuple((statement for statement in node.body if not isinstance(statement, (ast.AsyncFunctionDef, ast.Expr, ast.FunctionDef, ast.Pass)) or (isinstance(statement, ast.Expr) and (not (isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str)))))):
             raise ValueError(f'Class authority {indexed_class.qualname!r} has non-method state')
-    @classmethod
-    def _require_equivalent_methods(cls, displaced_context: ClassBehaviorProofContext, replacement_context: ClassBehaviorProofContext) -> None:
-        displaced_methods = cls._methods_by_name(displaced_context.owner)
-        replacement_methods = cls._methods_by_name(replacement_context.owner)
-        if displaced_methods.keys() != replacement_methods.keys(): raise ValueError('Class authorities do not declare the same method set')
-        for method_name in displaced_methods:
-            if ClassMethodBehaviorAuthority.from_declaration(displaced_context, displaced_methods[method_name]) != ClassMethodBehaviorAuthority.from_declaration(replacement_context, replacement_methods[method_name]):
-                raise ValueError(f'Class method {method_name!r} does not have equivalent behavior')
     @staticmethod
     def _methods_by_name(indexed_class: IndexedClass) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
         methods = tuple((statement for statement in FunctionDefinition.within(indexed_class.node.body)))

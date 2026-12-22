@@ -4,7 +4,7 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Mapping, Sequence, Iterable
 from typing import cast
-from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.patterns import PatternId
@@ -68,11 +68,21 @@ def _handles_decorator_extractor_fn(_target: ast.AST) -> list[str]:
             handled_types.extend((name for arg in node.args if (name := _extract_simple_name(arg))))
     return handled_types
 
-class _LiteralReturnTypeCollector(NonNestedScopeVisitor):
-    def __init__(self) -> None: self.literal_types: list[str] = []
-    def visit_Return(self, node: ast.Return) -> None:
-        for child in ast.iter_child_nodes(node):
-            if (value_collector := _literal_expr_type_probe(child)): self.literal_types.append(value_collector)
+def _literal_return_type_collector(_root):
+    _s_literal_types = []
+    def _visit(_node):
+        match _node:
+            case ast.Return() as node:
+                for child in ast.iter_child_nodes(node):
+                    if (value_collector := _literal_expr_type_probe(child)): _s_literal_types.append(value_collector)
+            case ast.ClassDef() as _node: return
+            case ast.FunctionDef() as _node: return
+            case ast.AsyncFunctionDef() as _node: return
+            case _: visit_children(_node, _visit)
+    if isinstance(_root, ast.AST): _visit(_root)
+    else:
+        for _item in _root: _visit(_item)
+    return _s_literal_types
 
 def _literal_expr_type_probe(_root: ast.AST):
     literal_type: str = ''
@@ -140,64 +150,65 @@ def _dispatch_method_call_probe_fn(_target: ast.AST):
         case ast.Attribute() as node:
             if node.attr not in _DISPATCH_CALL_METHODS: return (is_dispatch_call, is_super_call, receiver_name, constructed_receiver)
             is_dispatch_call = True
-            _recv_probe_is_super_call, _recv_probe_receiver_name, _recv_probe_constructed_receiver = _dispatch_receiver_probe_fn(node.value)
+            _is_super_call = False
+            _receiver_name = ''
+            _constructed_receiver = ''
+            match node.value:
+                case ast.Name() as _node: _receiver_name = _node.id
+                case ast.Attribute() as _node: _receiver_name = _node.attr
+                case ast.Call() as _node:
+                    if (callee := _extract_simple_name(_node.func)) == 'super': _is_super_call = True
+                    elif callee and callee[0].isupper(): _constructed_receiver = callee
+            _recv_probe_is_super_call, _recv_probe_receiver_name, _recv_probe_constructed_receiver = (_is_super_call, _receiver_name, _constructed_receiver)
             is_super_call = _recv_probe_is_super_call
             receiver_name = _recv_probe_receiver_name
             constructed_receiver = _recv_probe_constructed_receiver
     return (is_dispatch_call, is_super_call, receiver_name, constructed_receiver)
-
-def _dispatch_receiver_probe_fn(_target: ast.AST):
-    is_super_call = False
-    receiver_name = ''
-    constructed_receiver = ''
-    match _target:
-        case ast.Name() as node: receiver_name = node.id
-        case ast.Attribute() as node: receiver_name = node.attr
-        case ast.Call() as node:
-            if (callee := _extract_simple_name(node.func)) == 'super': is_super_call = True
-            elif callee and callee[0].isupper(): constructed_receiver = callee
-    return (is_super_call, receiver_name, constructed_receiver)
 
 def _param_type_map(args: ast.arguments) -> dict[str, str]: return {arg.arg: type_name for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs) for ann in ast.iter_child_nodes(arg) if (type_name := _extract_simple_name(cast(ast.expr, ann)))}
 MroDispatchHandlerFact = declare_record('MroDispatchHandlerFact', [('site_key', 'str'), ('class_name', 'str'), ('method_name', 'str'), ('lineno', 'int'), ('handled_types', 'tuple[str, ...]'), ('return_types', 'tuple[str, ...]')])
 MroDispatchClassFact = declare_record('MroDispatchClassFact', [('name', 'str'), ('bases', 'tuple[str, ...]'), ('overrides_dispatch_contract', 'bool'), ('calls_self_dispatch', 'bool'), ('handlers', 'tuple[MroDispatchHandlerFact, ...]')])
 MroDispatchModuleFacts = declare_record('MroDispatchModuleFacts', [('classes', 'tuple[MroDispatchClassFact, ...]', ()), ('external_dispatch_receivers', 'tuple[str, ...]', ())])
 
-class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, module_name: str, class_name: str) -> None:
-        self._module_name = module_name
-        self._class_name = class_name
-        self.attr_types: dict[str, str] = {}
-        self.overrides_dispatch_contract = False
-        self.calls_self_dispatch = False
-        self.external_receivers: list[str] = []
-        self.handlers: list[MroDispatchHandlerFact] = []
-        self.handler_nodes: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        attr_name = _extract_simple_name(node.target)
-        type_name = _extract_simple_name(node.annotation)
-        if attr_name and type_name: self.attr_types[attr_name] = type_name
-    def _visit_method(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if node.name in _DISPATCH_CONTRACT_OVERRIDES: self.overrides_dispatch_contract = True
-        initial_types = dict(self.attr_types)
+def _class_body_inspector(_root, module_name: str, class_name: str):
+    _s_attr_types = {}
+    _s_overrides_dispatch_contract = False
+    _s_calls_self_dispatch = False
+    _s_external_receivers = []
+    _s_handlers = []
+    _s_handler_nodes = []
+    def _h__visit_method(node: ast.FunctionDef | ast.AsyncFunctionDef):
+        nonlocal _s_calls_self_dispatch, _s_overrides_dispatch_contract
+        if node.name in _DISPATCH_CONTRACT_OVERRIDES: _s_overrides_dispatch_contract = True
+        initial_types = dict(_s_attr_types)
         initial_types.update(_param_type_map(node.args))
         _scanner_calls_self_dispatch, _scanner_receiver_types = _dispatch_call_scanner(node.body, in_class_method=True, self_param=node.args.args[0].arg if node.args.args else 'self', initial_types=initial_types)
-        if _scanner_calls_self_dispatch: self.calls_self_dispatch = True
-        self.external_receivers.extend(_scanner_receiver_types)
+        if _scanner_calls_self_dispatch: _s_calls_self_dispatch = True
+        _s_external_receivers.extend(_scanner_receiver_types)
         if not (handled := tuple(dict.fromkeys([_item for decorator in node.decorator_list for _item in _handles_decorator_extractor_fn(decorator)]))): return
         collector = _TypeNameCollector(flatten_unions=True)
         for field_name, field_value in ast.iter_fields(node):
             if field_name == 'returns' and field_value is not None: collector.visit(cast(ast.AST, field_value))
         annotation_arms = tuple(dict.fromkeys(collector.names))
-        collector = _LiteralReturnTypeCollector()
-        for stmt in node.body: collector.visit(stmt)
-        literal_types = tuple(dict.fromkeys(collector.literal_types))
+        _collector_literal_types = _literal_return_type_collector(node.body)
+        literal_types = tuple(dict.fromkeys(_collector_literal_types))
         if not (candidate_returns := tuple(dict.fromkeys((ret for ret in (*annotation_arms, *literal_types) if ret not in _ALLOWED_RETURN_NAMES and len(ret) > 1)))): return
-        site_key = f'{self._module_name}:{node.lineno}:{self._class_name}.{node.name}'
-        self.handlers.append(MroDispatchHandlerFact(site_key=site_key, class_name=self._class_name, method_name=node.name, lineno=node.lineno, handled_types=handled, return_types=candidate_returns))
-        self.handler_nodes.append((node, site_key))
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_method(node)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: del node
+        site_key = f'{module_name}:{node.lineno}:{class_name}.{node.name}'
+        _s_handlers.append(MroDispatchHandlerFact(site_key=site_key, class_name=class_name, method_name=node.name, lineno=node.lineno, handled_types=handled, return_types=candidate_returns))
+        _s_handler_nodes.append((node, site_key))
+    def _visit(_node):
+        nonlocal _s_calls_self_dispatch, _s_overrides_dispatch_contract
+        match _node:
+            case ast.AnnAssign() as node:
+                attr_name = _extract_simple_name(node.target)
+                type_name = _extract_simple_name(node.annotation)
+                if attr_name and type_name: _s_attr_types[attr_name] = type_name
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _h__visit_method(node)
+            case ast.ClassDef() as node:
+                del node
+            case _: visit_children(_node, _visit)
+    for _item in _root: _visit(_item)
+    return (_s_calls_self_dispatch, _s_external_receivers, _s_handler_nodes, _s_handlers, _s_overrides_dispatch_contract)
 
 def _nested_class_dispatch_collector(_roots, parent: _ModuleMroDispatchCollector):
     _parent = parent
@@ -216,11 +227,10 @@ class _ModuleMroDispatchCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.handler_nodes: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         bases = tuple((base_name for base_name in (_extract_simple_name(base) for base in node.bases) if base_name))
-        inspector = _ClassBodyInspector(self._module_name, node.name)
-        for stmt in node.body: inspector.visit(stmt)
-        self.classes.append(MroDispatchClassFact(name=node.name, bases=bases, overrides_dispatch_contract=inspector.overrides_dispatch_contract, calls_self_dispatch=inspector.calls_self_dispatch, handlers=tuple(inspector.handlers)))
-        self.external_receivers.extend(inspector.external_receivers)
-        self.handler_nodes.extend(inspector.handler_nodes)
+        _inspector_calls_self_dispatch, _inspector_external_receivers, _inspector_handler_nodes, _inspector_handlers, _inspector_overrides_dispatch_contract = _class_body_inspector(node.body, self._module_name, node.name)
+        self.classes.append(MroDispatchClassFact(name=node.name, bases=bases, overrides_dispatch_contract=_inspector_overrides_dispatch_contract, calls_self_dispatch=_inspector_calls_self_dispatch, handlers=tuple(_inspector_handlers)))
+        self.external_receivers.extend(_inspector_external_receivers)
+        self.handler_nodes.extend(_inspector_handler_nodes)
         _nested_class_dispatch_collector(node.body, self)
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         _scanner_calls_self_dispatch, _scanner_receiver_types = _dispatch_call_scanner(node.body, in_class_method=False, self_param='', initial_types=_param_type_map(node.args))

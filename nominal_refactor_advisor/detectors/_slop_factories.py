@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children, FunctionDefVisitorMixin
-from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
@@ -38,8 +37,6 @@ def _annotation_simple_name(annotation: ast.expr) -> str: return annotation.id i
 
 def _is_true_constant(expr: ast.expr) -> bool: return isinstance(expr, ast.Constant) and expr.value is True
 
-def _decorator_is_frozen_slotted_dataclass(decorators: Sequence[ast.expr]) -> bool: return any(({kw.arg for kw in dec.keywords if kw.arg in _REQUIRED_DATACLASS_FLAGS and _is_true_constant(kw.value)} >= _REQUIRED_DATACLASS_FLAGS for dec in decorators if not (not isinstance(dec, ast.Call) or _base_simple_name(dec.func) != 'dataclass')))
-
 _HOLLOW_MAX_BODY_STMTS = 3
 _HOLLOW_MAX_BODY_SPAN_LINES = 10
 
@@ -59,16 +56,13 @@ def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool:
         case ast.Constant(): return _is_str_literal_value(expr.value)
     return False
 
-def _method_has_substantive_body(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    if (body := list(method.body)) and _is_docstring_stmt(body[0]): body = body[1:]
-    return False if not body else True if len(body) > _HOLLOW_MAX_BODY_STMTS else True if (body[-1].end_lineno or body[-1].lineno) - body[0].lineno >= _HOLLOW_MAX_BODY_SPAN_LINES else any((is_ast(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.With, ast.AsyncWith, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.FunctionDef, ast.AsyncFunctionDef)) for stmt in body for node in ast.walk(stmt)))
-
 def _stmt_is_substantive_method(stmt: ast.stmt) -> bool:
     match stmt:
-        case ast.FunctionDef() | ast.AsyncFunctionDef(): return _method_has_substantive_body(stmt)
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            if (body := list(stmt.body)) and _is_docstring_stmt(body[0]): body = body[1:]
+            return False if not body else True if len(body) > _HOLLOW_MAX_BODY_STMTS else True if (body[-1].end_lineno or body[-1].lineno) - body[0].lineno >= _HOLLOW_MAX_BODY_SPAN_LINES else any((is_ast(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.With, ast.AsyncWith, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.FunctionDef, ast.AsyncFunctionDef)) for _stmt in body for node in ast.walk(_stmt)))
     return False
 
-def _class_has_substantive_method(cls_node: ast.ClassDef) -> bool: return any((_stmt_is_substantive_method(stmt) for stmt in cls_node.body))
 def _called_simple_name(call: ast.Call) -> str: return func.id if isinstance((func := call.func), ast.Name) else func.attr if isinstance(func, ast.Attribute) else ''
 def _self_attr_name(expr: ast.expr) -> str: return '' if not isinstance(expr, ast.Attribute) or not isinstance(expr.value, ast.Name) else expr.attr if expr.value.id == 'self' else ''
 
@@ -84,7 +78,8 @@ def _delegated_fields_in_methods(methods: Sequence[ast.FunctionDef | ast.AsyncFu
     return tuple(sorted(delegated)) if len(delegated) == 1 else ()
 
 def _wrapper_candidate_from_class(stmt: ast.ClassDef, *, class_symbol: str, file_path: str) -> DelegatingWrapperCandidateRecord | None:
-    if not _decorator_is_frozen_slotted_dataclass(stmt.decorator_list): return None
+    if not any(({kw.arg for kw in dec.keywords if kw.arg in _REQUIRED_DATACLASS_FLAGS and _is_true_constant(kw.value)} >= _REQUIRED_DATACLASS_FLAGS for dec in stmt.decorator_list if not (not isinstance(dec, ast.Call) or _base_simple_name(dec.func) != 'dataclass'))):
+        return None
     field_names: list[str] = []
     field_type_names: list[str] = []
     methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
@@ -94,8 +89,7 @@ def _wrapper_candidate_from_class(stmt: ast.ClassDef, *, class_symbol: str, file
             field_names.append(item.target.id)
             field_type_names.append(ann_name)
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and (not (item.name.startswith('__') and item.name.endswith('__'))): methods.append(item)
-    if len(field_names) != 2 or not methods or (not (delegated_owner_fields := _delegated_fields_in_methods(methods, frozenset(field_names)))): return None
-    return DelegatingWrapperCandidateRecord(class_symbol=class_symbol, location=SourceLocation(file_path, stmt.lineno, stmt.name), field_names=tuple(field_names), field_type_names=tuple(field_type_names), delegated_owner_fields=delegated_owner_fields, non_dunder_method_count=len(methods), is_family_member=bool({_base_simple_name(base) for base in stmt.bases} & _EXCLUDED_BASE_MARKERS) or any((kw.arg == 'declared_name' for kw in stmt.keywords)), class_line_span=max(1, (stmt.end_lineno or stmt.lineno) - stmt.lineno + 1))
+    return None if len(field_names) != 2 or not methods or (not (delegated_owner_fields := _delegated_fields_in_methods(methods, frozenset(field_names)))) else DelegatingWrapperCandidateRecord(class_symbol=class_symbol, location=SourceLocation(file_path, stmt.lineno, stmt.name), field_names=tuple(field_names), field_type_names=tuple(field_type_names), delegated_owner_fields=delegated_owner_fields, non_dunder_method_count=len(methods), is_family_member=bool({_base_simple_name(base) for base in stmt.bases} & _EXCLUDED_BASE_MARKERS) or any((kw.arg == 'declared_name' for kw in stmt.keywords)), class_line_span=max(1, (stmt.end_lineno or stmt.lineno) - stmt.lineno + 1))
 
 _TYPE_REF_NAME_RE = re.compile('\\b_?[A-Z][A-Za-z0-9_]*\\b')
 
@@ -130,7 +124,7 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                     next_stack = (*class_stack, stmt.name)
                     class_symbol = f"{parsed_module.module_name}.{'.'.join(next_stack)}"
                     if any((kw.arg in _OPEN_EXTENSION_KEYWORDS and _is_true_constant(kw.value) for kw in stmt.keywords)): open_ext.append(class_symbol)
-                    if _class_has_substantive_method(stmt): substantive_classes.append(class_symbol)
+                    if any((_stmt_is_substantive_method(stmt) for stmt in stmt.body)): substantive_classes.append(class_symbol)
                     if (candidate := _wrapper_candidate_from_class(stmt, class_symbol=class_symbol, file_path=parsed_module.file_path)) is not None: wrappers.append(candidate)
                     visit_body(stmt.body, next_stack)
         visit_body(parsed_module.module.body, ())

@@ -137,8 +137,7 @@ class _RepoDiskCacheHierarchy:
         return any((anc in root_set for anc in self.class_index.ancestor_symbols(symbol)))
     def inherits_cache_base(self, symbol: str) -> bool:
         classes = self.class_index.classes_by_symbol
-        indexed = classes.get(symbol)
-        return False if indexed is None else True if any((_has_cache_class_suffix(base.rsplit('.', 1)[-1]) for base in indexed.declared_base_names)) else any((_has_cache_class_suffix(classes[anc].simple_name) for anc in self.class_index.ancestor_symbols(symbol) if anc in classes))
+        return False if (indexed := classes.get(symbol)) is None else True if any((_has_cache_class_suffix(base.rsplit('.', 1)[-1]) for base in indexed.declared_base_names)) else any((_has_cache_class_suffix(classes[anc].simple_name) for anc in self.class_index.ancestor_symbols(symbol) if anc in classes))
     def is_concrete_leaf(self, symbol: str) -> bool: return False if (indexed := self.class_index.classes_by_symbol.get(symbol)) is None or indexed.is_abstract else not self.concrete_subclasses_by_base.get(symbol)
 
 def _is_disk_persistence_root(indexed: CompactIndexedClass, fact: ClassCacheFactSite | None, concrete_subs: Sequence[str], facts_by_symbol: dict[str, ClassCacheFactSite]) -> bool:

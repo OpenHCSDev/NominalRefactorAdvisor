@@ -65,16 +65,14 @@ class SiblingOverrideCandidate:
         if self.unordered: raise NeedsInput(f"lookup order of {', '.join((f'`{name}`' for name in self.unordered))} is not proved (a base has no source the scan reads)", NeededInput.PROOF)
         require_static_c3(snapshot, declaring.facts)
         children = tuple((OverlapClass.for_symbol(snapshot, indexed.symbol) for indexed, _ in self.answering))
-        for child in children:
-            if '.' in child.qualname: raise NeedsInput(f'`{child.qualname}` is nested inside another class; declaring an intermediate base needs top-level sibling classes', NeededInput.SOURCE_CHANGE)
+        for child in children: NeedsInput.fail_if('.' in child.qualname, f'`{child.qualname}` is nested inside another class; declaring an intermediate base needs top-level sibling classes', NeededInput.SOURCE_CHANGE)
         restated = tuple((RestatedDeclarations.require(snapshot, children[0], child, (member_name,)) for child in children))
         if '.' in (rebase := cls._select_rebase(snapshot, verdicts, declaring, children)).parent.qualname: raise NeedsInput(f'`{rebase.parent.qualname}` is nested inside another class', NeededInput.SOURCE_CHANGE)
         require_static_c3(snapshot, rebase.parent.facts)
         rebase.require_parent_safe(snapshot)
         placement, parent_spelling = cls._select_placement(snapshot, rebase, children, base_name)
         for child in children:
-            if PythonSourcePathPolicy.crosses_test_to_production_boundary(child.file_path, placement.anchor.file_path):
-                raise NeedsInput(f'test-module subclass `{child.qualname}` in {child.file_path} cannot declare shared base `{base_name}` in production module {placement.anchor.file_path}', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(PythonSourcePathPolicy.crosses_test_to_production_boundary(child.file_path, placement.anchor.file_path), f'test-module subclass `{child.qualname}` in {child.file_path} cannot declare shared base `{base_name}` in production module {placement.anchor.file_path}', NeededInput.SOURCE_CHANGE)
         cls._require_base_name_unbound(snapshot, base_name, placement, children)
         creation_keywords = _creation_keywords_for_intermediate(snapshot, rebase.parent, moved_members=frozenset({member_name}))
         lifted_index, annotation_plan = SiblingOverrideMove.select_lifted_choice(snapshot, children, restated, placement.anchor, member_name)
@@ -321,7 +319,8 @@ class _SiblingHeaderSlotAligner(HeaderSlotAligner):
             if len(spellings) <= 1 and (not any((_self_return_form(slot_map[slot], '') is None for slot_map in self._annotations_by_index if slot in slot_map))): return
             if (actual := self._snapshot.module_binding_proof.reference_or_builtin_witness_at(self._snapshot.parsed_module_for_source_path(self._destination.file_path), ast.Name(id='Self', ctx=ast.Load()), line=self._destination.node.lineno)) is None:
                 self.imports_typing_self = True
-            elif not is_typing_self_qualified_name(actual.qualified_name): raise NeedsInput(f'`Self` is bound to `{actual.qualified_name}` in {self._destination.file_path}, not `typing.Self`', NeededInput.SOURCE_CHANGE)
+            else:
+                NeedsInput.fail_if(not is_typing_self_qualified_name(actual.qualified_name), f'`Self` is bound to `{actual.qualified_name}` in {self._destination.file_path}, not `typing.Self`', NeededInput.SOURCE_CHANGE)
             self.overrides.append((slot, aligned))
             return
         if len(spellings) <= 1: return
@@ -509,8 +508,7 @@ class SiblingOverrideLift(SiblingOverrideMove):
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, home_target, member_name: str) -> SiblingOverrideLift:
         home = OverlapClass.require(snapshot, home_target)
-        if member_name.startswith('__') and member_name.endswith('__'):
-            raise NeedsInput(f'`{home.qualname}.{member_name}` is a dunder member, which class creation and decorators treat by name: NRA needs a proof that lifting it leaves each class unchanged', NeededInput.PROOF)
+        NeedsInput.fail_if(member_name.startswith('__') and member_name.endswith('__'), f'`{home.qualname}.{member_name}` is a dunder member, which class creation and decorators treat by name: NRA needs a proof that lifting it leaves each class unchanged', NeededInput.PROOF)
         verdicts = snapshot.class_overlap_verdicts
         if len((matches := [candidate for candidate in sibling_override_candidates(verdicts) if candidate.home is not None and candidate.home.symbol == home.symbol and (candidate.name == member_name)])) != 1:
             raise NeedsInput(f'expected one sibling-override group for `{home.qualname}.{member_name}`, found {len(matches)}', NeededInput.SOURCE_CHANGE)
@@ -519,14 +517,31 @@ class SiblingOverrideLift(SiblingOverrideMove):
         home_ancestry = require_static_c3(snapshot, home.facts)
         children = tuple((OverlapClass.for_symbol(snapshot, indexed.symbol) for indexed, _line in candidate.answering))
         for child in children:
-            if PythonSourcePathPolicy.crosses_test_to_production_boundary(child.file_path, home.file_path):
-                raise NeedsInput(f'test-module subclass `{child.qualname}` in {child.file_path} cannot lift `{member_name}` onto production class `{home.qualname}` in {home.file_path}', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(PythonSourcePathPolicy.crosses_test_to_production_boundary(child.file_path, home.file_path), f'test-module subclass `{child.qualname}` in {child.file_path} cannot lift `{member_name}` onto production class `{home.qualname}` in {home.file_path}', NeededInput.SOURCE_CHANGE)
         restated = tuple((RestatedDeclarations.require(snapshot, children[0], child, (member_name,)) for child in children))
         lifted_index, annotation_plan = cls.select_lifted_choice(snapshot, children, restated, home, member_name)
         first = restated[lifted_index]
         first.require_no_owner_bound_values(snapshot)
         placement = cls._require_home_placement(snapshot, verdicts, candidate, home, member_name)
-        cls._require_mro_and_descendants_safe(snapshot, verdicts, candidate, home, children, member_name, lifted_is_property=any((_is_property_statement(statement) for statement in first.statements)))
+        lifted_is_property = any((_is_property_statement(statement) for statement in first.statements))
+        answering_symbols = frozenset((_child.symbol for _child in children))
+        for _child in children:
+            if home.symbol not in (_order := verdicts.linearized(_child.symbol)): raise NeedsInput(f"`{home.qualname}` is not in `{_child.qualname}`'s MRO", NeededInput.PROOF)
+            if (intervening := next_binder(verdicts, _order[1:_order.index(home.symbol)], member_name)) is not None:
+                raise NeedsInput(f'`{intervening}` binds `{member_name}` between `{_child.qualname}` and `{home.qualname}`', NeededInput.PROOF)
+        bodies = verdicts.bodies
+        for desc_symbol in verdicts.class_index.descendant_symbols(home.symbol):
+            if desc_symbol in answering_symbols: continue
+            desc = OverlapClass.for_symbol(snapshot, desc_symbol)
+            require_static_c3(snapshot, desc.facts)
+            if home.symbol not in (_order := verdicts.linearized(desc_symbol)): continue
+            before_home = _order[:_order.index(home.symbol)]
+            if any((symbol in answering_symbols for symbol in before_home)): continue
+            if (binder := next_binder(verdicts, before_home, member_name)) is None:
+                if _remains_abstract_after_lift(verdicts, _order, member_name): continue
+                raise NeedsInput(f'`{desc.qualname}` inherits from `{home.qualname}` without overriding `{member_name}`', NeededInput.PROOF)
+            binder_decl = bodies.declarations_of(binder).get(member_name)
+            NeedsInput.fail_if(lifted_is_property and binder_decl is not None and binder_decl.kind.is_field, f'`{desc.qualname}` binds `{member_name}` as a dataclass field, which a property on `{home.qualname}` would shadow', NeededInput.PROOF)
         names = frozenset((member_name,))
         for child, restatement in zip(children, restated):
             ancestry = require_static_c3(snapshot, child.facts)
@@ -557,8 +572,7 @@ class SiblingOverrideLift(SiblingOverrideMove):
             else: remaining_abstract |= abstract_names
         if remaining_abstract: return
         _, models = home_proof._walk_metaclasses(home_proof.metaclasses())
-        if AUTO_REGISTER_META in models or ABSTRACT_HOOKS_META in models:
-            raise NeedsInput(f'replacing `@abstractmethod` `{home.qualname}.{member_name}` makes `{home.qualname}` concrete, changing registration under `{AUTO_REGISTER_META}`', NeededInput.PROOF)
+        NeedsInput.fail_if(AUTO_REGISTER_META in models or ABSTRACT_HOOKS_META in models, f'replacing `@abstractmethod` `{home.qualname}.{member_name}` makes `{home.qualname}` concrete, changing registration under `{AUTO_REGISTER_META}`', NeededInput.PROOF)
         for code, _roles in home_proof.creation_code():
             for node in ast.walk(code.node):
                 match node:
@@ -567,7 +581,7 @@ class SiblingOverrideLift(SiblingOverrideMove):
     @classmethod
     def _require_home_placement(cls, snapshot: CodemodSourceSnapshot, verdicts: ClassOverlapVerdicts, candidate: SiblingOverrideCandidate, home: OverlapClass, member_name: str) -> HomePlacement:
         if home.symbol != candidate.declaring.symbol:
-            if member_name in home.bound_names: raise NeedsInput(f'`{home.qualname}` already binds `{member_name}`', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(member_name in home.bound_names, f'`{home.qualname}` already binds `{member_name}`', NeededInput.SOURCE_CHANGE)
             if not candidate.unanswered: cls._require_home_not_directly_used(snapshot, candidate, home, member_name)
             return InsertIntoHome()
         if len((statements := [statement for statement in home.node.body if member_name in declared_names(statement)])) != 1:
@@ -575,14 +589,18 @@ class SiblingOverrideLift(SiblingOverrideMove):
         stub, = statements
         if member_name in home.facts.abstract_method_names and isinstance(stub, (ast.FunctionDef, ast.AsyncFunctionDef)): return ReplaceHomeStub(stub)
         if isinstance(stub, ast.AnnAssign) and (not optional_values(stub)):
-            if home.facts.dataclass_declaration.generates_construction and (not _is_classvar_annotation(stub.annotation)):
-                raise NeedsInput(f'`{home.qualname}.{member_name}` is a dataclass field, not an abstract contract', NeededInput.PROOF)
+            NeedsInput.fail_if(home.facts.dataclass_declaration.generates_construction and (not _is_classvar_annotation(stub.annotation)), f'`{home.qualname}.{member_name}` is a dataclass field, not an abstract contract', NeededInput.PROOF)
             return ReplaceHomeStub(stub)
         if isinstance(stub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Assign, ast.AnnAssign)):
             if isinstance(stub, ast.AnnAssign) and home.facts.dataclass_declaration.generates_construction and (not _is_classvar_annotation(stub.annotation)):
                 raise NeedsInput(f'`{home.qualname}.{member_name}` is a dataclass field, not an abstract contract', NeededInput.PROOF)
             cls._require_home_not_directly_used(snapshot, candidate, home, member_name, allow_abstract_home=False)
-            cls._require_no_super_calls_on_member(snapshot, verdicts, home, member_name)
+            for desc_symbol in verdicts.class_index.descendant_symbols(home.symbol):
+                desc = OverlapClass.for_symbol(snapshot, desc_symbol)
+                for node in ast.walk(desc.node):
+                    match node:
+                        case ast.Attribute(attr=attr, value=ast.Call(func=ast.Name(id='super'))) if attr == member_name:
+                            raise NeedsInput(f'{desc.file_path}:{node.lineno} calls `super().{member_name}` in `{desc.qualname}`, which reads `{home.qualname}.{member_name}`', NeededInput.PROOF)
             return ReplaceHomeStub(stub)
         raise NeedsInput(f'`{home.qualname}.{member_name}` is a concrete declaration; NRA needs a proof that replacing it leaves every consumer unchanged', NeededInput.PROOF)
     @staticmethod
@@ -592,35 +610,6 @@ class SiblingOverrideLift(SiblingOverrideMove):
         for site in ClassReferenceSites(snapshot, frozenset((home.symbol,))).sites:
             if not (site.is_base or site.is_annotation or site.role in allowed_roles):
                 raise NeedsInput(f'{site.source.file_path}:{site.node.lineno} uses `{home.qualname}` directly, which currently inherits `{candidate.declaring.qualname}.{member_name}`', NeededInput.OWNER_PICK)
-    @staticmethod
-    def _require_no_super_calls_on_member(snapshot: CodemodSourceSnapshot, verdicts: ClassOverlapVerdicts, home: OverlapClass, member_name: str) -> None:
-        for desc_symbol in verdicts.class_index.descendant_symbols(home.symbol):
-            desc = OverlapClass.for_symbol(snapshot, desc_symbol)
-            for node in ast.walk(desc.node):
-                match node:
-                    case ast.Attribute(attr=attr, value=ast.Call(func=ast.Name(id='super'))) if attr == member_name:
-                        raise NeedsInput(f'{desc.file_path}:{node.lineno} calls `super().{member_name}` in `{desc.qualname}`, which reads `{home.qualname}.{member_name}`', NeededInput.PROOF)
-    @classmethod
-    def _require_mro_and_descendants_safe(cls, snapshot: CodemodSourceSnapshot, verdicts: ClassOverlapVerdicts, candidate: SiblingOverrideCandidate, home: OverlapClass, children: tuple[OverlapClass, ...], member_name: str, *, lifted_is_property: bool) -> None:
-        answering_symbols = frozenset((child.symbol for child in children))
-        for child in children:
-            if home.symbol not in (order := verdicts.linearized(child.symbol)): raise NeedsInput(f"`{home.qualname}` is not in `{child.qualname}`'s MRO", NeededInput.PROOF)
-            if (intervening := next_binder(verdicts, order[1:order.index(home.symbol)], member_name)) is not None:
-                raise NeedsInput(f'`{intervening}` binds `{member_name}` between `{child.qualname}` and `{home.qualname}`', NeededInput.PROOF)
-        bodies = verdicts.bodies
-        for desc_symbol in verdicts.class_index.descendant_symbols(home.symbol):
-            if desc_symbol in answering_symbols: continue
-            desc = OverlapClass.for_symbol(snapshot, desc_symbol)
-            require_static_c3(snapshot, desc.facts)
-            if home.symbol not in (order := verdicts.linearized(desc_symbol)): continue
-            before_home = order[:order.index(home.symbol)]
-            if any((symbol in answering_symbols for symbol in before_home)): continue
-            if (binder := next_binder(verdicts, before_home, member_name)) is None:
-                if _remains_abstract_after_lift(verdicts, order, member_name): continue
-                raise NeedsInput(f'`{desc.qualname}` inherits from `{home.qualname}` without overriding `{member_name}`', NeededInput.PROOF)
-            binder_decl = bodies.declarations_of(binder).get(member_name)
-            if lifted_is_property and binder_decl is not None and binder_decl.kind.is_field:
-                raise NeedsInput(f'`{desc.qualname}` binds `{member_name}` as a dataclass field, which a property on `{home.qualname}` would shadow', NeededInput.PROOF)
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         home = self.home
         first = self.lifted_restatement
@@ -874,29 +863,26 @@ def _is_super_init_subclass_call(statement: ast.stmt) -> bool:
         case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__init_subclass__'))): return True
         case _: return False
 
-def _init_subclass_default_falsy_params(hook: ast.FunctionDef) -> tuple[frozenset[str], frozenset[str]]:
-    none_defaults: set[str] = set()
-    falsy_defaults: set[str] = set()
+def _init_subclass_skips_indirect_intermediate(ancestor_node: ast.ClassDef, ancestor_name: str, *, is_direct_parent: bool) -> bool:
+    if (hook := next((stmt for stmt in ancestor_node.body if isinstance(stmt, ast.FunctionDef) and stmt.name == '__init_subclass__'), None)) is None: return True
+    cls_param = hook.args.args[0].arg if hook.args.args else None
+    _none_defaults: set[str] = set()
+    _falsy_defaults: set[str] = set()
     pos_args = hook.args.args
     if hook.args.defaults:
         for arg, default in zip(pos_args[len(pos_args) - len(hook.args.defaults):], hook.args.defaults):
             if isinstance(default, ast.Constant):
                 if default.value is None:
-                    none_defaults.add(arg.arg)
-                    falsy_defaults.add(arg.arg)
-                elif default.value is False: falsy_defaults.add(arg.arg)
+                    _none_defaults.add(arg.arg)
+                    _falsy_defaults.add(arg.arg)
+                elif default.value is False: _falsy_defaults.add(arg.arg)
     for arg, default in zip(hook.args.kwonlyargs, hook.args.kw_defaults):
         if isinstance(default, ast.Constant):
             if default.value is None:
-                none_defaults.add(arg.arg)
-                falsy_defaults.add(arg.arg)
-            elif default.value is False: falsy_defaults.add(arg.arg)
-    return (frozenset(none_defaults), frozenset(falsy_defaults))
-
-def _init_subclass_skips_indirect_intermediate(ancestor_node: ast.ClassDef, ancestor_name: str, *, is_direct_parent: bool) -> bool:
-    if (hook := next((stmt for stmt in ancestor_node.body if isinstance(stmt, ast.FunctionDef) and stmt.name == '__init_subclass__'), None)) is None: return True
-    cls_param = hook.args.args[0].arg if hook.args.args else None
-    none_defaults, falsy_defaults = _init_subclass_default_falsy_params(hook)
+                _none_defaults.add(arg.arg)
+                _falsy_defaults.add(arg.arg)
+            elif default.value is False: _falsy_defaults.add(arg.arg)
+    none_defaults, falsy_defaults = (frozenset(_none_defaults), frozenset(_falsy_defaults))
     for statement in hook.body:
         if _is_super_init_subclass_call(statement): continue
         match statement:
@@ -1030,21 +1016,17 @@ class SiblingOverrideBaseExtraction(DeclaredIntermediateBaseMixin, SiblingOverri
     parent_spelling: str
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, declaring_target: SourceRewriteTarget, member_name: str, sibling_targets: tuple[SourceRewriteTarget, ...], base_name: str, docstring: str) -> SiblingOverrideBaseExtraction:
-        cls._require_valid_pick(base_name, docstring)
+        NeedsInput.fail_if(not base_name.isidentifier() or keyword_module.iskeyword(base_name), f'`{base_name}` is not a valid class name', NeededInput.OWNER_PICK)
+        cleaned = docstring.strip()
+        NeedsInput.fail_if(not cleaned or any((token in cleaned for token in ('"""', '\\', '\n'))), f'`{base_name}` needs a one-line docstring without triple quotes or backslashes', NeededInput.OWNER_PICK)
         declaring = OverlapClass.require(snapshot, declaring_target)
-        if member_name.startswith('__') and member_name.endswith('__'):
-            raise NeedsInput(f'`{declaring.qualname}.{member_name}` is a dunder member, which class creation and decorators treat by name: NRA needs a proof that lifting it into a new base leaves each class unchanged', NeededInput.PROOF)
+        NeedsInput.fail_if(member_name.startswith('__') and member_name.endswith('__'), f'`{declaring.qualname}.{member_name}` is a dunder member, which class creation and decorators treat by name: NRA needs a proof that lifting it into a new base leaves each class unchanged', NeededInput.PROOF)
         target_symbols = frozenset((OverlapClass.require(snapshot, target).symbol for target in sibling_targets))
         verdicts = snapshot.class_overlap_verdicts
         if len((matches := [cand for cand in sibling_override_candidates(verdicts) if cand.declaring.symbol == declaring.symbol and cand.name == member_name and (frozenset((indexed.symbol for indexed, _ in cand.answering)) == target_symbols)])) != 1:
             raise NeedsInput(f'expected one sibling-override group for `{declaring.qualname}.{member_name}`, found {len(matches)}', NeededInput.SOURCE_CHANGE)
         candidate, = matches
         return candidate.require_no_existing_home(member_name, snapshot, declaring, verdicts, cls, base_name, docstring)
-    @staticmethod
-    def _require_valid_pick(base_name: str, docstring: str) -> None:
-        NeedsInput.fail_if(not base_name.isidentifier() or keyword_module.iskeyword(base_name), f'`{base_name}` is not a valid class name', NeededInput.OWNER_PICK)
-        cleaned = docstring.strip()
-        NeedsInput.fail_if(not cleaned or any((token in cleaned for token in ('"""', '\\', '\n'))), f'`{base_name}` needs a one-line docstring without triple quotes or backslashes', NeededInput.OWNER_PICK)
     @staticmethod
     def _direct_base_expr_for(snapshot: CodemodSourceSnapshot, verdicts: ClassOverlapVerdicts, child: OverlapClass, parent: OverlapClass) -> ast.expr | None:
         if parent.symbol not in verdicts.bases(child.symbol): return None
@@ -1094,12 +1076,10 @@ class SiblingOverrideBaseExtraction(DeclaredIntermediateBaseMixin, SiblingOverri
         for child_index, child in enumerate(children):
             if declaring.symbol not in (old_order := verdicts.linearized(child.symbol)): raise NeedsInput(f"`{declaring.qualname}` is not in `{child.qualname}`'s MRO", NeededInput.PROOF)
             rebased_bases = rebase.new_base_symbols_for(child_index, child, new_symbol, verdicts)
-            if (merged := _c3_merge([*[list(new_mros[b] if b in new_mros else verdicts.linearized(b)) for b in rebased_bases], list(rebased_bases)])) is None:
-                raise NeedsInput(f'inserting `{base_name}` produces an inconsistent C3 MRO for `{child.qualname}`', NeededInput.PROOF)
+            NeedsInput.fail_if((merged := _c3_merge([*[list(new_mros[b] if b in new_mros else verdicts.linearized(b)) for b in rebased_bases], list(rebased_bases)])) is None, f'inserting `{base_name}` produces an inconsistent C3 MRO for `{child.qualname}`', NeededInput.PROOF)
             new_order = (child.symbol, *merged)
-            if tuple((s for s in new_order if s != new_symbol)) != old_order: raise NeedsInput(f"inserting `{base_name}` changes `{child.qualname}`'s MRO order beyond `{member_name}`", NeededInput.PROOF)
-            if (intervening := next_binder(verdicts, new_order[1:new_order.index(new_symbol)], member_name)) is not None:
-                raise NeedsInput(f'`{intervening}` binds `{member_name}` between `{child.qualname}` and `{base_name}`', NeededInput.PROOF)
+            NeedsInput.fail_if(tuple((s for s in new_order if s != new_symbol)) != old_order, f"inserting `{base_name}` changes `{child.qualname}`'s MRO order beyond `{member_name}`", NeededInput.PROOF)
+            NeedsInput.fail_if((intervening := next_binder(verdicts, new_order[1:new_order.index(new_symbol)], member_name)) is not None, f'`{intervening}` binds `{member_name}` between `{child.qualname}` and `{base_name}`', NeededInput.PROOF)
             if lifted_uses_super and (old_intervening := next_binder(verdicts, old_order[1:old_order.index(declaring.symbol)], member_name)) is not None:
                 raise NeedsInput(f'`{old_intervening}` binds `{member_name}` between `{child.qualname}` and `{declaring.qualname}`, and `{member_name}` uses `super`', NeededInput.PROOF)
             new_mros[child.symbol] = new_order
@@ -1108,13 +1088,11 @@ class SiblingOverrideBaseExtraction(DeclaredIntermediateBaseMixin, SiblingOverri
             require_static_c3(snapshot, desc.facts)
             old_order = verdicts.linearized(desc_symbol)
             desc_bases = verdicts.bases(desc_symbol)
-            if (merged := _c3_merge([*[list(new_mros[b] if b in new_mros else verdicts.linearized(b)) for b in desc_bases], list(desc_bases)])) is None:
-                raise NeedsInput(f'inserting `{base_name}` produces an inconsistent C3 MRO for descendant `{desc.qualname}`', NeededInput.PROOF)
+            NeedsInput.fail_if((merged := _c3_merge([*[list(new_mros[b] if b in new_mros else verdicts.linearized(b)) for b in desc_bases], list(desc_bases)])) is None, f'inserting `{base_name}` produces an inconsistent C3 MRO for descendant `{desc.qualname}`', NeededInput.PROOF)
             new_order = (desc_symbol, *merged)
-            if tuple((s for s in new_order if s != new_symbol)) != old_order: raise NeedsInput(f"inserting `{base_name}` changes descendant `{desc.qualname}`'s MRO order", NeededInput.PROOF)
+            NeedsInput.fail_if(tuple((s for s in new_order if s != new_symbol)) != old_order, f"inserting `{base_name}` changes descendant `{desc.qualname}`'s MRO order", NeededInput.PROOF)
             new_mros[desc_symbol] = new_order
-            if lifted_is_property and (binder := next_binder(verdicts, new_order[:new_order.index(new_symbol)], member_name)) is not None and ((binder_decl := bodies.declarations_of(binder).get(member_name)) is not None) and binder_decl.kind.is_field:
-                raise NeedsInput(f'`{desc.qualname}` binds `{member_name}` as a dataclass field, which a property on `{base_name}` would shadow', NeededInput.PROOF)
+            NeedsInput.fail_if(lifted_is_property and (binder := next_binder(verdicts, new_order[:new_order.index(new_symbol)], member_name)) is not None and ((binder_decl := bodies.declarations_of(binder).get(member_name)) is not None) and binder_decl.kind.is_field, f'`{desc.qualname}` binds `{member_name}` as a dataclass field, which a property on `{base_name}` would shadow', NeededInput.PROOF)
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         first = self.lifted_restatement
         documentation = KeptDocumentation(self.children, first.deleted_names)
@@ -1140,7 +1118,7 @@ class SiblingOverrideRebaseOntoHolder:
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, holder_target: SourceRewriteTarget, member_name: str, sibling_targets: tuple[SourceRewriteTarget, ...]) -> SiblingOverrideRebaseOntoHolder:
         holder = OverlapClass.require(snapshot, holder_target)
-        if member_name.startswith('__') and member_name.endswith('__'): raise NeedsInput(f'`{holder.qualname}.{member_name}` is a dunder member, which class creation and decorators treat by name', NeededInput.PROOF)
+        NeedsInput.fail_if(member_name.startswith('__') and member_name.endswith('__'), f'`{holder.qualname}.{member_name}` is a dunder member, which class creation and decorators treat by name', NeededInput.PROOF)
         others = tuple((OverlapClass.require(snapshot, target) for target in sibling_targets))
         answering = frozenset((holder.symbol, *(other.symbol for other in others)))
         verdicts = snapshot.class_overlap_verdicts
@@ -1151,15 +1129,20 @@ class SiblingOverrideRebaseOntoHolder:
         declaring = OverlapClass.for_symbol(snapshot, candidate.declaring.symbol)
         require_static_c3(snapshot, declaring.facts)
         siblings = (holder, *others)
-        for sibling in siblings:
-            if '.' in sibling.qualname: raise NeedsInput(f'`{sibling.qualname}` is nested inside another class', NeededInput.SOURCE_CHANGE)
+        for sibling in siblings: NeedsInput.fail_if('.' in sibling.qualname, f'`{sibling.qualname}` is nested inside another class', NeededInput.SOURCE_CHANGE)
         whole = SiblingOverrideBaseExtraction._select_rebase(snapshot, verdicts, declaring, siblings)
         held = RestatedDeclarations.require(snapshot, holder, holder, (member_name,))
-        cls._require_holder_is_parent_and_member(verdicts, holder, whole, held)
+        NeedsInput.fail_if(tuple(verdicts.bases(holder.symbol)) != (whole.parent.symbol,) or not whole.replaces_parent_for(0), f'`{holder.qualname}` inherits more than `{whole.parent.qualname}`, which a sibling rebased onto it would also inherit', NeededInput.PROOF)
+        NeedsInput.fail_if(holder.node.decorator_list or holder.node.keywords, f'`{holder.qualname}` is decorated or takes class keywords, which a sibling rebased onto it would also receive', NeededInput.PROOF)
+        if len(holder.node.body) != int(ast.get_docstring(holder.node, clean=False) is not None) + len(held.written_statements):
+            raise NeedsInput(f'`{holder.qualname}` declares more than `{held.names[0]}`, which a sibling rebased onto it would also inherit', NeededInput.PROOF)
         rebase = SiblingBaseRebase(whole.parent, whole.children_rebases[1:])
         require_static_c3(snapshot, rebase.parent.facts)
         rebase.require_parent_safe(snapshot)
-        cls._require_holder_only_inherited(snapshot, holder, others)
+        for site in ClassReferenceSites(snapshot, frozenset((holder.symbol,))).sites:
+            if not site.is_base: raise NeedsInput(f'{site.location} reads `{holder.qualname}`, which would then also hold the siblings rebased onto it', NeededInput.PROOF)
+        for _other in others:
+            NeedsInput.fail_if(PythonSourcePathPolicy.crosses_test_to_production_boundary(holder.file_path, _other.file_path), f'production class `{_other.qualname}` cannot inherit test-module class `{holder.qualname}`', NeededInput.SOURCE_CHANGE)
         if _creation_keywords_for_intermediate(snapshot, rebase.parent, moved_members=frozenset((member_name,))):
             raise NeedsInput(f'`{rebase.parent.qualname}` registers its subclasses, and rebasing onto `{holder.qualname}` would register them beneath it', NeededInput.PROOF)
         _require_intermediate_init_subclass_safe(snapshot, rebase.parent, ())
@@ -1171,20 +1154,6 @@ class SiblingOverrideRebaseOntoHolder:
         copies = RebasedSiblingCopies(rebase, restated)
         copies.require_deletable(snapshot, verdicts, member_name)
         return cls(holder=holder, member_name=member_name, copies=copies)
-    @staticmethod
-    def _require_holder_is_parent_and_member(verdicts: ClassOverlapVerdicts, holder: OverlapClass, rebase: SiblingBaseRebase, held: RestatedDeclarations) -> None:
-        if tuple(verdicts.bases(holder.symbol)) != (rebase.parent.symbol,) or not rebase.replaces_parent_for(0):
-            raise NeedsInput(f'`{holder.qualname}` inherits more than `{rebase.parent.qualname}`, which a sibling rebased onto it would also inherit', NeededInput.PROOF)
-        if holder.node.decorator_list or holder.node.keywords: raise NeedsInput(f'`{holder.qualname}` is decorated or takes class keywords, which a sibling rebased onto it would also receive', NeededInput.PROOF)
-        if len(holder.node.body) != int(ast.get_docstring(holder.node, clean=False) is not None) + len(held.written_statements):
-            raise NeedsInput(f'`{holder.qualname}` declares more than `{held.names[0]}`, which a sibling rebased onto it would also inherit', NeededInput.PROOF)
-    @staticmethod
-    def _require_holder_only_inherited(snapshot: CodemodSourceSnapshot, holder: OverlapClass, others: tuple[OverlapClass, ...]) -> None:
-        for site in ClassReferenceSites(snapshot, frozenset((holder.symbol,))).sites:
-            if not site.is_base: raise NeedsInput(f'{site.location} reads `{holder.qualname}`, which would then also hold the siblings rebased onto it', NeededInput.PROOF)
-        for other in others:
-            if PythonSourcePathPolicy.crosses_test_to_production_boundary(holder.file_path, other.file_path):
-                raise NeedsInput(f'production class `{other.qualname}` cannot inherit test-module class `{holder.qualname}`', NeededInput.SOURCE_CHANGE)
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         others = tuple((restatement.restating for restatement in self.copies.restated))
         name = self.holder.facts.simple_name

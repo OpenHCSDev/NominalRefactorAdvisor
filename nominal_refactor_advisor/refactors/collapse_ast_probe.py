@@ -14,13 +14,12 @@ from nominal_refactor_advisor.semantic_match import as_ast, attribute_name, coll
 _CAMEL_1 = re.compile('(.)([A-Z][a-z]+)')
 _CAMEL_2 = re.compile('([a-z0-9])([A-Z])')
 _AST_NODE_TYPES: frozenset[str] = frozenset((name for name in dir(ast) if name and name[0].isupper()))
-_SHALLOW_BASE_NAMES: frozenset[str] = frozenset({'ShallowAstNodeProbe', '_TupleDescentProbe'})
-_VISITOR_BASE_NAMES: frozenset[str] = frozenset({'ast.NodeVisitor', 'NodeVisitor', 'AstNodeVisitor'})
+_SHALLOW_BASE_NAMES: frozenset[str] = frozenset({'ShallowAstNodeProbe', '_TupleDescentProbe', '_ShallowNodeProbe', '_ShallowNodeVisitor'})
+_VISITOR_BASE_NAMES: frozenset[str] = frozenset({'ast.NodeVisitor', 'NodeVisitor', 'AstNodeVisitor', 'NonNestedScopeVisitor'})
+_VISITOR_MIXIN_BASE_NAMES: frozenset[str] = frozenset({'FunctionDefVisitorMixin', 'object'})
 _LEAF_AST_TYPES: frozenset[str] = frozenset({'Name', 'Constant', 'Import', 'ImportFrom', 'Pass', 'Break', 'Continue', 'Global', 'Nonlocal'})
 
 def _camel_to_snake(name: str) -> str: return f"_{_CAMEL_2.sub('\\1_\\2', _CAMEL_1.sub('\\1_\\2', name.lstrip('_'))).lower()}"
-
-def _base_spelling(expr: ast.expr) -> str: return bare if (bare := name_id(expr)) is not None else f'{owner}.{attr.attr}' if (attr := as_ast(expr, ast.Attribute)) is not None and (owner := name_id(attr.value)) is not None else ''
 
 def _is_noop_generic_visit(fn: ast.FunctionDef) -> bool:
     return True if not (body := statements_after_docstring(fn.body)) else False if len(body) != 1 else True if is_ast((stmt := body[0]), ast.Pass) or is_ast(stmt, ast.Delete) or ((ret := as_ast(stmt, ast.Return)) is not None and (ret.value is None or is_none_constant(ret.value))) else (expr_stmt := as_ast(stmt, ast.Expr)) is not None and is_ast(expr_stmt.value, ast.Constant)
@@ -95,10 +94,13 @@ def _render_handler_body(raw_stmts: Sequence[ast.stmt], vparam: str, res_attr: s
     return lines
 
 def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
-    if cls_node.decorator_list or cls_node.keywords or len(cls_node.bases) != 1: return None
-    base_name = _base_spelling(cls_node.bases[0])
-    is_visitor_base = base_name in _VISITOR_BASE_NAMES
-    if not base_name in _SHALLOW_BASE_NAMES and (not is_visitor_base): return None
+    if cls_node.decorator_list or cls_node.keywords or not cls_node.bases: return None
+    base_names = tuple((bare if (bare := name_id(expr)) is not None else f'{owner}.{_attr.attr}' if (_attr := as_ast(expr, ast.Attribute)) is not None and (owner := name_id(_attr.value)) is not None else '' for expr in cls_node.bases))
+    if any((bn not in (_SHALLOW_BASE_NAMES | _VISITOR_BASE_NAMES | _VISITOR_MIXIN_BASE_NAMES) for bn in base_names)): return None
+    is_shallow_base = any((bn in _SHALLOW_BASE_NAMES for bn in base_names))
+    is_visitor_base = (not is_shallow_base) and any((bn in _VISITOR_BASE_NAMES for bn in base_names))
+    if not is_shallow_base and not is_visitor_base: return None
+    has_func_mixin = 'FunctionDefVisitorMixin' in base_names
     init_fn: ast.FunctionDef | None = None
     generic_visit_fn: ast.FunctionDef | None = None
     visit_fns: list[tuple[str, ast.FunctionDef]] = []
@@ -127,6 +129,9 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
             class_default_attrs.append((cname, assign.value, None))
             continue
         return None
+    if has_func_mixin and any((an == 'FunctionDef' for an, _ in visit_fns)) and not any((an == 'AsyncFunctionDef' for an, _ in visit_fns)):
+        fdef_fn = next((vfn for an, vfn in visit_fns if an == 'FunctionDef'))
+        visit_fns.append(('AsyncFunctionDef', fdef_fn))
     if not visit_fns or any((n.id == cls_node.name for _, vfn in visit_fns for n in collect_ast_nodes(vfn, ast.Name))): return None
     if is_visitor_base and generic_visit_fn is None:
         if other_methods: return None
@@ -159,7 +164,7 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
                 default_attrs = [d for d in default_attrs if d[0] != attr]
                 default_attrs.append((attr, val, ann_src))
         if len(stored_params) != len(raw_init_params): return None
-    if len(default_attrs) > 6: return None
+    if len(default_attrs) > 16: return None
     allowed_attrs = frozenset([*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs)])
     for _, vfn in visit_fns:
         if len(vfn.args.args) != 2 or vfn.args.kwonlyargs or vfn.args.vararg or vfn.args.kwarg or _has_self_visit_call(vfn) or _has_super_or_cls_self_escape(vfn, allowed_attrs): return None
@@ -167,7 +172,26 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
     if not default_attrs:
         if len(stored_params) != 1 or classmethod_fns or other_methods: return None
         p_name, p_ann, p_attr = stored_params[0]
-        return _build_mutating_probe_plan(cls_node, visit_fns, p_name, p_ann, p_attr)
+        if (_helper_name := _camel_to_snake(cls_node.name)).endswith('_probe'): _helper_name = _helper_name[:-len('_probe')]
+        _helper_name = f'{_helper_name}_probe'
+        p_decl = f'{p_name}: {p_ann}' if p_ann else p_name
+        _attr_map = {p_attr: p_name}
+        if len(visit_fns) == 1:
+            _ast_type_name, _vfn = visit_fns[0]
+            _vparam = _vfn.args.args[1].arg
+            rewritten_stmts = _rewrite_self_attrs_in_stmt_src(statements_after_docstring(_vfn.body), _attr_map)
+            _lines = [f'def {_helper_name}(node: ast.AST, {p_decl}) -> None:', f'    {_vparam} = as_ast(node, ast.{_ast_type_name})', f'    if {_vparam} is None:', '        return']
+            for rs in rewritten_stmts: _lines.extend((f'    {subline}' for subline in rs.splitlines()))
+            return _ProbePlan(class_name=cls_node.name, mode='single_fn', ast_type_name=_ast_type_name, result_attr='', result_attrs=(), getter_methods=frozenset(), default_expr_src='None', init_params=((p_name, p_ann, p_attr),), mutates_param_attr=p_attr, needed_semantic_imports=frozenset({'as_ast'}), needs_singledispatch=False, helper_name=_helper_name, helper_source='\n'.join(_lines), classmethods=(), list_mode=False)
+        _lines = ['@singledispatch', f'def {_helper_name}(node: ast.AST, {p_decl}) -> None:', f'    del node, {p_name}']
+        for _ast_type_name, _vfn in visit_fns:
+            _vparam = _vfn.args.args[1].arg
+            rewritten_stmts = _rewrite_self_attrs_in_stmt_src(statements_after_docstring(_vfn.body), _attr_map)
+            _lines.append('')
+            _lines.append(f'@{_helper_name}.register(ast.{_ast_type_name})')
+            _lines.append(f'def {_helper_name}_{_ast_type_name.lower()}({_vparam}: ast.{_ast_type_name}, {p_decl}) -> None:')
+            for rs in rewritten_stmts: _lines.extend((f'    {subline}' for subline in rs.splitlines()))
+        return _ProbePlan(class_name=cls_node.name, mode='singledispatch_fn', ast_type_name='', result_attr='', result_attrs=(), getter_methods=frozenset(), default_expr_src='None', init_params=((p_name, p_ann, p_attr),), mutates_param_attr=p_attr, needed_semantic_imports=frozenset(), needs_singledispatch=True, helper_name=_helper_name, helper_source='\n'.join(_lines), classmethods=(), list_mode=False)
     res_attr, default_expr, res_ann = default_attrs[0]
     default_src = ast.unparse(default_expr)
     getter_names: list[str] = []
@@ -272,10 +296,9 @@ def _build_multi_attr_probe_plan(cls_node: ast.ClassDef, visit_fns: list[tuple[s
     return _ProbePlan(class_name=cls_node.name, mode='multi_attr_fn', ast_type_name='', result_attr='', result_attrs=res_attrs, getter_methods=frozenset(), default_expr_src=default_tuple_expr, init_params=tuple(stored_params), mutates_param_attr=None, needed_semantic_imports=frozenset(), needs_singledispatch=True, helper_name=helper_name, helper_source='\n'.join(lines), classmethods=(), list_mode=False)
 
 def _inspect_dfs_visitor(cls_node: ast.ClassDef, init_fn: ast.FunctionDef | None, visit_fns: list[tuple[str, ast.FunctionDef]], class_default_attrs: list[tuple[str, ast.expr, str | None]], classmethod_fns: list[ast.FunctionDef]) -> _ProbePlan | None:
-    if len(visit_fns) != 1 or classmethod_fns: return None
-    ast_type_name, vfn = visit_fns[0]
-    if len(vfn.args.args) != 2 or vfn.args.kwonlyargs or vfn.args.vararg or vfn.args.kwarg: return None
-    vparam = vfn.args.args[1].arg
+    if not visit_fns: return None
+    for _, vfn in visit_fns:
+        if len(vfn.args.args) != 2 or vfn.args.kwonlyargs or vfn.args.vararg or vfn.args.kwarg: return None
     stored_params: list[tuple[str, str | None, str]] = []
     default_attrs: list[tuple[str, ast.expr, str | None]] = list(class_default_attrs)
     if init_fn is not None:
@@ -303,19 +326,30 @@ def _inspect_dfs_visitor(cls_node: ast.ClassDef, init_fn: ast.FunctionDef | None
                 default_attrs = [d for d in default_attrs if d[0] != attr]
                 default_attrs.append((attr, val, ann_src))
         if len(stored_params) != len(raw_init_params): return None
-    if not default_attrs or len(default_attrs) > 4 or _has_super_or_cls_self_escape(vfn, frozenset([*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs), 'generic_visit'])) or (not (vbody := list(statements_after_docstring(vfn.body)))):
-        return None
-    is_leaf = ast_type_name in _LEAF_AST_TYPES
-    if _is_self_generic_visit_call(vbody[-1], vparam): core_stmts = vbody[:-1]
-    elif is_leaf: core_stmts = vbody
-    else: return None
-    for st in core_stmts:
-        if _has_self_visit_call(st) or (not is_leaf and _has_return_stmt([st])): return None
-    if not core_stmts: return None
-    if is_leaf and _has_return_stmt(core_stmts):
+    allowed = frozenset([*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs), 'generic_visit'])
+    if not default_attrs or len(default_attrs) > 16: return None
+    parsed_cms: list[_ClassMethodWrapper] = []
+    if classmethod_fns:
+        if len(default_attrs) != 1: return None
+        for cm in classmethod_fns:
+            if (parsed_cm := _parse_classmethod_wrapper(cm, default_attrs[0][0], len(stored_params))) is None: return None
+            parsed_cms.append(parsed_cm)
+    checked_handlers: list[tuple[str, str, list[ast.stmt]]] = []
+    for ast_type_name, vfn in visit_fns:
+        vparam = vfn.args.args[1].arg
+        if _has_super_or_cls_self_escape(vfn, allowed) or not (vbody := list(statements_after_docstring(vfn.body))): return None
+        is_leaf = ast_type_name in _LEAF_AST_TYPES
+        if _is_self_generic_visit_call(vbody[-1], vparam): core_stmts = vbody[:-1]
+        elif is_leaf: core_stmts = vbody
+        else: return None
         for st in core_stmts:
-            for loop in (*collect_ast_nodes(st, ast.For), *collect_ast_nodes(st, ast.While)):
-                if collect_ast_nodes(loop, ast.Return): return None
+            if _has_self_visit_call(st) or (not is_leaf and _has_return_stmt([st])): return None
+        if not core_stmts: return None
+        if is_leaf and _has_return_stmt(core_stmts):
+            for st in core_stmts:
+                for loop in (*collect_ast_nodes(st, ast.For), *collect_ast_nodes(st, ast.While)):
+                    if collect_ast_nodes(loop, ast.Return): return None
+        checked_handlers.append((ast_type_name, vparam, core_stmts))
     helper_name = _camel_to_snake(cls_node.name)
     res_attrs = tuple((a for a, _, _ in default_attrs))
     single_attr = len(res_attrs) == 1
@@ -332,37 +366,22 @@ def _inspect_dfs_visitor(cls_node: ast.ClassDef, init_fn: ast.FunctionDef | None
         def visit_Return(self, node: ast.Return) -> ast.AST:
             self.generic_visit(node)
             return ast.Continue() if node.value is None else node
-    rewritten_core: list[str] = [ast.unparse(_DfsBodyRewriter().visit(ast.fix_missing_locations(ast.parse(ast.unparse(st)).body[0]))) for st in core_stmts]
-    if single_attr:
-        res_a, res_val, res_ann = default_attrs[0]
-        lines = [f"def {helper_name}({sig_str}){(f' -> {res_ann}' if res_ann else '')}:", f"    _result{(f': {res_ann}' if res_ann else '')} = {ast.unparse(res_val)}", f'    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):', *(f'        {sub}' for rs in rewritten_core for sub in rs.splitlines()), '    return _result']
-        default_src = ast.unparse(res_val)
-    else:
-        lines = [f'def {helper_name}({sig_str}):', *(f"    _r_{a}{(f': {ann}' if ann else '')} = {ast.unparse(val)}" for a, val, ann in default_attrs), f'    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):', *(f'        {sub}' for rs in rewritten_core for sub in rs.splitlines()), f"    return ({', '.join((f'_r_{a}' for a in res_attrs))})"]
-        default_src = f"({', '.join((ast.unparse(val) for _, val, _ in default_attrs))})"
-    return _ProbePlan(class_name=cls_node.name, mode='dfs_fn', ast_type_name=ast_type_name, result_attr=res_attrs[0] if single_attr else '', result_attrs=res_attrs, getter_methods=frozenset(), default_expr_src=default_src, init_params=tuple(stored_params), mutates_param_attr=None, needed_semantic_imports=frozenset({'iter_ast_nodes'}), needs_singledispatch=False, helper_name=helper_name, helper_source='\n'.join(lines), classmethods=(), list_mode=single_attr and _is_empty_list_expr(default_attrs[0][1]))
-
-def _build_mutating_probe_plan(cls_node: ast.ClassDef, visit_fns: list[tuple[str, ast.FunctionDef]], p_name: str, p_ann: str | None, p_attr: str) -> _ProbePlan | None:
-    if (helper_name := _camel_to_snake(cls_node.name)).endswith('_probe'): helper_name = helper_name[:-len('_probe')]
-    helper_name = f'{helper_name}_probe'
-    p_decl = f'{p_name}: {p_ann}' if p_ann else p_name
-    attr_map = {p_attr: p_name}
-    if len(visit_fns) == 1:
-        ast_type_name, vfn = visit_fns[0]
-        vparam = vfn.args.args[1].arg
-        rewritten_stmts = _rewrite_self_attrs_in_stmt_src(statements_after_docstring(vfn.body), attr_map)
-        lines = [f'def {helper_name}(node: ast.AST, {p_decl}) -> None:', f'    {vparam} = as_ast(node, ast.{ast_type_name})', f'    if {vparam} is None:', '        return']
-        for rs in rewritten_stmts: lines.extend((f'    {subline}' for subline in rs.splitlines()))
-        return _ProbePlan(class_name=cls_node.name, mode='single_fn', ast_type_name=ast_type_name, result_attr='', result_attrs=(), getter_methods=frozenset(), default_expr_src='None', init_params=((p_name, p_ann, p_attr),), mutates_param_attr=p_attr, needed_semantic_imports=frozenset({'as_ast'}), needs_singledispatch=False, helper_name=helper_name, helper_source='\n'.join(lines), classmethods=(), list_mode=False)
-    lines = ['@singledispatch', f'def {helper_name}(node: ast.AST, {p_decl}) -> None:', f'    del node, {p_name}']
-    for ast_type_name, vfn in visit_fns:
-        vparam = vfn.args.args[1].arg
-        rewritten_stmts = _rewrite_self_attrs_in_stmt_src(statements_after_docstring(vfn.body), attr_map)
-        lines.append('')
-        lines.append(f'@{helper_name}.register(ast.{ast_type_name})')
-        lines.append(f'def {helper_name}_{ast_type_name.lower()}({vparam}: ast.{ast_type_name}, {p_decl}) -> None:')
-        for rs in rewritten_stmts: lines.extend((f'    {subline}' for subline in rs.splitlines()))
-    return _ProbePlan(class_name=cls_node.name, mode='singledispatch_fn', ast_type_name='', result_attr='', result_attrs=(), getter_methods=frozenset(), default_expr_src='None', init_params=((p_name, p_ann, p_attr),), mutates_param_attr=p_attr, needed_semantic_imports=frozenset(), needs_singledispatch=True, helper_name=helper_name, helper_source='\n'.join(lines), classmethods=(), list_mode=False)
+    init_lines = [f"    _result{(f': {default_attrs[0][2]}' if default_attrs[0][2] else '')} = {ast.unparse(default_attrs[0][1])}"] if single_attr else [f"    _r_{a}{(f': {ann}' if ann else '')} = {ast.unparse(val)}" for a, val, ann in default_attrs]
+    ret_line = '    return _result' if single_attr else f"    return ({', '.join((f'_r_{a}' for a in res_attrs))})"
+    ret_ann = f' -> {default_attrs[0][2]}' if single_attr and default_attrs[0][2] else ''
+    default_src = ast.unparse(default_attrs[0][1]) if single_attr else f"({', '.join((ast.unparse(val) for _, val, _ in default_attrs))})"
+    if len(checked_handlers) == 1:
+        ast_type_name, vparam, core_stmts = checked_handlers[0]
+        rewritten_core = [ast.unparse(_DfsBodyRewriter().visit(ast.fix_missing_locations(ast.parse(ast.unparse(st)).body[0]))) for st in core_stmts]
+        lines = [f'def {helper_name}({sig_str}){ret_ann}:', *init_lines, f'    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):', *(f'        {sub}' for rs in rewritten_core for sub in rs.splitlines()), ret_line]
+        return _ProbePlan(class_name=cls_node.name, mode='dfs_fn', ast_type_name=ast_type_name, result_attr=res_attrs[0] if single_attr else '', result_attrs=res_attrs, getter_methods=frozenset(), default_expr_src=default_src, init_params=tuple(stored_params), mutates_param_attr=None, needed_semantic_imports=frozenset({'iter_ast_nodes'}), needs_singledispatch=False, helper_name=helper_name, helper_source='\n'.join(lines), classmethods=tuple(parsed_cms), list_mode=single_attr and _is_empty_list_expr(default_attrs[0][1]))
+    lines = [f'def {helper_name}({sig_str}){ret_ann}:', *init_lines, '    for _ast_node in ast.walk(root):', '        match _ast_node:']
+    for ast_type_name, vparam, core_stmts in checked_handlers:
+        rewritten_core = [ast.unparse(_DfsBodyRewriter().visit(ast.fix_missing_locations(ast.parse(ast.unparse(st)).body[0]))) for st in core_stmts]
+        lines.append(f'            case ast.{ast_type_name}() as {vparam}:')
+        lines.extend((f'                {sub}' for rs in rewritten_core for sub in rs.splitlines()))
+    lines.append(ret_line)
+    return _ProbePlan(class_name=cls_node.name, mode='dfs_fn', ast_type_name='', result_attr=res_attrs[0] if single_attr else '', result_attrs=res_attrs, getter_methods=frozenset(), default_expr_src=default_src, init_params=tuple(stored_params), mutates_param_attr=None, needed_semantic_imports=frozenset(), needs_singledispatch=False, helper_name=helper_name, helper_source='\n'.join(lines), classmethods=tuple(parsed_cms), list_mode=single_attr and _is_empty_list_expr(default_attrs[0][1]))
 
 def _inspect_simple_collector(cls_node: ast.ClassDef, init_fn: ast.FunctionDef, visit_entry: tuple[str, ast.FunctionDef], classmethod_fns: list[ast.FunctionDef]) -> _ProbePlan | None:
     ast_type_name, vfn = visit_entry
@@ -417,8 +436,7 @@ def _compute_line_starts(source: str) -> tuple[int, ...]:
     return tuple(starts)
 
 def _node_span(line_starts: Sequence[int], node: ast.AST) -> tuple[int, int] | None:
-    expr_or_stmt = as_ast(node, ast.expr) or as_ast(node, ast.stmt)
-    return None if expr_or_stmt is None or expr_or_stmt.end_lineno is None or expr_or_stmt.end_col_offset is None else (_line_col_to_offset(line_starts, expr_or_stmt.lineno, expr_or_stmt.col_offset), _line_col_to_offset(line_starts, expr_or_stmt.end_lineno, expr_or_stmt.end_col_offset))
+    return None if (expr_or_stmt := (as_ast(node, ast.expr) or as_ast(node, ast.stmt))) is None or expr_or_stmt.end_lineno is None or expr_or_stmt.end_col_offset is None else (_line_col_to_offset(line_starts, expr_or_stmt.lineno, expr_or_stmt.col_offset), _line_col_to_offset(line_starts, expr_or_stmt.end_lineno, expr_or_stmt.end_col_offset))
 
 def _collect_caller_rewrites(tree: ast.Module, source: str, cls_node: ast.ClassDef, plan: _ProbePlan) -> list[_SpanReplacement] | None:
     line_starts = _compute_line_starts(source)
@@ -607,12 +625,11 @@ def collapse_probes_in_source(source: str, target_names: frozenset[str] | None=N
 class CollapseShallowAstProbeOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
-        if not (qualname := self.target.qualname) or '.' in qualname: raise NeedsInput('collapse-ast-probe requires a top-level class name', NeededInput.OPERATION)
+        NeedsInput.fail_if(not (qualname := self.target.qualname) or '.' in qualname, 'collapse-ast-probe requires a top-level class name', NeededInput.OPERATION)
         cls_obj = OverlapClass.require(snapshot, self.target)
         parsed_source = snapshot.parsed_module_for_source_path(source_path)
         if (descendants := snapshot.compact_class_index.descendant_symbols(cls_obj.facts.symbol)): raise NeedsInput(f'`{qualname}` has {len(descendants)} subclass(es); not a leaf probe.', NeededInput.PROOF)
-        for mod in snapshot.parsed_modules:
-            if mod.file_path != source_path and qualname in mod.source: raise NeedsInput(f'`{qualname}` is referenced outside `{source_path}` (in `{mod.file_path}`).', NeededInput.PROOF)
+        for mod in snapshot.parsed_modules: NeedsInput.fail_if(mod.file_path != source_path and qualname in mod.source, f'`{qualname}` is referenced outside `{source_path}` (in `{mod.file_path}`).', NeededInput.PROOF)
         updated, collapsed = collapse_probes_in_source(parsed_source.source, target_names=frozenset({qualname}))
         NeedsInput.fail_if(qualname not in collapsed or updated == parsed_source.source, f'`{qualname}` does not match a provable collapsible AST probe pattern.', NeededInput.PROOF)
         return (SourceSpanEdit(file_path=source_path, start_line=1, end_line=len(parsed_source.source.splitlines()), replacement=updated, rationale=self.rationale_text(f'Collapse `{qualname}` AST probe onto direct `semantic_match` / `@singledispatch`.')),)

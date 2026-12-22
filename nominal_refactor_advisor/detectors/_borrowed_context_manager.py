@@ -15,8 +15,6 @@ _REUSABLE_CONTEXT_ANNOTATIONS = frozenset({'Lock', 'RLock', 'Semaphore', 'Bounde
 _REUSABLE_CONTEXT_NAMES = frozenset({'lock', 'mutex', 'semaphore', 'guard', 'stack', 'exit_stack', 'cm', 'ctx', 'context', 'context_manager', 'manager', 'scope'})
 _CM_DECORATOR_NAMES = frozenset({'contextmanager', 'asynccontextmanager'})
 
-def _decorator_leaf_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]: return frozenset() if not function.decorator_list else frozenset((ast.unparse(decorator).split('(', 1)[0].rsplit('.', 1)[-1] for decorator in function.decorator_list))
-
 def _shallow_borrowed_with_collector(_roots, param_names: frozenset[str]):
     _param_names = param_names
     (rebound_names): set[str] = set()
@@ -49,7 +47,7 @@ class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule])
         if 'with ' not in parsed_module.source: return
         for definition in scoped_definitions(parsed_module):
             node = definition.node
-            decorators = _decorator_leaf_names(node)
+            decorators = frozenset() if not node.decorator_list else frozenset((ast.unparse(decorator).split('(', 1)[0].rsplit('.', 1)[-1] for decorator in node.decorator_list))
             if node.name.startswith('test_') or decorators & _CM_DECORATOR_NAMES: continue
             has_receiver = is_ast(definition.owner, ast.ClassDef) and 'staticmethod' not in decorators
             eligible: dict[str, str] = {arg.arg: ann_leaf for pos, arg in enumerate((*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)) if not (pos == 0 and has_receiver or arg.arg in _REUSABLE_CONTEXT_NAMES) if (ann_leaf := next((ast.unparse(annotation).split('[', 1)[0].rsplit('.', 1)[-1] for annotation in declared_annotations(arg)), '')) not in _REUSABLE_CONTEXT_ANNOTATIONS}

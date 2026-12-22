@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration, CompactFlowContext, CompactProductFlowModuleProjection
+from nominal_refactor_advisor.product_flow import CompactProductFlowModuleProjection
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence

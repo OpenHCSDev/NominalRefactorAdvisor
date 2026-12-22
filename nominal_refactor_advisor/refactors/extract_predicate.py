@@ -1,6 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children, FunctionDefVisitorMixin, iter_ast_preorder
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
@@ -58,24 +58,36 @@ def _class_locate_visitor(_root, target_qualname: str):
     _visit(_root)
     return matched_class
 
-class _DirectClassMemberCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        self.member_names: set[str] = set()
-    def collect(self, cls_node: ast.ClassDef) -> None:
-        for stmt in cls_node.body: self.visit(stmt)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.methods.append(node)
-        self.member_names.add(node.name)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self.member_names.add(node.name)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        for target in node.targets: self._record_target(target)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None: self._record_target(node.target)
-    def _record_target(self, target: ast.expr) -> None: _TargetNameRecorder(self.member_names).visit(target)
+def _direct_class_member_collector(_root):
+    _s_methods = []
+    _s_member_names = set()
+    def _h_collect(cls_node: ast.ClassDef) -> None:
+        for stmt in cls_node.body: _visit(stmt)
+    def _h__record_target(target: ast.expr) -> None: _target_name_recorder(target, _s_member_names)
+    def _visit(_node):
+        match _node:
+            case ast.FunctionDef() as node:
+                _s_methods.append(node)
+                _s_member_names.add(node.name)
+            case ast.ClassDef() as node: _s_member_names.add(node.name)
+            case ast.Assign() as node:
+                for target in node.targets: _h__record_target(target)
+            case ast.AnnAssign() as node: _h__record_target(node.target)
+            case ast.AsyncFunctionDef() as node:
+                _s_methods.append(node)
+                _s_member_names.add(node.name)
+            case _: visit_children(_node, _visit)
+    if isinstance(_root, ast.AST): _h_collect(_root)
+    else:
+        for _item in _root: _h_collect(_item)
+    return (_s_member_names, _s_methods)
 
-class _TargetNameRecorder(ast.NodeVisitor):
-    def __init__(self, names: set[str]) -> None: self.names = names
-    def visit_Name(self, node: ast.Name) -> None: self.names.add(node.id)
+def _target_name_recorder(_root, names: set[str]):
+    def _visit(_node):
+        match _node:
+            case ast.Name() as node: names.add(node.id)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
 
 class _MethodLocalCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def __init__(self, source: str) -> None:
@@ -255,26 +267,17 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
             if not all((k.kind.allows_classmethod_helper() for k in kinds)): raise ValueError("predicate references 'cls' but a matched method is a staticmethod")
             return (_CLASSMETHOD_HELPER, tuple((n for n in free_names if n != 'cls')))
         return (_STATIC_HELPER, free_names)
-    def _resolve_params(self, param_candidates: tuple[str, ...], matched_methods: list[ast.FunctionDef | ast.AsyncFunctionDef], locals_by_method: list[_MethodLocalCollector]) -> tuple[str, ...]:
-        params: list[str] = []
-        for name in param_candidates:
-            if not any((bound_flags := [name in collector.bound_names for collector in locals_by_method])): continue
-            if not all(bound_flags):
-                raise ValueError(f"predicate variable {name!r} is not bound in matched method(s): {', '.join([method.name for method, has_name in zip(matched_methods, bound_flags, strict=True) if not has_name])}")
-            params.append(name)
-        return tuple(params)
     def _render_helper(self, helper_kind: _HelperKind, params: tuple[str, ...], annotations: dict[str, str], indent: str) -> str: return f"{helper_kind.render_header(self.helper_name, [f'{param}: {annotations[param]}' if param in annotations else param for param in params], indent)}{indent}    return {self.predicate_expr.strip()}\n\n"
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         predicate_ast, target_dump = self._parse_predicate()
         if (cls_node := (_locator_matched_class := _class_locate_visitor((parsed := snapshot.parsed_module_for_source_path((source_path := self.target.file_path))).module, self.class_qualname))) is None:
             raise ValueError(f'class {self.class_qualname!r} not found in {source_path!r}')
-        members = _DirectClassMemberCollector()
-        members.collect(cls_node)
-        if self.helper_name in members.member_names: raise ValueError(f'class {self.class_qualname!r} already defines member {self.helper_name!r}')
+        _members_member_names, _members_methods = _direct_class_member_collector(cls_node)
+        if self.helper_name in _members_member_names: raise ValueError(f'class {self.class_qualname!r} already defines member {self.helper_name!r}')
         allowed_methods = frozenset(self.method_names) if self.method_names else None
         matched_methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         matched_nodes: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]] = []
-        for method in members.methods:
+        for method in _members_methods:
             if allowed_methods is not None and method.name not in allowed_methods: continue
             matcher = _PredicateExprMatcher(target_dump)
             matcher.visit(method)
@@ -292,7 +295,13 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
             collector = _MethodLocalCollector(parsed.source)
             collector.collect_method(method)
             locals_by_method.append(collector)
-        params = self._resolve_params(param_candidates, matched_methods, locals_by_method)
+        _params: list[str] = []
+        for name in param_candidates:
+            if not any((bound_flags := [name in _collector.bound_names for _collector in locals_by_method])): continue
+            if not all(bound_flags):
+                raise ValueError(f"predicate variable {name!r} is not bound in matched method(s): {', '.join([_method_2.name for _method_2, has_name in zip(matched_methods, bound_flags, strict=True) if not has_name])}")
+            _params.append(name)
+        params = tuple(_params)
         annotations = _shared_param_annotations(params, locals_by_method)
         line_offsets = _line_start_offsets(parsed.source)
         lines = parsed.source.splitlines(keepends=True)
@@ -429,8 +438,7 @@ class _ModuleTypeResolver:
         except SyntaxError: return False
         for name in _ordered_free_load_names(parsed.body):
             if name in _BUILTIN_NAMES: continue
-            src_decl = self._resolve_parts((name,), hops=0)
-            if src_decl is None or src_decl != owner_resolver._resolve_parts((name,), hops=0): return False
+            if (src_decl := self._resolve_parts((name,), hops=0)) is None or src_decl != owner_resolver._resolve_parts((name,), hops=0): return False
         return True
 
 @dataclass
@@ -572,8 +580,7 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
                 extra_params.append(name)
                 continue
             if any(bound_flags): raise ValueError(f"predicate variable {name!r} is not bound in matched consumer(s): {', '.join([q for (q, _), is_bound in zip(matched_funcs, bound_flags, strict=True) if not is_bound])}")
-            src_decl = consumer_resolver._resolve_parts((name,), hops=0)
-            if src_decl is None or src_decl != owner_resolver._resolve_parts((name,), hops=0):
+            if (src_decl := consumer_resolver._resolve_parts((name,), hops=0)) is None or src_decl != owner_resolver._resolve_parts((name,), hops=0):
                 raise ValueError(f'predicate references non-local name {name!r} not identically bound in owner module {owner.owner_file_path!r}')
         safe_annotations = {param: ann for param, ann in _shared_param_annotations(tuple(extra_params), locals_by_func).items() if consumer_resolver.can_keep_annotation(ann, owner_resolver)}
         formatted_params = [f'{param}: {safe_annotations[param]}' if param in safe_annotations else param for param in extra_params]

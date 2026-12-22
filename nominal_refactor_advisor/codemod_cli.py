@@ -142,9 +142,7 @@ class CodemodExecutionResult:
     budget_exhausted: bool = False
     remaining_step_count: int = 0
     def __repr__(self) -> str:
-        created = self.created_file_paths
-        modified = self.modified_file_paths
-        return f"CodemodExecutionResult({('APPLIED' if self.applied else 'DRY-RUN')}, is_clean={self.is_clean}, stages={len(self.sequence.documents)}{(f', waves={self.waves_executed}' if self.waves_executed else '')}{(f', rounds={self.rounds_executed}' if self.rounds_executed else '')}, created={len(created)}, modified={len(modified)}, deleted={len(self.deleted_file_paths)}, written={len(self.written_paths)}{(f', skipped={len(self.skipped_steps)}' if self.skipped_steps else '')}{(f', internal_errors={len(self.internal_errors)}' if self.internal_errors else '')}{(f', budget_exhausted=True, remaining={self.remaining_step_count}' if self.budget_exhausted else '')}, classes_delta={self.classes_delta:+d}, net_loc_delta={self.net_loc_delta:+d})"
+        return f"CodemodExecutionResult({('APPLIED' if self.applied else 'DRY-RUN')}, is_clean={self.is_clean}, stages={len(self.sequence.documents)}{(f', waves={self.waves_executed}' if self.waves_executed else '')}{(f', rounds={self.rounds_executed}' if self.rounds_executed else '')}, created={len(self.created_file_paths)}, modified={len(self.modified_file_paths)}, deleted={len(self.deleted_file_paths)}, written={len(self.written_paths)}{(f', skipped={len(self.skipped_steps)}' if self.skipped_steps else '')}{(f', internal_errors={len(self.internal_errors)}' if self.internal_errors else '')}{(f', budget_exhausted=True, remaining={self.remaining_step_count}' if self.budget_exhausted else '')}, classes_delta={self.classes_delta:+d}, net_loc_delta={self.net_loc_delta:+d})"
     @property
     def is_clean(self) -> bool: return self.simulation.is_clean and (not self.internal_errors)
     changed_file_paths = AliasProperty[tuple[str, ...]]('simulation.simulation.changed_file_paths')
@@ -630,8 +628,7 @@ def _resolve_class_spec(spec: str, snapshot: CodemodSourceSnapshot | None=None) 
 
 def _qualified_class_name(spec: str, snapshot: CodemodSourceSnapshot) -> str:
     location_text, separator, qualname = (part.strip() for part in spec.partition(':'))
-    if not separator: return location_text
-    return f'{snapshot.module_import_graph.required_module_name_for_file_path(ResolvedClassTarget.from_rewrite_target(snapshot, _resolve_class_spec(spec, snapshot)).file_path)}.{qualname}'
+    return location_text if not separator else f'{snapshot.module_import_graph.required_module_name_for_file_path(ResolvedClassTarget.from_rewrite_target(snapshot, _resolve_class_spec(spec, snapshot)).file_path)}.{qualname}'
 
 def rebase_class_operation(target_spec: str, old_base: str, new_base: str, *, snapshot: CodemodSourceSnapshot, rationale: str='') -> RebaseClassOperation:
     return RebaseClassOperation(target=_resolve_class_spec(target_spec, snapshot), old_base=_qualified_class_name(old_base, snapshot), new_base=_qualified_class_name(new_base, snapshot), rationale=rationale)
@@ -667,7 +664,7 @@ def delete_unused_base_operation(target_path: str | Path, target_class: str, *, 
 def delete_unused_base(target_path: str | Path, target_class: str, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult: return run_codemod(delete_unused_base_operation(target_path, target_class), **run_kwargs)
 
 def rename_top_level_operation(target_path: str | Path, name: str, new_name: str, *, snapshot: CodemodSourceSnapshot, rationale: str='') -> RenameTopLevelDeclarationAuthorityOperation | RenameTopLevelBindingAuthorityOperation:
-    if name not in ModuleSymbolTable.indexed(snapshot, (resolved := _resolved_posix(target_path))).declared_names: raise NeedsInput(f'{resolved} declares no top-level {name!r}', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if(name not in ModuleSymbolTable.indexed(snapshot, (resolved := _resolved_posix(target_path))).declared_names, f'{resolved} declares no top-level {name!r}', NeededInput.SOURCE_CHANGE)
     return RenameTopLevelBindingAuthorityOperation(target=SourceRewriteTarget(file_path=resolved), binding_name=name, new_name=new_name, rationale=rationale) if any((AssignmentStatement.decoded(statement) is not None and name in ModuleSymbolTable.bound_names_for_statement(statement) for statement in snapshot.module_nodes_by_file_path[resolved].body)) else RenameTopLevelDeclarationAuthorityOperation(target=_qualified_rewrite_target(resolved, name), new_name=new_name, rationale=rationale)
 
 def _module_has_function_local_import(module_node: ast.Module) -> bool:
@@ -946,8 +943,7 @@ class _MovedModuleStringAuditMixin:
     def moved_module_mapping(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> dict[str, str]: return {}
     @classmethod
     def post_execution_string_outcome(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> StringRewriteOutcome:
-        deleted = result.deleted_file_paths
-        return StringRewriteOutcome() if not deleted else rewrite_and_audit_moved_module_strings(cls.moved_module_mapping(args=args, snapshot=snapshot, result=result, roots=roots), roots=roots, rewritten_text_by_path=result.simulation.simulation.rewritten_sources, deleted_paths=frozenset(deleted), rewrite_strings=bool(args.rewrite_strings), rewrite_configs=bool(args.rewrite_configs), apply=result.applied)
+        return StringRewriteOutcome() if not (deleted := result.deleted_file_paths) else rewrite_and_audit_moved_module_strings(cls.moved_module_mapping(args=args, snapshot=snapshot, result=result, roots=roots), roots=roots, rewritten_text_by_path=result.simulation.simulation.rewritten_sources, deleted_paths=frozenset(deleted), rewrite_strings=bool(args.rewrite_strings), rewrite_configs=bool(args.rewrite_configs), apply=result.applied)
 
 class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperationCodemodVerb):
     @classmethod
@@ -1088,14 +1084,12 @@ class KwargifyCallersCodemodVerb(CodemodCliVerb):
             raise ValueError(f"None of `{', '.join((target.qualname or str(target.file_path) for target in resolved))}` are built by position")
         return operations
 
-def _class_symbol(spec: str, snapshot: CodemodSourceSnapshot) -> str: return spec if '.' in spec and ':' not in spec else ResolvedClassTarget.from_rewrite_target(snapshot, _resolve_class_reference(spec, snapshot)).required_symbol(snapshot)
-
 class ComposeBasesCodemodVerb(ComposeBasesArguments, CodemodCliVerb):
     @classmethod
     def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
         sources = tuple((_resolve_class_reference(spec, snapshot) for spec in _split_symbol_list(args.sources)))
         destination = NewClassDestination.parsed(args.destination)
-        bases = tuple((_class_symbol(spec, snapshot) for spec in _split_symbol_list(args.bases)))
+        bases = tuple((spec if '.' in spec and ':' not in spec else ResolvedClassTarget.from_rewrite_target(snapshot, _resolve_class_reference(spec, snapshot)).required_symbol(snapshot) for spec in _split_symbol_list(args.bases)))
         return (ComposeBasesOperation(target=sources[0], sources=sources, bases=bases, composite_name=destination.class_name, docstring=args.doc or 'Composes ' + ', '.join((base.rpartition('.')[2] for base in bases)) + '.', home_module=destination.module_name(snapshot), partial=bool(args.partial)),)
 
 class RenameCodemodVerb(CodemodCliVerb):

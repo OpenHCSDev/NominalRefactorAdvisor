@@ -1,6 +1,6 @@
 from __future__ import annotations
 import ast
-from collections.abc import Iterator, Sequence, Iterable
+from collections.abc import Iterator, Sequence
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
@@ -14,17 +14,6 @@ from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFin
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _NEUTRAL_BASES = frozenset({'object', 'ABC', 'Generic', 'Protocol'})
 
-def _mixin_body_summary_probe(_roots: Iterable[ast.AST]):
-    instance_fields: list[str] = []
-    has_assign = False
-    for _node in _roots:
-        match _node:
-            case ast.Assign(): has_assign = True
-            case ast.AnnAssign():
-                if not (name := ExpressionReference.decoded(_node.target).identifier): continue
-                if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar': instance_fields.append(name)
-    return (has_assign, instance_fields)
-
 class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = True
     @classmethod
@@ -32,7 +21,15 @@ class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule])
         index = parsed_module.syntax_index
         for cls_index, node in index.indexed_nodes_of_type(ast.ClassDef):
             if not node.name.endswith('Mixin') or node.keywords or [base for base in base_names(node) if base not in _NEUTRAL_BASES] or any(FunctionDefinition.within(node.body)): continue
-            _body_probe_has_assign, _body_probe_instance_fields = _mixin_body_summary_probe(node.body)
+            instance_fields: list[str] = []
+            has_assign = False
+            for _node in node.body:
+                match _node:
+                    case ast.Assign(): has_assign = True
+                    case ast.AnnAssign():
+                        if not (name := ExpressionReference.decoded(_node.target).identifier): continue
+                        if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar': instance_fields.append(name)
+            _body_probe_has_assign, _body_probe_instance_fields = (has_assign, instance_fields)
             if _body_probe_has_assign or len(_body_probe_instance_fields) != 1: continue
             cls_symbol = qualified(index.lexical_symbol(cls_index), node.name)
             yield cls.site(parsed_module, node, cls_symbol, cls_symbol, (_body_probe_instance_fields[0],))

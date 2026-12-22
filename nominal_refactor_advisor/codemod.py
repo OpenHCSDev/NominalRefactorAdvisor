@@ -124,8 +124,7 @@ class NominalConstructorCall:
         keyword_arguments = tuple(call_node.keywords)
         if len(frozenset((keyword_names := keywords.names))) != len(keyword_names): return None
         if scope is not None and (not ROOT_NAME_PROJECTION.root_names(call_node.func).isdisjoint(FunctionBindingProjection.from_function(scope).local_names)): return None
-        constructor_symbol = ModuleNominalBindingAuthority(context.parsed_module_for_source_path(source_path)).qualified_name_at(call_node.func, line=call_node.lineno)
-        return None if constructor_symbol is None else cls(call_node=call_node, constructor_symbol=constructor_symbol, keyword_arguments=keyword_arguments)
+        return None if (constructor_symbol := ModuleNominalBindingAuthority(context.parsed_module_for_source_path(source_path)).qualified_name_at(call_node.func, line=call_node.lineno)) is None else cls(call_node=call_node, constructor_symbol=constructor_symbol, keyword_arguments=keyword_arguments)
     @property
     def keyword_names(self) -> tuple[str, ...]: return tuple((cast(str, keyword.arg) for keyword in self.keyword_arguments))
     def keyword_argument(self, name: str) -> ast.keyword | None: return next((keyword for keyword in self.keyword_arguments if keyword.arg == name), None)

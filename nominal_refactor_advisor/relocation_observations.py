@@ -61,14 +61,11 @@ def statements_after_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
         case [ast.Expr(value=ast.Constant(value=str())), *rest]: return rest
     return body
 
-class _NameIdProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.name: str | None = None
-    def visit_Name(self, node: ast.Name) -> None: self.name = node.id
-
 def _name_id_or_none(node: ast.AST) -> str | None:
-    probe = _NameIdProbe()
-    probe.visit(node)
-    return probe.name
+    _s_name = None
+    match node:
+        case ast.Name() as _node: _s_name = _node.id
+    return _s_name
 
 def _delete_only_params_probe(node: ast.AST, parameters: frozenset[str]):
     node = as_ast(node, ast.Delete)
@@ -191,14 +188,11 @@ def _is_parametric_parameter(parameter: ast.arg, bindings: ModuleNominalBindingS
     reference = bindings.reference_for(parts)
     return any((reference.has_bound_name(qualified) for qualified in _PARAMETRIC_QUALIFIED_ANNOTATIONS))
 
-class _NoneConstantProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.is_none_constant = False
-    def visit_Constant(self, node: ast.Constant) -> None: self.is_none_constant = node.value is None
-
 def _is_none_constant(node: ast.AST) -> bool:
-    probe = _NoneConstantProbe()
-    probe.visit(node)
-    return probe.is_none_constant
+    _s_is_none_constant = False
+    match node:
+        case ast.Constant() as _node: _s_is_none_constant = _node.value is None
+    return _s_is_none_constant
 
 def _call_uses_only_names(call: ast.Call, allowed_names: frozenset[str]) -> bool: return all(((name := _name_id_or_none(argument)) is not None and name in allowed_names for argument in (*call.args, *(keyword.value for keyword in call.keywords))))
 
@@ -508,17 +502,12 @@ class ChurchDispatchSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamil
             for item in reading.church_dispatches:
                 yield RestatingSite(parsed_module.file_path, item.lineno, f'{qualname}.{item.member}', item.member, (f'{parsed_module.module_name}.{qualname}', item.role.tag, item.parameter))
 
-class _ReceiverAttrProbe(ShallowAstNodeProbe):
-    def __init__(self, receiver: str) -> None:
-        self._receiver = receiver
-        self.attr: str | None = None
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _name_id_or_none(node.value) == self._receiver: self.attr = node.attr
-
 def _receiver_attr_or_none(node: ast.AST, receiver: str) -> str | None:
-    probe = _ReceiverAttrProbe(receiver)
-    probe.visit(node)
-    return probe.attr
+    _s_attr = None
+    match node:
+        case ast.Attribute() as _node:
+            if _name_id_or_none(_node.value) == receiver: _s_attr = _node.attr
+    return _s_attr
 
 class _IdentityCompareOpProbe(ShallowAstNodeProbe):
     def __init__(self) -> None: self.is_identity = False
@@ -558,9 +547,7 @@ def _is_simple_trampoline_statement(statement: ast.stmt, parameters: frozenset[s
     node = statement
     match node:
         case ast.Return(): return True
-        case ast.Expr():
-            call = _call_or_none(node.value)
-            return call is not None and (callee := _name_id_or_none(call.func)) is not None and (callee in parameters)
+        case ast.Expr(): return (call := _call_or_none(node.value)) is not None and (callee := _name_id_or_none(call.func)) is not None and (callee in parameters)
         case ast.If(): return all((_is_simple_trampoline_statement(child, parameters) for child in (*node.body, *node.orelse)))
         case _: return False
 
@@ -663,19 +650,6 @@ class _ClassNodeProbe(ShallowAstNodeProbe):
         self.visit(owner)
         return self.slots
 
-def _enclosing_function_callback_collector(_root: ast.AST, target_node: ast.AST, callback_name: str) -> tuple[bool, list[tuple[str, ...] | None]]:
-    called_directly = False
-    callee_chains: list[tuple[str, ...] | None] = []
-    stack: list[ast.AST] = [_root]
-    while stack:
-        if (_node := stack.pop()) is target_node: continue
-        match _node:
-            case ast.Call():
-                if (callee_ref := ExpressionReference.decoded(_node.func)).identifier == callback_name: called_directly = True
-                callee_chains.extend((callee_ref.attribute_chain for arg in (*_node.args, *(kw.value for kw in _node.keywords)) if ExpressionReference.decoded(arg).identifier == callback_name))
-        if (children := list(ast.iter_child_nodes(_node))): stack.extend(reversed(children))
-    return (called_directly, callee_chains)
-
 def _enclosing_function_probe(owner: ast.AST) -> bool:
     is_function = False
     def _visit(_node):
@@ -690,7 +664,18 @@ def _is_external_callee(chain: tuple[str, ...] | None, import_aliases: Mapping[s
 
 def _is_direct_external_callback_closure(definition: ScopedDefinition, import_aliases: Mapping[str, str], root_package: str) -> bool:
     if not _enclosing_function_probe(definition.owner): return False
-    _collector_called_directly, _collector_callee_chains = _enclosing_function_callback_collector(definition.owner, definition.node, definition.node.name)
+    callback_name = definition.node.name
+    called_directly = False
+    callee_chains: list[tuple[str, ...] | None] = []
+    stack: list[ast.AST] = [definition.owner]
+    while stack:
+        if (_node := stack.pop()) is definition.node: continue
+        match _node:
+            case ast.Call():
+                if (callee_ref := ExpressionReference.decoded(_node.func)).identifier == callback_name: called_directly = True
+                callee_chains.extend((callee_ref.attribute_chain for arg in (*_node.args, *(kw.value for kw in _node.keywords)) if ExpressionReference.decoded(arg).identifier == callback_name))
+        if (children := list(ast.iter_child_nodes(_node))): stack.extend(reversed(children))
+    _collector_called_directly, _collector_callee_chains = (called_directly, callee_chains)
     return False if _collector_called_directly or not _collector_callee_chains else all((_is_external_callee(chain, import_aliases, root_package) for chain in _collector_callee_chains))
 
 def _return_or_if_stmt_probe(node: ast.AST):
@@ -866,10 +851,17 @@ def _is_none_comparison(expr: ast.expr) -> bool:
     return _result if not op_probe.is_identity else _is_none_constant(node.comparators[0]) or _is_none_constant(node.left)
 
 def _effective_iter_statements(stmts: list[ast.stmt]) -> list[ast.stmt]: return [stmt for stmt in statements_after_docstring(stmts) if not is_ast(stmt, ast.Pass)]
-
-class _StarredExprProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.is_starred = False
-    def visit_Starred(self, node: ast.Starred) -> None: self.is_starred = True
+def _starred_expr_probe(_root):
+    _s_is_starred = False
+    def _visit(_node):
+        nonlocal _s_is_starred
+        match _node:
+            case ast.Starred() as node: _s_is_starred = True
+            case _: pass
+    if isinstance(_root, ast.AST): _visit(_root)
+    else:
+        for _item in _root: _visit(_item)
+    return _s_is_starred
 
 def _zero_one_sequence_probe(_node: ast.AST):
     arities: frozenset[int] = frozenset()
@@ -877,9 +869,8 @@ def _zero_one_sequence_probe(_node: ast.AST):
         nonlocal arities
         if not elts: arities = frozenset({0})
         elif len(elts) == 1:
-            starred = _StarredExprProbe()
-            starred.visit(elts[0])
-            if not starred.is_starred: arities = frozenset({1})
+            _starred_is_starred = _starred_expr_probe(elts[0])
+            if not _starred_is_starred: arities = frozenset({1})
     match _node:
         case ast.Tuple(): _record_elts(_node.elts)
         case ast.List(): _record_elts(_node.elts)
@@ -909,12 +900,6 @@ def _expr_iter_arities(expr: ast.expr) -> frozenset[int]:
             return _result
         case _: return frozenset()
 
-def _yield_expr_arity_probe(node: ast.AST) -> frozenset[int]:
-    match node:
-        case ast.Yield(): return frozenset({1})
-        case ast.YieldFrom(): return _zero_one_sequence_probe(node.value)
-        case _: return frozenset()
-
 def _false_constant_probe(node: ast.AST): return False if (node := as_ast(node, ast.Constant)) is None else node.value is False
 
 def _iter_stmt_arity_probe(node: ast.AST) -> frozenset[int]:
@@ -922,7 +907,12 @@ def _iter_stmt_arity_probe(node: ast.AST) -> frozenset[int]:
         case ast.Return():
             _result: frozenset[int] = frozenset()
             return frozenset({0}) if not (values := optional_values(node)) else _expr_iter_arities(values[0])
-        case ast.Expr(): return _yield_expr_arity_probe(node.value)
+        case ast.Expr():
+            match node.value:
+                case ast.Yield(): return frozenset({1})
+                case ast.YieldFrom(): return _zero_one_sequence_probe(node.value.value)
+                case _: return frozenset()
+            return None
         case ast.If():
             _result: frozenset[int] = frozenset()
             if _false_constant_probe(node.test) and (not node.orelse) and (_block_iter_arities(node.body) == frozenset({1})): return frozenset({0})

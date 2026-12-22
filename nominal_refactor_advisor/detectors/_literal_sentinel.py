@@ -46,7 +46,13 @@ def _domain_literal_extractor_fn(_target: ast.AST):
                 value = val
         case ast.UnaryOp() as node:
             if not _negation_probe_fn(node.op): return (found, value)
-            _inner_found, _inner_value = _numeric_constant_extractor(node.operand)
+            _r_found = False
+            _r_value: int | float = 0
+            for _node in iter_ast_nodes(node.operand, ast.Constant):
+                if type((_val := _node.value)) in _NUMERIC_LITERAL_TYPES:
+                    _r_found = True
+                    _r_value = _val
+            _inner_found, _inner_value = (_r_found, _r_value)
             if _inner_found:
                 found = True
                 value = -_inner_value
@@ -59,15 +65,6 @@ def _negation_probe_fn(_target: ast.AST):
             del node
             is_usub = True
     return is_usub
-
-def _numeric_constant_extractor(root: ast.AST):
-    _r_found = False
-    _r_value: int | float = 0
-    for node in iter_ast_nodes(root, ast.Constant):
-        if type((val := node.value)) in _NUMERIC_LITERAL_TYPES:
-            _r_found = True
-            _r_value = val
-    return (_r_found, _r_value)
 
 def _extract_domain_literal(node: ast.AST) -> tuple[bool, _ScalarLiteral]:
     _extractor_found, _extractor_value = _domain_literal_extractor_fn(node)
@@ -107,7 +104,18 @@ def _none_compare_extractor_fn(_target: ast.AST):
     match _target:
         case ast.Compare() as node:
             if len(node.ops) != 1 or len(node.comparators) != 1: return (attr, is_none_branch)
-            _op_probe_matched, _op_probe_is_positive = _is_op_probe_fn(node.ops[0])
+            matched = False
+            is_positive = False
+            match node.ops[0]:
+                case ast.Is() as _node:
+                    del _node
+                    matched = True
+                    is_positive = True
+                case ast.IsNot() as _node:
+                    del _node
+                    matched = True
+                    is_positive = False
+            _op_probe_matched, _op_probe_is_positive = (matched, is_positive)
             if not _op_probe_matched: return (attr, is_none_branch)
             if (left_attr := _self_attr(node.left)) and _is_none_constant(node.comparators[0]): return (left_attr, _op_probe_is_positive)
             if (right_attr := _self_attr(node.comparators[0])) and _is_none_constant(node.left):
@@ -115,36 +123,24 @@ def _none_compare_extractor_fn(_target: ast.AST):
                 is_none_branch = _op_probe_is_positive
     return (attr, is_none_branch)
 
-def _is_op_probe_fn(_target: ast.AST):
-    matched = False
-    is_positive = False
-    match _target:
-        case ast.Is() as node:
-            del node
-            matched = True
-            is_positive = True
-        case ast.IsNot() as node:
-            del node
-            matched = True
-            is_positive = False
-    return (matched, is_positive)
-
-class _OrOpProbe(ast.NodeVisitor):
-    def __init__(self) -> None: self.is_or = False
-    def visit_Or(self, node: ast.Or) -> None: self.is_or = True
+def _or_op_probe(_root):
+    _s_is_or = False
+    def _visit(_node):
+        nonlocal _s_is_or
+        match _node:
+            case ast.Or() as node: _s_is_or = True
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return _s_is_or
 
 def _docstring_probe_fn(_target: ast.AST):
     is_docstring = False
     match _target:
-        case ast.Expr() as node: is_docstring = _str_constant_probe(node.value)
+        case ast.Expr() as node:
+            _result = False
+            for _node in iter_ast_nodes(node.value, ast.Constant): _result = type(_node.value) in _STR_LITERAL_TYPES
+            is_docstring = _result
     return is_docstring
-
-def _str_constant_probe(root: ast.AST):
-    _result = False
-    for node in iter_ast_nodes(root, ast.Constant): _result = type(node.value) in _STR_LITERAL_TYPES
-    return _result
-
-def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]: return body if not body else body[1:] if _docstring_probe_fn(body[0]) else body
 
 def _return_expr_extractor_fn(_target: ast.AST):
     exprs: list[ast.AST] = []
@@ -165,9 +161,7 @@ def _single_return_coercion_matcher_fn(_target: ast.AST, optional_attrs: frozens
             ok, lit = _extract_domain_literal(node.body if _cmp_probe_is_none_branch else node.orelse)
             if ok and _self_attr(present_expr) == _cmp_probe_attr: hit = (_cmp_probe_attr, lit, lineno)
         case ast.BoolOp() as node:
-            op_probe = _OrOpProbe()
-            op_probe.visit(node.op)
-            if not op_probe.is_or or len(node.values) != 2 or (attr := _self_attr(node.values[0])) not in optional_attrs: return hit
+            if not _or_op_probe(node.op) or len(node.values) != 2 or (attr := _self_attr(node.values[0])) not in optional_attrs: return hit
             ok, lit = _extract_domain_literal(node.values[1])
             if ok: hit = (attr, lit, lineno)
     return hit
@@ -188,7 +182,7 @@ def _guard_return_coercion_matcher_fn(_target: ast.AST, fallback_expr: ast.AST) 
     return hit
 
 def _match_coercion_in_body(body: list[ast.stmt], optional_attrs: frozenset[str]) -> tuple[str, _ScalarLiteral, int] | None:
-    if len((stmts := _strip_docstring(body))) == 1:
+    if len((stmts := (body if not body else body[1:] if _docstring_probe_fn(body[0]) else body))) == 1:
         _ret_exprs, _ret_lineno = _return_expr_extractor_fn(stmts[0])
         return None if not _ret_exprs else _single_return_coercion_matcher_fn(_ret_exprs[0], optional_attrs, _ret_lineno)
     if len(stmts) == 2:
@@ -207,15 +201,17 @@ def _optional_field_collector(_roots):
     for _item in _roots: _visit(_item)
     return attrs
 
-class _ClassCoercionScanner(ast.NodeVisitor):
-    def __init__(self, module_name: str, file_path: str) -> None:
-        self._module_name = module_name
-        self._file_path = file_path
-        self.hits: list[_CoercionHit] = []
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        _opt_collector_attrs = _optional_field_collector(node.body)
-        method_scanner = _method_coercion_scanner(node.body, class_name=node.name, optional_attrs=frozenset(_opt_collector_attrs), module_name=self._module_name, file_path=self._file_path)
-        self.hits.extend(method_scanner)
+def _class_coercion_scanner(_root, module_name: str, file_path: str):
+    _s_hits = []
+    def _visit(_node):
+        match _node:
+            case ast.ClassDef() as node:
+                _opt_collector_attrs = _optional_field_collector(node.body)
+                method_scanner = _method_coercion_scanner(node.body, class_name=node.name, optional_attrs=frozenset(_opt_collector_attrs), module_name=module_name, file_path=file_path)
+                _s_hits.extend(method_scanner)
+            case _: visit_children(_node, _visit)
+    for _item in _root: _visit(_item)
+    return _s_hits
 
 def _method_coercion_scanner(_roots: Iterable[ast.AST], *, class_name: str, optional_attrs: frozenset[str], module_name: str, file_path: str):
     _class_name = class_name
@@ -248,15 +244,16 @@ def _enum_assign_collector(_roots, enum_name: str, module_name: str, sink: dict[
             case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)
 
-class _ModuleEnumCollector(ast.NodeVisitor):
-    def __init__(self, module_name: str, sink: dict[_ScalarLiteral, list[tuple[str, str]]]) -> None:
-        self._module_name = module_name
-        self._sink = sink
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for base in node.bases:
-            if _simple_name_extractor_fn(base) in _ENUM_BASE_NAMES:
-                _enum_assign_collector(node.body, node.name, self._module_name, self._sink)
-                return
+def _module_enum_collector(_root, module_name: str, sink: dict[_ScalarLiteral, list[tuple[str, str]]]):
+    def _visit(_node):
+        match _node:
+            case ast.ClassDef() as node:
+                for base in node.bases:
+                    if _simple_name_extractor_fn(base) in _ENUM_BASE_NAMES:
+                        _enum_assign_collector(node.body, node.name, module_name, sink)
+                        return
+            case _: visit_children(_node, _visit)
+    for _item in _root: _visit(_item)
 
 class LiteralSentinelCoercionDetector(IssueDetector):
     detector_id = 'literal_sentinel_coercion'
@@ -269,17 +266,13 @@ class LiteralSentinelCoercionDetector(IssueDetector):
             if not includes_path(mod.path): continue
             source = mod.source
             if any((token not in source for token in ('class ', 'self.'))) or ('None' not in source and 'Optional' not in source): continue
-            scanner = _ClassCoercionScanner(mod.module_name, str(mod.path))
-            with mod.transient_ast() as tree:
-                for stmt in tree.body: scanner.visit(stmt)
-            hits.extend(scanner.hits)
+            with mod.transient_ast() as tree: _scanner_hits = _class_coercion_scanner(tree.body, mod.module_name, str(mod.path))
+            hits.extend(_scanner_hits)
         if not hits: return []
         enum_values: dict[_ScalarLiteral, list[tuple[str, str]]] = defaultdict(list)
         for _mod in modules:
             if 'class ' not in (_source := _mod.source) or not any((base in _source for base in _ENUM_BASE_NAMES)): continue
-            collector = _ModuleEnumCollector(_mod.module_name, enum_values)
-            with _mod.transient_ast() as _tree:
-                for _stmt in _tree.body: collector.visit(_stmt)
+            with _mod.transient_ast() as _tree: _module_enum_collector(_tree.body, _mod.module_name, enum_values)
         enum_values = enum_values
         reader_index = MemberReaderIndex.from_modules_for_names(modules, frozenset((name for loc, attr_name, _lit_val, _mod_name in hits for name in (attr_name, loc.symbol.rpartition('.')[2]) if name and (not name.startswith('_')))))
         findings: list[RefactorFinding] = []

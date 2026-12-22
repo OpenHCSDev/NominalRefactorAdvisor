@@ -5,11 +5,11 @@ from nominal_refactor_advisor.class_index import CompactIndexedClass, ModuleNomi
 import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Iterable
 from dataclasses import dataclass, replace
-from typing import Final, cast
+from typing import Final, cast, ClassVar
 from nominal_refactor_advisor.foreign_family import NestedScope
-from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, ast_node_covers_line
+from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, ast_node_covers_line, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.codemod_payload import BooleanPayloadValueCodec, codemod_payload_field
@@ -24,18 +24,14 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.query_ast import _function_signature
 from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edits, source_rewrite_target
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
 from nominal_refactor_advisor.local_dataflow import FunctionNode, escaping_local_stores
 from nominal_refactor_advisor.refactors.type_test_dispatch import CapturedArgument, ComprehensionFlatteningRenderMixin, ConsumerBranchProofBase, DispatchKind, DispatchSite, ElifDispatchSite, FunctionEnclosure, GeneratorComprehensionRenderMixin, _GuardedNoTautologicalUnwrap, InstanceDispatchKind, OrElseGuardedStatementDispatchSite, OuterReceiverAlias, ResolvedMethodAnnotations, ParsedTypeTest, TypeTestArm, _extract_boolean_expr_site, _extract_if_site, _extract_ternary_site, TypeTestDispatchProof, _analyze_arm_bodies, _body_without_docstring, _class_append_edits, _cross_module_imports_for_body, _expr_occurs_in_nodes, _forward_unimportable_consumer_globals, require_non_trampoline_dispatch, _is_dispatchable_match_subject, _is_pure_subject, ClassDispatchKind, _outer_receiver_aliases, _render_method, _rewrite_subject_to_receiver, _statement_list_children, _strip_cyclic_local_annotations, _upgrade_dispatch_site_to_assigning
-from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
-from typing import ClassVar
 _SEQUENCE_COMPREHENSION_NODES: Final = (ast.GeneratorExp, ast.ListComp, ast.SetComp)
 from nominal_refactor_advisor.relocation_observations import ClassBodyReading, declares_abstract
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation
-from nominal_refactor_advisor.ast_projection import iter_ast_preorder
-from collections.abc import Iterable
 ConstantValue = bool | str
 ParsedAnswerTest = declare_record('ParsedAnswerTest', [('subject', 'ast.expr'), ('tested_value', 'ConstantValue'), ('negated', 'bool'), ('test_node', 'ast.expr')])
 AnswerBranchSite = declare_record('AnswerBranchSite', [('dispatch', 'DispatchSite'), ('arm_values', 'tuple[ConstantValue, ...]')])
@@ -182,8 +178,7 @@ class ConstantAnswerFamily:
     is_class_level: bool
     @classmethod
     def resolve(cls, snapshot: CodemodSourceSnapshot, base_target: SourceRewriteTarget, member_name: str) -> ConstantAnswerFamily:
-        if (base_symbol := (base := ResolvedClassTarget.from_rewrite_target(snapshot, base_target)).required_symbol(snapshot)) not in (classes := (index := (verdicts := snapshot.class_overlap_verdicts).class_index).classes_by_symbol):
-            raise NeedsInput(f'`{base_symbol}` is not in the scanned class index', NeededInput.PROOF)
+        NeedsInput.fail_if((base_symbol := (base := ResolvedClassTarget.from_rewrite_target(snapshot, base_target)).required_symbol(snapshot)) not in (classes := (index := (verdicts := snapshot.class_overlap_verdicts).class_index).classes_by_symbol), f'`{base_symbol}` is not in the scanned class index', NeededInput.PROOF)
         family_symbols = (base_symbol, *sorted(index.descendant_symbols(base_symbol), key=lambda sym: (len(index.ancestor_symbols(sym)), sym)))
         declared_constants: dict[str, ConstantValue] = {}
         declaring_statements: dict[str, tuple[ResolvedClassTarget, ast.stmt]] = {}
@@ -212,7 +207,7 @@ class ConstantAnswerFamily:
                         declaring_statements[sym] = (target, statement)
                         class_level_markers += 1
                         if value is None: uninitialized_annotations.add(sym)
-        if len(declared_constants) < 2: raise NeedsInput(f'`{base.qualname}.{member_name}` has fewer than two constant answers in its family', NeededInput.PROOF)
+        NeedsInput.fail_if(len(declared_constants) < 2, f'`{base.qualname}.{member_name}` has fewer than two constant answers in its family', NeededInput.PROOF)
         resolved_answers: dict[str, ConstantValue] = {}
         for sym in family_symbols:
             order = verdicts.linearized(sym)
@@ -220,8 +215,7 @@ class ConstantAnswerFamily:
                 resolved_answers[sym] = found_value
                 continue
             indexed = classes[sym]
-            if not (bool(indexed.abstract_method_names) or any((ancestor in classes and bool(classes[ancestor].abstract_method_names) for ancestor in order))) and (not (sym in uninitialized_annotations and bool(index.descendant_symbols(sym)))):
-                raise NeedsInput(f'concrete class `{indexed.qualname}` inherits no constant answer for `{member_name}`', NeededInput.PROOF)
+            NeedsInput.fail_if(not (bool(indexed.abstract_method_names) or any((ancestor in classes and bool(classes[ancestor].abstract_method_names) for ancestor in order))) and (not (sym in uninitialized_annotations and bool(index.descendant_symbols(sym)))), f'concrete class `{indexed.qualname}` inherits no constant answer for `{member_name}`', NeededInput.PROOF)
         return cls(base=base, base_symbol=base_symbol, member_name=member_name, family_symbols=family_symbols, resolved_answers=resolved_answers, declaring_statements=declaring_statements, is_class_level=class_level_markers > 0 and instance_level_markers == 0)
     def existing_dispatch_summary(self, snapshot: CodemodSourceSnapshot) -> str:
         classes = snapshot.class_overlap_verdicts.class_index.classes_by_symbol
@@ -238,7 +232,7 @@ def _method_header_text(function: FunctionNode, source_geometry: SourceTextGeome
     start, _ = source_geometry.required_node_offsets(function.decorator_list[0] if function.decorator_list else function)
     line_start = source_geometry.source.rfind('\n', 0, start) + 1
     body_start, _ = source_geometry.required_node_offsets(function.body[0])
-    if (colon_idx := source_geometry.source.rfind(':', start, body_start)) < 0: raise NeedsInput(f'cannot locate header colon for `{function.name}`', NeededInput.PROOF)
+    NeedsInput.fail_if((colon_idx := source_geometry.source.rfind(':', start, body_start)) < 0, f'cannot locate header colon for `{function.name}`', NeededInput.PROOF)
     base_indent = function.col_offset
     dedented: list[str] = []
     for line in source_geometry.source[line_start:colon_idx + 1].splitlines():
@@ -409,8 +403,7 @@ def _validate_pushed_receiver_attributes(classes: Mapping[str, CompactIndexedCla
         for base_sym in cls_info.resolved_base_symbols:
             if base_sym not in classes: return
             stack.append(base_sym)
-    for attr in collector:
-        if attr not in declared: raise NeedsInput(f'pushed body accesses `{receiver}.{attr}` which is not declared on `{classes[target_symbol].qualname}` or its MRO', NeededInput.SOURCE_CHANGE)
+    for attr in collector: NeedsInput.fail_if(attr not in declared, f'pushed body accesses `{receiver}.{attr}` which is not declared on `{classes[target_symbol].qualname}` or its MRO', NeededInput.SOURCE_CHANGE)
 
 @dataclass(frozen=True, kw_only=True)
 class ConstantAnswerPushProof(AnswerBranchPushProofABC):
@@ -446,8 +439,7 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
             owner_symbol = resolved_family.base_symbol
             owner_target = resolved_family.base
             scope_symbols = resolved_family.family_symbols
-        if PythonSourcePathPolicy.crosses_test_to_production_boundary(source_path, owner_target.file_path):
-            raise NeedsInput(f'test module {source_path} cannot push constant-answer branch `{method_name}` onto production class `{owner_target.qualname}` in {owner_target.file_path}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(PythonSourcePathPolicy.crosses_test_to_production_boundary(source_path, owner_target.file_path), f'test module {source_path} cannot push constant-answer branch `{method_name}` onto production class `{owner_target.qualname}` in {owner_target.file_path}', NeededInput.SOURCE_CHANGE)
         for sym in scope_symbols:
             indexed = classes[sym]
             target_cls = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname))
@@ -457,8 +449,7 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
         def raw_body_for(value: ConstantValue) -> tuple[ast.stmt, ...]: return body_by_value.get(value, site.default_body)
         if owner_symbol in resolved_family.resolved_answers: base_value = resolved_family.resolved_answers[owner_symbol]
         else:
-            if not (scoped_counts := Counter((resolved_family.resolved_answers[sym] for sym in scope_symbols if sym in resolved_family.resolved_answers))):
-                raise NeedsInput(f'no member under `{owner_target.qualname}` resolves a constant answer for `{member_name}`', NeededInput.PROOF)
+            NeedsInput.fail_if(not (scoped_counts := Counter((resolved_family.resolved_answers[sym] for sym in scope_symbols if sym in resolved_family.resolved_answers))), f'no member under `{owner_target.qualname}` resolves a constant answer for `{member_name}`', NeededInput.PROOF)
             base_value = max(scoped_counts, key=lambda val: (scoped_counts[val], 0 if val is False else 1, str(val)))
         assigned: dict[str, ConstantValue] = {owner_symbol: base_value}
         override_symbols: list[tuple[str, ConstantValue]] = []
@@ -466,13 +457,11 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
             if sym in resolved_family.resolved_answers and (inherited_value := next((assigned[anc] for anc in verdicts.linearized(sym)[1:] if anc in assigned), None)) != (wanted := resolved_family.resolved_answers[sym]):
                 assigned[sym] = wanted
                 override_symbols.append((sym, wanted))
-        if not override_symbols: raise NeedsInput(f'every member of `{owner_target.qualname}` takes the same branch for `{member_name}` at {source_path}:{test_line}', NeededInput.PROOF)
+        NeedsInput.fail_if(not override_symbols, f'every member of `{owner_target.qualname}` takes the same branch for `{member_name}` at {source_path}:{test_line}', NeededInput.PROOF)
         outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
         if in_place:
-            if any((_contains_super_call(body) for body in (raw_body_for(base_value), *(raw_body_for(v) for _, v in override_symbols)))):
-                raise NeedsInput(f'`{function.name}` calls `super()`, which cannot move onto subclasses automatically', NeededInput.SOURCE_CHANGE)
-            if site.render_in_place_default((base_body := raw_body_for(base_value))) is None:
-                raise NeedsInput(f'`{function.name}` branch shape at {source_path}:{test_line} cannot render in place', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(any((_contains_super_call(body) for body in (raw_body_for(base_value), *(raw_body_for(v) for _, v in override_symbols)))), f'`{function.name}` calls `super()`, which cannot move onto subclasses automatically', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(site.render_in_place_default((base_body := raw_body_for(base_value))) is None, f'`{function.name}` branch shape at {source_path}:{test_line} cannot render in place', NeededInput.SOURCE_CHANGE)
             overrides = tuple(((ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(classes[sym].file_path, classes[sym].qualname)), raw_body_for(val)) for sym, val in override_symbols))
             _validate_pushed_receiver_attributes(classes, owner_symbol, site.kind.receiver, base_body)
             for (sym, _), (_, ov_body) in zip(override_symbols, overrides): _validate_pushed_receiver_attributes(classes, sym, site.kind.receiver, ov_body)

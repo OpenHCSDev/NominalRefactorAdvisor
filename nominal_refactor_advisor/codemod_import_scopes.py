@@ -1,6 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TypeAlias
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable, Iterable, Iterator

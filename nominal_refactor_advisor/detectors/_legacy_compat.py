@@ -25,7 +25,6 @@ _IMPORT_ERROR_NAMES = frozenset({'ImportError', 'ModuleNotFoundError'})
 _NON_WRITER_BUILTINS = frozenset({'getattr'})
 _STUB_SKIP_FILENAMES = frozenset({'__init__.py', '__main__.py'})
 _MIN_KEY_LENGTH = 2
-def _camel_to_snake(name: str) -> str: return _CAMEL_BOUNDARY_RE.sub('_', name).lower()
 def _root_package(module_name: str) -> str: return module_name.partition('.')[0]
 
 def _extract_str_key(node: ast.AST) -> str: return '' if (text := _string_constant(node)) is None or not (False if len(text) < _MIN_KEY_LENGTH or not _SCHEMA_KEY_RE.fullmatch(text) else False if text.startswith('__') and text.endswith('__') else not text.isupper()) else text
@@ -95,10 +94,17 @@ def _union_type_names_collector(_root):
             case _: visit_children(_node, _visit)
     _visit(_root)
     return (names, saw_union)
-
-class _OrOpProbe(ShallowAstNodeProbe):
-    matched: bool = False
-    def visit_Or(self, node: ast.Or) -> None: self.matched = True
+def _or_op_probe(_root):
+    _s_matched = False
+    def _visit(_node):
+        nonlocal _s_matched
+        match _node:
+            case ast.Or() as node: _s_matched = True
+            case _: pass
+    if isinstance(_root, ast.AST): _visit(_root)
+    else:
+        for _item in _root: _visit(_item)
+    return _s_matched
 
 def _compare_op_kind_probe(_root):
     is_eq = False
@@ -327,9 +333,8 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
                 visit_children(node, _visit)
             case ast.BoolOp() as node:
                 if not _is_test and _func_stack:
-                    or_probe = _OrOpProbe()
-                    or_probe.visit(node.op)
-                    if or_probe.matched and len(node.values) >= 2 and (first_get := _DictGetCallProbe.decode(node.values[0])).chains_to((second_get := _DictGetCallProbe.decode(node.values[1]))):
+                    _or_probe_matched = _or_op_probe(node.op)
+                    if _or_probe_matched and len(node.values) >= 2 and (first_get := _DictGetCallProbe.decode(node.values[0])).chains_to((second_get := _DictGetCallProbe.decode(node.values[1]))):
                         _record_chained(node.lineno, 'chained_dict_get_or', first_get, second_get)
                 visit_children(node, _visit)
             case ast.Compare() as node:
@@ -420,7 +425,7 @@ class ReaderWithoutWriterDetector(_LegacyCompatDetector):
         names: set[str] = set()
         for cls in class_index.classes_by_symbol.values():
             if is_test_module_path(cls.file_path): continue
-            snake = _camel_to_snake(cls.simple_name)
+            snake = _CAMEL_BOUNDARY_RE.sub('_', cls.simple_name).lower()
             names.add(snake)
             names.add(cls.simple_name)
             if len((parts := snake.split('_'))) >= 2: names.add('_'.join(parts[:-1]))

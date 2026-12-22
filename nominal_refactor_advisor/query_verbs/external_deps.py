@@ -23,7 +23,26 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
     def resolve_root(cls, args: argparse.Namespace) -> Path: return resolve(args.target, None) if cls._target_is_root_override(args) else super().resolve_root(args)
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        if args.pkg and (not args.target or cls._target_is_root_override(args)): return cls._reverse_pkg_lookup(index, args)
+        if args.pkg and (not args.target or cls._target_is_root_override(args)):
+            _pkg = args.pkg
+            direct_importers: list[tuple[str, str, int, bool]] = []
+            for _mod in index.modules:
+                for target_mod, _names, lineno, is_top_level in _mod.import_edges:
+                    if not (not args.include_local and (not is_top_level)) and target_mod.split('.', 1)[0] == _pkg:
+                        direct_importers.append((_mod.import_name, index.relpath(_mod.source_path), lineno, is_top_level))
+                        break
+            _, downstream = index.internal_graph(include_local=args.include_local, include_package_inits=True)
+            tainted: set[str] = {m[0] for m in direct_importers}
+            queue: deque[str] = deque(tainted)
+            while queue:
+                for dep in downstream.get(queue.popleft(), ()):
+                    if dep not in tainted:
+                        tainted.add(dep)
+                        queue.append(dep)
+            direct_importers.sort()
+            _lines = [f'EXTERNAL PACKAGE {_pkg!r} in {index.root}', f'  direct importers ({len(direct_importers)}), transitive dependents ({len(tainted)}):']
+            _lines.extend((f"    {mod_name}  ({rel_file}:{lineno})  [{('top-level' if is_top else 'local')}]" for mod_name, rel_file, lineno, is_top in direct_importers))
+            return QueryResult.from_lines(_lines, {'package': _pkg, 'direct_importers': [{'module': m[0], 'file': m[1], 'line': m[2], 'top_level': m[3]} for m in direct_importers], 'transitive_dependent_count': len(tainted)})
         if not (mod := index.find_module(args.target)): return QueryResult.not_found('module', args.target, index.root, suggestions=index.suggest_modules(args.target))
         paths = index.shortest_internal_paths(mod.import_name, include_local=args.include_local, include_package_inits=True)
         pkg_chains: dict[str, list[tuple[str, ...]]] = defaultdict(list)
@@ -40,24 +59,3 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
             lines.append(f"  {pkg}  (via {len(chains)} module(s); shortest={len(shortest) - 1} hop(s)): {' -> '.join(shortest)}")
             chains_json[pkg] = [list(c) for c in chains[:10]]
         return QueryResult.from_lines(lines, {'module': mod.import_name, 'reachable_internal_count': len(paths), 'external_roots': sorted_pkgs, 'chains': chains_json})
-    @classmethod
-    def _reverse_pkg_lookup(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        pkg = args.pkg
-        direct_importers: list[tuple[str, str, int, bool]] = []
-        for mod in index.modules:
-            for target_mod, _names, lineno, is_top_level in mod.import_edges:
-                if not (not args.include_local and (not is_top_level)) and target_mod.split('.', 1)[0] == pkg:
-                    direct_importers.append((mod.import_name, index.relpath(mod.source_path), lineno, is_top_level))
-                    break
-        _, downstream = index.internal_graph(include_local=args.include_local, include_package_inits=True)
-        tainted: set[str] = {m[0] for m in direct_importers}
-        queue: deque[str] = deque(tainted)
-        while queue:
-            for dep in downstream.get(queue.popleft(), ()):
-                if dep not in tainted:
-                    tainted.add(dep)
-                    queue.append(dep)
-        direct_importers.sort()
-        lines = [f'EXTERNAL PACKAGE {pkg!r} in {index.root}', f'  direct importers ({len(direct_importers)}), transitive dependents ({len(tainted)}):']
-        lines.extend((f"    {mod_name}  ({rel_file}:{lineno})  [{('top-level' if is_top else 'local')}]" for mod_name, rel_file, lineno, is_top in direct_importers))
-        return QueryResult.from_lines(lines, {'package': pkg, 'direct_importers': [{'module': m[0], 'file': m[1], 'line': m[2], 'top_level': m[3]} for m in direct_importers], 'transitive_dependent_count': len(tainted)})

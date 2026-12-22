@@ -37,8 +37,7 @@ class DataclassJsonRow(JsonProjectable, ABC):
 
 class JsonReportValueProjection:
     def project(self, value: object) -> JsonValue:
-        value_type = type(value)
-        return cast(JsonScalar, value) if value_type is str or value_type is int or value_type is bool or (value_type is float) or (value is None) else tuple((self.project(item) for item in cast(tuple[object, ...], value))) if value_type is tuple else [self.project(item) for item in cast(list[object], value)] if value_type is list else JsonObject({key if type(key) is str else self.mapping_key(key): self.project(item) for key, item in cast(dict[object, object], value).items()}) if value_type is dict else value.project_json_value(self) if isinstance(value, JsonProjectable) else value.value if isinstance(value, StrEnum) else self._project_dispatch(value)
+        return cast(JsonScalar, value) if (value_type := type(value)) is str or value_type is int or value_type is bool or (value_type is float) or (value is None) else tuple((self.project(item) for item in cast(tuple[object, ...], value))) if value_type is tuple else [self.project(item) for item in cast(list[object], value)] if value_type is list else JsonObject({key if type(key) is str else self.mapping_key(key): self.project(item) for key, item in cast(dict[object, object], value).items()}) if value_type is dict else value.project_json_value(self) if isinstance(value, JsonProjectable) else value.value if isinstance(value, StrEnum) else self._project_dispatch(value)
     @singledispatchmethod
     def _project_dispatch(self, value: object) -> JsonValue: raise TypeError(f'No JSON report projection is declared for {type(value).__name__}')
     @_project_dispatch.register

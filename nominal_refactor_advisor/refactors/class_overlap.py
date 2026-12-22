@@ -117,8 +117,7 @@ class OverlapClass(ResolvedClassTarget):
     facts: CompactIndexedClass
     @staticmethod
     def of(target: ResolvedClassTarget, facts: CompactIndexedClass) -> OverlapClass:
-        options = target.dataclass_argument_sources
-        return PlainOverlapClass(target_id=target.target_id, file_id=target.file_id, file_path=target.file_path, node_kind=target.node_kind, name=target.name, qualname=target.qualname, line=target.line, end_line=target.end_line, parameters=target.parameters, decorators=target.decorators, base_names=target.base_names, node=target.node, facts=facts) if options is None else DataclassOverlapClass(target_id=target.target_id, file_id=target.file_id, file_path=target.file_path, node_kind=target.node_kind, name=target.name, qualname=target.qualname, line=target.line, end_line=target.end_line, parameters=target.parameters, decorators=target.decorators, base_names=target.base_names, node=target.node, facts=facts, options=options)
+        return PlainOverlapClass(target_id=target.target_id, file_id=target.file_id, file_path=target.file_path, node_kind=target.node_kind, name=target.name, qualname=target.qualname, line=target.line, end_line=target.end_line, parameters=target.parameters, decorators=target.decorators, base_names=target.base_names, node=target.node, facts=facts) if (options := target.dataclass_argument_sources) is None else DataclassOverlapClass(target_id=target.target_id, file_id=target.file_id, file_path=target.file_path, node_kind=target.node_kind, name=target.name, qualname=target.qualname, line=target.line, end_line=target.end_line, parameters=target.parameters, decorators=target.decorators, base_names=target.base_names, node=target.node, facts=facts, options=options)
     @classmethod
     def require(cls, snapshot: CodemodSourceSnapshot, reference: SourceRewriteTarget) -> OverlapClass:
         target = ResolvedClassTarget.from_rewrite_target(snapshot, reference)
@@ -179,7 +178,7 @@ class OverlapClass(ResolvedClassTarget):
         if not base.dataclass_options_key:
             if (taken := (sorted(frozenset(moved) & frozenset(self.own_field_names)) if self.dataclass_options_key else ())):
                 raise NeedsInput(f'`{base.qualname}` is no dataclass, so moving {taken} into it ends them as fields of `{self.qualname}`', NeededInput.SOURCE_CHANGE)
-            if layout_changes: raise NeedsInput(f'`{base.qualname}` gives slotted `{self.qualname}` an instance `__dict__`', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(layout_changes, f'`{base.qualname}` gives slotted `{self.qualname}` an instance `__dict__`', NeededInput.SOURCE_CHANGE)
             return
         if not self.dataclass_options_key or any((not role.base_serves(base.option(name), self.option(name)) for name, role in DATACLASS_OPTION_ROLES.items())) or layout_changes:
             raise NeedsInput(f'`{base.qualname}` and `{self.qualname}` differ as dataclasses', NeededInput.SOURCE_CHANGE)
@@ -293,8 +292,7 @@ class RestatedDeclarations:
         if not (names := tuple(names)): raise ValueError('A restatement needs at least one declaration')
         for name in names:
             NeedsInput.fail_if(name.startswith('__') and (not name.endswith('__')), f'`{name}` is name-mangled by its owner', NeededInput.PROOF)
-            if not source.resolved_declaration(snapshot, name).same_declaration_as(restating.declaration(snapshot, name)):
-                raise NeedsInput(f'`{restating.qualname}.{name}` differs from `{source.qualname}.{name}`', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(not source.resolved_declaration(snapshot, name).same_declaration_as(restating.declaration(snapshot, name)), f'`{restating.qualname}.{name}` differs from `{source.qualname}.{name}`', NeededInput.SOURCE_CHANGE)
         return cls(source, restating, names)
     @cached_property
     def deleted_names(self) -> tuple[str, ...]: return tuple((name for name in self.names if name not in PER_CLASS_NAMES))
@@ -320,8 +318,7 @@ class RestatedDeclarations:
         docstring, *rest = statement.body
         if not is_docstring_statement(docstring): return written
         lines = source.splitlines(keepends=True)
-        if lines[docstring.lineno - 1].encode()[:docstring.col_offset].decode().strip() or lines[cast(int, docstring.end_lineno) - 1].encode()[cast(int, docstring.end_col_offset):].decode().strip():
-            raise NeedsInput(f"`{self.restating.qualname}.{statement.name}`'s docstring shares a line with other source: put it on lines of its own", NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(lines[docstring.lineno - 1].encode()[:docstring.col_offset].decode().strip() or lines[cast(int, docstring.end_lineno) - 1].encode()[cast(int, docstring.end_col_offset):].decode().strip(), f"`{self.restating.qualname}.{statement.name}`'s docstring shares a line with other source: put it on lines of its own", NeededInput.SOURCE_CHANGE)
         first_line = statement_start_line(statement)
         rendered = written.splitlines(keepends=True)
         start, end = (docstring.lineno - first_line, cast(int, docstring.end_lineno) - first_line + 1)
@@ -329,9 +326,6 @@ class RestatedDeclarations:
             end += 1
         return ''.join((*rendered[:start], *(() if rest else (f'{rendered[start][:len(rendered[start]) - len(rendered[start].lstrip())]}...\n',)), *rendered[end:]))
     _NO_SET_NAME_BASES: ClassVar[frozenset[str]] = frozenset(('typing.NamedTuple', 'builtins.object', 'builtins.tuple', 'builtins.int', 'builtins.float', 'builtins.str', 'builtins.bytes', 'builtins.frozenset', 'builtins.bool'))
-    @staticmethod
-    def _class_ast_node(snapshot: CodemodSourceSnapshot, indexed: CompactIndexedClass) -> ast.ClassDef:
-        return installed_class_node(indexed) if snapshot.class_overlap_verdicts.class_index.class_for(indexed.symbol) is None else ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node
     @staticmethod
     def _own_returns(function: ast.FunctionDef) -> list[ast.Return]:
         returns: list[ast.Return] = []
@@ -343,7 +337,7 @@ class RestatedDeclarations:
         return returns
     @classmethod
     def _is_self_constructing_classmethod(cls, snapshot: CodemodSourceSnapshot, owner: CompactIndexedClass, method_name: str) -> bool:
-        if (method := next((stmt for stmt in cls._class_ast_node(snapshot, owner).body if isinstance(stmt, ast.FunctionDef) and stmt.name == method_name), None)) is None or not any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in method.decorator_list)) or (not (params := (*method.args.posonlyargs, *method.args.args))):
+        if (method := next((stmt for stmt in (installed_class_node(owner) if snapshot.class_overlap_verdicts.class_index.class_for(owner.symbol) is None else ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=owner.file_path, qualname=owner.qualname)).node).body if isinstance(stmt, ast.FunctionDef) and stmt.name == method_name), None)) is None or not any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in method.decorator_list)) or (not (params := (*method.args.posonlyargs, *method.args.args))):
             return False
         cls_param = params[0].arg
         for node in ast.walk(method):
@@ -365,7 +359,7 @@ class RestatedDeclarations:
             if (native := native_root_type(current)) is not None:
                 NeedsInput.fail_if(hasattr(native, '__set_name__'), f'`{symbol}` learns its owner class through `__set_name__`', NeededInput.PROOF)
                 continue
-            if (indexed := verdicts.ancestor(current)) is None or not indexed.base_references_are_complete: raise NeedsInput(f'`{symbol}` has an open MRO', NeededInput.PROOF)
+            NeedsInput.fail_if((indexed := verdicts.ancestor(current)) is None or not indexed.base_references_are_complete, f'`{symbol}` has an open MRO', NeededInput.PROOF)
             NeedsInput.fail_if(not indexed.class_decorators_are_promotion_safe, f'`{symbol}` has a class decorator NRA cannot prove free of `__set_name__`', NeededInput.PROOF)
             NeedsInput.fail_if(any((declaration.name == '__set_name__' for declaration in indexed.body_declarations)), f'`{symbol}` learns its owner class through `__set_name__`', NeededInput.PROOF)
             pending.extend((ref.qualified_name for ref in indexed.base_references))
@@ -377,7 +371,7 @@ class RestatedDeclarations:
             for call in () if value is None else ast.walk(value):
                 if not isinstance(call, ast.Call) or DataclassRuntimeDeclaration.FIELD.matches(resolver.imported_name_for_node((callee := (call.func.value if isinstance(call.func, ast.Subscript) else call.func)))):
                     continue
-                if (symbol := self._constructed_class_symbol(snapshot, resolver, callee)) is None: raise NeedsInput(f'`{ast.unparse(call.func)}` builds a moved value; its callee is no indexed class', NeededInput.PROOF)
+                NeedsInput.fail_if((symbol := self._constructed_class_symbol(snapshot, resolver, callee)) is None, f'`{ast.unparse(call.func)}` builds a moved value; its callee is no indexed class', NeededInput.PROOF)
                 self._require_class_has_no_set_name(snapshot, symbol)
 
 @dataclass(frozen=True)
@@ -622,8 +616,6 @@ class KeywordBinders:
             for node in ast.walk(fn):
                 if isinstance(node, ast.Name) and node.id == cls_name and isinstance(node.ctx, ast.Load) and isinstance((parent := parents.get(node)), ast.Call) and (parent.func is node) and parent.args: return False
         return True
-    @staticmethod
-    def _forwarded_call_for(qualified_name: str, call: ast.Call, argument: ast.expr) -> ast.Call | None: return None if qualified_name not in ('asyncio.to_thread', 'functools.partial') or not call.args or argument is call.args[0] else ast.Call(func=call.args[0], args=call.args[1:], keywords=call.keywords)
     def call_binds_by_keyword(self, module: ParsedModule, call: ast.Call, argument: ast.expr, depth: int, *, owner_class: str | None=None, cls_param: str | None=None, seen_dataclass_fields: frozenset[tuple[str, str]]=frozenset()) -> bool:
         if depth > self.DEPTH or argument is call.func: return False
         if owner_class is not None and cls_param is not None:
@@ -635,7 +627,7 @@ class KeywordBinders:
             instance_methods = self._scanned_instance_methods(module, call)
             return instance_methods is not None and all((self._function_binds_parameter_by_keyword(reader, function, call, argument, skips_first=skips_first, depth=depth, seen_dataclass_fields=seen_dataclass_fields) for reader, function, skips_first in instance_methods))
         if witness.qualified_name == self.SUPER and call.args[:1] == [argument]: return True
-        if (forwarded := self._forwarded_call_for(witness.qualified_name, call, argument)) is not None:
+        if (forwarded := (None if witness.qualified_name not in ('asyncio.to_thread', 'functools.partial') or not call.args or argument is call.args[0] else ast.Call(func=call.args[0], args=call.args[1:], keywords=call.keywords))) is not None:
             return self.call_binds_by_keyword(module, forwarded, argument, depth + 1, owner_class=owner_class, cls_param=cls_param, seen_dataclass_fields=seen_dataclass_fields)
         if witness.qualified_name in self.DATACLASS_READERS and (call.args[:1] == [argument] or any((kw.arg in ('class_or_instance', 'obj') and kw.value is argument for kw in call.keywords))) or (witness.qualified_name == self.DATACLASS_FIELD and any((kw.arg == 'default_factory' and kw.value is argument for kw in call.keywords))) or (witness.qualified_name == self.DEFAULTDICT and (call.args[:1] == [argument] or any((kw.arg == 'default_factory' and kw.value is argument for kw in call.keywords)))) or (witness.qualified_name in self.KEYWORD_DECODERS and (call.args[:1] == [argument] or any((kw.arg == 'target' and kw.value is argument for kw in call.keywords)))) or self.declared_binder(module, call.func, witness.qualified_name):
             return True
@@ -719,10 +711,10 @@ def require_static_c3(snapshot: CodemodSourceSnapshot, indexed_class: CompactInd
     while pending:
         if (current := pending.pop()).symbol in reached: continue
         reached[current.symbol] = current
-        if not current.base_references_are_complete: raise NeedsInput(f'`{current.qualname}` has unresolved bases', NeededInput.PROOF)
+        NeedsInput.fail_if(not current.base_references_are_complete, f'`{current.qualname}` has unresolved bases', NeededInput.PROOF)
         for reference in current.base_references:
             if NativeMroBase.for_qualified_name((qualified_name := '.'.join(reference.resolved_parts))) is not None or namespace_read_native(qualified_name): continue
-            if (base := verdicts.ancestor(qualified_name)) is None: raise NeedsInput(f'`{current.qualname}` has base `{qualified_name}`, which neither the scan nor an installed `.py` source declares', NeededInput.PROOF)
+            NeedsInput.fail_if((base := verdicts.ancestor(qualified_name)) is None, f'`{current.qualname}` has base `{qualified_name}`, which neither the scan nor an installed `.py` source declares', NeededInput.PROOF)
             pending.append(base)
     ancestry = tuple(reached.values())
     verdicts.creation.require_order(ancestry)
@@ -828,8 +820,7 @@ def required_name_imports(snapshot: CodemodSourceSnapshot, statements: tuple[ast
         if targets[0].file_path == destination.file_path or (importing_module is not None and importing_module == snapshot.module_import_graph.module_name_for_file_path(targets[0].file_path)):
             if (end_actual := bindings.reference_or_builtin_witness_at(destination_module, reference, line=module_end)) is None or end_actual.qualified_name != expected.qualified_name:
                 raise NeedsInput(f'`{name}` is declared in {destination.file_path} but not bound to `{expected.qualified_name}` at module end', NeededInput.SOURCE_CHANGE)
-            if not _name_only_used_in_deferred_positions(statements, name, deferred_annotations=deferred_annotations):
-                raise NeedsInput(f'`{name}` is declared later in {destination.file_path} and evaluated before its definition', NeededInput.PROOF)
+            NeedsInput.fail_if(not _name_only_used_in_deferred_positions(statements, name, deferred_annotations=deferred_annotations), f'`{name}` is declared later in {destination.file_path} and evaluated before its definition', NeededInput.PROOF)
             continue
         if (introduced := snapshot.module_import_graph.introduced_external_roots(importing_file_path=destination.file_path, imported_file_path=targets[0].file_path)):
             raise NeedsInput(f'importing `{name}` from `{targets[0].file_path}` into `{destination.file_path}` would introduce third-party dependency {introduced!r}', NeededInput.SOURCE_CHANGE)
@@ -976,8 +967,7 @@ class ComposedAncestry:
                     if (overlap := sorted(owner_names & self.names(item, composed=True) - {'__slots__'})):
                         raise NeedsInput(f"Dropping `{shifted_owner.rpartition('.')[2]}` from `{descendant.qualname}` reorders {overlap} with `{item.rpartition('.')[2]}`", NeededInput.PROOF)
             for name in sorted(frozenset().union(*(self.names(item, composed=False) for item in before_d), *(self.names(item, composed=False) for item in after_d))):
-                if not ((was := next((item for item in before_d if name in self.names(item, composed=False)), None)) == (becomes := next((item for item in after_d if name in self.names(item, composed=True)), None)) or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (name == '__slots__' and was in shifted and (becomes == self.composer.symbol)) or (was is not None and becomes is not None and self._is_identical_field_shift(name, was, becomes, owner_set))):
-                    raise NeedsInput(f"Composing makes `{descendant.qualname}.{name}` resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
+                NeedsInput.fail_if(not ((was := next((item for item in before_d if name in self.names(item, composed=False)), None)) == (becomes := next((item for item in after_d if name in self.names(item, composed=True)), None)) or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (name == '__slots__' and was in shifted and (becomes == self.composer.symbol)) or (was is not None and becomes is not None and self._is_identical_field_shift(name, was, becomes, owner_set))), f"Composing makes `{descendant.qualname}.{name}` resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
             self.require_super_lookups(descendant.qualname, before_d, after_d)
             if len((non_object_bases := tuple((base for base in overrides.get(symbol, self.c3.bases(symbol)) if base != NativeMroBase.OBJECT.value)))) > 1: self.require_slots_fit(non_object_bases)
         return tuple(drops)
@@ -1007,7 +997,7 @@ class ComposedAncestry:
             becomes = next((symbol for symbol in after if name in self.names(symbol, composed=True)), None)
             if name in self.deleted and (becomes in owner_symbols or becomes in self._owner_providers_for(name)) or (was is not None and becomes is not None and self._is_identical_field_shift(name, was, becomes, owner_symbols)):
                 continue
-            if was != becomes: raise NeedsInput(f"Composing makes `{composer.qualname}.{name}` resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
+            NeedsInput.fail_if(was != becomes, f"Composing makes `{composer.qualname}.{name}` resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
         self.require_super_lookups(composer.qualname, before, after)
         self.require_slots_fit(kept_bases)
         self.descendant_drops
@@ -1048,8 +1038,7 @@ class ComposedAncestry:
             elif any((item not in before_set for item in a_tail)): check_names = all_names
             else: continue
             for name in sorted(check_names):
-                if not ((was := next((s for s in b_tail if name in self.names(s, composed=False)), None)) == (becomes := next((s for s in a_tail if name in self.names(s, composed=True)), None)) or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set)) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set))):
-                    raise NeedsInput(f"Composing makes `super().{name}` in `{cls_sym.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
+                NeedsInput.fail_if(not ((was := next((s for s in b_tail if name in self.names(s, composed=False)), None)) == (becomes := next((s for s in a_tail if name in self.names(s, composed=True)), None)) or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set)) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set))), f"Composing makes `super().{name}` in `{cls_sym.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
         composer_tail = before[before.index(self.composer.symbol) + 1:] if self.composer.symbol in before else ()
         for index_after, ins in enumerate(after):
             if ins in before_set or class_index.class_for(ins) is None: continue
@@ -1060,15 +1049,13 @@ class ComposedAncestry:
             if (check_names := (all_names if dynamic else attrs)):
                 ins_tail = self.c3.linearized(ins)[1:]
                 for name in sorted(check_names):
-                    if (was := next((s for s in ins_tail if name in self.names(s, composed=False)), None)) != (becomes := next((s for s in a_tail if name in self.names(s, composed=True)), None)):
-                        raise NeedsInput(f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
+                    NeedsInput.fail_if((was := next((s for s in ins_tail if name in self.names(s, composed=False)), None)) != (becomes := next((s for s in a_tail if name in self.names(s, composed=True)), None)), f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
             if moved_methods:
                 moved_attrs, moved_dynamic = _super_looked_up_names_in_statements(tuple((statement for statement in ins_node.body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name in moved_methods)))
                 for name in sorted(all_names if moved_dynamic else moved_attrs):
-                    if (was := next((s for s in composer_tail if name in self.names(s, composed=False)), None)) != (becomes := next((s for s in a_tail if name in self.names(s, composed=True)), None)):
-                        raise NeedsInput(f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
+                    NeedsInput.fail_if((was := next((s for s in composer_tail if name in self.names(s, composed=False)), None)) != (becomes := next((s for s in a_tail if name in self.names(s, composed=True)), None)), f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
     def require_inert_gain(self, symbol: str) -> None:
-        if NativeMroBase.for_qualified_name(symbol) is not None: raise NeedsInput(f'Composing makes `{self.composer.qualname}` a `{symbol}`', NeededInput.PROOF)
+        NeedsInput.fail_if(NativeMroBase.for_qualified_name(symbol) is not None, f'Composing makes `{self.composer.qualname}` a `{symbol}`', NeededInput.PROOF)
         if namespace_read_native(symbol) is not None: return
         if (indexed := self.c3.declared(symbol)).metaclass_names or 'metaclass' in indexed.class_keyword_names:
             raise NeedsInput(f'Composing gives `{self.composer.qualname}` the metaclass of `{indexed.qualname}`', NeededInput.PROOF)
@@ -1080,14 +1067,11 @@ class ComposedAncestry:
             if any((isinstance(statement, ast.Assign) and any((isinstance(target, ast.Name) and target.id == '__slots__' for target in statement.targets)) and (not (isinstance(statement.value, (ast.Tuple, ast.List)) and (not statement.value.elts))) for statement in owner.node.body)) or (owner.option('slots') == 'True' and owner.own_field_names):
                 raise NeedsInput(f"`{owner.qualname}` lays out instance slots beside `{self.composer.qualname}`'s other bases", NeededInput.PROOF)
 
-def require_no_creation_keywords(owner: OverlapClass) -> None:
-    if owner.node.keywords: raise NeedsInput(f'`{owner.qualname}` passes class creation keywords: NRA needs a proof that the new base leaves what its class creation sees unchanged', NeededInput.PROOF)
+def require_no_creation_keywords(owner: OverlapClass) -> None: NeedsInput.fail_if(owner.node.keywords, f'`{owner.qualname}` passes class creation keywords: NRA needs a proof that the new base leaves what its class creation sees unchanged', NeededInput.PROOF)
 
-def require_rewritable_header(snapshot: CodemodSourceSnapshot, composer: OverlapClass) -> None:
-    if not ClassHeaderSpanSourceAuthority(composer.node, snapshot.sources_by_file_path[composer.file_path]).can_rewrite: raise NeedsInput(f'`{composer.qualname}` has an unrewritable header', NeededInput.OPERATION)
+def require_rewritable_header(snapshot: CodemodSourceSnapshot, composer: OverlapClass) -> None: NeedsInput.fail_if(not ClassHeaderSpanSourceAuthority(composer.node, snapshot.sources_by_file_path[composer.file_path]).can_rewrite, f'`{composer.qualname}` has an unrewritable header', NeededInput.OPERATION)
 
-def require_declared_before(owner: OverlapClass, composer: OverlapClass) -> None:
-    if owner.file_path == composer.file_path and owner.node.lineno > composer.node.lineno: raise NeedsInput(f'`{owner.qualname}` is declared after `{composer.qualname}`', NeededInput.SOURCE_CHANGE)
+def require_declared_before(owner: OverlapClass, composer: OverlapClass) -> None: NeedsInput.fail_if(owner.file_path == composer.file_path and owner.node.lineno > composer.node.lineno, f'`{owner.qualname}` is declared after `{composer.qualname}`', NeededInput.SOURCE_CHANGE)
 
 @dataclass(frozen=True)
 class ClassComposition:
@@ -1110,7 +1094,7 @@ class ClassComposition:
         for ancestor_symbol in class_index.ancestor_symbols(owner.symbol):
             if class_index.class_for(ancestor_symbol) is not None:
                 candidate_names.extend((name for name, anc_decl in verdicts.bodies.declarations_of(ancestor_symbol).items() if (rest_decl := restating_own.get(name)) is not None and name not in owner_own and anc_decl.same_declaration_as(rest_decl)))
-        if not (restated_names := tuple(dict.fromkeys(candidate_names))): raise NeedsInput(f"`{restating.qualname}` declares none of `{owner.qualname}`'s body itself", NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not (restated_names := tuple(dict.fromkeys(candidate_names))), f"`{restating.qualname}` declares none of `{owner.qualname}`'s body itself", NeededInput.SOURCE_CHANGE)
         restated = RestatedDeclarations.require(snapshot, owner, restating, restated_names)
         composition = cls(snapshot, owner, restating, restated)
         NeedsInput.every(composition.require_owner_is_a_root, composition.require_resolved_declarations_match, composition.require_field_order, lambda: restated.require_no_owner_bound_values(snapshot), composition.require_no_gained_identity_reads, lambda: owner.file_path != restating.file_path or composition.relocation.require_safe(snapshot))
@@ -1278,10 +1262,10 @@ class BaseFold:
         for symbol in self.descendant_symbols:
             descendant = OverlapClass.for_symbol(self.snapshot, symbol)
             descendant.require_dataclass()
-            if descendant.option('frozen') != self.frozen: raise NeedsInput(f'`{descendant.qualname}` differs in frozen-ness', NeededInput.SOURCE_CHANGE)
-            if descendant.option('order') == 'True': raise NeedsInput(f'`{descendant.qualname}` orders by field position', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(descendant.option('frozen') != self.frozen, f'`{descendant.qualname}` differs in frozen-ness', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(descendant.option('order') == 'True', f'`{descendant.qualname}` orders by field position', NeededInput.SOURCE_CHANGE)
             descendant.own_field_names
-            if _CONSTRUCTION_SURFACE_NAMES & descendant.bound_names: raise NeedsInput(f'`{descendant.qualname}` declares its own construction surface', NeededInput.PROOF)
+            NeedsInput.fail_if(_CONSTRUCTION_SURFACE_NAMES & descendant.bound_names, f'`{descendant.qualname}` declares its own construction surface', NeededInput.PROOF)
     def require_creation_unchanged(self) -> None:
         authority = self.snapshot.class_overlap_verdicts.class_index.mro_authority
         for child in self.children:
@@ -1290,7 +1274,7 @@ class BaseFold:
             order = tuple((declaration.symbol for declaration in ancestry))
             ClassCreationProof(self.snapshot, child.facts, ancestry, self.base.qualname, frozenset(self.names), frozenset(), MroWalk(order, order, child.symbol, frozenset(self.names))).require_unchanged()
     def require_lookup(self) -> None:
-        if (dunders := sorted((name for name in self.names if name.startswith('__')))): raise NeedsInput(f'Moving {dunders} could expose a native declaration', NeededInput.PROOF)
+        NeedsInput.fail_if((dunders := sorted((name for name in self.names if name.startswith('__')))), f'Moving {dunders} could expose a native declaration', NeededInput.PROOF)
         authority = self.snapshot.class_overlap_verdicts.class_index.mro_authority
         children = frozenset((child.symbol for child in self.children))
         for symbol in self.descendant_symbols:
@@ -1346,7 +1330,7 @@ class KeywordOnlyComposition:
     def require_field_order_safety(self) -> None:
         for symbol in self.family:
             if (member := OverlapClass.for_symbol(self.snapshot, symbol)).option('order') == 'True': raise NeedsInput(f'`{member.qualname}` orders by field position', NeededInput.SOURCE_CHANGE)
-            if _CONSTRUCTION_SURFACE_NAMES & member.bound_names: raise NeedsInput(f'`{member.qualname}` declares its own construction surface', NeededInput.PROOF)
+            NeedsInput.fail_if(_CONSTRUCTION_SURFACE_NAMES & member.bound_names, f'`{member.qualname}` declares its own construction surface', NeededInput.PROOF)
         self.require_no_field_order_digest()
         self.snapshot.class_overlap_verdicts.field_order_reads.require_unread((self.composer.symbol,))
     def require_no_field_order_digest(self) -> None:
@@ -1472,8 +1456,7 @@ class ConstructionKeywording:
         if not (calls := tuple((call for function in FunctionDefinition.within(self.target.node.body) for call in _receiver_class_calls(function, module_bound)))): return ()
         widest = max((len(call.args) for call in calls))
         for symbol in self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(self.target.symbol):
-            if proved_construction_parameters(self.snapshot, symbol)[:widest] != parameters[:widest]:
-                raise NeedsInput(f'`{symbol}` takes other positional parameters than `{self.target.qualname}`, and its receiver may be one', NeededInput.PROOF)
+            NeedsInput.fail_if(proved_construction_parameters(self.snapshot, symbol)[:widest] != parameters[:widest], f'`{symbol}` takes other positional parameters than `{self.target.qualname}`, and its receiver may be one', NeededInput.PROOF)
         return tuple((PositionalConstruction(ModuleSource(self.snapshot.parsed_module_for_source_path(self.target.file_path)), call, parameters) for call in calls))
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         by_file: dict[str, list[PositionalConstruction]] = {}
@@ -1988,8 +1971,7 @@ def relocation_to(snapshot: CodemodSourceSnapshot, declaration: SourceRewriteTar
     source = SourceRewriteTarget(file_path=declaration.file_path)
     if (existing := graph.unique_source_file_for_module_name(home_module)) is not None: return RelocateSymbolsToModuleOperation(target=source, symbol_qualnames=moved, destination_path=existing.file_path)
     package, _, stem = home_module.rpartition('.')
-    if (package_file := (graph.unique_source_file_for_module_name(package) if package else None)) is None or Path(package_file.file_path).name != '__init__.py':
-        raise NeedsInput(f'`{home_module}` would be a new module, but `{package}` is no package with an `__init__.py` to create it beside', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if((package_file := (graph.unique_source_file_for_module_name(package) if package else None)) is None or Path(package_file.file_path).name != '__init__.py', f'`{home_module}` would be a new module, but `{package}` is no package with an `__init__.py` to create it beside', NeededInput.SOURCE_CHANGE)
     return RelocateSymbolsToNewModuleOperation(target=source, symbol_qualnames=moved, destination_path=(Path(package_file.file_path).parent / f'{stem}.py').as_posix())
 
 def in_order_edits(snapshot: CodemodSourceSnapshot, steps: Sequence[RepositorySourceReprovedOperation], recipe_id: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
@@ -2037,9 +2019,9 @@ class OwnerExtension:
         owner = OverlapClass.require(snapshot, owner_reference)
         anchor = OverlapClass.require(snapshot, anchor_reference)
         require_owner_candidate(snapshot, anchor.symbol, ExistingClassOwner, (owner.symbol,), member_names)
-        if frozenset(member_names) & owner.bound_names: raise NeedsInput(f'`{owner.qualname}` already binds an added name', NeededInput.SOURCE_CHANGE)
-        if (dunders := sorted((name for name in member_names if name.startswith('__')))): raise NeedsInput(f'Adding {dunders} could shadow a native declaration', NeededInput.PROOF)
-        if owner.dataclass_options_key != anchor.dataclass_options_key: raise NeedsInput(f'`{owner.qualname}` and `{anchor.qualname}` differ as dataclasses', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(frozenset(member_names) & owner.bound_names, f'`{owner.qualname}` already binds an added name', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((dunders := sorted((name for name in member_names if name.startswith('__')))), f'Adding {dunders} could shadow a native declaration', NeededInput.PROOF)
+        NeedsInput.fail_if(owner.dataclass_options_key != anchor.dataclass_options_key, f'`{owner.qualname}` and `{anchor.qualname}` differ as dataclasses', NeededInput.SOURCE_CHANGE)
         restated = RestatedDeclarations.require(snapshot, anchor, anchor, member_names)
         movable_members(ClassMemberMoveProofContext.between(snapshot, anchor, owner), anchor, restated.statements)
         restated.require_no_owner_bound_values(snapshot)
