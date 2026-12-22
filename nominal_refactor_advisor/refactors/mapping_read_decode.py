@@ -1013,7 +1013,8 @@ def _prove_mapping_read_site(snapshot: CodemodSourceSnapshot, spec: MappingReadS
     occurrences, collect_failure = _collect_mapping_reads(function_node, canonical_subject, root_name, prefixes)
     NeedsInput.fail_if(collect_failure is not None, collect_failure, NeededInput.SOURCE_CHANGE)
     NeedsInput.fail_if(len(occurrences) < 2, f'fewer than 2 literal-key reads of `{spec.subject_expr}` found in `{spec.function_name}`', NeededInput.PROOF)
-    NeedsInput.fail_if(require_object_safe_consumers and (not _subject_value_type_is_object(function_node, root_name, canonical_subject)) and ((narrowed_reason := _narrowed_consumer_refusal_reason(function_node, occurrences, spec.subject_expr)) is not None), narrowed_reason, NeededInput.PROOF)
+    if require_object_safe_consumers and (not _subject_value_type_is_object(function_node, root_name, canonical_subject)) and ((narrowed_reason := _narrowed_consumer_refusal_reason(function_node, occurrences, spec.subject_expr)) is not None):
+        raise NeedsInput(narrowed_reason, NeededInput.PROOF)
     can_use_conditional_required = allow_conditional_required and (not _subject_annotation_excludes_get(function_node, root_name, canonical_subject))
     all_names: set[str] = set()
     _local_names: set[str] = set()

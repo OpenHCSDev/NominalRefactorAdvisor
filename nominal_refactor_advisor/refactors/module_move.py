@@ -658,7 +658,8 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
     def source_export_prune_edits(self, context: CodemodSelectorContext, *, source_path: str, moved_symbol_names: tuple[str, ...], reader_bindings: frozenset[str], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
         if not self.prune_source_exports or '__all__' in moved_symbol_names or (not (blocked_names := module_public_export_contract((source_parsed := context.parsed_module_for_source_path(source_path))).blocked_relocations((*moved_symbol_names, *sorted(reader_bindings))))) or ((authority := ModulePublicExportSourceAuthority.from_module(source_parsed.module)) is None) or ((pruned := authority.pruned_assignment_source(source_parsed.module, (pruned_set := frozenset(blocked_names)))) is None):
             return ((), frozenset())
-        NeedsInput.fail_if((source_module_name := context.module_import_graph.module_name_for_file_path(source_path)) is not None and (blocker := _source_export_prune_blocker(context, source_path, source_module_name)), f'cannot prune {blocked_names!r} from `{source_path}` `__all__`: {blocker}', NeededInput.SOURCE_CHANGE)
+        if (source_module_name := context.module_import_graph.module_name_for_file_path(source_path)) is not None and (blocker := _source_export_prune_blocker(context, source_path, source_module_name)):
+            raise NeedsInput(f'cannot prune {blocked_names!r} from `{source_path}` `__all__`: {blocker}', NeededInput.SOURCE_CHANGE)
         new_source, _pruned_name_ids = pruned
         geometry = SourceTextGeometry(context.sources_by_file_path[source_path])
         start_offset, end_offset = geometry.required_node_offsets(authority.statement)
