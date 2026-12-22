@@ -4,17 +4,15 @@ import ast
 import atexit
 import hashlib
 import keyword
-import os
 import re
 import sys
-import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from functools import cache
 from pathlib import Path
 from types import FunctionType, ModuleType
 from typing import Self, get_args
-from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout, atomic_write_bytes
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -126,18 +124,8 @@ class _DeclarationIdentityDiskCache:
         lines = [self._header]
         lines.extend((f"{key}\t{reached_digest}\t{','.join(module_names)}" for key, (reached_digest, module_names) in self._entries.items()))
         payload = '\n'.join(lines) + '\n'
-        tmp_path: Path | None = None
-        try:
-            self._cache_dir.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix='.impl-id-', suffix='.tmp', dir=self._cache_dir)
-            tmp_path = Path(tmp_name)
-            with os.fdopen(fd, 'w', encoding='utf-8') as handle: handle.write(payload)
-            os.replace(tmp_path, self._cache_path)
-            tmp_path = None
-        except OSError:
-            if tmp_path is not None:
-                try: tmp_path.unlink(missing_ok=True)
-                except OSError: pass
+        try: atomic_write_bytes(self._cache_path, payload.encode('utf-8'))
+        except OSError: pass
 
 @cache
 def _default_declaration_disk_cache() -> _DeclarationIdentityDiskCache:

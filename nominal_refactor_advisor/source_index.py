@@ -94,15 +94,17 @@ class EvidenceTargetRelation:
         return cls(target_ids_by_finding_id=targets_by_finding.to_sorted_tuple_index(), finding_ids_by_target_id=findings_by_target.to_sorted_tuple_index())
 
 @dataclass(frozen=True)
-class TargetsByFileIndex:
+class TargetsByFileIndex(Mapping[str, tuple[AstTargetDigest, ...]]):
     targets_by_file_path: TupleIndex[str, AstTargetDigest]
     @classmethod
     def from_targets(cls, targets: Iterable[AstTargetDigest]) -> TargetsByFileIndex:
         builder = TupleListIndexBuilder[str, AstTargetDigest]()
         for target in targets: builder.append(target.file_path, target)
         return cls(builder.to_tuple_index())
-    def __contains__(self, file_path: str) -> bool: return file_path in self.targets_by_file_path
+    def __contains__(self, file_path: object) -> bool: return file_path in self.targets_by_file_path
     def __getitem__(self, file_path: str) -> tuple[AstTargetDigest, ...]: return self.targets_by_file_path[file_path]
+    def __iter__(self) -> Iterable[str]: return iter(self.targets_by_file_path)
+    def __len__(self) -> int: return len(self.targets_by_file_path)
     def items(self) -> Iterable[tuple[str, tuple[AstTargetDigest, ...]]]: return self.targets_by_file_path.items()
     def contains_file(self, file_path: str) -> bool: return file_path in self.targets_by_file_path
     def smallest_enclosing_target(self, file_path: str, start_line: int, end_line: int) -> AstTargetDigest | None:

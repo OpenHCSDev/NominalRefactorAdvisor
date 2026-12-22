@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 import builtins
 import dataclasses
@@ -272,26 +272,17 @@ class NativeReturnedClosureFactorySource:
             if frozenset((code := self.function.__code__).co_cellvars) != retained_parameter_names or frozenset(self.closure_code.co_freevars) != retained_parameter_names or frozenset(code.co_varnames) != parameter_names | {closure.name}:
                 raise ValueError('Returned closure does not retain the factory parameters')
 
-class NativeDefinitionApplicationAuthorityABC(NativeDeclarationFamily, ABC):
-    @classmethod
-    def for_application(cls, application: SourceDefinitionDecoratorApplicationABC, callee: CapturedReferenceResolution) -> NativeDefinitionApplicationAuthorityABC: return cls.select_from_capture(callee)(application)
-    @abstractmethod
-    def result(self) -> CapturedReferenceResolution: raise NotImplementedError
-    def attribute_namespace(self, initial: InitialNativeIsland, attribute: str) -> NamespaceEvidenceABC | OpenCapturedReference: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
-    def require_plain_class_base(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> type: raise ValueError('Definition application may change the class-base protocol')
-
 @dataclass(frozen=True, eq=False)
-class NativeDataclassDefinitionApplicationABC(
-    CompactBranchPredicateResolverABC,
-    NativeDefinitionApplicationAuthorityABC,
-    ABC,
-):
-    # Factory-produced closures have no fixed native declaration to select by.
-    # Direct applications supply their captured native identity in the member.
-    native_declarations: ClassVar[tuple[NativeDeclaration, ...]] = ()
+class NativeDataclassDefinitionApplication(CompactBranchPredicateResolverABC):
     application: SourceDefinitionDecoratorApplicationABC
+    factory: NativeDataclassFactoryCall | None = None
     factory_declaration: ClassVar[NativeDeclaration] = DataclassRuntimeDeclaration.DATACLASS.native_declaration
     processor_declaration: ClassVar[NativeDeclaration] = NativeDeclaration(dataclasses._process_class)
+    @classmethod
+    def for_application(cls, application: SourceDefinitionDecoratorApplicationABC, callee: CapturedReferenceResolution) -> NativeDataclassDefinitionApplication:
+        callee.require_native((cls.factory_declaration,))
+        return cls(application)
+    def attribute_namespace(self, initial: InitialNativeIsland, attribute: str) -> NamespaceEvidenceABC | OpenCapturedReference: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
     @cached_property
     def factory_source(self) -> NativeReturnedClosureFactorySource: return NativeReturnedClosureFactorySource.from_function(cast(FunctionType, self.factory_declaration.declaration))
     @cached_property
@@ -307,8 +298,10 @@ class NativeDataclassDefinitionApplicationABC(
         name = self.factory_source.selected_parameter_name
         if len((matches := tuple((parameter for parameter in self.factory_parameters if parameter.name == name)))) != 1: raise ValueError('Native dataclass selector has no unique parameter')
         return matches[0]
-    @abstractmethod
-    def explicit_parameter_value(self, parameter: CompactFunctionParameter) -> NativeConstantContentsABC | None: raise NotImplementedError
+    def explicit_parameter_value(self, parameter: CompactFunctionParameter) -> NativeConstantContentsABC | None:
+        if self.factory is None or (argument := self.factory.bound_arguments.argument_for(parameter.name)) is None: return None
+        if len(argument.values) != 1: raise ValueError('Native dataclass option has no unique source argument')
+        return self.factory.environment.kernel._read_use(argument.values[0], self.factory.context, frozenset())
     def parameter_value(self, parameter: CompactFunctionParameter) -> NativeConstantContentsABC:
         if parameter.name == self.selector_parameter.name: return self.application.argument
         if (explicit := self.explicit_parameter_value(parameter)) is not None: return explicit
@@ -347,12 +340,11 @@ class NativeDataclassDefinitionApplicationABC(
     def require_processor_at_application(self) -> None:
         environment = self.application.environment
         NamespaceMemberInventory(environment.kernel, environment.initial.namespace_for_storage(vars(dataclasses)), self.application.application_prefix).require_member(self.processor_declaration.declaration.__name__).require_native_identity(self.processor_declaration)
-    def require_factory_activation(self) -> None: """Require any earlier factory call before using its captured options."""
     def result(self) -> CapturedReferenceResolution:
         with ScanCache.scope():
             self.application.require_original_application()
             self.application.argument.require_definition_application_argument()
-            self.require_factory_activation()
+            if self.factory is not None: self.factory.require_closed()
             self.require_factory_processor_call()
             self.require_processor_at_application()
             for parameter in self.factory_parameters:
@@ -364,12 +356,10 @@ class NativeDataclassDefinitionApplicationABC(
         _ = self.result()
         return self.application.argument.require_plain_class_base(resolver, context, position)
 
-NativeDataclassDefinitionApplication = declare_record('NativeDataclassDefinitionApplication', _bases=(NativeDataclassDefinitionApplicationABC,), eq=False, namespace={'native_declarations': (DataclassRuntimeDeclaration.DATACLASS.native_declaration,), 'explicit_parameter_value': lambda self, parameter: None})
-
 class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
     native_declarations = (DataclassRuntimeDeclaration.DATACLASS.native_declaration,)
     native_type = FunctionType
-    def definition_application_authority(self, application: SourceDefinitionDecoratorApplicationABC) -> NativeDefinitionApplicationAuthorityABC: return NativeDataclassFactoryDefinitionApplication(application, self)
+    def definition_application_authority(self, application: SourceDefinitionDecoratorApplicationABC) -> NativeDataclassDefinitionApplication: return NativeDataclassDefinitionApplication(application, self)
     def require_closed(self) -> None:
         with ScanCache.scope():
             if not isinstance((declaration := self.python_definition), ast.FunctionDef): raise ValueError('Native factory requires a synchronous function declaration')
@@ -379,15 +369,6 @@ class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
                 defaults[0].require_constant_contents(None)
             else: self.environment.kernel._read_use(argument.values[0], self.context, frozenset()).require_constant_contents(None)
             NativeReturnedClosureFactorySource(self.python_source).require_returned_closure(parameter.argument.arg)
-
-@dataclass(frozen=True, eq=False)
-class NativeDataclassFactoryDefinitionApplication(NativeDataclassDefinitionApplicationABC):
-    factory: NativeDataclassFactoryCall
-    def require_factory_activation(self) -> None: self.factory.require_closed()
-    def explicit_parameter_value(self, parameter: CompactFunctionParameter) -> NativeConstantContentsABC | None:
-        if (argument := self.factory.bound_arguments.argument_for(parameter.name)) is None: return None
-        if len(argument.values) != 1: raise ValueError('Native dataclass option has no unique source argument')
-        return self.factory.environment.kernel._read_use(argument.values[0], self.factory.context, frozenset())
 
 class NativeDescriptorArgumentABC(ABC):
     @abstractmethod
@@ -462,8 +443,13 @@ class NativeGlobalsCall(NativeBorrowedNamespaceCall):
         return self.prefix.endpoint.frame.globals
 
 class CopiedNativeNamespace(CreatedNamespaceDictionary, NativeDictionaryResultCall, NamespaceContentsABC):
+    native_declarations = (NativeDeclaration(builtins.dict),)
     kernel = AliasProperty[CapturedReferenceKernel]('environment.kernel')
     initial = AliasProperty[InitialNativeIsland]('environment.kernel.initial')
+    def _namespace(self) -> NamespaceEvidenceABC | OpenCapturedReference:
+        keywords = self.call.arguments.keywords
+        if any((argument.is_unpacked for argument in keywords)) or len({argument.name for argument in keywords}) != len(keywords): raise ValueError('Native dict copy requires explicit unique keyword values')
+        return self._single_argument().dictionary_namespace(self.environment.kernel.initial)
     @property
     def parent(self) -> NamespaceEvidenceABC: return self.namespace()
     def result(self) -> CapturedReferenceResolution:
@@ -472,7 +458,7 @@ class CopiedNativeNamespace(CreatedNamespaceDictionary, NativeDictionaryResultCa
     names = AliasProperty[frozenset[NativeDictionaryKey]]('initial_names')
     @classmethod
     def from_call(cls, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> CopiedNativeNamespace:
-        if not isinstance((authority := environment.call_authority(environment.context_for_owner(operation.owner), operation.event)), NativeDictCopyCall) or authority.operation is not operation:
+        if not isinstance((authority := environment.call_authority(environment.context_for_owner(operation.owner), operation.event)), cls) or authority.operation is not operation:
             raise ValueError('Selected call is not an admitted native dictionary copy')
         authority.require_closed()
         if not isinstance((result := environment.capture_value(operation.node)), cls): raise ValueError('Selected call has no canonical copied namespace')
@@ -493,10 +479,3 @@ class CopiedNativeNamespace(CreatedNamespaceDictionary, NativeDictionaryResultCa
         for argument in self.call.arguments.keywords:
             if argument.name == key: return self.kernel._read_use(argument.value, self.context, frozenset())
         return self.kernel._slot(self.parent, key, self.context, self.call.position, frozenset())
-
-class NativeDictCopyCall(CopiedNativeNamespace):
-    native_declarations = (NativeDeclaration(builtins.dict),)
-    def _namespace(self) -> NamespaceEvidenceABC | OpenCapturedReference:
-        keywords = self.call.arguments.keywords
-        if any((argument.is_unpacked for argument in keywords)) or len({argument.name for argument in keywords}) != len(keywords): raise ValueError('Native dict copy requires explicit unique keyword values')
-        return self._single_argument().dictionary_namespace(self.environment.kernel.initial)

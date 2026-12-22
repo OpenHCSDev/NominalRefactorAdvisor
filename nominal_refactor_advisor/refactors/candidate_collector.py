@@ -24,7 +24,7 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceSpanDeletion, SourceTargetEditor, SourceTextGeometry, SourceTextReplacement, SourceTextSpan
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection, ModuleBindingResolutionPhase
-from nominal_refactor_advisor.detectors._base import CallableCandidateFindingRenderer, CandidateCollectorBaseReference, CandidateCollectorBoilerplateCandidate, DeclarativeDetectorClassCandidate, DerivedCandidateCollectorMixin, DetectorDeclaration, DetectorDeclarationOptions, DirectBuildFindingRendererCandidate, IssueDetector, ModuleCollectedLineWitnessCandidate, declare_module_detector
+from nominal_refactor_advisor.detectors._base import CallableCandidateFindingRenderer, CandidateCollectorBaseReference, CandidateCollectorBoilerplateCandidate, ClassDefCollectedLineWitnessCandidate, DeclarativeDetectorClassCandidate, DerivedCandidateCollectorMixin, DetectorDeclaration, DetectorDeclarationOptions, DirectBuildFindingRendererCandidate, IssueDetector, declare_module_detector
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
@@ -61,13 +61,13 @@ class CandidateCollectorMigration:
             raise ValueError(f'{self.candidate.symbol!r} is no longer declared by the target class')
         return method
     def candidate_method_deletion(self) -> SourceSpanDeletion: return NamedDeclarationSourceAuthority(self.candidate_method, self.source).declaration_line_span.line_deletion(file_path=self.target.file_path, rationale=self.rationale or 'Delete candidate traversal now owned by the collector base.')
-SourceRecipeCandidateT = TypeVar('SourceRecipeCandidateT', bound=ModuleCollectedLineWitnessCandidate)
+SourceRecipeCandidateT = TypeVar('SourceRecipeCandidateT', bound=ClassDefCollectedLineWitnessCandidate)
 SourceRecipeNodeT = TypeVar('SourceRecipeNodeT', bound=ast.AST)
 CurrentLineWitness = declare_record('CurrentLineWitness', [('target', 'AstTargetDigest'), ('node', 'SourceRecipeNodeT'), ('candidate', 'SourceRecipeCandidateT'), ('module', 'ParsedModule')], _bases=(Generic[SourceRecipeCandidateT, SourceRecipeNodeT],))
 
 @dataclass(frozen=True, kw_only=True)
 class LineWitnessSourceReprovedOperation(RepositorySourceReprovedOperation, Generic[SourceRecipeCandidateT, SourceRecipeNodeT], ABC):
-    candidate_type: ClassVar[type[ModuleCollectedLineWitnessCandidate]]
+    candidate_type: ClassVar[type[ClassDefCollectedLineWitnessCandidate]]
     target_node_kind: ClassVar[AstTargetNodeKind]
     def required_witness(self, snapshot: CodemodSourceSnapshot) -> CurrentLineWitness[SourceRecipeCandidateT, SourceRecipeNodeT]:
         _identifier, target, node = self.target_node_from_context(snapshot)

@@ -275,7 +275,7 @@ class _TypeKeyedBehaviorSourceDerivation:
         return any((span.start_offset <= start_offset and end_offset <= span.end_offset for span in spans))
 
 @dataclass(frozen=True, kw_only=True)
-class Typed(Descent):
+class TypedMirror(Mirror, Descent, DerivationBackedReprovedOperationABC):
     supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(PayloadRecordValueCodec(DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         try: resolutions = self.required_reproof(lambda: self.source_derivation(context.execution_snapshot()).native_use_resolutions)
@@ -290,4 +290,5 @@ class Typed(Descent):
         _target_identifier, target, _node = self.target_node_from_context(snapshot)
         if not target.node_kind.is_class: raise ValueError('type-keyed behavior projection target must be a class')
         return _TypeKeyedBehaviorSourceDerivation.required(snapshot, snapshot.source_index.symbol_for_target(target), operation=self)
-TypedMirror = declare_record('TypedMirror', _bases=(Mirror, Typed, DerivationBackedReprovedOperationABC), kw_only=True, namespace={'synthesis_proof': lambda self, snapshot: (self.source_derivation(snapshot), None)[1], 'family_root': lambda self, snapshot: FamilyRoot((root := self.required_derivation(snapshot).component.target_root).file_path, root.qualname)})
+    def synthesis_proof(self, snapshot: CodemodSourceSnapshot) -> None: self.source_derivation(snapshot)
+    def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot: return FamilyRoot((root := self.required_derivation(snapshot).component.target_root).file_path, root.qualname)

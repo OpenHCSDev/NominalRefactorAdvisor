@@ -37,7 +37,6 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
-from nominal_refactor_advisor.semantic_descent import SemanticDescentGraph
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.semantic_match import NamedValueBinding, as_ast, loaded_nominal_descendants, name_id, named_value_binding, return_call, single_assign_target, single_ast, single_item, single_return_value
 from nominal_refactor_advisor.semantic_shape_algebra import InjectiveTypeRegistryProof
@@ -212,7 +211,6 @@ class DetectorCacheGranularity(AttributedStrEnum):
     _is_repository_global: bool
     GLOBAL = ('global', True, True)
     PER_MODULE = ('per_module', False, False)
-    CONTEXTUAL_MODULE = ('contextual_module', True, False)
     CONTEXTUAL_GLOBAL = ('contextual_global', True, True)
     retains_repository_context = AliasProperty('_retains_repository_context')
     is_repository_global = AliasProperty('_is_repository_global')
@@ -268,6 +266,14 @@ class IssueDetector(RequiredRelationDeclaration, AnswerDeclaration, metaclass=Au
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         return self.detect(modules, config)
+
+    @staticmethod
+    def _focused_modules(modules: Iterable[ParsedModule], includes_path: Callable[[Path], bool]) -> tuple[ParsedModule, ...]:
+        return tuple((m for m in modules if includes_path(m.path)))
+
+    @staticmethod
+    def _filter_evidence_paths(findings: Iterable[RefactorFinding], target_paths: frozenset[str]) -> list[RefactorFinding]:
+        return [f for f in findings if any((loc.file_path in target_paths for loc in f.evidence))]
 
     @classmethod
     def registered_detector_types(cls) -> tuple[type[IssueDetector], ...]:
@@ -409,35 +415,6 @@ class PerModuleIssueDetector(IssueDetector):
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         raise NotImplementedError
 
-class SourceLocalIssueDetectorMixin(ABC):
-
-    def detect_source(self, module: SourceModule, syntax_index: NativePythonSyntaxIndex, config: DetectorConfig) -> list[RefactorFinding] | None:
-        if (findings := self._findings_for_source(module, syntax_index, config)) is None: return None
-        if not isinstance(self, IssueDetector): raise TypeError('source-local detector mixin requires IssueDetector')
-        return self._normalize_findings(findings, config)
-
-    @abstractmethod
-    def _findings_for_source(self, module: SourceModule, syntax_index: NativePythonSyntaxIndex, config: DetectorConfig) -> list[RefactorFinding] | None:
-        raise NotImplementedError
-
-class ContextualModuleIssueDetector(IssueDetector):
-    cache_granularity: ClassVar[DetectorCacheGranularity] = DetectorCacheGranularity.CONTEXTUAL_MODULE
-
-    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
-        return [item for module in modules for item in self.findings_for_module_context(module, modules, config)]
-
-    @classmethod
-    @abstractmethod
-    def context_signature(cls, modules: ParsedModuleSet, config: DetectorConfig) -> str:
-        raise NotImplementedError
-
-    def findings_for_module_context(self, module: ParsedModule, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
-        return self._findings_for_module_context(module, modules, config)
-
-    @abstractmethod
-    def _findings_for_module_context(self, module: ParsedModule, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
-        raise NotImplementedError
-
 @dataclass(frozen=True)
 class PreparedContextualGlobalAnalysis:
     context_signature: str
@@ -457,9 +434,6 @@ class ContextualGlobalCacheContract(ABC):
     def prepare_analysis(self, modules: ParsedModuleSet, config: DetectorConfig) -> PreparedContextualGlobalAnalysis:
         detector = cast(IssueDetector, self)
         return PreparedContextualGlobalAnalysis(type(self).context_signature(modules, config), lambda: detector.detect(modules, config))
-
-    def uses_semantic_descent_graph(self) -> bool:
-        return False
 
 @ScanCache.cached_for_families(CompactModuleClassProjectionFamily)
 def _compact_class_repository_contexts_by_ids() -> dict[tuple[tuple[int, ...], DetectorConfig], tuple[tuple[CompactModuleClassProjection, ...], CompactClassRepositoryContext]]:
@@ -529,6 +503,12 @@ class FocusedCompactScopeContext:
 
     def modules_defining_classes(self, names: Iterable[str]) -> frozenset[str]:
         return self._lookup_inverted(cached_class_def_to_modules(self.sources_by_mod), names)
+
+    def target_sites(self, family: type[CollectedFamily], item_type: type[Any] | None=None) -> tuple[Any, ...]:
+        return tuple((s for item in self.target_items_by_family.get(family, ()) if item_type is None or isinstance(item, item_type) for s in getattr(item, 'sites', ())))
+
+    def has_target_sites(self, family: type[CollectedFamily], item_type: type[Any] | None=None) -> bool:
+        return any((bool(getattr(item, 'sites', item)) for item in self.target_items_by_family.get(family, ()) if item_type is None or isinstance(item, item_type)))
 
 @dataclass(frozen=True)
 class CompactClassRepositoryContext:
@@ -795,18 +775,6 @@ class CompactFindingStream:
         for chunk in self.chunks:
             yield from chunk
 
-class SemanticDescentGraphIssueDetector(ContextualGlobalCacheContract):
-
-    @abstractmethod
-    def _collect_findings_from_graph(self, graph: SemanticDescentGraph, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
-        raise NotImplementedError
-
-    def _collect_focused_findings_from_graph(self, graph: SemanticDescentGraph, modules: ParsedModuleSet, config: DetectorConfig, *, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        return [f for f in self._collect_findings_from_graph(graph, modules, config) if any((includes_path(Path(loc.file_path)) for loc in f.evidence))]
-
-    def uses_semantic_descent_graph(self) -> bool:
-        return True
-
 class CandidateFindingRendererABC(Generic[CandidateItemT], ABC):
 
     @abstractmethod
@@ -974,7 +942,7 @@ class DerivedCandidateCollectorMixin(Generic[CandidateItemT]):
         return next(iter(detector_types))
 ModuleCollectorCandidateDetector = declare_member('ModuleCollectorCandidateDetector', (DerivedCandidateCollectorMixin[CandidateItemT], CandidateFindingDetector[CandidateItemT], Generic[CandidateItemT]), collector_scope=CandidateCollectorScope.MODULE, _candidate_items=lambda self, module, config: type(self).candidate_collector(module))
 ConfiguredModuleCollectorCandidateDetector = declare_member('ConfiguredModuleCollectorCandidateDetector', (DerivedCandidateCollectorMixin[CandidateItemT], CandidateFindingDetector[CandidateItemT], Generic[CandidateItemT]), collector_scope=CandidateCollectorScope.MODULE, collector_uses_config=True, _candidate_items=lambda self, module, config: type(self).candidate_collector(module, config))
-SourceModuleCollectorCandidateDetector = declare_member('SourceModuleCollectorCandidateDetector', (SourceLocalIssueDetectorMixin, ModuleCollectorCandidateDetector[CandidateItemT], Generic[CandidateItemT]), _findings_for_source=lambda self, module, syntax_index, config: None if (cands := type(self).source_candidate_collector(module, syntax_index, config)) is None else [self._finding_for_candidate(c) for c in cands])
+SourceModuleCollectorCandidateDetector = declare_member('SourceModuleCollectorCandidateDetector', (ModuleCollectorCandidateDetector[CandidateItemT], Generic[CandidateItemT]), detect_source=lambda self, module, syntax_index, config: None if (cands := type(self).source_candidate_collector(module, syntax_index, config)) is None else self._normalize_findings([self._finding_for_candidate(c) for c in cands], config))
 
 class CrossModuleCandidateDetector(ContextualGlobalCacheContract, IssueDetector, RenderedFindingMixin[CandidateItemT], Generic[CandidateItemT]):
 
@@ -1141,57 +1109,6 @@ def declare_candidate_rule_detector(candidate_type: type[CandidateItemT], findin
     try: return _install_declared_detector(caller, candidate_type, finding_spec, renderer, detector_options)
     finally:
         del frame, caller
-
-class StaticModulePatternDetector(PerModuleIssueDetector):
-    finding_spec: FindingSpec
-
-    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
-        evidence = self._module_evidence(module, config)
-        return [] if not evidence else [self.build_finding(self._summary(module, evidence), evidence[:6])]
-
-    @abstractmethod
-    def _module_evidence(self, module: ParsedModule, config: DetectorConfig) -> tuple[SourceLocation, ...]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def _summary(self, module: ParsedModule, evidence: tuple[SourceLocation, ...]) -> str:
-        raise NotImplementedError
-
-class GroupedShapeIssueDetector(ContextualGlobalCacheContract, IssueDetector, Generic[ShapeT, GroupKeyT]):
-
-    @classmethod
-    def context_signature(cls, modules: ParsedModuleSet, config: DetectorConfig) -> str:
-        detector = cls()
-        return cls._context_signature_for_shapes(detector, detector._collect_shapes(modules, config))
-
-    @classmethod
-    def _context_signature_for_shapes(cls, detector: GroupedShapeIssueDetector[ShapeT, GroupKeyT], shapes: Sequence[ShapeT]) -> str:
-        return _contextual_global_rows_digest(cls, sorted(((repr(_stable_context_signature_payload(detector._group_key(s))), repr(_stable_context_signature_payload(s))) for s in shapes)))
-
-    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
-        return self._findings_for_shapes(self._collect_shapes(modules, config), config)
-
-    def _findings_for_shapes(self, shapes: Sequence[ShapeT], config: DetectorConfig) -> list[RefactorFinding]:
-        groups: dict[GroupKeyT, list[ShapeT]] = defaultdict(list)
-        for shape in shapes: groups[self._group_key(shape)].append(shape)
-        return [f for items in groups.values() if (f := self._finding_from_group(tuple(items), config)) is not None]
-
-    def prepare_analysis(self, modules: ParsedModuleSet, config: DetectorConfig) -> PreparedContextualGlobalAnalysis:
-        if type(self).context_signature.__func__ is not GroupedShapeIssueDetector.context_signature.__func__: return super().prepare_analysis(modules, config)
-        shapes = tuple(self._collect_shapes(modules, config))
-        return PreparedContextualGlobalAnalysis(type(self)._context_signature_for_shapes(self, shapes), lambda: self._findings_for_shapes(shapes, config))
-
-    @abstractmethod
-    def _collect_shapes(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[ShapeT]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def _group_key(self, shape: ShapeT) -> GroupKeyT:
-        raise NotImplementedError
-
-    @abstractmethod
-    def _finding_from_group(self, shapes: tuple[ShapeT, ...], config: DetectorConfig) -> RefactorFinding | None: raise NotImplementedError
-CompactGroupedShapeIssueDetector = declare_member('CompactGroupedShapeIssueDetector', (CompactModuleProjectionDetectorMixin[ShapeT], GroupedShapeIssueDetector[ShapeT, GroupKeyT]), _findings_from_compact_projections=lambda self, projections, config: self._findings_for_shapes(projections, config))
 
 def _typed_family_items(module: ParsedModule, family: type[CollectedFamily], item_type: type[CollectedItemT]) -> tuple[CollectedItemT, ...]:
     items = tuple(collect_family_items(module, family))
@@ -1822,14 +1739,7 @@ class LineWitnessCandidate(RegistryProtocolMixin, SourceLineReference, ABC, meta
     def evidence(self) -> SourceLocation:
         return SourceLocation(self.file_path, self.line, self.witness_name)
 
-class ModuleCollectedLineWitnessCandidate(LineWitnessCandidate):
-
-    @classmethod
-    @abstractmethod
-    def from_module(cls, module: ParsedModule) -> tuple[Self, ...]:
-        raise NotImplementedError
-
-class ClassDefCollectedLineWitnessCandidate(ModuleCollectedLineWitnessCandidate):
+class ClassDefCollectedLineWitnessCandidate(LineWitnessCandidate):
 
     @classmethod
     @abstractmethod

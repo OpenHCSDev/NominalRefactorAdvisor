@@ -36,7 +36,7 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.ast_projection import CallKeywords, AstNameFamily, ExpressionReference
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
-from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, default_parse_cache_dir, open_wal_sqlite
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, atomic_write_bytes, default_parse_cache_dir, open_wal_sqlite
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken, ResidentRepoStore, ResidentWeightedValue
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
@@ -1326,14 +1326,7 @@ class _StableCacheWalk:
             return ('repr', value_type.__module__, value_type.__qualname__, repr(value))
         return ('dataclass', value_type.__module__, value_type.__qualname__, tuple(((name, self.normal_form(getattr(value, name))) for name in names))) if (names := (None if isinstance(value, type) else dataclass_field_names(value_type))) is not None else ('dict', tuple(sorted(((self.normal_form(key), self.normal_form(item)) for key, item in value.items()), key=repr))) if isinstance(value, dict) else (value_type.__name__, tuple(sorted((self.normal_form(item) for item in value), key=repr))) if isinstance(value, (set, frozenset)) else ('tuple', tuple((self.normal_form(item) for item in value))) if isinstance(value, tuple) else ('list', tuple((self.normal_form(item) for item in value))) if isinstance(value, list) else ('path', self.text(str(value))) if isinstance(value, Path) else ('enum', value_type.__module__, value_type.__qualname__, value.value) if isinstance(value, Enum) else ('str', value_type.__module__, value_type.__qualname__, self.text(value)) if isinstance(value, str) else value if isinstance(value, (bytes, int, float, bool)) else ('repr', value_type.__module__, value_type.__qualname__, repr(value))
 
-def _replace_atomically(path: Path, data: bytes) -> None:
-    temp_path = path.with_name(f'.{path.name}.{os.getpid()}.{id(data):x}.tmp')
-    try:
-        with temp_path.open('wb') as handle: handle.write(data)
-        os.replace(temp_path, path)
-    except BaseException:
-        temp_path.unlink(missing_ok=True)
-        raise
+_replace_atomically = atomic_write_bytes
 
 def collected_family_demand_cache_signature(demand: object) -> str: return hashlib.blake2s(repr(('demand-projection-v2', type(demand).__module__, type(demand).__qualname__, StableCacheValue.of(demand).form)).encode('utf-8'), digest_size=16).hexdigest()
 
@@ -1839,16 +1832,11 @@ def collect_family_items(parsed_module: ParsedModule, family: type[CollectedFami
 RegisteredSpecCollectedFamily = declare_member('RegisteredSpecCollectedFamily', (CollectedFamily[ShapeItemT], Generic[ShapeItemT]), _annotations={'spec_root': 'ClassVar[type[AutoRegisteredModuleShapeSpec]]'}, _registry_skip=True, collect=classmethod(lambda cls, parsed_module: COLLECTED_ITEM_PROJECTION.from_spec_root(cls.spec_root, parsed_module, cls.item_type)))
 SingleSpecCollectedFamily = declare_member('SingleSpecCollectedFamily', (CollectedFamily[ShapeItemT], Generic[ShapeItemT]), _annotations={'spec': 'ClassVar[ModuleShapeSpec[ShapeItemT]]'}, _registry_skip=True, collect=classmethod(lambda cls, parsed_module: [item for item in COLLECTED_ITEM_PROJECTION.flatten(cls.spec.collect(parsed_module)) if isinstance(item, cls.item_type)]))
 
-class ScopedShapeSpec(RegistryProtocolMixin, ModuleShapeSpec[ShapeItemT], Generic[ShapeItemT], metaclass=AutoRegisterMeta):
+class ObservationShapeSpec(RegistryProtocolMixin, ModuleShapeSpec[ShapeItemT], Generic[ShapeItemT], metaclass=AutoRegisterMeta):
     @property
     @abstractmethod
     def node_types(self) -> tuple[type[ast.AST], ...]: raise NotImplementedError
-    def collect(self, parsed_module: ParsedModule) -> list[ShapeEmission[ShapeItemT]]: return [shape for observation in collect_scoped_observations(parsed_module, self.node_types) if (shape := self.build_shape(parsed_module, observation)) is not None]
-    @abstractmethod
-    def build_shape(self, parsed_module: ParsedModule, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: raise NotImplementedError
-
-class ObservationShapeSpec(ScopedShapeSpec[ShapeItemT], Generic[ShapeItemT]):
-    def build_shape(self, parsed_module: ParsedModule, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: return None if not isinstance(observation.node, self.node_types) else self.build_from_observation(parsed_module, observation)
+    def collect(self, parsed_module: ParsedModule) -> list[ShapeEmission[ShapeItemT]]: return [shape for observation in collect_scoped_observations(parsed_module, self.node_types) if isinstance(observation.node, self.node_types) and (shape := self.build_from_observation(parsed_module, observation)) is not None]
     @abstractmethod
     def build_from_observation(self, parsed_module: ParsedModule, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: raise NotImplementedError
 
@@ -1871,15 +1859,6 @@ class FunctionObservationSpec(ObservationShapeSpec[ShapeItemT], Generic[ShapeIte
     def build_from_observation(self, parsed_module: ParsedModule, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: return None if not isinstance((node := observation.node), (ast.FunctionDef, ast.AsyncFunctionDef)) else self.build_from_function(parsed_module, node, observation)
     @abstractmethod
     def build_from_function(self, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: raise NotImplementedError
-
-class AssignObservationSpec(ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT]):
-    @property
-    def node_types(self) -> tuple[type[ast.AST], ...]: return (ast.Assign,)
-    def build_from_observation(self, parsed_module: ParsedModule, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: return None if not isinstance((node := observation.node), ast.Assign) else self.build_from_assign(parsed_module, node, observation)
-    @abstractmethod
-    def build_from_assign(self, parsed_module: ParsedModule, node: ast.Assign, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: raise NotImplementedError
-
-SentinelTypeObservationSpecRoot = declare_member('SentinelTypeObservationSpecRoot', (AutoRegisteredModuleShapeSpec,), _registry_root=True)
 
 @contextmanager
 def suspend_cyclic_gc() -> Iterator[None]:

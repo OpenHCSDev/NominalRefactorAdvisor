@@ -1,7 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from functools import lru_cache, cached_property
-from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -13,8 +12,8 @@ import pickle
 import sys
 from time import monotonic, sleep
 from types import TracebackType
-from typing import BinaryIO, Generic, TypeAlias, TypeVar
-from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from typing import BinaryIO, TypeAlias, TypeVar
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout, atomic_dump_pickle, load_pickle_or_none
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.ast_tools import FileStat, ParsedModule, PythonModuleInputs, PythonSourcePathPolicy, python_source_paths_for_roots, semantic_python_source_hash
@@ -35,30 +34,10 @@ AnalysisCacheSchema = declare_record('AnalysisCacheSchema', [('version', 'int', 
 analysis_cache_schema = AnalysisCacheSchema()
 SourceFileSignatureCacheSchema = declare_record('SourceFileSignatureCacheSchema', [('version', 'int', 4)])
 source_file_signature_cache_schema = SourceFileSignatureCacheSchema()
-AnalysisCacheResolutionT = TypeVar('AnalysisCacheResolutionT')
-
-class AnalysisCacheResolutionABC(ABC, Generic[AnalysisCacheResolutionT]):
-    @property
-    @abstractmethod
-    def cache_result(self) -> AnalysisCacheResolutionT: raise NotImplementedError
-    @abstractmethod
-    def analyze_without_persistence(self) -> AnalysisCacheResolutionT: raise NotImplementedError
-    @abstractmethod
-    def analyze_and_store_miss(self) -> AnalysisCacheResolutionT: raise NotImplementedError
-
-class AnalysisCacheResolutionPolicyABC(ABC):
-    @abstractmethod
-    def resolve(self, authority: AnalysisCacheResolutionABC[AnalysisCacheResolutionT]) -> AnalysisCacheResolutionT: raise NotImplementedError
-
-ReuseCompleteCacheResult = declare_member('ReuseCompleteCacheResult', (AnalysisCacheResolutionPolicyABC,), resolve=lambda self, authority: authority.cache_result)
-AnalyzeWithoutCachePersistence = declare_member('AnalyzeWithoutCachePersistence', (AnalysisCacheResolutionPolicyABC,), resolve=lambda self, authority: authority.analyze_without_persistence())
-AnalyzeAndStoreMissingCacheResult = declare_member('AnalyzeAndStoreMissingCacheResult', (AnalysisCacheResolutionPolicyABC,), resolve=lambda self, authority: authority.analyze_and_store_miss())
-
 class AnalysisCacheStatus(Case):
     is_hit: bool
     is_partial: bool
     is_disabled: bool
-    _resolution_policy: AnalysisCacheResolutionPolicyABC
     has_reused_findings: bool
     can_reuse_findings: bool
     @classmethod
@@ -71,7 +50,7 @@ class AnalysisCacheStatus(Case):
     @classmethod
     def after_analysis(cls, reused_item_count: int) -> type[AnalysisCacheStatus]: return cls
     @classmethod
-    def resolve(cls, authority: AnalysisCacheResolutionABC[AnalysisCacheResolutionT]) -> AnalysisCacheResolutionT: return cls._resolution_policy.resolve(authority)
+    def resolve(cls, authority: object) -> object: return authority.analyze_and_store_miss()  # type: ignore[attr-defined]
     @classmethod
     def require_summary_payload_present(cls) -> None: raise ValueError('A summary cache hit requires its validated payload')
     @classmethod
@@ -81,16 +60,17 @@ class AnalysisCacheStatus(Case):
     @classmethod
     def cached_findings(cls, findings: tuple[RefactorFinding, ...]) -> list[RefactorFinding] | None: return None
 
-Disabled = declare_member('Disabled', (AnalysisCacheStatus,), value='disabled', is_hit=False, is_partial=False, is_disabled=True, _resolution_policy=AnalyzeWithoutCachePersistence(), has_reused_findings=False, can_reuse_findings=False)
+Disabled = declare_member('Disabled', (AnalysisCacheStatus,), value='disabled', is_hit=False, is_partial=False, is_disabled=True, has_reused_findings=False, can_reuse_findings=False, resolve=classmethod(lambda cls, authority: authority.analyze_without_persistence()))
 
 class Hit(AnalysisCacheStatus):
     value = 'hit'
     is_hit = True
     is_partial = False
     is_disabled = False
-    _resolution_policy = ReuseCompleteCacheResult()
     has_reused_findings = True
     can_reuse_findings = True
+    @classmethod
+    def resolve(cls, authority: object) -> object: return authority.cache_result  # type: ignore[attr-defined]
     @classmethod
     def require_summary_payload_present(cls) -> None: return None
     @classmethod
@@ -100,8 +80,8 @@ class Hit(AnalysisCacheStatus):
     @classmethod
     def cached_findings(cls, findings: tuple[RefactorFinding, ...]) -> list[RefactorFinding] | None: return list(findings)
 
-Partial = declare_member('Partial', (AnalysisCacheStatus,), value='partial', is_hit=False, is_partial=True, is_disabled=False, _resolution_policy=AnalyzeAndStoreMissingCacheResult(), has_reused_findings=True, can_reuse_findings=True)
-Miss = declare_member('Miss', (AnalysisCacheStatus,), value='miss', is_hit=False, is_partial=False, is_disabled=False, _resolution_policy=AnalyzeAndStoreMissingCacheResult(), has_reused_findings=False, can_reuse_findings=True, after_analysis=classmethod(lambda cls, reused_item_count: cls.from_reused_item_count(reused_item_count)))
+Partial = declare_member('Partial', (AnalysisCacheStatus,), value='partial', is_hit=False, is_partial=True, is_disabled=False, has_reused_findings=True, can_reuse_findings=True)
+Miss = declare_member('Miss', (AnalysisCacheStatus,), value='miss', is_hit=False, is_partial=False, is_disabled=False, has_reused_findings=False, can_reuse_findings=True, after_analysis=classmethod(lambda cls, reused_item_count: cls.from_reused_item_count(reused_item_count)))
 AnalysisLatestPointerPolicy = StrEnum('AnalysisLatestPointerPolicy', {'UPDATE': 'update', 'PRESERVE': 'preserve'}, module=__name__)
 AnalysisCacheLookup = declare_record('AnalysisCacheLookup', [('status', 'type[AnalysisCacheStatus]'), ('findings', 'tuple[RefactorFinding, ...]')])
 PerModuleDetectorBundleLookup = declare_record('PerModuleDetectorBundleLookup', [('status', 'type[AnalysisCacheStatus]'), ('findings_by_bundle', 'tuple[tuple[RefactorFinding, ...] | None, ...]')])
@@ -451,18 +431,9 @@ class PerModuleAnalysisCacheFamilyIdentity(ReprCacheTokenMixin):
         effective_roots = presentation_roots if presentation_roots else inferred_checkout_roots((path,))
         return cls(config=config, python_version=PythonVersion.running(), source_file=ModuleSourceSignature(path=checkout_relative_path(path, effective_roots), parsed_import_name=module_name, source_hash=semantic_hash, declared_python=DeclaredInterpreter.of(path).lowest), presentation_roots=presentation_root_texts(effective_roots))
 
-@dataclass(frozen=True, kw_only=True)
-class ContextualModuleAnalysisCacheIdentity(ReprCacheTokenMixin, AnalysisCacheEntryContext):
-    source_file: ModuleSourceSignature
-    context_signature: str
-    @classmethod
-    def from_module_context(cls, module: ParsedModule, config: DetectorConfig, detector_type: type[IssueDetector], context_signature: str, presentation_roots: tuple[Path | str, ...]=()) -> ContextualModuleAnalysisCacheIdentity:
-        effective_roots = presentation_roots if presentation_roots else inferred_checkout_roots((module.path,))
-        return cls(config=config, detector_registry=DetectorRegistrySignature.from_detector_types((detector_type,)), python_version=PythonVersion.running(), source_file=ModuleSourceSignature.from_module(module, effective_roots), context_signature=context_signature, presentation_roots=presentation_root_texts(effective_roots))
-
 GlobalDetectorAnalysisCacheIdentity = declare_record('GlobalDetectorAnalysisCacheIdentity', [('context_signature', 'str')], _bases=(ReprCacheTokenMixin, AnalysisCacheEntryContext), kw_only=True, namespace={'from_global_context': classmethod(lambda cls, config, detector_type, context_signature, presentation_roots=(): cls(config=config, detector_registry=DetectorRegistrySignature.from_detector_types((detector_type,)), python_version=PythonVersion.running(), context_signature=context_signature, presentation_roots=presentation_root_texts(presentation_roots)))})
 GlobalDetectorFamilyAnalysisCacheIdentity = declare_record('GlobalDetectorFamilyAnalysisCacheIdentity', [('context_signature', 'str')], _bases=(ReprCacheTokenMixin, AnalysisCacheEntryContext), kw_only=True, namespace={'from_global_context': classmethod(lambda cls, config, detector_types, context_signature, presentation_roots=(): cls(config=config, detector_registry=DetectorRegistrySignature.from_detector_types(detector_types), python_version=PythonVersion.running(), context_signature=context_signature, presentation_roots=presentation_root_texts(presentation_roots)))})
-AnalysisCacheEntryIdentity: TypeAlias = AnalysisCacheIdentity | ContextualModuleAnalysisCacheIdentity | GlobalDetectorAnalysisCacheIdentity | GlobalDetectorFamilyAnalysisCacheIdentity
+AnalysisCacheEntryIdentity: TypeAlias = AnalysisCacheIdentity | GlobalDetectorAnalysisCacheIdentity | GlobalDetectorFamilyAnalysisCacheIdentity
 AnalysisCacheLookupLoader: TypeAlias = Callable[[AnalysisCacheIdentity], AnalysisCacheLookup]
 AnalysisLatestFindingLookup: TypeAlias = tuple[AnalysisCacheIdentity, tuple[RefactorFinding, ...]]
 FindingCachePayloadValidationMixin = declare_member('FindingCachePayloadValidationMixin', _annotations={'findings': 'tuple[RefactorFinding, ...]'}, has_valid_findings=property(lambda self: findings_from_sequence(self.findings) is not None))
@@ -534,11 +505,7 @@ class AnalysisCacheStorage:
     def detector_registry_signature_path(self) -> Path: return advisor_cache_layout.persistent_cache_home() / 'detector-implementation-hashes' / f'{hashlib.blake2s(str(Path(__file__).resolve().parent).encode(), digest_size=8).hexdigest()}.pickle'
     def rebuild_lock_path(self, identity: AnalysisCacheIdentity) -> Path: return self.cache_file_path(f'{identity.cache_token}.lock')
     def cache_file_path(self, file_name: str) -> Path: return self.storage_root / file_name
-    def load_typed_payload(self, cache_path: Path, payload_type: type[AnalysisCacheStoragePayloadT]) -> AnalysisCacheStoragePayloadT | None:
-        try:
-            with cache_path.open('rb') as handle: payload = pickle.load(handle)
-        except (FileNotFoundError, OSError, pickle.PickleError, EOFError, TypeError, ValueError, AttributeError, ImportError): return None
-        return payload if isinstance(payload, payload_type) else None
+    def load_typed_payload(self, cache_path: Path, payload_type: type[AnalysisCacheStoragePayloadT]) -> AnalysisCacheStoragePayloadT | None: return load_pickle_or_none(cache_path, payload_type)
     def load_finding_payload(self, cache_path: Path, identity: AnalysisCacheEntryIdentity) -> AnalysisFindingCacheEntryPayload | None:
         try:
             with cache_path.open('rb') as handle:
@@ -569,25 +536,10 @@ class AnalysisCacheStorage:
         if (payload := self.load_latest_finding_payload(cache_path, family_identity)) is None: return None
         try: return payload.lookup(family_identity)
         except CacheCheckoutPathError: return None
-    def store_typed_payload_atomic(self, cache_path: Path, payload: AnalysisCacheStoragePayloadT) -> None:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        started = monotonic()
-        temp_path = cache_path.with_name(f'.{cache_path.name}.{os.getpid()}.{started:.9f}.tmp')
-        with temp_path.open('wb') as handle:
-            pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
-            handle.flush()
-        os.replace(temp_path, cache_path)
+    def store_typed_payload_atomic(self, cache_path: Path, payload: AnalysisCacheStoragePayloadT) -> None: atomic_dump_pickle(cache_path, payload)
     def store_finding_payload_atomic(self, cache_path: Path, payload: AnalysisFindingCacheEntryPayload) -> None:
-        if self.finding_chunk_size < 1: raise ValueError('finding cache chunk size must be positive')
-        self.ensure_directory()
-        started = monotonic()
-        temp_path = cache_path.with_name(f'.{cache_path.name}.{os.getpid()}.{started:.9f}.tmp')
-        header = AnalysisFindingCacheChunkStreamHeader(identity=payload.identity, finding_count=len(payload.findings), chunk_size=self.finding_chunk_size)
-        with temp_path.open('wb') as handle:
-            pickle.dump(header, handle, protocol=pickle.HIGHEST_PROTOCOL)
-            for offset in range(0, len(payload.findings), self.finding_chunk_size): pickle.dump(payload.findings[offset:offset + self.finding_chunk_size], handle, protocol=pickle.HIGHEST_PROTOCOL)
-            handle.flush()
-        os.replace(temp_path, cache_path)
+        chunks = tuple((payload.findings[o:o + self.finding_chunk_size] for o in range(0, len(payload.findings), self.finding_chunk_size)))
+        self.store_finding_chunks_atomic(cache_path, payload.identity, len(payload.findings), chunks)
     def store_finding_chunks_atomic(self, cache_path: Path, identity: AnalysisCacheEntryIdentity, finding_count: int, chunks: Iterable[tuple[RefactorFinding, ...]]) -> None:
         if self.finding_chunk_size < 1: raise ValueError('finding cache chunk size must be positive')
         if finding_count < 0: raise ValueError('finding cache stream count must be non-negative')

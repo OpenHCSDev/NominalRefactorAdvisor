@@ -30,7 +30,7 @@ from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGua
 from nominal_refactor_advisor.codemod_semantics import FindingRecipeSynthesisStatus
 from nominal_refactor_advisor.codemod_source_edits import FileText, TextFileRewrite
 from nominal_refactor_advisor.codemod_runtime import CodemodAfterSnapshotProjection, CodemodPlanDocument, CodemodPlanDocumentSimulation, CodemodPlanSequence, CodemodPlanSequenceContinuationReport, CodemodSimulationReport, CodemodSourceSnapshot, FindingRecipeFrontierBudget, FindingRecipePlan, FindingRecipeSetAssessment, FindingRecipeSynthesisRecord, FindingRecipeSynthesisReport, FindingRecipeTrajectoryBranch, FindingRecipeTrajectoryFrontier, FindingRecipeTrajectoryObstacle, apply_codemod_simulation
-from nominal_refactor_advisor.detectors._base import CompactModuleProjectionDetectorMixin, CompactMultiModuleProjectionDetectorMixin, DetectorCacheGranularity, DetectorConfig, IssueDetector, SemanticDescentGraphIssueDetector
+from nominal_refactor_advisor.detectors._base import CompactModuleProjectionDetectorMixin, CompactMultiModuleProjectionDetectorMixin, DetectorCacheGranularity, DetectorConfig, IssueDetector
 from nominal_refactor_advisor.owner_picks import OwnerPickReport, OwnerPicks
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonReportAliasProperty, json_report_alias, json_report_cached_property, json_report_field, json_report_property
 from nominal_refactor_advisor.models import FindingObligationClass, RefactorFinding
@@ -570,9 +570,7 @@ class CodemodSimulationFindingProjection:
         return CodemodWorkflowScan(modules=ParsedModuleSet.of(projected_modules), findings=findings, coverage=EvidenceLocalCoverage(tuple(sorted((detector_type.effective_detector_id() for detector_type in rerun_detector_types)))), text_files=self.text_files_after)
     def changed_findings(self, projected_modules: tuple[ParsedModule, ...], changed_paths: frozenset[str], *, detector_types: tuple[type[IssueDetector], ...]) -> list[RefactorFinding]:
         if not detector_types: return []
-        return [] if not (changed_modules := self.changed_modules(projected_modules, changed_paths)) else analyze_detector_types(changed_modules, self.config, detector_types=detector_types, semantic_descent_source=self.projected_semantic_descent_source(projected_modules, detector_types), analysis_workers=self.analysis_workers, detector_type_minimum_auto_work_items=4)
-    def projected_semantic_descent_source(self, projected_modules: tuple[ParsedModule, ...], detector_types: tuple[type[IssueDetector], ...]) -> SemanticDescentGraphAnalysisSource:
-        return self.semantic_descent_source if not any((issubclass(detector_type, SemanticDescentGraphIssueDetector) for detector_type in detector_types)) else SemanticDescentGraphAnalysisSource(cached_graph=self.semantic_descent_source.graph_for_modules(ParsedModuleSet.of(projected_modules)))
+        return [] if not (changed_modules := self.changed_modules(projected_modules, changed_paths)) else analyze_detector_types(changed_modules, self.config, detector_types=detector_types, semantic_descent_source=self.semantic_descent_source, analysis_workers=self.analysis_workers, detector_type_minimum_auto_work_items=4)
     def changed_modules(self, projected_modules: tuple[ParsedModule, ...], changed_paths: frozenset[str]) -> ParsedModuleSet: return ParsedModuleSet.of((module for module in projected_modules if Path(module.path).resolve().as_posix() in changed_paths))
     @property
     def changed_paths(self) -> frozenset[str]: return frozenset((Path(path).resolve().as_posix() for path in self.simulation.rewritten_sources))

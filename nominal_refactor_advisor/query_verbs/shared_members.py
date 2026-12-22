@@ -257,7 +257,7 @@ class SharedDeclarations:
         self.declared: dict[str, frozenset[Declaration]] = {}
         self._buckets: dict[type[_ClassLayout], list[str]] = defaultdict(list)
         for record in classes:
-            if (bucket := kind.layout_bucket(index, record)) is None: continue
+            if record.is_dynamic_factory or (bucket := kind.layout_bucket(index, record)) is None: continue
             self._buckets[bucket].append(record.fqn)
             self.declared[record.fqn] = frozenset(kind.declarations(index, record))
         holders: dict[tuple[type[_ClassLayout], Declaration], set[str]] = defaultdict(set)

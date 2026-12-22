@@ -3,8 +3,6 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import hashlib
 import importlib.metadata
-import os
-import pickle
 import sys
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
@@ -16,6 +14,7 @@ from pathlib import Path
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nra_introspection_trace import IntrospectionTrace
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.cache_paths import atomic_dump_pickle, load_pickle_or_none
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.implementation_identity import ImplementationSource, declaration_implementation_module_names
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
@@ -48,22 +47,11 @@ class InheritanceAmortizationCache:
     def _entry_path(self, key: str) -> Path: return self.cache_dir / f'{key}.pkl'
     def load(self, modules: tuple[ParsedModule, ...]) -> InheritanceAmortization | None:
         key = self.key_for(modules)
-        entry_path = self._entry_path(key)
-        try:
-            with entry_path.open('rb') as handle: stored_key, value = pickle.load(handle)
-        except (FileNotFoundError, OSError, pickle.PickleError, EOFError, ValueError, TypeError): return None
-        return None if stored_key != key or not isinstance(value, InheritanceAmortization) else value
+        raw = load_pickle_or_none(self._entry_path(key), tuple)
+        return raw[1] if raw is not None and len(raw) == 2 and raw[0] == key and isinstance(raw[1], InheritanceAmortization) else None
     def store(self, modules: tuple[ParsedModule, ...], amortization: InheritanceAmortization) -> None:
         key = self.key_for(modules)
-        entry_path = self._entry_path(key)
-        tmp_path = self.cache_dir / f'.{key}.{os.getpid()}.tmp'
-        try:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            with tmp_path.open('wb') as handle: pickle.dump((key, amortization), handle, protocol=pickle.HIGHEST_PROTOCOL)
-            os.replace(tmp_path, entry_path)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        atomic_dump_pickle(self._entry_path(key), (key, amortization))
 
 @dataclass(frozen=True)
 class InheritedMethods:
