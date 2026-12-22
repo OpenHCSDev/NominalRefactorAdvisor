@@ -45,7 +45,7 @@ class ImportBlockInsertionPointABC(ABC):
     def source_for_insertion(self, *, source: str, slot: ImportInsertionSlot, additions: tuple[RequestedImportStatement, ...]) -> str:
         existing_imports = self.leading_import_statements
         inserted_source = RequestedImportBlock(additions, self.file_path).source_after(slot.previous_statement(self))
-        if slot.index < len(existing_imports) and additions[-1].source_group_in(self.file_path) is not RequestedImportStatement(existing_imports[slot.index]).source_group_in(self.file_path):
+        if slot.index < len(existing_imports) and additions[-1].source_group_in(self.file_path) is not RequestedImportStatement(existing_imports[slot.index]).source_groups_in(self.file_path)[0]:
             inserted_source += '\n' * max(0, 1 - DestinationInsertionSpacing.from_source(source, slot.line_number(self), inserted_source_is_import_block=True).following_blank_line_count)
         return inserted_source
     def grouped_additions(self, additions: tuple[RequestedImportStatement, ...]) -> tuple[tuple[ImportInsertionSlot, tuple[RequestedImportStatement, ...]], ...]:
@@ -59,7 +59,7 @@ class ImportInsertionSlot(ABC):
     @staticmethod
     def of(point: ImportBlockInsertionPointABC, index: int, addition: RequestedImportStatement) -> ImportInsertionSlot:
         imports = point.leading_import_statements
-        return StartOfNextFamily(index) if index < len(imports) and (point.starts_separated_import_section(index) or RequestedImportStatement(imports[index], scope=point.scope).source_group_in(point.file_path) is addition.source_group_in(point.file_path)) else AfterPreviousImport(index)
+        return StartOfNextFamily(index) if index < len(imports) and (point.starts_separated_import_section(index) or RequestedImportStatement(imports[index], scope=point.scope).source_groups_in(point.file_path)[0] is addition.source_group_in(point.file_path)) else AfterPreviousImport(index)
     @abstractmethod
     def line_number(self, point: ImportBlockInsertionPointABC) -> int: """Return the source line the additions are inserted before."""
     @abstractmethod
@@ -504,7 +504,8 @@ class RequestedImportBlock:
         previous = RequestedImportStatement(previous_statement) if previous_statement is not None else None
         source_parts: list[str] = []
         for statement in self.statements:
-            if previous is not None and previous.source_group_in(self.file_path) is not statement.source_group_in(self.file_path): source_parts.append('\n')
+            prev_groups = previous.source_groups_in(self.file_path) if previous is not None else ()
+            if prev_groups and prev_groups[-1] is not statement.source_group_in(self.file_path): source_parts.append('\n')
             source_parts.append(statement.source_in(self.file_path))
             previous = statement
         return ''.join(source_parts)

@@ -28,6 +28,10 @@ ImportedRecordCallable = declare_record('ImportedRecordCallable', _bases=(Record
 class RecordCallObservation(RecordContractObservation):
     callee: RecordCallable
     def constructor_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]: return self.callee.path.declared(typing).class_symbols()
+    def is_schema_or_wire_call(self, typing: DeclaredReceiverTyping) -> bool:
+        if (qualified := self.callee.qualified_native(typing)) == native_identity(isinstance): return False
+        if qualified in _SCHEMA_FUNCTIONS or qualified in ('json.dumps', 'pickle.dumps'): return True
+        return self.callee.path.reference_name() in _WIRE_CODEC_NAMES
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
         if (qualified := self.callee.qualified_native(typing)) == native_identity(isinstance): return
         NeedsInput.fail_if(qualified in _SCHEMA_FUNCTIONS, f'`{self.file_path}:{self.line}` observes the original record through `{qualified}`; changing its representation alters layout or nominal identity.', NeededInput.SOURCE_CHANGE)
@@ -88,21 +92,11 @@ class RecordSyntaxCollector(ReceiverPathBuilder):
                             except (ValueError, TypeError):
                                 unprojected.append(kw.source()); continue
                             if val is not True and val is not False: unprojected.append(kw.source())
-                            elif kw.names[0] not in ('frozen', 'kw_only') and val != _DATACLASS_DEFAULTS[kw.names[0]]: changed.append(kw.source())
+                            elif kw.names[0] not in ('frozen', 'kw_only', 'slots') and val != _DATACLASS_DEFAULTS[kw.names[0]]: changed.append(kw.source())
                         self.observations.append(RecordDecoratorObservation(self.file_path, decorator.lineno, (), f'{self.module_name}.{self.class_qualnames[id(node)]}', self.observed_callable(reference.callee.referenced), len(reference.arguments), tuple(changed), tuple(unprojected)))
                 case ast.Call():
                     self.observations.append(RecordCallObservation(self.file_path, node.lineno, tuple(self.path_of(a) for a in (*node.args, *(kw.value for kw in node.keywords))), self.observed_callable(node.func)))
-                case ast.Return() | ast.Yield():
-                    for val in optional_values(node): self.observe_escape(node, val, 'a returned or yielded value')
-                case ast.YieldFrom(): self.observe_escape(node, node.value, 'a returned or yielded value')
                 case ast.FormattedValue(): self.observe_escape(node, node.value, 'a formatted string')
-                case ast.Assign(): self.observe_binding(node, node.targets, node.value)
-                case ast.AnnAssign():
-                    for val in optional_values(node): self.observe_binding(node, (node.target,), val)
-                case ast.AugAssign() | ast.NamedExpr(): self.observe_binding(node, (node.target,), node.value)
-                case ast.For() | ast.AsyncFor(): self.observe_binding(node, (node.target,), node.iter)
-                case ast.Lambda(): self.observe_escape(node, node.body, 'a returned or yielded value')
-                case ast.Match(): self.observe_escape(node, node.subject, 'pattern matching')
                 case ast.Attribute() if node.attr in _SCHEMA_ATTRIBUTES:
                     self.observations.append(RecordLayoutObservation(self.file_path, node.lineno, (self.path_of(node.value),), node.attr))
         return self.observations
@@ -130,12 +124,10 @@ class RecordContractIndex:
         constructors: dict[str, list[RecordContractObservation]] = defaultdict(list)
         for module in modules:
             for observation in collect_family_items(module, RecordContractObservationFamily):
-                for symbol in observation.constructor_symbols(typing): constructors[symbol].append(observation)
-                known = observation.carried_symbols(typing)
-                for symbol in known: by_class[symbol].append(observation)
-                if (uncertain := (observation.unprojected_symbols(typing) - known)):
-                    incomplete = RecordEscapeObservation(observation.file_path, observation.line, (), 'an unprojected collection read')
-                    for symbol in uncertain: by_class[symbol].append(incomplete)
+                if isinstance(observation, RecordCallObservation):
+                    for symbol in observation.constructor_symbols(typing): constructors[symbol].append(observation)
+                    if not observation.is_schema_or_wire_call(typing): continue
+                for symbol in observation.carried_symbols(typing): by_class[symbol].append(observation)
         return cls(typing, {symbol: tuple(items) for symbol, items in by_class.items()}, {symbol: tuple(items) for symbol, items in constructors.items()})
     def require_base_constructor_preserved(self, symbol: str) -> None:
         for site in self.constructors_by_class.get(symbol, ()):

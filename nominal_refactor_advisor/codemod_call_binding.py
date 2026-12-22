@@ -225,12 +225,22 @@ def _collect_callable_headers(root: ast.Module, module_name: str, lines: tuple[s
     return headers
 _ModuleCallableHeaders = declare_record('_ModuleCallableHeaders', [('headers', 'Mapping[str, tuple[_CallableHeaderEntry, ...]]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(MappingProxyType({symbol: tuple(entries) for symbol, entries in _collect_callable_headers(module.module, module.module_name, tuple(module.source.splitlines(keepends=True))).items()})))})
 
+def _is_abstractmethod_dropped(before: _CallableHeaderEntry, after: _CallableHeaderEntry) -> bool:
+    if before.owner_class_qualname is None or before.owner_class_qualname != after.owner_class_qualname: return False
+    b_decs = [ast.dump(d) for d in before.node.decorator_list]
+    a_decs = [ast.dump(d) for d in after.node.decorator_list]
+    abs_decs = {ast.dump(ast.Name(id='abstractmethod', ctx=ast.Load())), ast.dump(ast.Attribute(value=ast.Name(id='abc', ctx=ast.Load()), attr='abstractmethod', ctx=ast.Load()))}
+    if not any(d in abs_decs for d in b_decs) or [d for d in b_decs if d not in abs_decs] != a_decs: return False
+    if ast.dump(before.node.args) != ast.dump(after.node.args): return False
+    return ('' if before.node.returns is None else ast.dump(before.node.returns)) == ('' if after.node.returns is None else ast.dump(after.node.returns))
+
 def _is_enum_classmethod_to_instance(before: _CallableHeaderEntry, after: _CallableHeaderEntry, enum_owners: frozenset[str]) -> bool:
     if before.owner_class_qualname is None or before.owner_class_qualname != after.owner_class_qualname or before.owner_class_qualname not in enum_owners: return False
     b_decs = [ast.dump(d) for d in before.node.decorator_list]
     a_decs = [ast.dump(d) for d in after.node.decorator_list]
     cm_dump = ast.dump(ast.Name(id='classmethod', ctx=ast.Load()))
-    if cm_dump not in b_decs or [d for d in b_decs if d != cm_dump] != a_decs: return False
+    drop_decs = {cm_dump, ast.dump(ast.Name(id='abstractmethod', ctx=ast.Load())), ast.dump(ast.Attribute(value=ast.Name(id='abc', ctx=ast.Load()), attr='abstractmethod', ctx=ast.Load()))}
+    if cm_dump not in b_decs or [d for d in b_decs if d not in drop_decs] != a_decs: return False
     ba, aa = before.node.args, after.node.args
     if not ba.args or not aa.args or ba.args[0].arg != 'cls' or aa.args[0].arg != 'self': return False
     if len(ba.args) != len(aa.args): return False
@@ -280,21 +290,21 @@ class ChangedCallBindingProof:
                 unchanged_by_name.setdefault(module.module_name, []).append(module)
                 continue
             for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items(): before_headers.setdefault(symbol, []).extend(entries)
-        for module in after_modules:
-            if (module.file_path, module.module_name) not in unchanged:
-                for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items(): after_headers.setdefault(symbol, []).extend(entries)
+        changed_after_modules = tuple((module for module in after_modules if (module.file_path, module.module_name) not in unchanged))
+        for module in changed_after_modules:
+            for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items(): after_headers.setdefault(symbol, []).extend(entries)
         def _exists_in_unchanged(symbol: str) -> bool:
             parts = symbol.split('.')
             for length in range(1, len(parts) + 1):
                 for module in unchanged_by_name.get('.'.join(parts[:length]), ()):
                     if symbol in module.fact(_ModuleCallableHeaders).headers: return True
             return False
-        after_enum_owners = _enum_class_qualnames(after_modules)
+        after_enum_owners = _enum_class_qualnames(changed_after_modules)
         changed: set[str] = set()
         for symbol in before_headers.keys() | after_headers.keys():
             before_entries = before_headers.get(symbol)
             after_entries = after_headers.get(symbol)
-            if False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) or _is_enum_classmethod_to_instance(before, after, after_enum_owners) for before, after in zip(before_entries, after_entries, strict=True))):
+            if False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) or _is_abstractmethod_dropped(before, after) or _is_enum_classmethod_to_instance(before, after, after_enum_owners) for before, after in zip(before_entries, after_entries, strict=True))):
                 continue
             if before_entries is not None and after_entries is not None or _exists_in_unchanged(symbol): changed.add(symbol)
         return frozenset(changed)

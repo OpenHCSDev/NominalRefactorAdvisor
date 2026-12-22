@@ -27,8 +27,9 @@ NAMESPACE_READ_NATIVES: tuple[type, ...] = (Generic, *_pure_builtin_types())
 "Natively implemented terminal bases with no `.py` source to read: each one's\nown namespace (`vars()`) names every member it binds, and its bases stay inside\n`NAMESPACE_READ_NATIVES` and `object`. `Generic`'s creation hook reads just the\ntype parameters its subclass's `__orig_bases__` name, which a base declaring\nnone leaves as they were."
 _NATIVE_MRO_BASE_BY_NAME: dict[str, NativeMroBase] = {**{member.value: member for member in NativeMroBase}, 'object': NativeMroBase.OBJECT}
 _NATIVE_MRO_BASE_BY_TYPE: dict[type, NativeMroBase] = {member.python_type: member for member in NativeMroBase}
-_NAMESPACE_READ_NATIVE_BY_NAME: dict[str, type] = {**{f'{native.__module__}.{native.__qualname__}': native for native in NAMESPACE_READ_NATIVES}, **{native.__qualname__: native for native in NAMESPACE_READ_NATIVES if builtins.__dict__.get(native.__qualname__) is native}}
+_NAMESPACE_READ_NATIVE_BY_NAME: dict[str, type] = {**{f'{native.__module__}.{native.__qualname__}': native for native in NAMESPACE_READ_NATIVES}, **{native.__qualname__: native for native in NAMESPACE_READ_NATIVES if builtins.__dict__.get(native.__qualname__) is native}, 'typing.Generic': Generic, '_typing.Generic': Generic, 'typing_extensions.Generic': Generic}
 _NATIVE_ROOT_TYPE_BY_NAME: dict[str, type] = {**{name: member.python_type for name, member in _NATIVE_MRO_BASE_BY_NAME.items()}, **_NAMESPACE_READ_NATIVE_BY_NAME}
+_GENERIC_ALIAS_NAMES: frozenset[str] = frozenset({'typing.Generic', '_typing.Generic', 'typing_extensions.Generic'})
 
 def namespace_read_native(qualified_name: str) -> type | None: return _NAMESPACE_READ_NATIVE_BY_NAME.get(qualified_name)
 
@@ -39,6 +40,8 @@ class NativeStandIn:
     @staticmethod
     @cache
     def for_qualified_name(qualified_name: str) -> NativeStandIn | None:
+        if qualified_name in _GENERIC_ALIAS_NAMES and qualified_name != 'typing.Generic':
+            return NativeStandIn.for_qualified_name('typing.Generic')
         if (native := _NAMESPACE_READ_NATIVE_BY_NAME.get(qualified_name)) is None: return None
         stand_in_bases = tuple((base_stand_in.entry for base in native.__bases__ if base is not object and (base_stand_in := NativeStandIn.for_qualified_name(f'{base.__module__}.{base.__qualname__}')) is not None))
         return NativeStandIn(type(qualified_name, stand_in_bases, {}), native_declared_names(native))
