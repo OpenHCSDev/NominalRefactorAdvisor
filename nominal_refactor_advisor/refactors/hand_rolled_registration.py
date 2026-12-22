@@ -9,7 +9,7 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpanReplacement
@@ -299,5 +299,5 @@ class HandRolledRegistrationFindingRecipeSynthesizer(FindingEvidenceActionKeysMi
         target = SourceRewriteTarget.from_evidence(snapshot.source_index, finding.evidence[0])
         proof = _prove_hand_rolled_registration(snapshot, target)
         operation = MigrateHandRolledRegistrationOperation(target=target)
-        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
+        return self.prove_operation_for_finding(finding, snapshot, operation, proof.rationale())
 __all__ = ('HandRolledRegistrationFindingRecipeSynthesizer', 'HandRolledRegistrationProof', 'MigrateHandRolledRegistrationOperation')

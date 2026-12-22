@@ -724,6 +724,7 @@ def _find_dead_private_methods(ctx: _LeverageContext, subtrees: Sequence[str], *
                 if lf and lf.startswith('_'): ref_priv.add(lf)
                 if '.' in dot and (t := dot.rsplit('.', 1)[-1]).startswith('_'): ref_priv.add(t)
         for refs in repo.references_by_path.values(): ref_priv.update(lf for sf, *_ in refs if (lf := sf.rsplit('.', 1)[-1]).startswith('_'))
+    _trivial_bases = frozenset({'object', 'ABC', 'Generic', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'NamedTuple', 'TypedDict', 'Exception', 'BaseException'})
     cands: list[tuple[QueryClassRecord, str, str, int]] = []
     for c in index.classes_by_fqn.values():
         if c.is_dynamic_factory or c.owner_module in dead_module_names: continue
@@ -731,7 +732,9 @@ def _find_dead_private_methods(ctx: _LeverageContext, subtrees: Sequence[str], *
         if f'{abs_path}:{c.local_qualname}' in excluded_specs: continue
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees) or any(_base_tail(rb) == 'Protocol' for rb in c.raw_bases): continue
-        anc_m = {m[0] for af in index.c3_mro(c.fqn)[1:] if (a := index.classes_by_fqn.get(af)) is not None for m in a.members}
+        mro_ancs = index.c3_mro(c.fqn)[1:]
+        if _class_has_opaque_external_base(index, c) or any(af not in index.classes_by_fqn and _base_tail(af) not in _trivial_bases for af in mro_ancs): continue
+        anc_m = {m[0] for af in mro_ancs if (a := index.classes_by_fqn.get(af)) is not None for m in a.members}
         desc_m = {m[0] for s in index.all_subclasses(c.fqn) for m in s.members}
         cands.extend((c, rel, mn, ml) for mn, mk, ml, *_ in c.members if mk in _PRIVATE_METHOD_MEMBER_KINDS and mn.startswith('_') and not mn.startswith('__') and mn not in ref_priv and mn not in anc_m and mn not in desc_m)
     if not cands: return []
@@ -740,8 +743,10 @@ def _find_dead_private_methods(ctx: _LeverageContext, subtrees: Sequence[str], *
     for p in (*(str(m.source_path) for m in index.modules), *(str(m.source_path) for s in ctx.siblings for m in s.modules)):
         if (parsed := _parse_module_source_safe(p)) is None or not any(n in parsed[0] for n in cand_names): continue
         for node in ast.walk(parsed[1]):
-            str_refs.update(n.id for n in NameExpression.within((node,)) if n.id in cand_names)
-            if (val := _string_constant(node)) in cand_names: str_refs.add(val)
+            if isinstance(node, ast.Name) and node.id in cand_names: str_refs.add(node.id)
+            elif isinstance(node, ast.Attribute) and node.attr in cand_names: str_refs.add(node.attr)
+            elif isinstance(node, ast.keyword) and node.arg in cand_names: str_refs.add(node.arg)
+            elif (val := _string_constant(node)) in cand_names: str_refs.add(val)
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[_CollapseRow] = []
     for c, rel, mn, ml in cands:

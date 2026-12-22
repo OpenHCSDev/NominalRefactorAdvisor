@@ -6,7 +6,7 @@ from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
@@ -138,5 +138,5 @@ class CollectionProjectionPropertyFamilyFindingRecipeSynthesizer(FindingEvidence
         target = source_rewrite_target(matches[0])
         proof = CollectionProjectionDescriptorProof.proved(snapshot, target, collection_name)
         operation = DeriveCollectionProjectionDescriptorOperation(target=target, collection_name=collection_name)
-        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
+        return self.prove_operation_for_finding(finding, snapshot, operation, proof.rationale())
 __all__ = ('CollectionProjectionDescriptorProof', 'CollectionProjectionPropertyFamilyFindingRecipeSynthesizer', 'DeriveCollectionProjectionDescriptorOperation')

@@ -20,7 +20,7 @@ from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanS
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import RequiredStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, SourceTokenDelimiter, TokenDelimiterScanState
@@ -3059,10 +3059,7 @@ class OwnTypeTestFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, Findin
     def _evaluate_line(self, finding: RefactorFinding, context: CodemodSelectorContext, snapshot: CodemodSourceSnapshot, primary_symbol: str, target: SourceRewriteTarget, function: FunctionNode, test_line: int, site: DispatchSite, req_syms: tuple[str, ...]) -> FindingRecipeEvaluation:
         if (taut := TautologicalTypeTestProof.try_proved(snapshot, target, test_line, required_tested_symbols=req_syms)) is not None:
             op = EliminateTautologicalTypeTestOperation(target=target, test_line=test_line)
-            try:
-                return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{op.operation_key()}', reason=taut.rationale()).with_proved_operation(op, context))
-            except ValueError as error:
-                return self.stopped_evaluation(error)
+            return self.prove_operation_for_finding(finding, context, op, taut.rationale())
         def _probe_existing() -> tuple[str, ...]:
             return TypeTestDispatchProof.proved(snapshot, target, test_line, SharedAncestorBaseSelection(), '__nra_probe_method', None, required_tested_symbols=req_syms).matching_existing_methods
         if (pick := finding.metrics.picked_base) is not None:
@@ -3084,7 +3081,7 @@ class OwnTypeTestFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, Findin
         try:
             proof = TypeTestDispatchProof.proved(snapshot, target, test_line, SharedAncestorBaseSelection(), method_name, docstring, required_tested_symbols=req_syms)
             op2 = PushTypeTestDispatchOperation(target=target, test_line=test_line, base=SourceRewriteTarget(file_path=proof.base.file_path, qualname=proof.base.qualname), method_name=method_name, docstring=docstring)
-            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{op2.operation_key()}', reason=proof.rationale()).with_proved_operation(op2, context))
+            return self.prove_operation_for_finding(finding, context, op2, proof.rationale())
         except ValueError as error:
             return self.stopped_evaluation(error)
 

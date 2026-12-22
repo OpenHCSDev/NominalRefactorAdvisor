@@ -40,10 +40,7 @@ class AttributeAliasMethodFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, Find
     def _evaluate_lone_alias(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         member = finding.evidence[0]
         operation = InlineForwarderOperation(target=SourceRewriteTarget(file_path=member.file_path, qualname=member.symbol), rationale=f'Read the receiver attribute directly instead of calling alias `{member.symbol}`.')
-        try:
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Consumers read the aliased attribute directly; `{member.symbol}` is deleted.').with_proved_operation(operation, context)
-        except ValueError as error: return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(finding, context, operation, f'Consumers read the aliased attribute directly; `{member.symbol}` is deleted.')
     def _evaluate_repeated_alias(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
         evidence_keys = frozenset(((location.file_path, location.symbol) for location in finding.evidence))
@@ -62,7 +59,4 @@ class AttributeAliasMethodFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, Find
             return self.rejected_evaluation(f"repeated attribute alias `{method_name}` across {', '.join((f'`{indexed.qualname}`' for indexed in declaring_classes))} has no single shared direct scanned base; declare or pick a shared base", (NeededInput.OWNER_PICK,))
         base = index.classes_by_symbol[next(iter(shared_direct_bases))]
         operation = FoldSharedDeclarationsIntoBaseOperation(target=SourceRewriteTarget(file_path=base.file_path, qualname=base.qualname), member_names=(method_name,), rationale=f'Declare `{method_name}` once on `{base.qualname}` and delete the repeated aliases on its subclasses.')
-        try:
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Every subclass of `{base.qualname}` declares `{method_name}` identically; hoist it onto the shared base.').with_proved_operation(operation, context)
-        except ValueError as error: return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(finding, context, operation, f'Every subclass of `{base.qualname}` declares `{method_name}` identically; hoist it onto the shared base.')

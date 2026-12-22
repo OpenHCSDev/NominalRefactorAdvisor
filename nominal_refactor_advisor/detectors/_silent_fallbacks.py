@@ -7,7 +7,7 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, PerModuleIssueDetector, finding_spec_template
@@ -286,5 +286,5 @@ class ManualWireCodecDetector(FindingEvidenceActionKeysMixin, SourceContextFindi
         target = SourceRewriteTarget.from_evidence(snapshot.source_index, finding.evidence[0])
         proof = _prove_manual_wire_codec(snapshot, target, m.group(2))
         op = DeriveWireRecordOperation(target=target, method_name=m.group(2))
-        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{op.operation_key()}', reason=proof.rationale()).with_proved_operation(op, snapshot))
+        return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
 __all__ = ('ClonedDeclaredFamilyCandidate', 'ClonedDeclaredFamilyDetector', 'EmbeddedCodeLiteralDetector', 'ManualWireCodecDetector', 'SilentExceptionFallbackDetector', 'SilentMissingPathFallbackDetector', 'SubclassLookupFamilyDetector')

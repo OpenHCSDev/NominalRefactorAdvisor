@@ -122,9 +122,12 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator):
     def scan_policy_for_concept(cls, concept_type: type[RefactorConcept], policy: PythonSourcePathPolicy, roots: tuple[Path, ...], config: DetectorConfig) -> PythonSourcePathPolicy:
         return policies.pop() if len((policies := {detector_type.scan_policy(policy, roots, config) for detector_type in cls.declarations_for_concept(concept_type)})) == 1 else policy
     def executable_evaluation(self, recipe: RefactorRecipe) -> ExecutableRecipeEvaluation: return ExecutableRecipeEvaluation(executable_recipe=recipe, evaluation_declaration_type=type(self))
-    def prove_operation_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext, operation: RefactorRecipeOperation, reason: str, *, recipe_id: str | None=None) -> FindingRecipeEvaluation:
+    def prove_operation_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext, operation: RefactorRecipeOperation, reason: str, *, recipe_id: str | None=None, authority_claim: object | None=None) -> FindingRecipeEvaluation:
         resolved_id = recipe_id if recipe_id is not None else f'{finding.stable_id}-{operation.operation_key()}'
-        try: recipe = RefactorRecipe(recipe_id=resolved_id, reason=reason).with_proved_operation(operation, context)
+        try:
+            recipe = RefactorRecipe(recipe_id=resolved_id, reason=reason)
+            if authority_claim is not None: recipe = recipe.with_authority_claim(authority_claim)  # type: ignore[arg-type]
+            recipe = recipe.with_proved_operation(operation, context)
         except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
     def prove_operations_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext, operations: Sequence[RefactorRecipeOperation], reason: str, *, recipe_id: str) -> FindingRecipeEvaluation:

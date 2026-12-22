@@ -693,9 +693,7 @@ def _has_touched_non_test_class(head_modules: ParsedModuleSet, *, repo_root: Pat
         for _idx, node in parsed.syntax_index.indexed_nodes_of_type(ast.ClassDef):
             if _line_overlaps_changed(node.lineno, node.end_lineno or node.lineno, changed_lines, is_whole): return True
     return False
-def _build_touched_family_contexts(head_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str], class_index_holder: _HeadClassFamilyIndexHolder) -> tuple[TouchedClassFamilyContext, ...]:
-    if not head_modules or not _has_touched_non_test_class(head_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files): return ()
-    class_index = class_index_holder.index()
+def _changed_head_maps(head_modules: ParsedModuleSet, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str]) -> tuple[dict[str, str], dict[str, ParsedModule]]:
     changed_abs = {str((repo_root / rel_path).resolve()): rel_path for rel_path in (*whole_files, *changed_lines_by_file)}
     rel_by_file_path: dict[str, str] = {}
     changed_module_by_file_path: dict[str, ParsedModule] = {}
@@ -703,6 +701,11 @@ def _build_touched_family_contexts(head_modules: ParsedModuleSet, *, repo_root: 
         if module.resolved_file_path in changed_abs:
             rel_by_file_path[module.file_path] = changed_abs[module.resolved_file_path]
             changed_module_by_file_path[module.file_path] = module
+    return (rel_by_file_path, changed_module_by_file_path)
+def _build_touched_family_contexts(head_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str], class_index_holder: _HeadClassFamilyIndexHolder) -> tuple[TouchedClassFamilyContext, ...]:
+    if not head_modules or not _has_touched_non_test_class(head_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files): return ()
+    class_index = class_index_holder.index()
+    rel_by_file_path, _ = _changed_head_maps(head_modules, repo_root, changed_lines_by_file, whole_files)
     contexts: list[TouchedClassFamilyContext] = []
     touched_decls = [(sym, decl, rel_path) for sym, decl in class_index.classes_by_symbol.items() if (rel_path := rel_by_file_path.get(decl.file_path)) is not None]
     touched_decls.sort(key=lambda item: (item[1].file_path, item[1].line, item[0]))
@@ -874,13 +877,7 @@ def _build_partial_family_sweep_callouts(head_modules: ParsedModuleSet, base_mod
     template_callouts = _build_partial_template_helper_callouts(head_modules, base_modules, repo_root=repo_root, changed_file_set=changed_file_set, class_index_holder=class_index_holder, relocated=relocated)
     if not head_modules or not _has_touched_non_test_class(head_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files): return template_callouts
     class_index = class_index_holder.index()
-    changed_abs = {str((repo_root / rel_path).resolve()): rel_path for rel_path in (*whole_files, *changed_lines_by_file)}
-    rel_by_file_path: dict[str, str] = {}
-    changed_module_by_file_path: dict[str, ParsedModule] = {}
-    for module in head_modules:
-        if module.resolved_file_path in changed_abs:
-            rel_by_file_path[module.file_path] = changed_abs[module.resolved_file_path]
-            changed_module_by_file_path[module.file_path] = module
+    rel_by_file_path, changed_module_by_file_path = _changed_head_maps(head_modules, repo_root, changed_lines_by_file, whole_files)
     method_spans_by_file: dict[str, dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]]] = {}
     verbatim_classes = relocated.verbatim_classes if relocated is not None else frozenset()
     relocated_classes = relocated.relocated_classes if relocated is not None else frozenset()

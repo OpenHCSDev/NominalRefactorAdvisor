@@ -84,7 +84,10 @@ def fork_run_tasks(
     tasks: Sequence[Callable[[], WorkResultT]],
     *,
     parent_task: Callable[[], None] | None = None,
+    after_parent_task: Callable[[], None] | None = None,
+    on_idle: Callable[[], None] | None = None,
     close_fds: Sequence[int] = (),
+    child_cleanup: Callable[[], None] | None = None,
     memory_cost: WorkerMemoryCost | None = None,
     flush_sqlite: bool = True,
     initialize_scan_cache: bool = True,
@@ -92,10 +95,12 @@ def fork_run_tasks(
 ) -> list[WorkResultT]:
     if not tasks:
         if parent_task is not None: parent_task()
+        if after_parent_task is not None: after_parent_task()
         return []
     if threading.current_thread() is not threading.main_thread():
         results = [task() for task in tasks]
         if parent_task is not None: parent_task()
+        if after_parent_task is not None: after_parent_task()
         if flush_sqlite: _flush_loaded_family_sqlite_stores()
         return results
     gc_was_enabled = gc.isenabled()
@@ -114,8 +119,7 @@ def fork_run_tasks(
         sys.stderr.flush()
         for offset, task in enumerate(tasks):
             reader, writer = os.pipe()
-            pid = os.fork()
-            if pid == 0:
+            if (pid := os.fork()) == 0:
                 os.close(reader)
                 for open_fd in close_fds:
                     try: os.close(open_fd)
@@ -127,16 +131,11 @@ def fork_run_tasks(
                     try:
                         value = task()
                         if flush_sqlite: _flush_loaded_family_sqlite_stores()
-                        payload = pickle.dumps(
-                            (True, value, _child_private_kib(parent_rss_kib)),
-                            protocol=pickle.HIGHEST_PROTOCOL,
-                        )
+                        payload = pickle.dumps((True, value, _child_private_kib(parent_rss_kib)), protocol=pickle.HIGHEST_PROTOCOL)
                     except BaseException:  # noqa: BLE001
                         if flush_sqlite: _flush_loaded_family_sqlite_stores()
-                        payload = pickle.dumps(
-                            (False, traceback.format_exc(), 0),
-                            protocol=pickle.HIGHEST_PROTOCOL,
-                        )
+                        payload = pickle.dumps((False, traceback.format_exc(), 0), protocol=pickle.HIGHEST_PROTOCOL)
+                    if child_cleanup is not None: child_cleanup()
                     with os.fdopen(writer, "wb") as out: out.write(payload)
                     sys.stdout.flush()
                     sys.stderr.flush()
@@ -144,46 +143,38 @@ def fork_run_tasks(
             os.close(writer)
             children[reader] = (offset, pid, bytearray())
         if parent_task is not None: parent_task()
+        if after_parent_task is not None: after_parent_task()
         if flush_sqlite: _flush_loaded_family_sqlite_stores()
         with selectors.DefaultSelector() as selector:
             for fd in children: selector.register(fd, selectors.EVENT_READ)
             while children:
                 ExecutionCancelToken.check("fork_pool")
-                events = selector.select(timeout=0.5)
-                if not events: continue
+                if not (events := selector.select(timeout=0.5)):
+                    if on_idle is not None: on_idle()
+                    continue
                 for sel_key, _ in events:
                     fd = sel_key.fd
                     offset, pid, buf = children[fd]
-                    chunk = os.read(fd, 1 << 20)
-                    if chunk:
+                    if (chunk := os.read(fd, 1 << 20)):
                         buf += chunk
                         continue
                     selector.unregister(fd)
                     os.close(fd)
                     del children[fd]
                     _, status = os.waitpid(pid, 0)
-                    if not buf:
-                        raise RuntimeError(
-                            f"{worker_label} exited without result (wait status {status})"
-                        )
+                    if not buf: raise RuntimeError(f"{worker_label} exited without result (wait status {status})")
                     ok, payload_val, child_kib = pickle.loads(bytes(buf))
                     if not ok: raise RuntimeError(f"{worker_label} failed:\n{payload_val}")
                     if child_kib > max_child_kib: max_child_kib = child_kib
                     ordered[offset] = payload_val
     except BaseException:
-        _terminate_forked_children(
-            [(fd, pid) for fd, (_offset, pid, _buf) in list(children.items())],
-            max_child_kib=max_child_kib,
-            memory_cost=memory_cost,
-        )
+        _terminate_forked_children([(fd, pid) for fd, (_offset, pid, _buf) in list(children.items())], max_child_kib=max_child_kib, memory_cost=memory_cost)
         raise
     finally:
         if gc_was_enabled: gc.enable()
         if froze_here: gc.unfreeze()
     if max_child_kib > 0:
-        (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember_peak(
-            max_child_kib
-        )
+        (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember_peak(max_child_kib)
     return [cast(WorkResultT, item) for item in ordered]
 
 def _fork_map_batches(
@@ -199,164 +190,72 @@ def _fork_map_batches(
     item_label: Callable[[WorkItemT], str] | None = None,
 ) -> list[WorkResultT]:
     w = min(worker_count, len(items))
-    inline_only = threading.current_thread() is not threading.main_thread() or w <= 1
-    if inline_only:
+    if threading.current_thread() is not threading.main_thread() or w <= 1:
         single_results = run_batch(tuple(items)) if items else []
         if parent_task is not None: parent_task()
         _flush_loaded_family_sqlite_stores()
         return single_results
     effective_parent_batch_count = 0 if parent_task is not None else parent_batch_count
     first_child_offset = max(1, parent_batch_count) if parent_task is not None else effective_parent_batch_count
-    chunks: tuple[tuple[WorkItemT, ...], ...]
-    if len(items) <= w:
-        chunks = tuple((item,) for item in items)
-        chunk_size = 1
-    else:
-        chunk_size = 1 if len(items) <= 1024 else max(1, (len(items) + 511) // 512)
-        chunks = tuple(
-            tuple(items[start : start + chunk_size])
-            for start in range(0, len(items), chunk_size)
-        )
+    chunk_size = 1 if len(items) <= max(w, 1024) else max(1, (len(items) + 511) // 512)
+    chunks = tuple((tuple(items[start:start + chunk_size]) for start in range(0, len(items), chunk_size)))
     work_r, work_w = os.pipe()
-    try: os.write(work_w, b"".join(struct.pack("<I", idx) for idx in range(len(chunks))))
+    try: os.write(work_w, b"".join((struct.pack("<I", idx) for idx in range(len(chunks)))))
     finally: os.close(work_w)
     work_r_open = True
     slot_size = 128
-    progress_map: mmap.mmap | None = (
-        mmap.mmap(-1, w * slot_size) if progress_label is not None else None
-    )
+    progress_map: mmap.mmap | None = mmap.mmap(-1, w * slot_size) if progress_label is not None else None
     def _write_slot(slot_idx: int, completed: int, label: str) -> None:
         if progress_map is None: return
-        encoded = label.encode("utf-8", errors="ignore")[: slot_size - 8]
-        header = struct.pack("<II", completed, len(encoded))
+        encoded = label.encode("utf-8", errors="ignore")[:slot_size - 8]
         base = slot_idx * slot_size
-        progress_map[base : base + 8] = header
-        if encoded: progress_map[base + 8 : base + 8 + len(encoded)] = encoded
-    def _publish_fork_progress(total_items: int) -> None:
-        if progress_map is None or progress_label is None: return
+        progress_map[base:base + 8] = struct.pack("<II", completed, len(encoded))
+        if encoded: progress_map[base + 8:base + 8 + len(encoded)] = encoded
+    last_progress_at = [time.monotonic()]
+    def _on_idle() -> None:
+        if progress_map is None or progress_label is None or (now := time.monotonic()) - last_progress_at[0] < 1.0: return
+        last_progress_at[0] = now
         done_count = 0
         active_labels: list[str] = []
         for slot_idx in range(w):
             base = slot_idx * slot_size
-            done_slot, label_len = struct.unpack("<II", progress_map[base : base + 8])
+            done_slot, label_len = struct.unpack("<II", progress_map[base:base + 8])
             done_count += done_slot
-            if label_len > 0:
-                label_text = progress_map[base + 8 : base + 8 + min(label_len, slot_size - 8)].decode("utf-8", errors="ignore")
-                if label_text and label_text not in active_labels: active_labels.append(label_text)
+            if label_len > 0 and (label_text := progress_map[base + 8:base + 8 + min(label_len, slot_size - 8)].decode("utf-8", errors="ignore")) and label_text not in active_labels:
+                active_labels.append(label_text)
         suffix = f"; active: {', '.join(active_labels[:3])}" if active_labels else ""
-        StructuralProgress(
-            f"{progress_label} ({done_count}/{total_items} done{suffix})"
-        ).publish()
+        StructuralProgress(f"{progress_label} ({done_count}/{len(items)} done{suffix})").publish()
     def _run_dynamic(slot_idx: int) -> list[tuple[int, list[WorkResultT]]]:
         claimed: list[tuple[int, list[WorkResultT]]] = []
         completed = 0
-        while True:
+        while (chunk_idx := _claim_work_chunk(work_r)) is not None:
             ExecutionCancelToken.check("fork_pool")
-            chunk_idx = _claim_work_chunk(work_r)
-            if chunk_idx is None: break
             chunk = chunks[chunk_idx]
-            label = item_label(chunk[0]) if item_label is not None and chunk else ""
-            _write_slot(slot_idx, completed, label)
+            _write_slot(slot_idx, completed, item_label(chunk[0]) if item_label is not None and chunk else "")
             claimed.append((chunk_idx, run_batch(chunk)))
             completed += len(chunk)
             _write_slot(slot_idx, completed, "")
         return claimed
-    froze_here = gc.isenabled() and gc.get_freeze_count() == 0
-    if froze_here:
-        _, gen1, gen2 = gc.get_count()
-        if gen1 > 0 or gen2 > 0: gc.collect()
-        gc.freeze()
-    parent_rss_kib = NraHostProcesses._resident_kib(os.getpid()) or 0
-    children: dict[int, tuple[int, int, bytearray]] = {}
     chunk_results: list[tuple[int, list[WorkResultT]]] = []
-    max_child_kib = 0
-    try:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        for offset in range(first_child_offset, w):
-            reader, writer = os.pipe()
-            pid = os.fork()
-            if pid == 0:
-                os.close(reader)
-                for open_fd in close_fds:
-                    try: os.close(open_fd)
-                    except OSError: pass
-                for open_fd in children: os.close(open_fd)
-                gc.disable()
-                if ScanCache.active() is None: ScanCache.initialize_worker()
-                try:
-                    try:
-                        worker_results = _run_dynamic(offset)
-                        _flush_loaded_family_sqlite_stores()
-                        payload = pickle.dumps(
-                            (True, worker_results, _child_private_kib(parent_rss_kib))
-                        )
-                    except BaseException:  # noqa: BLE001
-                        _flush_loaded_family_sqlite_stores()
-                        payload = pickle.dumps((False, traceback.format_exc(), 0))
-                    os.close(work_r)
-                    with os.fdopen(writer, "wb") as out: out.write(payload)
-                    sys.stdout.flush()
-                    sys.stderr.flush()
-                finally: os._exit(0)
-            os.close(writer)
-            children[reader] = (offset, pid, bytearray())
+    def _close_work_r() -> None:
+        nonlocal work_r_open
+        if work_r_open:
+            work_r_open = False
+            os.close(work_r)
+    def _run_parent() -> None:
         if parent_task is not None: parent_task()
         elif effective_parent_batch_count > 0: chunk_results.extend(_run_dynamic(0))
-        os.close(work_r)
-        work_r_open = False
-        _flush_loaded_family_sqlite_stores()
-        with selectors.DefaultSelector() as selector:
-            for fd in children: selector.register(fd, selectors.EVENT_READ)
-            last_progress_at = time.monotonic()
-            while children:
-                ExecutionCancelToken.check("fork_pool")
-                events = selector.select(timeout=0.5)
-                if not events:
-                    now = time.monotonic()
-                    if progress_label is not None and now - last_progress_at >= 1.0:
-                        _publish_fork_progress(len(items))
-                        last_progress_at = now
-                    continue
-                for sel_key, _ in events:
-                    fd = sel_key.fd
-                    _offset, pid, buf = children[fd]
-                    chunk = os.read(fd, 1 << 20)
-                    if chunk:
-                        buf += chunk
-                        continue
-                    selector.unregister(fd)
-                    os.close(fd)
-                    del children[fd]
-                    _, status = os.waitpid(pid, 0)
-                    if not buf:
-                        raise RuntimeError(
-                            f"forked analysis worker exited without result (wait status {status})"
-                        )
-                    ok, value, child_kib = pickle.loads(bytes(buf))
-                    if not ok: raise RuntimeError(f"forked analysis worker failed:\n{value}")
-                    if child_kib > max_child_kib: max_child_kib = child_kib
-                    chunk_results.extend(value)
-    except BaseException:
-        _terminate_forked_children(
-            [(fd, pid) for fd, (_offset, pid, _buf) in list(children.items())],
-            max_child_kib=max_child_kib,
-            memory_cost=memory_cost,
-        )
-        raise
+    try:
+        worker_batches = fork_run_tasks([lambda off=offset: _run_dynamic(off) for offset in range(first_child_offset, w)], parent_task=_run_parent, after_parent_task=_close_work_r, on_idle=_on_idle if progress_label is not None else None, close_fds=close_fds, child_cleanup=lambda: os.close(work_r), memory_cost=memory_cost, worker_label="forked analysis worker")
     finally:
         if work_r_open:
             try: os.close(work_r)
             except OSError: pass
-        if froze_here: gc.unfreeze()
-    if max_child_kib > 0:
-        (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember_peak(
-            max_child_kib
-        )
+    for batch in worker_batches: chunk_results.extend(batch)
     ordered: list[WorkResultT] = [cast(WorkResultT, None)] * len(items)
     for chunk_idx, batch_results in chunk_results:
         start = chunk_idx * chunk_size
-        ordered[start : start + len(batch_results)] = batch_results
+        ordered[start:start + len(batch_results)] = batch_results
     return ordered
 
 @dataclass(frozen=True)

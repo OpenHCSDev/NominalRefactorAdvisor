@@ -9,7 +9,7 @@ from nominal_refactor_advisor.ast_field_decoders import capture_names, declared_
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.class_creation_store import CreatedClassStore, module_callees
 from nominal_refactor_advisor.class_index import ModuleNominalBindingTimeline
-from nominal_refactor_advisor.class_symbols import SyntheticClassDef, _synthetic_dynamic_class_def
+from nominal_refactor_advisor.class_symbols import SyntheticClassDef, _synthetic_dynamic_class_defs
 from nominal_refactor_advisor.import_cycle_cuts import collect_module_lightweight_declarations
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
 from nominal_refactor_advisor.query_ast_probes import _ConstantValueAdapter, _FirstUseIndex, _bare_name_id, _collect_bound_targets, _constant_str_values, _dotted_name, _is_property_decorator, _name_or_attr_tail
@@ -340,15 +340,17 @@ def _collect_top_level_names(decls: Sequence[tuple[ast.stmt, tuple[str, ...]]]) 
     for stmt, _guard in decls:
         if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)): names.add(stmt.name)
         elif isinstance(stmt, ast.AnnAssign) and (ident := _bare_name_id(stmt.target)) or isinstance(stmt, ast.TypeAlias) and (ident := _bare_name_id(stmt.name)): names.add(ident)
-        elif isinstance(stmt, ast.Assign): names.update(ident for t in stmt.targets if (ident := _bare_name_id(t)))
-        elif isinstance(stmt, ast.Expr) and (synth := _synthetic_dynamic_class_def(stmt)) is not None: names.add(synth.name)
+        elif isinstance(stmt, ast.Assign):
+            names.update(ident for t in stmt.targets if (ident := _bare_name_id(t)))
+            names.update(synth.name for synth in _synthetic_dynamic_class_defs(stmt))
+        elif isinstance(stmt, ast.Expr): names.update(synth.name for synth in _synthetic_dynamic_class_defs(stmt))
     return frozenset(names)
 
 def _collect_class_defs(stmts: Sequence[ast.stmt]) -> list[ast.ClassDef]:
     out: list[ast.ClassDef] = []
     for stmt in stmts:
         if isinstance(stmt, ast.ClassDef): out.append(stmt)
-        elif (synth := _synthetic_dynamic_class_def(stmt)) is not None: out.append(synth)
+        else: out.extend(_synthetic_dynamic_class_defs(stmt))
     return out
 
 def _collect_lexical_symbols(*, module_name: str, top_level_decls: Sequence[tuple[ast.stmt, tuple[str, ...]]], nested_functions: Sequence[object], free_names: _DeclarationFreeNames, source: str) -> list[QuerySymbolRecord]:

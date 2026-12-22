@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
-from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
+from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan, fork_run_tasks
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardSuite
 from nominal_refactor_advisor.codemod_source_edits import FileText
 from nominal_refactor_advisor.codemod_workflow import CodemodRefactorGoalRunner, CodemodRefactorTrajectoryBudget, CodemodWorkflowScan, CodemodWorkflowStopReason, FindingCoverage, ProvedWorkflowScan, _enlarge_pipe
@@ -213,24 +213,7 @@ class RefactorSearch:
                 RestatedBaseDetector()._candidates_from_compact_context(settled_ctx, self.config)
                 if (rb_entry := _base_restated_base_slot()[0]) is not None: rb_val = rb_entry[2]
             return (ro_val, rb_val, scan.source_snapshot._import_from_names_by_target_module)
-        children: dict[int, tuple[str, int, bytearray]] = {}
-        try:
-            sys.stdout.flush(); sys.stderr.flush()
-            for name, fn in (("pop_lr_es_mf", _work_pop_lr_es_mf), ("ro_rb", _work_ro_rb)):
-                reader, writer = os.pipe()
-                _enlarge_pipe(writer, 1 << 20)
-                if (pid := os.fork()) == 0:
-                    os.close(reader)
-                    for fd in list(children): os.close(fd)
-                    gc.disable()
-                    try:
-                        try: payload = pickle.dumps((True, fn()))  # type: ignore[operator]
-                        except BaseException: payload = pickle.dumps((False, traceback.format_exc()))  # noqa: BLE001
-                        with os.fdopen(writer, "wb") as out: out.write(payload)
-                        sys.stdout.flush(); sys.stderr.flush()
-                    finally: os._exit(0)
-                os.close(writer)
-                children[reader] = (name, pid, bytearray())
+        def _parent_work() -> None:
             if need_hi: CompactHiddenImportPlan.from_projections(tuple(item for module in scan.modules for item in module.family_batch(HiddenImportModuleFamily).items))
             _warm_semantic_descent()
             if need_so: sibling_override_candidates(verdicts)
@@ -244,54 +227,31 @@ class RefactorSearch:
             ProjectEntryPoints.declared_for(Path(m.file_path) for m in scan.modules)
             _ = scan.source_snapshot.module_import_graph.import_edges_by_module
             for module in scan.modules: module.fact(ModuleWalks)
-            projs_by_path = {proj.file_path: proj for proj in projs}
-            methods_by_class: dict[str, dict[str, object]] = {}
-            if need_mf:
-                for proj in projs:
-                    for m in proj.class_methods: methods_by_class.setdefault(m.class_symbol, {})[m.method_name] = m
-            populated_from_worker = False
-            with selectors.DefaultSelector() as selector:
-                for fd in children: selector.register(fd, selectors.EVENT_READ)
-                while children:
-                    for key, _ in selector.select():
-                        fd = key.fd
-                        name, pid, buf = children[fd]
-                        if (chunk := os.read(fd, 1 << 20)):
-                            buf += chunk
-                            continue
-                        selector.unregister(fd); os.close(fd); del children[fd]
-                        ScanCache.defer_child_reap(pid)
-                        if not buf: continue
-                        ok, val = pickle.loads(bytes(buf))
-                        if not ok: continue
-                        if name == "ro_rb":
-                            ro_val, rb_val, imp_from_val = val  # type: ignore[misc]
-                            if ro_val is not None: _base_restated_override_slot()[0] = (projs, class_index, ro_val)
-                            if rb_val is not None: _base_restated_base_slot()[0] = (projs, class_index, rb_val)
-                            if imp_from_val is not None: scan.source_snapshot.__dict__["_import_from_names_by_target_module"] = imp_from_val
-                        elif name == "pop_lr_es_mf":
-                            populated_from_worker = True
-                            lr_val, es_val, mf_val, pop_indices = val  # type: ignore[misc]
-                            if lr_val is not None:
-                                cands_by_root, root_auth_names, all_lr_cands = lr_val
-                                _base_latent_roster_slots()[min_descendants] = _LatentRosterBaseline(by_path=projs_by_path, class_index=class_index, candidates_by_root=cands_by_root, root_authority_names=root_auth_names, all_candidates=all_lr_cands)
-                            if es_val is not None:
-                                pair_counts, kinds_by_name, held, repositories, test_paths_by_repo = es_val
-                                empty_projs_p = tuple(item for module in scan.modules for item in module.family_batch(EmptySubclassSiteFamily).items)
-                                _base_empty_subclass_slot()[0] = _EmptySubclassBaseline(by_path={m.file_path: m for m in empty_projs_p}, pair_counts=pair_counts, kinds_by_name=kinds_by_name, held=held, repositories=repositories, test_paths_by_repo=test_paths_by_repo)
-                            if mf_val is not None:
-                                class_symbols_by_base, plans_by_base, all_plans = mf_val
-                                _base_method_family_plan_slot()[0] = _MethodFamilyPlanBaseline(by_path=projs_by_path, methods_by_class=methods_by_class, class_symbols_by_base=class_symbols_by_base, plans_by_base=plans_by_base, all_plans=all_plans)  # type: ignore[arg-type]
-                            if pop_indices is not None:
-                                all_findings = scan.findings
-                                for concept, idxs in pop_indices.items(): scan._findings_by_concept[concept] = tuple(all_findings[i] for i in idxs)  # type: ignore[attr-defined]
-        finally:
-            for fd, (_name, pid, _buf) in children.items():
-                os.close(fd)
-                try: os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError: pass
-                os.waitpid(pid, 0)
-        if not populated_from_worker or not scan._findings_by_concept: scan.populate_concept_findings(concepts)
+        pop_res, ro_res = fork_run_tasks([_work_pop_lr_es_mf, _work_ro_rb], parent_task=_parent_work, flush_sqlite=False, initialize_scan_cache=False, worker_label='prewarm baseline worker')
+        projs_by_path = {proj.file_path: proj for proj in projs}
+        methods_by_class: dict[str, dict[str, object]] = {}
+        if need_mf:
+            for proj in projs:
+                for m in proj.class_methods: methods_by_class.setdefault(m.class_symbol, {})[m.method_name] = m
+        ro_val, rb_val, imp_from_val = ro_res  # type: ignore[misc]
+        if ro_val is not None: _base_restated_override_slot()[0] = (projs, class_index, ro_val)
+        if rb_val is not None: _base_restated_base_slot()[0] = (projs, class_index, rb_val)
+        if imp_from_val is not None: scan.source_snapshot.__dict__["_import_from_names_by_target_module"] = imp_from_val
+        lr_val, es_val, mf_val, pop_indices = pop_res  # type: ignore[misc]
+        if lr_val is not None:
+            cands_by_root, root_auth_names, all_lr_cands = lr_val
+            _base_latent_roster_slots()[min_descendants] = _LatentRosterBaseline(by_path=projs_by_path, class_index=class_index, candidates_by_root=cands_by_root, root_authority_names=root_auth_names, all_candidates=all_lr_cands)
+        if es_val is not None:
+            pair_counts, kinds_by_name, held, repositories, test_paths_by_repo = es_val
+            empty_projs_p = tuple(item for module in scan.modules for item in module.family_batch(EmptySubclassSiteFamily).items)
+            _base_empty_subclass_slot()[0] = _EmptySubclassBaseline(by_path={m.file_path: m for m in empty_projs_p}, pair_counts=pair_counts, kinds_by_name=kinds_by_name, held=held, repositories=repositories, test_paths_by_repo=test_paths_by_repo)
+        if mf_val is not None:
+            class_symbols_by_base, plans_by_base, all_plans = mf_val
+            _base_method_family_plan_slot()[0] = _MethodFamilyPlanBaseline(by_path=projs_by_path, methods_by_class=methods_by_class, class_symbols_by_base=class_symbols_by_base, plans_by_base=plans_by_base, all_plans=all_plans)  # type: ignore[arg-type]
+        if pop_indices is not None:
+            all_findings = scan.findings
+            for concept, idxs in pop_indices.items(): scan._findings_by_concept[concept] = tuple(all_findings[i] for i in idxs)  # type: ignore[attr-defined]
+        if not scan._findings_by_concept: scan.populate_concept_findings(concepts)
     def turn(self, scan: CodemodWorkflowScan, start: StateScore, depth: int) -> SearchTurn:
         with ScanCache.scope():
             concepts = RefactorConcept.declaration_types()
