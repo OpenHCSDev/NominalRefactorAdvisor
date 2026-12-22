@@ -1265,7 +1265,7 @@ class DeclaredIdentities:
             if not holding or (spellings := self.member_attribute(attribute, (receiver := Receiver.from_detail(receiver_detail)))) is None: return None
             resolved = self.resolved_class(receiver)
             owners = {f'{module.module_name}.{location.symbol}' for value, location in (self.own_spellings(resolved, spellings) if resolved else ()) or spellings.members if value == literal and (module := self.class_names.by_path.get(location.file_path)) is not None}
-            if len(owners) != 1 or receiver.name == (owner_name := next(iter(owners)).rpartition('.')[2]) or (receiver.text == 'cls' and receiver.class_object == owner_name): return None
+            if len(owners) != 1 or receiver.name == (owner_name := (qualified := next(iter(owners))).rpartition('.')[2]) or (receiver.text == 'cls' and receiver.class_object == owner_name): return None
         elif tag == ComparedWordSpelling.tag:
             _tag, holding, subject_receiver, subject_attr, _binding, _class_holding, literal = detail
             if not holding or self.class_named(literal) is not None or self.protocol_name(literal) or ((selected := self._select_compared_member_owner(literal, subject_attr)) is None): return None

@@ -637,7 +637,8 @@ def _private_multi_param_names_cache() -> dict[int, tuple[str, frozenset[str]]]:
 def _private_multi_param_names_from_source(source: str) -> frozenset[str]:
     if 'def _' not in source: return frozenset()
     if ScanCache.active() is not None:
-        if (cached := _private_multi_param_names_cache().get(id(source))) is not None and cached[0] is source: return cached[1]
+        cache = _private_multi_param_names_cache()
+        if (cached := cache.get(id(source))) is not None and cached[0] is source: return cached[1]
     else: cache = None
     names: set[str] = set()
     for match in _PRIV_DEF_RE.finditer(source):
@@ -678,7 +679,8 @@ def _skip_balanced_header_segment(source: str, index: int, *, stop_at_colon: boo
 def _top_level_return_tokens_from_source(source: str) -> dict[str, frozenset[str]]:
     if '->' not in source or 'def ' not in source: return {}
     if ScanCache.active() is not None:
-        if (cached := _top_level_return_tokens_cache().get(id(source))) is not None and cached[0] is source: return cached[1]
+        cache = _top_level_return_tokens_cache()
+        if (cached := cache.get(id(source))) is not None and cached[0] is source: return cached[1]
     else: cache = None
     collected: dict[str, list[str]] = {}
     length = len(source)
