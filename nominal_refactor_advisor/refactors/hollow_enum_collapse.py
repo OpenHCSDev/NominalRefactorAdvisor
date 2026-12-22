@@ -257,7 +257,7 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
         base_parsed = parsed_by_path[base.file_path]
         index = snapshot.overlap_class_index
         verdicts = snapshot.class_overlap_verdicts
-        for reason in (_registered_family_refusal_reason(snapshot, base), _open_extension_ancestor_refusal_reason(snapshot, base)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
+        for reason in (_registered_family_refusal_reason(snapshot, base, allow_declared_family=True), _open_extension_ancestor_refusal_reason(snapshot, base)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
         try: lineage = [base.symbol, *(sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol)]
         except (ValueError, NeedsInput) as error: raise NeedsInput(f'`{base.qualname}` has no proved MRO: {error}', NeededInput.PROOF) from error
         uses_df = any(sym.rsplit('.', 1)[-1] == DeclaredFamily.__name__ or ((anc_f := (index.classes_by_symbol.get(sym) or verdicts.ancestor(sym))) is not None and any(raw_b.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for raw_b in anc_f.declared_base_names)) for sym in lineage)
@@ -304,7 +304,7 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
             NeedsInput.fail_if(index.children_by_symbol.get(child_sym), f'subclass `{child_facts.qualname}` has its own subclasses; cannot flatten to `Enum`.', NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(child_facts.is_abstract, f'subclass `{child_facts.qualname}` is abstract.', NeededInput.SOURCE_CHANGE)
             child_obj = OverlapClass.for_symbol(snapshot, child_sym)
-            for reason in (_registered_family_refusal_reason(snapshot, child_obj), _open_extension_ancestor_refusal_reason(snapshot, child_obj)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
+            for reason in (_registered_family_refusal_reason(snapshot, child_obj, allow_declared_family=True), _open_extension_ancestor_refusal_reason(snapshot, child_obj)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(len(child_obj.node.bases) != 1 or [kw for kw in child_obj.node.keywords if not (uses_df and kw.arg == 'declared_name')], f'subclass `{child_obj.qualname}` has multiple bases or class keywords.', NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(child_obj.node.decorator_list, f'subclass `{child_obj.qualname}` carries decorators.', NeededInput.SOURCE_CHANGE)
             body = _extract_class_body_attrs(child_obj.node, parsed_by_path[child_obj.file_path].source)

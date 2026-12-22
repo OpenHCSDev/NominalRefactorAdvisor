@@ -254,9 +254,10 @@ def _class_body_assignments(stmts: Iterable[ast.stmt]) -> tuple[set[str], dict[s
     return (names, values)
 
 
-def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: OverlapClass) -> str:
+def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, *, allow_declared_family: bool = False) -> str:
     assigned_names, assigned_values = _class_body_assignments(mixin.node.body)
-    if mixin.facts.declares_autoregister_meta or '__registry__' in assigned_names or any(kw.arg == 'affix' for kw in mixin.node.keywords) or any(b.rsplit('.', 1)[-1] in _REGISTERING_FAMILY_BASE_NAMES for b in mixin.facts.declared_base_names):
+    reg_bases = (_REGISTERING_FAMILY_BASE_NAMES - {'DeclaredFamily'}) if allow_declared_family else _REGISTERING_FAMILY_BASE_NAMES
+    if mixin.facts.declares_autoregister_meta or '__registry__' in assigned_names or (not allow_declared_family and any(kw.arg == 'affix' for kw in mixin.node.keywords)) or any(b.rsplit('.', 1)[-1] in reg_bases for b in mixin.facts.declared_base_names):
         return f'`{mixin.qualname}` declares a family / registry root and cannot be collapsed.'
     is_unreg = mixin.facts.is_abstract or ('declared_name' in assigned_values and _is_none_const(assigned_values['declared_name'])) or any(kw.arg == 'declared_name' and _is_none_const(kw.value) for kw in mixin.node.keywords)
     verdicts = snapshot.class_overlap_verdicts
@@ -266,8 +267,9 @@ def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: Ov
     autoreg_label = ''
     for sym in anc_syms:
         if (anc := verdicts.ancestor(sym)) is None: continue
+        if allow_declared_family and anc.simple_name == 'DeclaredFamily': continue
         if '__init_subclass__' in anc.method_names and sym not in _STDLIB_INERT_INIT_SUBCLASS_BASES:
-            if not ((anc.simple_name in _REGISTERING_FAMILY_BASE_NAMES and is_unreg) or ((anc.is_registration_authority or anc.declares_autoregister_meta) and _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order))):
+            if not ((anc.simple_name in reg_bases and is_unreg) or ((anc.is_registration_authority or anc.declares_autoregister_meta) and _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order))):
                 return f'`{mixin.qualname}` inherits custom `__init_subclass__` from `{sym}`; collapsing it would alter subclass registration hooks.'
         if not autoreg_label and (anc.is_registration_authority or anc.declares_autoregister_meta): autoreg_label = anc.simple_name
         cand_names.extend(anc.declared_base_names)
@@ -275,7 +277,7 @@ def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: Ov
     for nm in cand_names:
         leaf = nm.rsplit('.', 1)[-1]
         if leaf == 'AutoRegisterMeta': autoreg_label = autoreg_label or leaf
-        elif leaf in _REGISTERING_FAMILY_BASE_NAMES: return f'`{mixin.qualname}` is a concrete registered `{leaf}` member (no `declared_name=None` opt-out); collapsing it would delete a registered family member.'
+        elif leaf in reg_bases: return f'`{mixin.qualname}` is a concrete registered `{leaf}` member (no `declared_name=None` opt-out); collapsing it would delete a registered family member.'
     if (autoreg_label or mixin.facts.is_registration_authority) and not _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order):
         return f"`{mixin.qualname}` is a concrete registered {(f'`{autoreg_label}` ' if autoreg_label else '')}member (no `declared_name=None` opt-out); collapsing it would delete a registered family member."
     return ''

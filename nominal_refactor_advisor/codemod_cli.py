@@ -750,6 +750,7 @@ class _CodemodCliExecution:
     skipped_steps: tuple[SkippedCodemodStep, ...] = ()
     internal_errors: tuple[SkippedCodemodStep, ...] = ()
     string_outcome: StringRewriteOutcome = field(default_factory=StringRewriteOutcome)
+    already_published: bool = False
     @cached_property
     def write_paths(self) -> tuple[str, ...]: return tuple(sorted({*self.result.write_paths, *self.string_outcome.rewritten_files}))
     @cached_property
@@ -778,7 +779,7 @@ class _CodemodCliExecution:
     @cached_property
     def net_loc_delta(self) -> int: return _diff_net_loc_delta(self.unified_diff)
     def publish(self) -> _CodemodCliExecution:
-        result = self.result.publish()
+        result = replace(self.result, applied=True) if self.already_published else self.result.publish()
         self.string_outcome.publish()
         return replace(self, result=result)
 
@@ -1496,7 +1497,18 @@ class ChainCodemodVerb(CodemodCliVerb):
             combined_sim = combined_sequence.materialize_proved_stages(stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True)
             if cls.enforce_net_negative(args) and (net_delta := _diff_net_loc_delta(combined_sim.unified_diff(snapshot.sources_by_file_path))) >= 0:
                 raise ValueError(f'transaction net LOC delta is {net_delta:+d} (requires < 0 under --verify-net-negative)')
-        return _CodemodCliExecution(operations=tuple(proved_operations), result=_execution_result(snapshot, combined_sequence, combined_sim, apply=apply, skipped_steps=tuple(skipped_steps), internal_errors=tuple(internal_errors), waves_executed=waves_executed, rounds_executed=rounds_executed, budget_exhausted=budget_exhausted, remaining_step_count=remaining_step_count), skipped_steps=tuple(skipped_steps), internal_errors=tuple(internal_errors))
+            if flush_per_round:
+                final_changed = {path: active_snapshot.sources_by_file_path[path] for path in cumulative_changed_paths if path in active_snapshot.sources_by_file_path and flushed_sources.get(path) != active_snapshot.sources_by_file_path[path]}
+                final_deleted = {path for path in cumulative_deleted_paths if path not in flushed_deleted}
+                if final_changed or final_deleted:
+                    if (ro_report := snapshot.read_only_write_report(frozenset((*final_changed, *final_deleted)), (cls.verb_name,))) is not None:
+                        raise CodemodOperationPreflightError(ro_report)
+                    for path, text in final_changed.items():
+                        Path(path).parent.mkdir(parents=True, exist_ok=True)
+                        Path(path).write_text(text, encoding='utf-8')
+                    for path in final_deleted:
+                        Path(path).unlink(missing_ok=True)
+        return _CodemodCliExecution(operations=tuple(proved_operations), result=_execution_result(snapshot, combined_sequence, combined_sim, apply=apply, skipped_steps=tuple(skipped_steps), internal_errors=tuple(internal_errors), waves_executed=waves_executed, rounds_executed=rounds_executed, budget_exhausted=budget_exhausted, remaining_step_count=remaining_step_count), skipped_steps=tuple(skipped_steps), internal_errors=tuple(internal_errors), already_published=flush_per_round)
 
 @heavy_run
 def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
