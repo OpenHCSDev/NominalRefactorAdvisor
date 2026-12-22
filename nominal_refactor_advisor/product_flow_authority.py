@@ -212,7 +212,7 @@ class CompactCallableComponentAuthorityProof:
     @cached_property
     def escaping_callable_symbols(self) -> tuple[str, ...]: return tuple(sorted({symbol for escape in self.repository.callable_escapes for symbol in escape.target_resolution.candidate_symbols_within(self._participant_symbol_set)}))
     @cached_property
-    def dynamically_fetched_symbols(self) -> tuple[str, ...]: return tuple(sorted({symbol for symbol in self.repository.dynamically_fetched_symbols_within(self._participant_symbol_set)}))
+    def dynamically_fetched_symbols(self) -> tuple[str, ...]: return tuple(sorted(set(self.repository.dynamically_fetched_symbols_within(self._participant_symbol_set))))
     @cached_property
     def signature_hazard_symbols(self) -> tuple[str, ...]:
         return tuple(sorted((symbol for symbol, parameters in self.participant_parameters if symbol not in self.missing_declaration_symbols and (not self.repository._signature_is_closed_for_parameters(self.repository.function_declarations_by_symbol[symbol], self.repository.flow_contexts_by_owner_symbol[symbol], parameters, self.signature_authority)))))

@@ -1,9 +1,8 @@
 from __future__ import annotations
-from nominal_refactor_advisor.analysis import NO_GRAPH_DEMAND, NO_HELD_GRAPH, AnalysisResultQuestion, CachedGraphDemand, CachedPathAnalysisRequest, CompactPathAnalysisResult, DetectorTypePartition, EvidenceLocalPartialDetectorSelection, ExactCacheHit, FastCachedPathAnalysisAuthority, FastCacheQuestion, FastCacheReusePolicy, HeldSemanticDescentGraph, PartialCacheReuse, PersistedAnalysisResult, ReusedCacheResult, SemanticDescentGraphAnalysisSource, SemanticDescentGraphCacheContext, SemanticDescentGraphHolding, SemanticDescentGraphQuestion, UnpersistedAnalysisResult, analyze_compact_roots_with_cache, analyze_lean_export, analyze_module_detector_types_with_cache, analyze_modules, analyze_modules_with_cache, default_detector_types_for_analysis, sort
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
 import ast
 import gc
+import inspect
 import json
 import multiprocessing
 import os
@@ -14,67 +13,124 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import Field, dataclass, field, fields, replace
 from enum import Enum, StrEnum
-from functools import cached_property
-from pathlib import Path
-from time import perf_counter
-from typing import ClassVar, Iterable, Self, TypeAlias, cast
+from functools import cache, cached_property
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.agent_tasks import CHANGE, GATE, UNDERSTAND, render_sections
-from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
-from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
-from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.git_changes import changed_python_paths
-from nominal_refactor_advisor.refactor_frontier import RefactorPlanFrontier, build_refactor_search, fast_local_codemod_detector_ids
-from nominal_refactor_advisor.type_checker_session import TypeCheckerTiming, TypeCheckerTimingLedger
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, SourceModule, flush_family_sqlite_stores, parse_python_modules, release_process_heap_pages, suspend_cyclic_gc, ParsedModule, PythonModuleInputs, PythonSourcePathPolicy, parse_python_module_roots, python_source_paths_for_roots
-from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
-from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
-from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
-from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionWorkingDirectory
-from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.amortization import IntrospectionSource
+from nominal_refactor_advisor.analysis import AnalysisResultQuestion, CachedGraphDemand, CachedPathAnalysisRequest, CompactPathAnalysisResult, DetectorTypePartition, EvidenceLocalPartialDetectorSelection, ExactCacheHit, FastCacheQuestion, FastCacheReusePolicy, FastCachedPathAnalysisAuthority, HeldSemanticDescentGraph, NO_GRAPH_DEMAND, NO_HELD_GRAPH, PartialCacheReuse, PersistedAnalysisResult, ReusedCacheResult, SemanticDescentGraphAnalysisSource, SemanticDescentGraphCacheContext, SemanticDescentGraphHolding, SemanticDescentGraphQuestion, UnpersistedAnalysisResult, analyze_compact_roots_with_cache, analyze_lean_export, analyze_module_detector_types_with_cache, analyze_modules, analyze_modules_with_cache, default_detector_types_for_analysis, sort
+from nominal_refactor_advisor.analysis_cache import AnalysisCacheIdentity, AnalysisCacheStatus, AnalysisCacheStorage, AnalysisExecutionPlanCacheIdentity, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, Disabled, Hit, Miss
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
-from nominal_refactor_advisor.analysis_cache import AnalysisCacheIdentity, AnalysisCacheStatus, AnalysisExecutionPlanCacheIdentity, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, Hit, AnalysisCacheStorage, Disabled, Miss
-from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, SourceModule, flush_family_sqlite_stores, parse_python_module_roots, parse_python_modules, python_source_paths_for_roots, release_process_heap_pages, suspend_cyclic_gc
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, ParseCachePolicy, default_parse_cache_dir, maintain_default_cache
-from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions, NativeExecutionOptions, ParsedAnalysisInvocation
-from nominal_refactor_advisor.heavy_run_client import heavy_run
-from nominal_refactor_advisor.cli_diff_specs import DIFF_BASE_CLI_SPECS, CliArgumentSpec, DiffRequestInvocation
 from nominal_refactor_advisor.calibration import CalibrationReport, format_calibration_markdown, run_calibration_manifest
-from nominal_refactor_advisor.diff_compression_gate import is_low_leverage_micro_finding, RepoCompressionDefaults, resolve_diff_base_policy
-from nominal_refactor_advisor.diff_base import ClassCompleteAuditReport, _batch_fix_banner, _fix_line, finding_leverage_sort_key, DiffBaseArgumentError, DiffBaseReport, codemod_detector_ids, run_class_zero_audit, run_diff_base_analysis, write_clean_diff_base_receipt
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClassPlanReport, FindingRecipeSynthesizer, codemod_class_plan_from_findings
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
+from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.cli_diff_specs import CliArgumentSpec, DIFF_BASE_CLI_SPECS, DiffRequestInvocation
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardReport, ArchitectureGuardRule, evaluate_architecture_guards
+from nominal_refactor_advisor.codemod_cli import run_codemod_argv
+from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_paths import SourcePathCandidateAuthority, SourcePathCandidateSet
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodPlanPreflightReport
-from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocument, CodemodPlanRoot, CodemodPlanSequence, CodemodPlanSequenceSimulation, CodemodSimulationReport, CodemodSourceSnapshot, FindingRecipeFrontierBudget, FindingRecipePlan, FindingRecipePlanPreflight, FindingRecipePlanSimulation, FindingRecipeSynthesisReport, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocument, CodemodPlanRoot, CodemodPlanSequence, CodemodPlanSequenceSimulation, CodemodSimulationReport, CodemodSourceSnapshot, FindingRecipeEvaluator, FindingRecipeFrontierBudget, FindingRecipePlan, FindingRecipePlanPreflight, FindingRecipePlanSimulation, FindingRecipeSynthesisReport, RefactorRecipe
 from nominal_refactor_advisor.codemod_target_selectors import CodemodTargetSelector
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.owner_picks import OwnerPicks
-from nominal_refactor_advisor.finding_fix import FixAnchor, display_path, findings_matching_stable_id
 from nominal_refactor_advisor.codemod_workflow import CodemodProjectedFindingReport, CodemodRefactorGoalReport, CodemodRefactorGoalRunner, CodemodRefactorTrajectoryBudget, CodemodSimulationFindingProjection, CodemodWorkflowScan
+from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.deadline import ScanDeadline, ScanDeadlineExceeded, enforce_scan_deadline
-from nominal_refactor_advisor.detector_capabilities import DetectorRefactorCapabilityReport
-from nominal_refactor_advisor.detectors._base import DetectorCacheGranularity, DetectorConfig
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.detectors._base import DetectorCacheGranularity, DetectorConfig, IssueDetector, SemanticMirrorIssueDetector, SsotAuthorityBoundaryDetector
+from nominal_refactor_advisor.diff_base import ClassCompleteAuditReport, DiffBaseArgumentError, DiffBaseReport, _batch_fix_banner, _fix_line, codemod_detector_ids, finding_leverage_sort_key, run_class_zero_audit, run_diff_base_analysis, write_clean_diff_base_receipt
+from nominal_refactor_advisor.diff_compression_gate import RepoCompressionDefaults, is_low_leverage_micro_finding, resolve_diff_base_policy
 from nominal_refactor_advisor.economics import EconomicsProofReport, RefactorEvidenceEconomics, RepositoryChangeBudget, ScanEconomicsProof, TimedScan, build_economics_proof_report
 from nominal_refactor_advisor.finding_counts import FindingPatternCount, FindingSummary
-from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonObject, JsonReport, JsonValue, SemanticRecord, json_report_field, json_report_object, json_report_property
+from nominal_refactor_advisor.finding_fix import FixAnchor, display_path, findings_matching_stable_id
+from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
+from nominal_refactor_advisor.git_changes import changed_python_paths
+from nominal_refactor_advisor.heavy_run_client import heavy_run
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions, NativeExecutionOptions, ParsedAnalysisInvocation
+from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
+from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonObject, JsonReport, JsonValue, SemanticRecord, json_report_cached_property, json_report_field, json_report_object, json_report_property
 from nominal_refactor_advisor.lean_export import LeanExportError
-from nominal_refactor_advisor.models import RefactorFinding, RefactorPlan
+from nominal_refactor_advisor.member_census import MemberAwarenessCensus, build_member_awareness_census
+from nominal_refactor_advisor.models import NominalDeclarationIdentity, RefactorFinding, RefactorPlan, RequiredRelationIdentity
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.owner_picks import OwnerPicks
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.codemod_cli import run_codemod_argv
-from nominal_refactor_advisor.query import run_query_argv
 from nominal_refactor_advisor.planner import RefactorExecutionPlanReport, build_refactor_execution_plan, build_refactor_plans
+from nominal_refactor_advisor.query import run_query_argv
+from nominal_refactor_advisor.refactor_concepts import RefactorConcept
+from nominal_refactor_advisor.refactor_frontier import RefactorPlanFrontier, build_refactor_search, fast_local_codemod_detector_ids
+from nominal_refactor_advisor.refactor_search import ScoredMove, SearchBudget, SearchTurn
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClassPlanReport, FindingRecipeSynthesizer, codemod_class_plan_from_findings
+from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionWorkingDirectory
+from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_descent import SemanticDescentGraph, SemanticDescentGraphPayloadReport, build_finding_backed_semantic_descent_graph
 from nominal_refactor_advisor.semantic_refactor_gate import SemanticRefactorGateReport, ssot_authority_findings
 from nominal_refactor_advisor.source_index import AstTargetDigestFamily, AstTargetNodeIndex, IndexedSourceAuthority, build_lazy_source_index_artifacts, build_source_index
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.structural_overlap import StructuralOverlapReport, StructuralOverlapReportLimits, build_structural_overlap_report
-from nominal_refactor_advisor.amortization import IntrospectionSource
-from nominal_refactor_advisor.member_census import MemberAwarenessCensus, build_member_awareness_census
-from nominal_refactor_advisor.refactor_search import ScoredMove, SearchBudget, SearchTurn
-from nominal_refactor_advisor.refactor_concepts import RefactorConcept
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from nominal_refactor_advisor.type_checker_session import TypeCheckerTiming, TypeCheckerTimingLedger
+from pathlib import Path
+from time import perf_counter
+from typing import ClassVar, Iterable, Self, TypeAlias, cast
 
+class DetectorContributionRole(AttributedStrEnum):
+    REQUIRED_RELATION_OBSERVATION = ('required_relation_observation', IssueDetector, 'Executes one declaration-owned required-relation observation.')
+    AUTHORITY_BOUNDARY_EVIDENCE = ('authority_boundary_evidence', SsotAuthorityBoundaryDetector, 'Requires projection evidence at an SSOT boundary; authority may remain unknown.')
+    SEMANTIC_MIRROR_EVIDENCE = ('semantic_mirror_evidence', SemanticMirrorIssueDetector, 'Identifies a semantic mirror while preserving unknown authority.')
+    RECIPE_EVALUATION_CAPABILITY = ('recipe_evaluation_capability', FindingRecipeEvaluator, 'Can prove or reject a finding-backed recipe from current evidence.')
+    RECIPE_SYNTHESIS_CAPABILITY = ('recipe_synthesis_capability', FindingRecipeSynthesizer, 'Can produce an executable recipe after runtime proof succeeds; membership alone is not success evidence.')
+    _contract_type: type[ABC]
+    _description: str
+    contract_type = AliasProperty('_contract_type')
+    description = AliasProperty('_description')
+    def applies_to(self, detector_type: type[IssueDetector]) -> bool: return issubclass(detector_type, self.contract_type)
+    def evidence_for(self, detector_type: type[IssueDetector]) -> DetectorContributionEvidence | None:
+        if not self.applies_to(detector_type): return None
+        abstract_member_names = self.contract_type.__abstractmethods__
+        return DetectorContributionEvidence(role=self, contract=NominalDeclarationIdentity.from_declaration(self.contract_type), mro_resolution_path=tuple((NominalDeclarationIdentity.from_declaration(candidate) for candidate in detector_type.__mro__[:detector_type.__mro__.index(self.contract_type) + 1])), member_evidence=tuple((NominalContractMemberEvidence.from_mro(detector_type, self.contract_type, member_name) for member_name in sorted(abstract_member_names))))
+@dataclass(frozen=True)
+class NominalContractMemberEvidence(DataclassJsonReport):
+    member_name: str
+    requirement: NominalDeclarationIdentity
+    implementation: NominalDeclarationIdentity
+    implementation_source: SourceLocation
+    @classmethod
+    def from_mro(cls, declaration_type: type[ABC], requirement_type: type[ABC], member_name: str) -> NominalContractMemberEvidence:
+        if requirement_type not in declaration_type.__mro__ or member_name not in requirement_type.__abstractmethods__:
+            raise TypeError(f'{member_name!r} is not a nominal contract obligation of {declaration_type.__qualname__} through {requirement_type.__qualname__}')
+        implementation_type = next((candidate for candidate in declaration_type.__mro__ if member_name in vars(candidate)))
+        if member_name in declaration_type.__abstractmethods__: raise TypeError(f'{declaration_type.__qualname__} does not fulfill abstract member {member_name!r} through its MRO')
+        return cls(member_name=member_name, requirement=NominalDeclarationIdentity.from_declaration(requirement_type), implementation=NominalDeclarationIdentity.from_declaration(implementation_type), implementation_source=_declaration_member_source(implementation_type, member_name))
+@cache
+def _declaration_member_source(declaration_type: type[ABC], member_name: str) -> SourceLocation:
+    if isinstance((member := vars(declaration_type)[member_name]), (classmethod, staticmethod)): member = member.__func__
+    if (source_path := inspect.getsourcefile(member)) is None: raise TypeError(f'Cannot recover source for {declaration_type.__qualname__}.{member_name}')
+    _source_lines, first_line = inspect.getsourcelines(member)
+    return SourceLocation(source_path, first_line, f'{declaration_type.__qualname__}.{member_name}')
+DetectorContributionEvidence = declare_record('DetectorContributionEvidence', [('role', 'DetectorContributionRole'), ('contract', 'NominalDeclarationIdentity'), ('mro_resolution_path', 'tuple[NominalDeclarationIdentity, ...]'), ('member_evidence', 'tuple[NominalContractMemberEvidence, ...]')], _bases=(DataclassJsonReport,))
+DetectorContributionSummary = declare_record('DetectorContributionSummary', [('role', 'DetectorContributionRole'), ('description', 'str'), ('contract', 'NominalDeclarationIdentity'), ('detector_count', 'int')], _bases=(DataclassJsonReport,))
+@dataclass(frozen=True)
+class DetectorRefactorCapability(DataclassJsonReport):
+    detector_type: type[IssueDetector] = json_report_field(included=False)
+    @json_report_property()
+    def detector(self) -> NominalDeclarationIdentity: return NominalDeclarationIdentity.from_declaration(self.detector_type)
+    @json_report_property()
+    def detector_id(self) -> str:
+        if (detector_id := self.detector_type.effective_detector_id()) is None: raise TypeError(f'{self.detector_type.__name__} is not a concrete detector declaration')
+        return detector_id
+    @json_report_property()
+    def required_relation(self) -> RequiredRelationIdentity: return self.detector_type.required_relation_declaration_type().required_relation_identity()
+    @json_report_property()
+    def required_relation_source(self) -> SourceLocation: return self.detector_type.required_relation_source()
+    @json_report_cached_property()
+    def contributions(self) -> tuple[DetectorContributionEvidence, ...]: return tuple((evidence for role in DetectorContributionRole for evidence in (role.evidence_for(self.detector_type),) if evidence is not None))
+    def contribution_for(self, role: DetectorContributionRole) -> DetectorContributionEvidence | None: return next((contribution for contribution in self.contributions if contribution.role is role), None)
+    @json_report_property(omit_none=True)
+    def recipe_synthesis_concept(self) -> NominalDeclarationIdentity | None: return None if not DetectorContributionRole.RECIPE_SYNTHESIS_CAPABILITY.applies_to(self.detector_type) else NominalDeclarationIdentity.from_declaration(RefactorConcept.leaf_concept_for_declaration(self.detector_type))
+DetectorRefactorCapabilityReport = declare_record('DetectorRefactorCapabilityReport', [('capabilities', 'tuple[DetectorRefactorCapability, ...]')], _bases=(DataclassJsonReport,), namespace={'from_registered_detectors': classmethod(lambda cls: cls(tuple((DetectorRefactorCapability(detector_type) for detector_type in IssueDetector.registered_detector_types())))), 'contribution_count': lambda self, role: sum((capability.contribution_for(role) is not None for capability in self.capabilities)), 'contribution_summary': json_report_cached_property()(lambda self: tuple((DetectorContributionSummary(role=role, description=role.description, contract=NominalDeclarationIdentity.from_declaration(role.contract_type), detector_count=self.contribution_count(role)) for role in DetectorContributionRole)))})
 def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
     targets: dict[str, list[str]] = {}
     for operation in recipe.operations:
@@ -82,11 +138,9 @@ def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
             names = targets.setdefault(target.file_path or '', [])
             if target.qualname and target.qualname not in names: names.append(target.qualname)
     return f"""  {'; '.join((f"{display_path(path)} ({', '.join(names)})" if names else display_path(path) for path, names in targets.items() if path)) or recipe.recipe_id}: {recipe.reason or next((operation.rationale for operation in recipe.operations if operation.rationale), recipe.recipe_id)}"""
-
 def finding_recipe_plan_summary_capped(lines: Iterable[str], count: int, limit: int, noun: str) -> tuple[str, ...]:
     shown = tuple(lines)
     return shown if count <= limit else (*shown, f'  ... and {count - limit} more {noun} (see the JSON)')
-
 def finding_recipe_plan_summary_lines(plan: FindingRecipePlan, apply_command: str, applying: bool, record_limit: int) -> tuple[str, ...]:
     report = plan.report
     recipes = plan.document.recipes
@@ -98,9 +152,7 @@ def finding_recipe_plan_summary_lines(plan: FindingRecipePlan, apply_command: st
     if histogram:
         refusals = ('Top refusal buckets (by lost LOC):', *finding_recipe_plan_summary_capped((f"  - [~{bucket.lost_loc} LOC | {bucket.count} finding(s) | {', '.join(bucket.detectors)}] {bucket.reason_pattern}" for bucket in histogram[:8]), len(histogram), 8, 'refusal bucket(s)'))
     return (f'Plan: {report.candidate_count} ready, {report.rejected_count} need input, {report.unsupported_count} need NRA, of {len(report.records)} finding(s).', *changes, *needs, *refusals, 'Applying now.' if applying else f'Cannot apply yet: {plan.application_block_reason}.' if plan.application_blocked else f'Apply: {apply_command}' if recipes else 'Apply: nothing to apply until the needs above are met.')
-
 def finding_recipe_plan_summary_render(plan: FindingRecipePlan, apply_command: str, applying: bool, record_limit: int) -> str: return '\n'.join((*finding_recipe_plan_summary_lines(plan, apply_command, applying, record_limit), '--- plan JSON follows (pass --json for the JSON alone) ---'))
-
 @dataclass(frozen=True)
 class CodemodSourceContext(IndexedSourceAuthority):
     class_family_index: ClassFamilyIndex
@@ -139,19 +191,15 @@ CodemodSourceContextCacheSchema = declare_record('CodemodSourceContextCacheSchem
 codemod_source_context_cache_schema = CodemodSourceContextCacheSchema()
 CodemodSourceContextCacheEntry = declare_record('CodemodSourceContextCacheEntry', [('identity', 'AnalysisCacheIdentity'), ('schema', 'CodemodSourceContextCacheSchema'), ('context', 'CodemodSourceContext')], namespace={'current': classmethod(lambda cls, identity, context: cls(identity, codemod_source_context_cache_schema, context)), 'context_for': lambda self, identity: self.context if self.identity == identity and self.schema == codemod_source_context_cache_schema and self.context.covers_identity(identity) else None})
 CodemodSourceContextCacheLookup = declare_record('CodemodSourceContextCacheLookup', [('status', 'type[AnalysisCacheStatus]'), ('context', 'CodemodSourceContext | None', None)])
-
 def source_module_batch_parser_parsed_modules(source_modules: tuple[SourceModule, ...]) -> tuple[ParsedModule, ...]:
     with suspend_cyclic_gc(): return tuple((module.parse() for module in source_modules))
 ScanTiming = declare_record('ScanTiming', [('parse_seconds', 'float', 0.0), ('analysis_seconds', 'float', 0.0), ('planning_seconds', 'float', 0.0), ('source_index_seconds', 'float', 0.0), ('analysis_cache_status', 'type[AnalysisCacheStatus] | None', None), ('type_checker', 'TypeCheckerTiming', TypeCheckerTiming())], _bases=(DataclassJsonReport,), namespace={'total_seconds': json_report_property()(lambda self: round(self.parse_seconds + self.analysis_seconds + self.planning_seconds + self.source_index_seconds, 3))})
 ScanBranchPrediction = declare_record('ScanBranchPrediction', [('module_count', 'int'), ('estimated_repository_seconds', 'float'), ('source_file_count', 'int'), ('ast_target_count', 'int'), ('evidence_count', 'int')], _bases=(TimedScan, SemanticRecord), kw_only=True)
 ScanPredictionReport = declare_record('ScanPredictionReport', [('compare_ref', 'str'), ('changed_python_paths', 'tuple[str, ...]'), ('total_module_count', 'int'), ('branches', 'tuple[ScanBranchPrediction, ...]')], _bases=(SemanticRecord,))
-
 def modules_paths_authority_changed_absolute_paths(root: Path, paths: Iterable[str]) -> frozenset[Path]: return frozenset(((root / path).resolve() for path in paths if path.endswith('.py')))
-
 def modules_paths_authority_modules_for_paths(modules: Iterable[ParsedModule], root: Path, paths: Iterable[str]) -> tuple[ParsedModule, ...]:
     changed_absolute_paths = modules_paths_authority_changed_absolute_paths(root, paths)
     return tuple((module for module in modules if module.path.resolve() in changed_absolute_paths))
-
 def prediction_branch_authority_branch(label: str, modules: tuple[ParsedModule, ...], total_module_count: int, config: DetectorConfig) -> ScanBranchPrediction:
     started = perf_counter()
     findings = prediction_branch_authority_findings(modules, config)
@@ -159,9 +207,7 @@ def prediction_branch_authority_branch(label: str, modules: tuple[ParsedModule, 
     source_index = build_source_index(modules, findings)
     elapsed_seconds, module_count = (elapsed, len(modules))
     return ScanBranchPrediction(label=label, module_count=len(modules), finding_count=len(findings), elapsed_seconds=elapsed, estimated_repository_seconds=0.0 if not module_count or not total_module_count else round(elapsed_seconds * (total_module_count / module_count), 3), source_file_count=len(source_index.files), ast_target_count=len(source_index.ast_targets), evidence_count=len(source_index.evidence))
-
 def prediction_branch_authority_findings(modules: tuple[ParsedModule, ...], config: DetectorConfig) -> list[RefactorFinding]: return [] if not modules else analyze_modules(ParsedModuleSet(tuple(modules)), config)
-
 def build_scan_prediction_report(root: Path, *, config: DetectorConfig | None=None, compare_ref: str='HEAD', changed_paths: Iterable[str] | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> ScanPredictionReport:
     config = config or DetectorConfig()
     module_tuple = tuple(parse_python_modules(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache))
@@ -172,34 +218,24 @@ def build_scan_prediction_report(root: Path, *, config: DetectorConfig | None=No
 MEMBER_AWARENESS_LISTING_LIMIT = 20
 MEMBER_AWARENESS_BYPASS_LIMIT = 3
 CodemodSelectorReportFactory: TypeAlias = Callable[[CodemodSourceSnapshot, CodemodTargetSelector], JsonReport]
-
 def flag(budget_field: Field[object]) -> str: return f"--search-{budget_field.name.replace('_', '-')}"
-
 def specs() -> tuple[CliArgumentSpec, ...]: return tuple((CliArgumentSpec(flags=(flag(budget_field),), value_type=int, help=f"With --search-refactors: {budget_field.metadata['cli_help']} (default {budget_field.default}).") for budget_field in fields(SearchBudget)))
-
 def search_budget_arguments_supplied(args: argparse.Namespace) -> dict[str, int]: return {budget_field.name: value for budget_field in fields(SearchBudget) if (value := getattr(args, f'search_{budget_field.name}')) is not None}
-
 def require_search(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if (supplied := search_budget_arguments_supplied(args)) and (not args.search_refactors):
         parser.error(f"{', '.join((flag(budget_field) for budget_field in fields(SearchBudget) if budget_field.name in supplied))} require --search-refactors")
-
 def budget(args: argparse.Namespace) -> SearchBudget: return SearchBudget(**search_budget_arguments_supplied(args))
-
 def destination_table_text(path: str) -> str: return Path(path).read_text(encoding='utf-8')
 _CLI_ARGUMENT_SPECS = (*DIFF_BASE_CLI_SPECS, CliArgumentSpec(flags=('--include-change-budget',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--include-structural-overlap',), action='store_true', dest='include_structural_overlap', default=None, default_supplied=True, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--prove-economics',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--predict-scan',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--count-member-awareness',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--introspection-trace',), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--search-refactors',), action='store_true', help="Play every refactor concept's goal search in memory, score each end state on slop removed per token of its diff, add-member edits removed and members made derived, and keep the moves no other move beats, looking --search-depth moves ahead."), *specs(), CliArgumentSpec(flags=('--detector-capabilities',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--fail-on-proof-regression',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--calibrate',), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--fail-on-calibration-regression',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--scan-budget-seconds',), value_type=float, default=None, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--compare-ref',), default='HEAD', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--structural-overlap-max-groups',), value_type=int, default=25, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--import-lean-export',), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-plan',), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-validate-plan',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-compose-plans',), value_type=Path, nargs='+', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-compose-sequence',), value_type=Path, nargs='+', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-synthesize-plan',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-synthesize-class-plan',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-plan-out', '--plan-out'), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-source-index',), action='store_true', dest='codemod_source_index', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-resolve-selector',), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-target-source',), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-preflight',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-simulate',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-project-findings',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-project-source-index',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-continuation-plan-out',), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-apply',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--drop-failing',), action='store_true', default=False, help='With --codemod-apply or --codemod-simulate, transactionally keep every passing recipe/operation and automatically drop/revert only failing ones (reporting Kept X/Y ops, dropped Z).'), CliArgumentSpec(flags=('--mutate-siblings',), action='store_true', default=False, help='Opt-in: allow codemod execution to modify, create, or delete files inside --with/--context-root sibling repositories (default: sibling roots are read-only consumer verification).'), CliArgumentSpec(flags=('--codemod-refactor-goal',), value_type=str, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-goal-detector',), action='append', dest='codemod_goal_detectors', default=[], help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-fast',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-owner-picks',), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--emit-owner-picks-template',), value_type=Path, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-fix-at',), value_type=str, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-fix-pick',), action='append', dest='codemod_fix_picks', default=[], help=argparse.SUPPRESS), CliArgumentSpec(flags=('--require-owner-picks',), action='store_true', help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-goal-max-stages',), value_type=int, default=8, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-goal-max-states',), value_type=int, default=512, help=argparse.SUPPRESS), CliArgumentSpec(flags=('--codemod-goal-max-branches',), value_type=int, default=256, help=argparse.SUPPRESS)) + (CliArgumentSpec(flags=('--package-destination-table',), action='append', dest='package_destination_tables', value_type=destination_table_text, default=[], help=argparse.SUPPRESS),)
 JsonFindingPatternCount = declare_record('JsonFindingPatternCount', _bases=(FindingPatternCount,), namespace={'pattern_name': json_report_property()(lambda self: PatternId(self.pattern_id).display_name)})
 JsonFindingCounts = declare_record('JsonFindingCounts', [('summary', 'FindingSummary', json_report_field(included=False))], _bases=(DataclassJsonReport,), namespace={'by_pattern': json_report_property()(lambda self: tuple((JsonFindingPatternCount(item.pattern_id, item.count) for item in self.summary.pattern_counts))), 'by_detector': json_report_property()(lambda self: self.summary.detector_counts)})
-
 class JsonFindingPayloadMode(StrEnum):
     full = 'full'
     counts_only = 'counts_only'
     semantic_boundary_evidence = 'semantic_boundary_evidence'
     def json_finding_payload_projection_payload(self, findings: list[RefactorFinding]) -> list[JsonObject]: return [json_report_object(finding) for finding in findings] if self is JsonFindingPayloadMode.full else []
-
 def json_finding_payload_projection_payload(findings: list[RefactorFinding], mode: JsonFindingPayloadMode) -> list[JsonObject]: return mode.json_finding_payload_projection_payload(findings)
-
 def _count_only_execution_plan_payload(report: RefactorExecutionPlanReport) -> JsonObject: return {**json_report_object(report), 'edges': (), 'edge_payload_mode': 'count_only', 'edge_count': len(report.edges)}
-
 class JsonExecutionPlanPayloadMode(Enum):
     FULL = ('full', json_report_object)
     COUNT_ONLY = ('count_only', _count_only_execution_plan_payload)
@@ -210,9 +246,7 @@ class JsonExecutionPlanPayloadMode(Enum):
         return member
     def payload(self, report: RefactorExecutionPlanReport) -> JsonObject: return self._payload_builder(report)
 JsonPayloadSections = declare_record('JsonPayloadSections', [('finding_payload_mode', 'JsonFindingPayloadMode', JsonFindingPayloadMode.full), ('source_index', 'bool', True), ('observation_graph', 'bool', True), ('observation_fibers', 'bool', True), ('semantic_descent_graph', 'bool', True), ('semantic_refactor_gate', 'bool', True), ('finding_recipe_plan', 'bool', True), ('payload_timing', 'bool', False), ('default_structural_overlap', 'bool', False), ('allows_focused_loop_cold_analysis', 'bool', False), ('always_emit_raw_findings', 'bool', False), ('execution_plan_payload_mode', 'JsonExecutionPlanPayloadMode', JsonExecutionPlanPayloadMode.FULL)], namespace={'needs_observation_graph': property(lambda self: self.observation_graph or self.observation_fibers), 'lightweight_status_payload': property(lambda self: not self.source_index and (not self.needs_observation_graph) and (not self.semantic_descent_graph) and (not self.semantic_refactor_gate) and (not self.finding_recipe_plan) and (not self.default_structural_overlap)), 'compact_analysis_compatible': property(lambda self: not self.source_index and (not self.needs_observation_graph) and (not self.finding_recipe_plan))})
-
 def json_payload_source_snapshot_demand_needs_source_snapshot(sections: JsonPayloadSections) -> bool: return sections.source_index or sections.finding_recipe_plan
-
 class JsonPayloadProfile(Enum):
     full = JsonPayloadSections(always_emit_raw_findings=True)
     agent = JsonPayloadSections(source_index=False, observation_graph=False, observation_fibers=False, finding_recipe_plan=False, payload_timing=True, default_structural_overlap=False, execution_plan_payload_mode=JsonExecutionPlanPayloadMode.COUNT_ONLY)
@@ -225,7 +259,6 @@ class JsonPayloadProfile(Enum):
     sections = AliasProperty('value')
 FocusedLoopColdAnalysisPolicy = declare_record('FocusedLoopColdAnalysisPolicy', [('json_enabled', 'bool'), ('payload_profile', 'JsonPayloadProfile'), ('has_report_filter', 'bool'), ('auto_context_enabled', 'bool'), ('explicit_context_roots', 'bool'), ('requires_full_analysis', 'bool')], namespace={'enabled': property(lambda self: self.json_enabled and self.payload_profile.sections.allows_focused_loop_cold_analysis and self.has_report_filter and self.auto_context_enabled and (not self.explicit_context_roots) and (not self.requires_full_analysis))})
 JsonPayloadStructuralOverlapPolicy = declare_record('JsonPayloadStructuralOverlapPolicy', [('explicit_request', 'bool | None'), ('json_enabled', 'bool'), ('payload_profile', 'JsonPayloadProfile')], namespace={'include_structural_overlap': property(lambda self: self.explicit_request if self.explicit_request is not None else self.payload_profile.sections.default_structural_overlap if self.json_enabled else False)})
-
 class JsonPreparseCachePayloadMode(Enum):
     DISABLED = ('disabled', False, False, False)
     EXACT_FINDINGS = ('exact_findings', False, False, True)
@@ -243,19 +276,15 @@ class JsonPreparseCachePayloadMode(Enum):
     def enabled(self) -> bool: return self is not type(self).DISABLED
     requires_semantic_descent_cache = AliasProperty('_requires_semantic_descent_cache')
     def reuse_policy(self, *, focused_report_filter: bool) -> FastCacheReusePolicy: return FastCacheReusePolicy.EVIDENCE_LOCAL_PARTIAL if self._evidence_local_partial or (focused_report_filter and self._focused_evidence_local_partial) else FastCacheReusePolicy.EXACT_ONLY
-
 JsonSummaryPreparseCachePolicy = declare_record('JsonSummaryPreparseCachePolicy', [('json_enabled', 'bool'), ('payload_profile', 'JsonPayloadProfile'), ('structural_overlap_enabled', 'bool'), ('parsed_modules_required', 'bool'), ('analysis_cache_dir', 'Path | None'), ('focused_report_filter', 'bool', False)], namespace={'enabled': AliasProperty[bool]('mode.enabled'), 'mode': property(lambda self: JsonPreparseCachePayloadMode.DISABLED if self.analysis_cache_dir is None or not self.compact_analysis_compatible else JsonPreparseCachePayloadMode.EXACT_FINDINGS if not self.json_enabled else JsonPreparseCachePayloadMode.LOOP_SUMMARY if (sections := self.payload_profile.sections).lightweight_status_payload else JsonPreparseCachePayloadMode.SEMANTIC_GRAPH_PAYLOAD if sections.semantic_descent_graph else JsonPreparseCachePayloadMode.DISABLED), 'graph_demand': lambda self, cache_context, latest: NO_GRAPH_DEMAND if not self.mode.requires_semantic_descent_cache else CachedGraphDemand(cache_context, latest), 'compact_analysis_compatible': property(lambda self: False if self.structural_overlap_enabled or self.parsed_modules_required else True if not self.json_enabled else self.payload_profile.sections.compact_analysis_compatible), 'uses_evidence_local_partial_reuse': property(lambda self: self.mode.reuse_policy(focused_report_filter=self.focused_report_filter) is FastCacheReusePolicy.EVIDENCE_LOCAL_PARTIAL)})
 FastPreparseSemanticDescentContext = declare_record('FastPreparseSemanticDescentContext', [('analysis_source', 'SemanticDescentGraphAnalysisSource'), ('latest_graph', 'SemanticDescentGraphHolding')])
-
 def fast_preparse_semantic_descent_source_authority_context(preparse_cache_policy: JsonSummaryPreparseCachePolicy, base_source: SemanticDescentGraphAnalysisSource, cache_context: SemanticDescentGraphCacheContext) -> FastPreparseSemanticDescentContext:
     return FastPreparseSemanticDescentContext((latest_graph := fast_preparse_semantic_descent_source_authority_latest_graph(preparse_cache_policy, cache_context)).analysis_source(base_source, cache_context), latest_graph=latest_graph)
-
 def fast_preparse_semantic_descent_source_authority_latest_graph(preparse_cache_policy: JsonSummaryPreparseCachePolicy, cache_context: SemanticDescentGraphCacheContext) -> SemanticDescentGraphHolding:
     return NO_HELD_GRAPH if not preparse_cache_policy.uses_evidence_local_partial_reuse or not preparse_cache_policy.mode.requires_semantic_descent_cache else cache_context.latest_held_graph()
 SourceSnapshotCacheEligibility = declare_record('SourceSnapshotCacheEligibility', [('include_structural_overlap', 'bool'), ('codemod_plan_sequence', 'CodemodPlanSequence'), ('codemod_command_type', 'type[CliCommand] | None')], namespace={'needs_source_snapshot': property(lambda self: self.include_structural_overlap or self.codemod_plan_sequence.requires_source_snapshot or (self.codemod_command_type is not None and self.codemod_command_type.requires_source_snapshot())), 'requires_parsed_modules': property(lambda self: self.codemod_plan_sequence.requires_source_snapshot or (self.codemod_command_type is not None and self.codemod_command_type.requires_parsed_modules())), 'can_use_cached_source_context': property(lambda self: self.needs_source_snapshot and (not self.requires_parsed_modules))})
 JsonPayloadBuildTiming = declare_record('JsonPayloadBuildTiming', [('observation_graph_seconds', 'float', 0.0), ('semantic_descent_graph_seconds', 'float', 0.0), ('source_snapshot_seconds', 'float', 0.0), ('source_index_payload_seconds', 'float', 0.0), ('semantic_refactor_gate_seconds', 'float', 0.0), ('finding_recipe_plan_seconds', 'float', 0.0), ('total_seconds', 'float', 0.0)], _bases=(DataclassJsonReport,))
 JsonFindingPayloadEnvelope = declare_record('JsonFindingPayloadEnvelope', [('summary', 'FindingSummary', json_report_field(included=False)), ('section_policy', 'JsonPayloadSections', json_report_field(included=False)), ('finding_payload', 'list[JsonObject]', json_report_field(field_name='findings')), ('plan_payload', 'tuple[RefactorPlan, ...]', json_report_field(field_name='plans', default=())), ('plan_frontier', 'RefactorPlanFrontier', json_report_field(field_name='plan_frontier', default_factory=lambda: RefactorPlanFrontier.from_plans(())))], _bases=(DataclassJsonReport,), namespace={'finding_payload_mode': json_report_property()(lambda self: self.section_policy.finding_payload_mode), 'finding_count': json_report_property()(lambda self: self.summary.finding_count), 'finding_counts': json_report_property()(lambda self: JsonFindingCounts(self.summary))})
-
 class JsonScanMode(AttributedStrEnum):
     exact_cache = ('exact_cache', True, 'validated_cache_covers_the_complete_requested_detector_roster')
     _complete: bool
@@ -269,7 +298,6 @@ class JsonScanMode(AttributedStrEnum):
     reason = AliasProperty('_reason')
 ScanTarget = declare_record('ScanTarget', [('roots', 'tuple[Path, ...]'), ('source_policy', 'PythonSourcePathPolicy')], namespace={'covering': lambda self, mode, identity: mode if identity.source_files else JsonScanMode.unparsed_target if python_source_paths_for_roots(self.roots, source_policy=self.source_policy) else JsonScanMode.empty_target})
 JsonScanStatus = declare_record('JsonScanStatus', [('mode', 'JsonScanMode'), ('analyzed_detector_count', 'int'), ('omitted_detector_count', 'int'), ('source_file_count', 'int')], _bases=(DataclassJsonReport,), namespace={'exact_cache': classmethod(lambda cls, identity, target: cls(mode=target.covering(JsonScanMode.exact_cache, identity), analyzed_detector_count=len(identity.detector_registry.detector_types), omitted_detector_count=0, source_file_count=len(identity.source_files))), 'complete': json_report_property()(lambda self: self.mode.complete), 'reason': json_report_property()(lambda self: self.mode.reason), 'exact_compact_global': classmethod(lambda cls, detector_count, identity, target: cls(mode=target.covering(JsonScanMode.exact_compact_global, identity), analyzed_detector_count=detector_count, omitted_detector_count=0, source_file_count=len(identity.source_files)))})
-
 def json_loop_cache_payload_builder_build(cached: AnalysisFindingSummaryCachePayload, timing: ScanTiming, target: ScanTarget) -> JsonObject:
     payload_started = perf_counter()
     payload = json_report_object(JsonFindingPayloadEnvelope(summary=cached.summary, section_policy=JsonPayloadProfile.loop.sections, finding_payload=[]))
@@ -279,7 +307,6 @@ def json_loop_cache_payload_builder_build(cached: AnalysisFindingSummaryCachePay
     payload['payload_timing'] = json_report_object(JsonPayloadBuildTiming(total_seconds=round(perf_counter() - payload_started, 3)))
     return payload
 JsonSemanticDescentPayloadSource = declare_record('JsonSemanticDescentPayloadSource', [('modules', 'ParsedModuleSet'), ('graph_source', 'SemanticDescentGraphAnalysisSource', field(default_factory=SemanticDescentGraphAnalysisSource)), ('held_graph', 'SemanticDescentGraphHolding', NO_HELD_GRAPH)], kw_only=True, namespace={'semantic_refactor_gate': lambda self, findings: self.held_graph.answer(SourceBackedSemanticRefactorGateQuestion(findings=findings, source=self))})
-
 @dataclass(frozen=True)
 class RepositoryGraphPayload(SemanticDescentGraphQuestion[None]):
     source: JsonSemanticDescentPayloadSource
@@ -289,7 +316,6 @@ class RepositoryGraphPayload(SemanticDescentGraphQuestion[None]):
     def absent(self) -> None:
         if self.source.modules: self.held(self.source.graph_source.graph_for_modules(self.source.modules))
 SourceBackedSemanticRefactorGateQuestion = declare_record('SourceBackedSemanticRefactorGateQuestion', [('findings', 'tuple[RefactorFinding, ...]'), ('source', 'JsonSemanticDescentPayloadSource')], _bases=(SemanticDescentGraphQuestion[SemanticRefactorGateReport],), namespace={'held': lambda self, graph: SemanticRefactorGateReport.from_repository_graph(self.findings, graph), 'absent': lambda self: self.held(self.source.graph_source.graph_for_modules(self.source.modules)) if self.source.modules else SemanticRefactorGateReport.from_findings(self.findings)})
-
 @dataclass(frozen=True)
 class JsonPayloadBuilder:
     findings: list[RefactorFinding]
@@ -380,7 +406,6 @@ class JsonPayloadBuilder:
 STDIN_JSON_DOCUMENT_TOKEN = '-'
 JsonDocumentSource = declare_record('JsonDocumentSource', [('path', 'Path')], namespace={'reads_stdin': property(lambda self: self.path.as_posix() == STDIN_JSON_DOCUMENT_TOKEN), 'load': lambda self: cast(JsonValue, json.loads(sys.stdin.read())) if self.reads_stdin else cast(JsonValue, json.loads(self.path.read_text(encoding='utf-8')))})
 JsonDocumentInput = declare_record('JsonDocumentInput', [('option_name', 'str'), ('path', 'Path')], namespace={'reads_stdin': property(lambda self: JsonDocumentSource(self.path).reads_stdin)})
-
 @dataclass(frozen=True)
 class JsonDocumentInputSet:
     inputs: tuple[JsonDocumentInput, ...]
@@ -391,22 +416,16 @@ class JsonDocumentInputSet:
     def require_at_most_one_stdin(self, parser: argparse.ArgumentParser) -> None:
         if len(self.stdin_inputs) <= 1: return
         parser.error(f"stdin JSON document token '-' can be used by only one codemod document option per invocation: {', '.join((item.option_name for item in self.stdin_inputs))}")
-
 def load_codemod_plan_document(path: Path) -> CodemodPlanDocument: return CodemodPlanDocument.from_json_value(cast(JsonObject, JsonDocumentSource(path).load()))
-
 def load_codemod_plan_sequence(path: Path) -> CodemodPlanSequence: return CodemodPlanRoot.from_json_value(JsonDocumentSource(path).load()).as_sequence()
-
 def load_codemod_plan_validation_payload(path: Path) -> JsonObject: return json_report_object(CodemodPlanRoot.from_json_value(JsonDocumentSource(path).load()))
-
 def load_codemod_target_selector(path: Path) -> CodemodTargetSelector: return CodemodTargetSelector.from_json_value(JsonDocumentSource(path).load())
-
 def write_cli_json_artifact(path: Path, payload: JsonObject) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
 CodemodSimulationPayload = declare_record('CodemodSimulationPayload', [('simulation', 'CodemodSimulationReport', json_report_field(flattened=True)), ('applied', 'bool', False), ('post_guard_report', 'ArchitectureGuardReport | None', json_report_field(field_name='architecture_guard_report', omit_none=True, default=None)), ('unified_diff', 'str | None', json_report_field(omit_none=True, default=None))], _bases=(DataclassJsonReport,))
 CodemodPreflightFailurePayload = declare_record('CodemodPreflightFailurePayload', [('report', 'JsonReport', json_report_field(field_name='preflight_report'))], _bases=(DataclassJsonReport,), namespace={'preflight_failed': json_report_property()(lambda self: True), 'applied': json_report_property()(lambda self: False)})
 CodemodPlanPreflightPayload = declare_record('CodemodPlanPreflightPayload', [('report', 'CodemodPlanPreflightReport', json_report_field(flattened=True))], _bases=(DataclassJsonReport,), namespace={'applied': json_report_property()(lambda self: False)})
-
 @dataclass(frozen=True)
 class CodemodContinuationPlanArtifact:
     path: Path | None = None
@@ -415,7 +434,6 @@ class CodemodContinuationPlanArtifact:
     def write(self, report: CodemodProjectedFindingReport) -> None:
         if self.path is None: return
         write_cli_json_artifact(self.path, json_report_object(report.continuation_report.continuation_sequence))
-
 @dataclass(frozen=True)
 class CodemodFindingProjectionAuthority:
     config: DetectorConfig
@@ -428,15 +446,12 @@ class CodemodFindingProjectionAuthority:
         report = CodemodSimulationFindingProjection(modules=tuple(workflow_scan.modules), findings=tuple(workflow_scan.findings), simulation=simulation, config=self.config, roots=self.scope.analysis_roots, report_roots=self.scope.report_roots, analysis_workers=self.analysis_workers, semantic_descent_source=self.semantic_descent_source, source_sequence=source_sequence, expected_removed_finding_ids=expected_removed_finding_ids, include_source_index=self.include_source_index, include_continuation=self.continuation_artifact.requested).report()
         self.continuation_artifact.write(report)
         return report
-
 def format_codemod_refactor_goal_markdown(report: CodemodRefactorGoalReport) -> str: return report.to_markdown()
-
 def codemod_refactor_concept_from_args(args: argparse.Namespace) -> type[RefactorConcept]:
     try: concept_type = RefactorConcept.declaration_for_key(args.codemod_refactor_goal)
     except ValueError as error:
         raise ValueError(f"unknown codemod refactor goal {args.codemod_refactor_goal!r}; choose one of {', '.join((declaration.concept_key() for declaration in RefactorConcept.declaration_types()))}") from error
     return concept_type
-
 def format_architecture_guard_markdown(report: ArchitectureGuardReport) -> str:
     lines = ['Architecture guard report:', f'   - Rules: {len(report.rules)}', f'   - Violations: {report.violation_count}']
     if report.is_clean:
@@ -447,7 +462,6 @@ def format_architecture_guard_markdown(report: ArchitectureGuardReport) -> str:
         lines.append(f'     context: {violation.target_context.qualname}')
         if violation.detail: lines.append(f'     detail: {violation.detail}')
     return '\n'.join(lines)
-
 def format_plans_markdown(frontier: RefactorPlanFrontier) -> str:
     if not (plans := frontier.plans) and (not frontier.executions) and (not frontier.lookahead): return 'No refactor plans.'
     total_before = sum((plan.outcome.description_length_before for plan in plans))
@@ -473,7 +487,6 @@ def format_plans_markdown(frontier: RefactorPlanFrontier) -> str:
         lines.append(f'   - Observed patterns: {observed_patterns}')
         if plan.missing_capabilities: lines.append(f"   - Missing capabilities: {', '.join(plan.missing_capabilities)}")
     return '\n'.join(lines)
-
 def format_execution_plan_markdown(execution_plan: RefactorExecutionPlanReport) -> str:
     if not execution_plan.classes: return 'No graph evidence classes.'
     lines = ['Graph evidence classes (structural evidence only):', f'   - Summary: {execution_plan.total_finding_count} finding(s), {execution_plan.connected_component_count} connected component(s)']
@@ -490,9 +503,7 @@ def format_execution_plan_markdown(execution_plan: RefactorExecutionPlanReport) 
         lines.append('   - Strongest graph edges:')
         lines.extend((f"   - Edge: {edge.left_finding_id} <-> {edge.right_finding_id}; weight {edge.weight}; {'; '.join(edge.reasons)}" for edge in sorted(execution_plan.edges, key=lambda edge: (-edge.weight, edge.left_finding_id, edge.right_finding_id))[:5]))
     return '\n'.join(lines)
-
 def format_timing_markdown(timing: ScanTiming) -> str: return '\n'.join(('Timing:', f'   - Parse: {timing.parse_seconds:.3f}s', f'   - Analysis: {timing.analysis_seconds:.3f}s', f'   - Planning: {timing.planning_seconds:.3f}s', f'   - Source index: {timing.source_index_seconds:.3f}s', f'   - Total: {timing.total_seconds:.3f}s'))
-
 def format_economics_markdown(economics: RefactorEvidenceEconomics, change_budget: RepositoryChangeBudget | None=None) -> str:
     lines = ['Evidence economics:']
     lines.append(f'   - Observed backend LOC savings: {economics.backend_lower_bound_removable_loc}-{economics.backend_upper_bound_removable_loc}')
@@ -501,14 +512,12 @@ def format_economics_markdown(economics: RefactorEvidenceEconomics, change_budge
     if economics.unproved_detector_ids: lines.append(f"   - Detectors without payoff proof: {', '.join(economics.unproved_detector_ids)}")
     if change_budget is not None: lines.append(change_budget.markdown_line())
     return '\n'.join(lines)
-
 def format_structural_overlap_markdown(structural_overlap: StructuralOverlapReport) -> str:
     lines = ['Structural-overlap evidence (non-actionable):', f'   - Observed keys: {structural_overlap.observed_key_count}; groups: {structural_overlap.group_count}', '   - These groups share a current-snapshot coordinate. They do not prove an authority choice, finding removal, or trajectory.']
     for group in structural_overlap.groups[:10]:
         lines.append(f'   - {group.key.axis.value} `{group.key.label}` -> {group.finding_count} finding(s), {group.detector_count} detector(s), {group.file_count} file(s)')
         lines.append('     detectors: ' + ', '.join(group.detector_ids))
     return '\n'.join(lines)
-
 def format_raw_findings_suppressed_markdown(findings: list[RefactorFinding]) -> str:
     histogram = FindingSummary.from_findings(findings).top_pattern_histogram()
     lines = ['Raw finding evidence suppressed:', '   - Full finding details are hidden because semantic refactor gate is active.', '   - Use --raw-findings (or --raw-findings --json) to emit all raw findings directly.', f'   - Suppressed finding count: {len(findings)}']
@@ -516,7 +525,6 @@ def format_raw_findings_suppressed_markdown(findings: list[RefactorFinding]) -> 
         lines.append(f'   - Top patterns: {histogram}')
         lines.append(f"   - Zero a class across this scope: nra <paths> --class {histogram.split(' ', 1)[0]} --expect-zero")
     return '\n'.join(lines)
-
 class MarkdownReportRenderer:
     section_separator: str = '\n\n'
     def join_sections(self, sections: list[str]) -> str: return self.section_separator.join((section for section in sections if section))
@@ -613,17 +621,12 @@ class MarkdownReportRenderer:
         return '\n'.join(lines)
 SourceBackedMarkdownReportRenderer = declare_record('SourceBackedMarkdownReportRenderer', [('semantic_descent_source', 'JsonSemanticDescentPayloadSource')], _bases=(MarkdownReportRenderer,), namespace={'semantic_gate_report': lambda self, findings: self.semantic_descent_source.semantic_refactor_gate(tuple(findings))})
 MARKDOWN_RENDERER = MarkdownReportRenderer()
-
 def proof_exit_code_authority_exit_code(report: EconomicsProofReport, fail_on_proof_regression: bool) -> int: return 1 if fail_on_proof_regression and (not report.proof_passes) else 0
-
 def calibration_exit_code_authority_exit_code(report: CalibrationReport, fail_on_calibration_regression: bool) -> int: return 1 if fail_on_calibration_regression and (not report.passes) else 0
-
 def single_root_mode_authority_require(parser: argparse.ArgumentParser, roots: tuple[Path, ...], option_name: str) -> None:
     if len(roots) > 1: parser.error(f'{option_name} accepts exactly one path root')
-
 CliExecutionOptions = declare_member('CliExecutionOptions', (ABC,), resolve=abstractmethod(lambda self, invocation: None), select_command=abstractmethod(lambda self, invocation: None))
 NativeSourceCliCommand = declare_member('NativeSourceCliCommand', execution_options_type=classmethod(lambda cls: SubmittedNativeCliExecutionOptions))
-
 @dataclass(frozen=True)
 class ParsedCliExecutionOptions(CliExecutionOptions):
     def select_command(self, invocation: CliArguments) -> type[CliCommand] | None: return CliCommand.selected_type(invocation.parser, invocation.args)
@@ -646,7 +649,6 @@ class ParsedCliExecutionOptions(CliExecutionOptions):
         return (selected or NativeSourceCliCommand).execution_options_type()(config, policy, mode, sequence, profile, overlap, ParseCacheDirectory(parse_cache_dir=ParseCacheDirAuthority(root=root, requested_parse_cache_dir=args.cache_dir, use_parse_cache=args.use_parse_cache).parse_cache_dir(), use_parse_cache=args.use_parse_cache), args.analysis_workers, selected, RepositoryChangeBudget.from_git_diff(root, compare_ref=args.compare_ref) if args.include_change_budget else None, None if args.codemod_owner_picks is None else OwnerPicks.read(args.codemod_owner_picks))
 SubmittedCliExecutionOptions = declare_record('SubmittedCliExecutionOptions', [('detector_config', 'DetectorConfig'), ('source_policy', 'PythonSourcePathPolicy'), ('execution_mode', 'CodemodExecutionMode'), ('codemod_plan_sequence', 'CodemodPlanSequence'), ('json_payload_profile', 'JsonPayloadProfile'), ('structural_overlap_policy', 'JsonPayloadStructuralOverlapPolicy'), ('parse_cache', 'ParseCacheDirectory'), ('analysis_workers', 'int'), ('command', 'type[CliCommand] | None'), ('change_budget', 'RepositoryChangeBudget | None'), ('owner_picks', 'OwnerPicks | None')], _bases=(CliExecutionOptions, ExecutionOptions), namespace={'resolve': lambda self, invocation: self, 'select_command': lambda self, invocation: self.command, 'mutates_workspace': AliasProperty[bool]('execution_mode.applies_changes'), 'invoke': lambda self: main(execution_options=self)})
 SubmittedNativeCliExecutionOptions = declare_member('SubmittedNativeCliExecutionOptions', (NativeExecutionOptions, SubmittedCliExecutionOptions))
-
 @dataclass(frozen=True)
 class CliArguments(ParsedAnalysisInvocation):
     parser: argparse.ArgumentParser
@@ -700,7 +702,6 @@ class CliArguments(ParsedAnalysisInvocation):
     def installed_module_cache(self) -> AbstractContextManager[None]: return InstalledModule.cached_in(self.installed_family_cache_dir, scanned=self.cache_root)
     @property
     def scan_deadline_request(self) -> CliScanDeadlineRequest | None: return (self.selected_command_type or self.execution_mode.strategy).scan_deadline_request(self)
-
 @dataclass(frozen=True)
 class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
     __registry_key__ = 'command_id'
@@ -758,7 +759,6 @@ class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
     @classmethod
     def validate_invocation(cls, invocation: CliArguments) -> None: pass
 CliEarlyExitCommand = declare_record('CliEarlyExitCommand', _bases=(CliCommand,), namespace={'scan_deadline_request': classmethod(lambda cls, invocation: None), 'scan_plan_sequence': classmethod(lambda cls, args: CodemodPlanSequence.from_operations(())), 'request_invocation': classmethod(lambda cls, invocation: cls(parser=invocation.parser, args=invocation.args, argv=invocation.argv, options=invocation.execution_options)), 'run_before_scan': classmethod(lambda cls, invocation: cls.request_invocation(invocation).run())})
-
 class CliReportCommand(CliEarlyExitCommand):
     @property
     @abstractmethod
@@ -772,7 +772,6 @@ class CliReportCommand(CliEarlyExitCommand):
             print(json.dumps(json_report_object(self.report), indent=2) if self.args.json else self.markdown)
             return self.exit_code
 CalibrationCliCommand = declare_member('CalibrationCliCommand', (CliReportCommand,), command_id='calibrate', requested=classmethod(lambda cls, args: args.calibrate is not None), cache_root=AliasProperty[Path]('args.calibrate.parent'), report=cached_property(lambda self: run_calibration_manifest(self.args.calibrate, config=self.detector_config, cache_dir=self.configured_parse_cache_dir, use_parse_cache=self.args.use_parse_cache)), markdown=property(lambda self: format_calibration_markdown(self.report)), exit_code=property(lambda self: calibration_exit_code_authority_exit_code(self.report, self.args.fail_on_calibration_regression)))
-
 class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand, DiffRequestInvocation):
     command_id = 'diff_base'
     @classmethod
@@ -794,7 +793,6 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand, DiffRequestIn
     def run(self) -> int:
         if (code := super().run()) == 0 and self.effective_policy.fail_on_new: write_clean_diff_base_receipt(self.report, self.requested_paths)
         return code
-
 class ClassZeroCliCommand(CliReportCommand):
     command_id = 'class_zero'
     @classmethod
@@ -810,7 +808,6 @@ class ClassZeroCliCommand(CliReportCommand):
     def markdown(self) -> str: return self.report.format_standalone_markdown()
     @property
     def exit_code(self) -> int: return 1 if self.args.expect_zero and self.report.survivors else 0
-
 class SingleRootReportCliCommand(CliReportCommand):
     command_id: ClassVar[str]
     expands_sibling_context: ClassVar[bool] = False
@@ -825,7 +822,6 @@ ScanPredictionCliCommand = declare_member('ScanPredictionCliCommand', (SingleRoo
 MemberAwarenessCliCommand = declare_member('MemberAwarenessCliCommand', (SingleRootReportCliCommand,), command_id='count_member_awareness', requested=classmethod(lambda cls, args: args.count_member_awareness), report=cached_property(lambda self: build_member_awareness_census(self.root, config=self.detector_config, cache_dir=self.configured_parse_cache_dir, use_parse_cache=self.args.use_parse_cache, introspection=IntrospectionSource.from_argument(self.args.introspection_trace))), markdown=property(lambda self: MARKDOWN_RENDERER.member_awareness(self.report)))
 RefactorSearchCliCommand = declare_member('RefactorSearchCliCommand', (SingleRootReportCliCommand,), command_id='search_refactors', requested=classmethod(lambda cls, args: args.search_refactors), report=cached_property(lambda self: build_refactor_search(self.root, config=self.detector_config, cache_dir=self.configured_parse_cache_dir, use_parse_cache=self.args.use_parse_cache, budget=budget(self.args), introspection=IntrospectionSource.from_argument(self.args.introspection_trace), analysis_workers=self.args.analysis_workers)), markdown=property(lambda self: format_plans_markdown(self.report)))
 EconomicsProofCliCommand = declare_member('EconomicsProofCliCommand', (SingleRootReportCliCommand,), command_id='prove_economics', requested=classmethod(lambda cls, args: args.prove_economics), report=cached_property(lambda self: build_economics_proof_report(self.root, config=self.detector_config, compare_ref=self.args.compare_ref, scan_budget_seconds=self.args.scan_budget_seconds, cache_dir=self.configured_parse_cache_dir, use_parse_cache=self.args.use_parse_cache)), markdown=property(lambda self: MARKDOWN_RENDERER.economics_proof(self.report)), exit_code=property(lambda self: proof_exit_code_authority_exit_code(self.report, self.args.fail_on_proof_regression)))
-
 class DetectorCapabilitiesCliCommand(CliEarlyExitCommand):
     command_id = 'detector_capabilities'
     @classmethod
@@ -835,7 +831,6 @@ class DetectorCapabilitiesCliCommand(CliEarlyExitCommand):
         return 0
 CodemodPlanProducingCliCommand = declare_member('CodemodPlanProducingCliCommand', (ABC,), supports_plan_output=classmethod(lambda cls: True))
 CodemodPlanConsumingCliCommand = declare_member('CodemodPlanConsumingCliCommand', (ABC,), reject_unexpected_plan_input=classmethod(lambda cls, parser: None))
-
 @dataclass(frozen=True)
 class CodemodScanCliCommand(CliCommand):
     source_snapshot: CodemodSourceSnapshot | None
@@ -861,7 +856,6 @@ class CodemodScanCliCommand(CliCommand):
                                 case ast.FunctionDef(name=method_name) | ast.AsyncFunctionDef(name=method_name): names.add(method_name)
                     case ast.FunctionDef(name=func_name) | ast.AsyncFunctionDef(name=func_name): names.add(func_name)
         return names
-
 class CodemodValidatePlanCliCommand(CodemodPlanConsumingCliCommand, CodemodPlanProducingCliCommand, CliEarlyExitCommand):
     command_id = 'codemod_validate_plan'
     @classmethod
@@ -875,7 +869,6 @@ class CodemodValidatePlanCliCommand(CodemodPlanConsumingCliCommand, CodemodPlanP
     def plan_path(self) -> Path:
         if self.args.codemod_plan is None: self.parser.error('--codemod-validate-plan requires --codemod-plan')
         return self.args.codemod_plan
-
 class CodemodComposePlansCliCommand(CodemodPlanProducingCliCommand, CliEarlyExitCommand):
     command_id = 'codemod_compose_plans'
     @classmethod
@@ -890,7 +883,6 @@ class CodemodComposePlansCliCommand(CodemodPlanProducingCliCommand, CliEarlyExit
         if self.args.codemod_plan_out is not None: write_cli_json_artifact(self.args.codemod_plan_out, payload)
         print(json.dumps(payload, indent=2))
         return 0
-
 class CodemodComposeSequenceCliCommand(CodemodPlanProducingCliCommand, CliEarlyExitCommand):
     command_id = 'codemod_compose_sequence'
     @classmethod
@@ -905,9 +897,7 @@ class CodemodComposeSequenceCliCommand(CodemodPlanProducingCliCommand, CliEarlyE
         print(json.dumps(payload, indent=2))
         return 0
 ParseCacheDirAuthority = declare_record('ParseCacheDirAuthority', [('root', 'Path'), ('requested_parse_cache_dir', 'Path | None')], _bases=(ParseCachePolicy,), namespace={'parse_cache_dir': lambda self: None if not self.use_parse_cache else self.requested_parse_cache_dir if self.requested_parse_cache_dir is not None else default_parse_cache_dir()})
-
 def architecture_guard_source_evaluator_report_for_snapshot(rules: tuple[ArchitectureGuardRule, ...], snapshot: CodemodSourceSnapshot) -> ArchitectureGuardReport | None: return None if not rules else evaluate_architecture_guards(snapshot.source_index, snapshot.sources_by_file_path, rules)
-
 class CodemodSourceSnapshotRequired(ABC):
     parser: argparse.ArgumentParser
     source_snapshot: CodemodSourceSnapshot | None
@@ -918,7 +908,6 @@ class CodemodSourceSnapshotRequired(ABC):
         if self.snapshot_builder is not None: return self.snapshot_builder.build_for_all()
         self.parser.error(self.source_snapshot_error_message)
         raise RuntimeError('argparse.error should have exited')
-
 class CodemodPlanExecutionPresenter(ABC):
     @abstractmethod
     def present_preflight(self, report: CodemodPlanPreflightReport) -> None: raise NotImplementedError
@@ -926,7 +915,6 @@ class CodemodPlanExecutionPresenter(ABC):
     def present_simulation(self, simulation: CodemodPlanSequenceSimulation, *, applied: bool) -> None: raise NotImplementedError
     @abstractmethod
     def present_operation_preflight_failure(self, error: CodemodOperationPreflightError) -> None: raise NotImplementedError
-
 class CodemodExecutionStrategy(ABC):
     requested: ClassVar[bool] = True
     applies_changes: ClassVar[bool] = False
@@ -944,7 +932,6 @@ class CodemodExecutionStrategy(ABC):
     @abstractmethod
     def execute(cls, sequence: CodemodPlanSequence, snapshot: CodemodSourceSnapshot, presenter: CodemodPlanExecutionPresenter, *, drop_failing: bool=False) -> int | None: raise NotImplementedError
 NoCodemodExecutionStrategy = declare_member('NoCodemodExecutionStrategy', (CodemodExecutionStrategy,), requested=False, accepted_by=classmethod(lambda cls, command_type: True), execute=classmethod(lambda cls, sequence, snapshot, presenter, *, drop_failing=False: None))
-
 class PreflightCodemodExecutionStrategy(CodemodExecutionStrategy):
     requires_json_report = True
     @classmethod
@@ -952,7 +939,6 @@ class PreflightCodemodExecutionStrategy(CodemodExecutionStrategy):
         report = sequence.preflight_snapshot(snapshot)
         presenter.present_preflight(report)
         return 0 if report.is_clean else 1
-
 class ApplyCodemodExecutionStrategy(CodemodExecutionStrategy):
     applies_changes = True
     unified_diff_requested = False
@@ -973,7 +959,6 @@ class ApplyCodemodExecutionStrategy(CodemodExecutionStrategy):
         if (applied := (cls.applies_changes and simulation.is_clean and (not nothing_kept))): simulation.apply()
         presenter.present_simulation(simulation, applied=applied)
         return 0 if simulation.is_clean and (not nothing_kept) else 1
-
 @dataclass(frozen=True)
 class CodemodCliExecution(CodemodSourceSnapshotRequired, CodemodPlanExecutionPresenter):
     source_snapshot_error_message: ClassVar[str] = '--codemod-preflight/--codemod-simulate/--codemod-apply require a codemod plan'
@@ -1017,7 +1002,6 @@ class CodemodCliExecution(CodemodSourceSnapshotRequired, CodemodPlanExecutionPre
     def optional_unified_diff(self, snapshot: CodemodSourceSnapshot, simulation: CodemodSimulationReport) -> str | None: return None if not self.execution_request.mode.unified_diff_requested else self.unified_diff(snapshot, simulation)
     @staticmethod
     def unified_diff(snapshot: CodemodSourceSnapshot, simulation: CodemodSimulationReport) -> str: return snapshot.unified_diff(simulation)
-
 class CodemodExecutionMode(Enum):
     NONE = NoCodemodExecutionStrategy
     PREFLIGHT = PreflightCodemodExecutionStrategy
@@ -1038,7 +1022,6 @@ class CodemodExecutionMode(Enum):
     def require_valid(self, parser: argparse.ArgumentParser, *, projection_requested: bool) -> None: self.strategy.require_valid(parser, projection_requested=projection_requested)
     def execute(self, sequence: CodemodPlanSequence, snapshot: CodemodSourceSnapshot, presenter: CodemodPlanExecutionPresenter, *, drop_failing: bool=False) -> int | None: return self.strategy.execute(sequence, snapshot, presenter, drop_failing=drop_failing)
 CodemodPlanExecutionRequest = declare_record('CodemodPlanExecutionRequest', [('sequence', 'CodemodPlanSequence'), ('mode', 'CodemodExecutionMode'), ('finding_projection', 'CodemodFindingProjectionAuthority | None', None), ('drop_failing', 'bool', False)], namespace={'execute': lambda self, snapshot, presenter: self.mode.execute(self.sequence, snapshot, presenter, drop_failing=self.drop_failing), 'for_sequence': lambda self, sequence: replace(self, sequence=sequence), 'requires_finding_analysis': property(lambda self: not self.mode.requested or self.finding_projection is not None), 'json_report_requested': lambda self, json_flag: json_flag or self.mode.requires_json_report or self.finding_projection is not None, 'projected_finding_report': lambda self, workflow_scan, simulation, *, source_sequence=None, expected_removed_finding_ids=(): None if self.finding_projection is None else self.finding_projection.project(workflow_scan, simulation, source_sequence=source_sequence, expected_removed_finding_ids=expected_removed_finding_ids), 'exact_recipe_execution': property(lambda self: self.mode.exact_recipe_execution(self.sequence, projects_findings=self.finding_projection is not None))})
-
 @dataclass(frozen=True)
 class CodemodRecipePlanSourceFile(SourcePathCandidateAuthority):
     @classmethod
@@ -1052,16 +1035,12 @@ class CodemodRecipePlanSourceFile(SourcePathCandidateAuthority):
         return None if len(paths_by_resolved_path) != 1 else tuple(paths_by_resolved_path.values())[0]
     @staticmethod
     def candidate_paths_for(requested_path: str, roots: tuple[Path, ...], cwd: Path) -> tuple[str, ...]: return (requested.as_posix(),) if (requested := Path(requested_path)).is_absolute() else tuple((path.as_posix() for path in dict.fromkeys((cwd / requested, *(root / requested for root in roots), requested))))
-
 def codemod_recipe_plan_fast_source_snapshot_optional_snapshot(sequence: CodemodPlanSequence, roots: tuple[Path, ...], cwd: Path) -> CodemodSourceSnapshot | None:
     return None if sequence.requires_complete_source_snapshot else None if (source_by_path := codemod_recipe_plan_fast_source_snapshot_source_mapping(sequence, roots, cwd)) is None else CodemodSourceSnapshot.from_source_mapping(source_by_path, analysis_roots=roots)
-
 def codemod_recipe_plan_fast_source_snapshot_source_mapping(sequence: CodemodPlanSequence, roots: tuple[Path, ...], cwd: Path) -> dict[str, str] | None: return None if len((entries := tuple(codemod_recipe_plan_fast_source_snapshot_source_mapping_entries(sequence, roots, cwd)))) != len(sequence.explicit_source_paths()) else dict(entries)
-
 def codemod_recipe_plan_fast_source_snapshot_source_mapping_entries(sequence: CodemodPlanSequence, roots: tuple[Path, ...], cwd: Path) -> tuple[tuple[str, str], ...]:
     return tuple((entry for requested_path in sequence.explicit_source_paths() for entry in (CodemodRecipePlanSourceFile.from_roots(requested_path=requested_path, roots=roots, cwd=cwd).source_mapping_entry(),) if entry is not None))
 CodemodScanQueryCliCommand = declare_record('CodemodScanQueryCliCommand', [('source_snapshot_error_message', 'ClassVar[str]', 'codemod scan query requires a source snapshot')], _bases=(CodemodScanCliCommand, CodemodSourceSnapshotRequired), namespace={'requires_source_snapshot': classmethod(lambda cls: True)})
-
 class CodemodSynthesisExecutionCliCommand(NativeSourceCliCommand, CodemodPlanProducingCliCommand, CodemodScanQueryCliCommand):
     @classmethod
     def scan_detector_config(cls, args: argparse.Namespace, config: DetectorConfig) -> DetectorConfig:
@@ -1087,7 +1066,6 @@ class CodemodSynthesisExecutionCliCommand(NativeSourceCliCommand, CodemodPlanPro
     @classmethod
     def accepts_codemod_execution_mode(cls) -> bool: return True
 CodemodSynthesizePlanCliCommand = declare_member('CodemodSynthesizePlanCliCommand', (CodemodSynthesisExecutionCliCommand,), command_id='codemod_synthesize_plan', requested=classmethod(lambda cls, args: args.codemod_synthesize_plan), build_synthesis_execution=lambda self, *, snapshot, findings, detector_ids, workflow_scan: FindingRecipePlanSynthesisExecution(snapshot=snapshot, execution_request=self.execution_request, plan_out=self.args.codemod_plan_out, workflow_scan=workflow_scan, plan=snapshot.plan_from_findings(findings, detector_ids=detector_ids), owner_picks_template_out=self.args.emit_owner_picks_template))
-
 class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
     command_id = 'codemod_fix'
     apply_flag = '--apply'
@@ -1135,7 +1113,6 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
         execution = self.synthesis_execution(self.snapshot_for_targets(targets), self.picked_findings(targets))
         return 1 if (exit_code := execution.run()) == 0 and (not execution.finding_plan.document.has_recipes) else exit_code
 CodemodSynthesizeClassPlanCliCommand = declare_member('CodemodSynthesizeClassPlanCliCommand', (CodemodSynthesisExecutionCliCommand,), command_id='codemod_synthesize_class_plan', requested=classmethod(lambda cls, args: args.codemod_synthesize_class_plan), build_synthesis_execution=lambda self, *, snapshot, findings, detector_ids, workflow_scan: FindingRecipeClassPlanSynthesisExecution(snapshot=snapshot, execution_request=self.execution_request, plan_out=self.args.codemod_plan_out, workflow_scan=workflow_scan, report=codemod_class_plan_from_findings(findings, root=self.roots[0], selector_context=snapshot, detector_ids=detector_ids), owner_picks_template_out=self.args.emit_owner_picks_template))
-
 @dataclass(frozen=True, kw_only=True)
 class CodemodSynthesisExecution(CodemodPlanExecutionPresenter):
     snapshot: CodemodSourceSnapshot
@@ -1191,7 +1168,6 @@ class CodemodSynthesisExecution(CodemodPlanExecutionPresenter):
             for line in sequence_simulation.transactional_detail_lines(): print(line)
     def present_operation_preflight_failure(self, error: CodemodOperationPreflightError) -> None: print(json.dumps(self.operation_preflight_failure_payload(error), indent=2))
 FindingRecipePlanSynthesisExecution = declare_record('FindingRecipePlanSynthesisExecution', [('plan', 'FindingRecipePlan')], _bases=(CodemodSynthesisExecution,), namespace={'finding_plan': AliasProperty[FindingRecipePlan]('plan'), 'unexecuted_payload': lambda self: self.plan.resilient_json_payload(), 'preflight_payload': lambda self, report: json_report_object(FindingRecipePlanPreflight(plan=self.plan, preflight_report=report)), 'simulation_result_payload': lambda self, simulation: json_report_object(simulation)})
-
 @dataclass(frozen=True)
 class FindingRecipeClassPlanSynthesisExecution(CodemodSynthesisExecution):
     report: FindingRecipeClassPlanReport
@@ -1200,7 +1176,6 @@ class FindingRecipeClassPlanSynthesisExecution(CodemodSynthesisExecution):
     def preflight_payload(self, report: CodemodPlanPreflightReport) -> JsonObject: return {**json_report_object(self.report), 'preflight_report': json_report_object(report), 'is_clean': report.is_clean}
     def simulation_result_payload(self, simulation: FindingRecipePlanSimulation) -> JsonObject: return {**json_report_object(self.report), 'simulation_result': json_report_object(simulation)}
     def with_projected_findings(self, payload: JsonObject, report: CodemodProjectedFindingReport) -> JsonObject: return {**super().with_projected_findings(payload, report), 'class_plan_projected_deltas': json_report_object(report.class_plan_delta_report(self.report))}
-
 class CodemodSourceIndexCliCommand(CodemodScanQueryCliCommand):
     command_id = 'codemod_source_index'
     @classmethod
@@ -1210,7 +1185,6 @@ class CodemodSourceIndexCliCommand(CodemodScanQueryCliCommand):
     def run(self) -> int:
         print(json.dumps(json_report_object(self.required_source_snapshot().source_index_report()), indent=2))
         return 0
-
 class CodemodSelectorQueryCliCommand(CodemodScanQueryCliCommand):
     report_factory: ClassVar[CodemodSelectorReportFactory | None] = None
     def run(self) -> int:
@@ -1227,7 +1201,6 @@ class CodemodSelectorQueryCliCommand(CodemodScanQueryCliCommand):
         return json_report_object(self.report_factory(snapshot, selector))
 CodemodResolveSelectorCliCommand = declare_member('CodemodResolveSelectorCliCommand', (CodemodSelectorQueryCliCommand,), command_id='codemod_resolve_selector', report_factory=staticmethod(CodemodSourceSnapshot.resolve_selector), requested=classmethod(lambda cls, args: args.codemod_resolve_selector is not None), selector_path=AliasProperty[Path]('args.codemod_resolve_selector'))
 CodemodTargetSourceCliCommand = declare_member('CodemodTargetSourceCliCommand', (CodemodSelectorQueryCliCommand,), command_id='codemod_target_source', report_factory=staticmethod(CodemodSourceSnapshot.target_source_report), requested=classmethod(lambda cls, args: args.codemod_target_source is not None), selector_path=AliasProperty[Path]('args.codemod_target_source'))
-
 class CodemodRefactorGoalCliCommand(CodemodPlanConsumingCliCommand, CodemodPlanProducingCliCommand, CodemodScanCliCommand):
     command_id = 'codemod_refactor_goal'
     @classmethod
@@ -1251,27 +1224,23 @@ class CodemodRefactorGoalCliCommand(CodemodPlanConsumingCliCommand, CodemodPlanP
 ScanAnalysisOutcome = declare_record('ScanAnalysisOutcome', [('modules', 'ParsedModuleSet'), ('findings', 'list[RefactorFinding]'), ('parse_seconds', 'float'), ('analysis_seconds', 'float'), ('semantic_descent_graph', 'SemanticDescentGraphHolding')], _bases=(ABC,), namespace={'timing': lambda self, timing: timing, 'reporting': lambda self, builder: builder, 'execution_plan': lambda self, root, report_roots, cache: build_refactor_execution_plan(self.findings, root), 'source_snapshot': lambda self, eligibility, analysis_cache_dir, *, collected_family_cache_dir=None: self.source_snapshot_for_findings(self.findings, eligibility, analysis_cache_dir, collected_family_cache_dir=collected_family_cache_dir), 'source_snapshot_for_findings': lambda self, findings, eligibility, analysis_cache_dir, *, collected_family_cache_dir=None: CodemodSourceSnapshot.from_modules(self.modules, findings)})
 CacheStatusOutcome = declare_record('CacheStatusOutcome', [('analysis_cache_status', 'type[AnalysisCacheStatus]')], _bases=(ScanAnalysisOutcome,), namespace={'timing': lambda self, timing: replace(timing, analysis_cache_status=self.analysis_cache_status)})
 IdentifiedOutcome = declare_record('IdentifiedOutcome', [('cache_identity', 'AnalysisCacheIdentity')], _bases=(ScanAnalysisOutcome,), namespace={'execution_plan': lambda self, root, report_roots, cache: cache.load_execution_plan((identity := AnalysisExecutionPlanCacheIdentity.from_analysis_identity(self.cache_identity, root, report_roots))).cached_or_build_plan(root, identity, self, cache)})
-
 @dataclass(frozen=True)
 class ReportedScanStatusOutcome(ScanAnalysisOutcome):
     scan_status: JsonScanStatus
     def reporting(self, builder: JsonPayloadBuilder) -> JsonPayloadBuilder: return replace(builder, scan_status=self.scan_status)
     def source_snapshot_for_findings(self, findings: Sequence[RefactorFinding], eligibility: SourceSnapshotCacheEligibility, analysis_cache_dir: Path | None, *, collected_family_cache_dir: Path | None=None) -> CodemodSourceSnapshot: raise RuntimeError(f'{type(self).__name__} retains no parsed modules for a source snapshot')
 ServedScan = declare_record('ServedScan', _bases=(CacheStatusOutcome, IdentifiedOutcome, ReportedScanStatusOutcome))
-
 @dataclass(frozen=True)
 class ServedScanWithSourceContext(ServedScan):
     source_context: CodemodSourceContext
     def source_snapshot_for_findings(self, findings: Sequence[RefactorFinding], eligibility: SourceSnapshotCacheEligibility, analysis_cache_dir: Path | None, *, collected_family_cache_dir: Path | None=None) -> CodemodSourceSnapshot:
         return self.source_context.snapshot_for_findings(findings, collected_family_cache_dir=collected_family_cache_dir) if eligibility.can_use_cached_source_context else super().source_snapshot_for_findings(findings, eligibility, analysis_cache_dir, collected_family_cache_dir=collected_family_cache_dir)
-
 @dataclass(frozen=True)
 class LocalTargetFirstScanOutcome(CacheStatusOutcome):
     cold_scan: ColdScanAnalysis
     def source_snapshot_for_findings(self, findings: Sequence[RefactorFinding], eligibility: SourceSnapshotCacheEligibility, analysis_cache_dir: Path | None, *, collected_family_cache_dir: Path | None=None) -> CodemodSourceSnapshot:
         StructuralProgress(f'Parsing repository modules for target fix ({len(findings)} finding(s))').publish()
         return CodemodSourceSnapshot.from_modules(self.cold_scan.parsed().modules, findings)
-
 @dataclass(frozen=True)
 class DeferredSourceSnapshotBuilder:
     scan_outcome: ScanAnalysisOutcome
@@ -1295,7 +1264,6 @@ CompactGlobalScan = declare_record('CompactGlobalScan', _bases=(CacheStatusOutco
 FullScan = declare_record('FullScan', _bases=(CacheStatusOutcome, IdentifiedOutcome))
 UnpersistedFullScan = declare_record('UnpersistedFullScan', _bases=(CacheStatusOutcome,))
 UnanalysedScan = declare_record('UnanalysedScan', _bases=(ScanAnalysisOutcome,))
-
 @dataclass(frozen=True)
 class ColdScanAnalysis:
     args: argparse.Namespace
@@ -1382,7 +1350,6 @@ class ColdScanAnalysis:
             gc.collect()
             release_process_heap_pages()
         return analysis_result.answer(FullScanOutcome(replace(parsed, analysis_seconds=round(perf_counter() - started, 3)), self.path_scope))
-
 @dataclass(frozen=True)
 class FullScanOutcome(AnalysisResultQuestion[ScanAnalysisOutcome]):
     parsed: UnanalysedScan
@@ -1393,7 +1360,6 @@ class FullScanOutcome(AnalysisResultQuestion[ScanAnalysisOutcome]):
     def reused(self, result: ReusedCacheResult) -> ScanAnalysisOutcome: return self._full_scan(result.findings, result.cache_status, result.cache_identity)
     def unpersisted(self, result: UnpersistedAnalysisResult) -> ScanAnalysisOutcome:
         return UnpersistedFullScan(modules=(parsed := self.parsed).modules, findings=self.path_scope.filter_findings(result.findings), parse_seconds=parsed.parse_seconds, analysis_seconds=parsed.analysis_seconds, semantic_descent_graph=parsed.semantic_descent_graph, analysis_cache_status=result.cache_status)
-
 @dataclass(frozen=True)
 class CompactGlobalAnalysis(SemanticDescentGraphQuestion[ScanAnalysisOutcome]):
     cold: ColdScanAnalysis
@@ -1404,7 +1370,6 @@ class CompactGlobalAnalysis(SemanticDescentGraphQuestion[ScanAnalysisOutcome]):
         return self._outcome(compact_result, compact_result.semantic_descent_graph)
     def _outcome(self, compact_result: CompactPathAnalysisResult, graph: SemanticDescentGraphHolding) -> ScanAnalysisOutcome:
         return CompactGlobalScan(modules=ParsedModuleSet(()), findings=compact_result.findings, parse_seconds=round(compact_result.preparation_seconds, 3), analysis_seconds=round(compact_result.analysis_seconds, 3), semantic_descent_graph=graph, analysis_cache_status=compact_result.cache_status, cache_identity=compact_result.cache_identity, scan_status=JsonScanStatus.exact_compact_global(len(default_detector_types_for_analysis()), compact_result.cache_identity, self.cold.target))
-
 @dataclass(frozen=True)
 class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
     cold: ColdScanAnalysis
@@ -1421,7 +1386,6 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
         if not self.source_context_cache_lookup_enabled: return replace(served, analysis_seconds=round(perf_counter() - self.started, 3))
         lookup = codemod_source_context_cache_load(self.cold.analysis_cache_dir, result.cache_identity)
         return ServedScanWithSourceContext(modules=served.modules, findings=served.findings, parse_seconds=0.0, analysis_seconds=round(perf_counter() - self.started, 3), semantic_descent_graph=served.semantic_descent_graph, analysis_cache_status=served.analysis_cache_status, cache_identity=served.cache_identity, scan_status=scan_status, source_context=source_context) if (source_context := lookup.status.cached_execution_plan(lookup.context)) is not None else FullScanOutcome(replace(self.cold.parsed(), analysis_seconds=round(perf_counter() - self.started, 3), semantic_descent_graph=served.semantic_descent_graph), self.cold.path_scope).reused(result)
-
 @TypeCheckerTimingLedger.scope()
 @heavy_run
 def _main_without_deadline(invocation: CliArguments) -> int:
@@ -1429,7 +1393,6 @@ def _main_without_deadline(invocation: CliArguments) -> int:
     codemod_execution_mode = invocation.execution_mode
     if selected_command_type is not None and (early_exit_code := selected_command_type.run_before_scan(invocation)) is not None: return early_exit_code
     with invocation.installed_module_cache(): return _scan_main(invocation, selected_command_type, codemod_execution_mode)
-
 def _scan_main(invocation: CliArguments, selected_command_type: type[CliCommand] | None, codemod_execution_mode: CodemodExecutionMode) -> int:
     parser, args = (invocation.parser, invocation.args)
     config = invocation.detector_config
@@ -1541,7 +1504,6 @@ def _scan_main(invocation: CliArguments, selected_command_type: type[CliCommand]
     else:
         print(SourceBackedMarkdownReportRenderer(semantic_descent_source=semantic_descent_source).report(findings, plans, execution_plan=execution_plan, economics=economics, change_budget=change_budget, timing=timing, structural_overlap=structural_overlap, architecture_guard_report=architecture_guard_report, raw_findings=args.raw_findings))
     return 0
-
 @dataclass(frozen=True)
 class CliScanDeadlineRequest:
     budget_seconds: float
@@ -1559,12 +1521,10 @@ class CliScanDeadlineRequest:
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(124)
-
 def _try_parse_fix_anchor(raw: str) -> FixAnchor | None:
     if ':' not in raw: return None
     try: return FixAnchor.parse(raw)
     except ValueError: return None
-
 def run_fix_argv(argv: tuple[str, ...]) -> int:
     parser = argparse.ArgumentParser(prog='nra fix', description='Synthesize and apply proved structural refactors in one shot across a repo (`nra fix --frontier --apply --drop-failing .`), one or more PATH targets, or a single finding anchor (`nra fix FILE:LINE --apply`). Dry run by default; zero compatibility shims.')
     parser.add_argument('targets', nargs='*', metavar='FILE:LINE|PATH', help='Single finding anchor (FILE:LINE), one or more file/directory PATHs for one-shot bulk fix, or optional ROOT path(s) when --frontier is set.')
@@ -1609,7 +1569,6 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
     if args.analysis_workers is not None: scan_argv.extend(('--analysis-workers', str(args.analysis_workers)))
     if args.json: scan_argv.append('--json')
     with ScanCache.scope(): return _main_without_deadline(CliArguments.from_argv(tuple(scan_argv)))
-
 @ScanCache.scope()
 def main(*, hard_exit_on_deadline: bool=False, execution_options: CliExecutionOptions=ParsedCliExecutionOptions()) -> int:
     if (query_argv := ExecutionArgv.subcommand_tail('query')) is not None: return run_query_argv(query_argv, use_heavy_run=True)
@@ -1627,7 +1586,6 @@ def main(*, hard_exit_on_deadline: bool=False, execution_options: CliExecutionOp
         if hard_exit_on_deadline: request.terminate_process(error)
         request.emit_timeout(error)
         return 124
-
 def process_main() -> int:
     code = main(hard_exit_on_deadline=True)
     flush_family_sqlite_stores()
@@ -1635,10 +1593,7 @@ def process_main() -> int:
     sys.stderr.flush()
     os._exit(code)
 if __name__ == '__main__': raise SystemExit(process_main())
-
 def codemod_source_context_cache_load(storage_root: Path | None, identity: AnalysisCacheIdentity | None) -> CodemodSourceContextCacheLookup:
     return CodemodSourceContextCacheLookup(Disabled) if identity is None or (storage := codemod_source_context_cache_storage(storage_root)) is None else CodemodSourceContextCacheLookup(Miss) if (entry := storage.load_typed_payload(codemod_source_context_cache_context_path(storage, identity), CodemodSourceContextCacheEntry)) is None else CodemodSourceContextCacheLookup(Miss) if (context := entry.context_for(identity)) is None else CodemodSourceContextCacheLookup(Hit, context)
-
 def codemod_source_context_cache_storage(storage_root: Path | None) -> AnalysisCacheStorage | None: return None if storage_root is None else AnalysisCacheStorage(storage_root)
-
 def codemod_source_context_cache_context_path(storage: AnalysisCacheStorage, identity: AnalysisCacheIdentity) -> Path: return storage.cache_file_path(f'{identity.cache_token}.codemod-source.pickle')

@@ -118,7 +118,7 @@ class HiddenImportCuts:
         for refusal in self.plan.refused:
             if isinstance(refusal, ClosesCycle): hubs[HubEdge.hub_of(refusal) or refusal.reaching].append(refusal)
         return hubs
-    def hubs(self) -> tuple[HubPlan, ...]: return tuple(sorted(tuple((plan for hub in sorted(self.edges_by_hub) for plan in self.plans_for_hub(hub))), key=lambda plan: (not isinstance(plan, HubCut), not isinstance(plan, HubRetype), -plan.yield_per_declaration if isinstance(plan, HubCut) else 0, -len(plan.dissolved), plan.hub)))
+    def hubs(self) -> tuple[HubPlan, ...]: return tuple(sorted((plan for hub in sorted(self.edges_by_hub) for plan in self.plans_for_hub(hub)), key=lambda plan: (not isinstance(plan, HubCut), not isinstance(plan, HubRetype), -plan.yield_per_declaration if isinstance(plan, HubCut) else 0, -len(plan.dissolved), plan.hub)))
     def retyped(self, plans: tuple[HubPlan, ...]) -> tuple[HubPlan, ...]:
         reads: list[TypeOnlyRead] = []
         dissolved: list[HubEdge] = []

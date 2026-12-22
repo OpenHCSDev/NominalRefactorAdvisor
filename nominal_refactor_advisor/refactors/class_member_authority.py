@@ -8,7 +8,10 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Generic, TypeVar
 from nominal_refactor_advisor.annotation_semantics import StringizedAnnotationSurface
-from nominal_refactor_advisor.ast_tools import EagerNameLoadCollector, statements_without_docstring
+from nominal_refactor_advisor.ast_tools import (
+    statements_without_docstring,
+    eager_name_load_collector_collect,
+)
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_index import ABSTRACT_METHOD_DECORATOR, ClassLineBindingSnapshots, CLASS_METHOD_OWNERSHIP_HOOK_NAMES
 from nominal_refactor_advisor.class_member_lookup import ClassMemberLookupProof, ClassNamespaceDelta
@@ -302,11 +305,11 @@ class ModuleDeclarationRelocation:
         if len((preceding_separator := self.source.splitlines()[self.span.start_line - 3:self.span.start_line - 1])) != 2 or any((line.strip() for line in preceding_separator)):
             raise ValueError(f'Relocating {self.name!r} requires a complete top-level separator')
         module = snapshot.module_nodes_by_file_path[self.file_path]
-        if EagerNameLoadCollector.collect(module, self.name, (intervening_statements := tuple((statement for statement in module.body if self.insertion_line <= statement.lineno < self.span.start_line)))):
+        if eager_name_load_collector_collect(module, self.name, (intervening_statements := tuple((statement for statement in module.body if self.insertion_line <= statement.lineno < self.span.start_line)))):
             raise ValueError(f'{self.name!r} is referenced before its current declaration')
         if self.name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple((statement for statement in module.body if statement.lineno < self.insertion_line))):
             raise ValueError(f'{self.name!r} is already bound before the new position')
-        if (read_while_declared := sorted((name for name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(intervening_statements) if EagerNameLoadCollector.collect(module, name, (self.declaration,))))):
+        if (read_while_declared := sorted((name for name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(intervening_statements) if eager_name_load_collector_collect(module, name, (self.declaration,))))):
             raise ValueError(f'{self.name!r} reads {read_while_declared} while declared, bound only after the new position')
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         return () if not self.requires_relocation else (SourceInsertion(file_path=self.file_path, insertion_line=self.insertion_line, inserted_lines=(*SourceTargetEditor.source_lines(self.span.source_from(self.source)), '\n', '\n'), rationale=rationale), SourceSpanDeletion(file_path=self.file_path, span=SourceLineSpan(self.span.start_line - 2, self.span.end_line), rationale=rationale))

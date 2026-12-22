@@ -58,7 +58,7 @@ class StructuralOverlapRequest:
     @cached_property
     def _groups(self) -> tuple[StructuralOverlapGroup, ...]:
         minimum_finding_count = max(self.limits.minimum_finding_count, 1)
-        return tuple(sorted(tuple((self._group(key, tuple((self._findings_by_id[finding_id] for finding_id in sorted(indexed_finding_ids)))) for key, indexed_finding_ids in self._finding_ids_by_key.items() if len(indexed_finding_ids) >= minimum_finding_count)), key=lambda item: (item.key.axis.value, item.key.value)))
+        return tuple(sorted((self._group(key, tuple((self._findings_by_id[finding_id] for finding_id in sorted(indexed_finding_ids)))) for key, indexed_finding_ids in self._finding_ids_by_key.items() if len(indexed_finding_ids) >= minimum_finding_count), key=lambda item: (item.key.axis.value, item.key.value)))
     def _keys_for_finding(self, finding: RefactorFinding) -> tuple[StructuralOverlapKey, ...]:
         return tuple(sorted(set([*self._metric_keys(finding), *tuple((StructuralOverlapKey(axis=SourceStructuralOverlapAxis.AST_TARGET, value=target.target_id, label=target.label) for target in self.source_index.source_target_keys_for_finding(finding)))]), key=lambda item: (item.axis.value, item.value)))
     @staticmethod

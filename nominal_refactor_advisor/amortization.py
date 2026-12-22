@@ -187,12 +187,18 @@ def _inheritance_amortization_incremental(modules: tuple[ParsedModule, ...], ind
     pair_deltas: defaultdict[str, dict[tuple[str, str], int]] = defaultdict(dict)
     consumer_deltas: defaultdict[str, dict[str, int]] = defaultdict(dict)
     recomputed_paths: set[str] = {module.file_path for _idx, module, _ver in recompute_indices}
+    def _apply_set_deltas(deltas: defaultdict[str, dict[object, int]], old_map: Mapping[str, frozenset[object]], new_map: Mapping[str, set[object]]) -> None:
+        for owner in new_map.keys() | old_map.keys():
+            old_s, new_s = old_map.get(owner), new_map.get(owner)
+            if old_s == new_s: continue
+            d = deltas[owner]
+            if old_s is not None:
+                for item in (old_s if new_s is None else old_s - new_s): d[item] = d.get(item, 0) - 1
+            if new_s is not None:
+                for item in (new_s if old_s is None else new_s - old_s): d[item] = d.get(item, 0) + 1
     if use_owner_delta:
         assert base is not None
-        total_lines = base.total_lines
-        total_calls = base.total_calls
-        typed = base.typed
-        reaching = base.reaching
+        total_lines, total_calls, typed, reaching = base.total_lines, base.total_calls, base.typed, base.reaching
         for path, old_agg in base.per_file.items():
             if path not in unchanged_paths:
                 total_lines -= old_agg.line_count
@@ -200,12 +206,8 @@ def _inheritance_amortization_incremental(modules: tuple[ParsedModule, ...], ind
                 typed -= old_agg.typed
                 reaching -= old_agg.reaching
                 if path not in recomputed_paths:
-                    for owner, old_p in old_agg.pairs_by_owner.items():
-                        od = pair_deltas[owner]
-                        for pair in old_p: od[pair] = od.get(pair, 0) - 1
-                    for owner, old_c in old_agg.consumers_by_owner.items():
-                        cd = consumer_deltas[owner]
-                        for consumer in old_c: cd[consumer] = cd.get(consumer, 0) - 1
+                    _apply_set_deltas(pair_deltas, old_agg.pairs_by_owner, {})
+                    _apply_set_deltas(consumer_deltas, old_agg.consumers_by_owner, {})
     else:
         total_lines = total_calls = typed = reaching = 0
         if base is not None:
@@ -265,25 +267,15 @@ def _inheritance_amortization_incremental(modules: tuple[ParsedModule, ...], ind
             hit_owners, call_pairs_by_owner = cached_call
             if hit_owners:
                 file_reaching += count
-                if record_base:
-                    if call_key not in seen_file_call_keys:
-                        seen_file_call_keys.add(call_key)
-                        for owner, owner_pair_set in call_pairs_by_owner:
-                            pairs[owner].update(owner_pair_set)
-                            file_pairs[owner].update(owner_pair_set)
-                    for owner in hit_owners:
-                        consumers[owner].update(entry_consumers)
-                        file_consumers[owner].update(entry_consumers)
-                elif use_owner_delta:
-                    if call_key not in seen_file_call_keys:
-                        seen_file_call_keys.add(call_key)
-                        for owner, owner_pair_set in call_pairs_by_owner: file_pairs[owner].update(owner_pair_set)
-                    for owner in hit_owners: file_consumers[owner].update(entry_consumers)
-                else:
-                    if call_key not in seen_recompute_call_keys:
-                        seen_recompute_call_keys.add(call_key)
-                        for owner, owner_pair_set in call_pairs_by_owner: pairs[owner].update(owner_pair_set)
-                    for owner in hit_owners: consumers[owner].update(entry_consumers)
+                seen_keys = seen_file_call_keys if (record_base or use_owner_delta) else seen_recompute_call_keys
+                if call_key not in seen_keys:
+                    seen_keys.add(call_key)
+                    for owner, owner_pair_set in call_pairs_by_owner:
+                        if not use_owner_delta: pairs[owner].update(owner_pair_set)
+                        if record_base or use_owner_delta: file_pairs[owner].update(owner_pair_set)
+                for owner in hit_owners:
+                    if not use_owner_delta: consumers[owner].update(entry_consumers)
+                    if record_base or use_owner_delta: file_consumers[owner].update(entry_consumers)
         typed += file_typed
         reaching += file_reaching
         if record_base:
@@ -301,36 +293,8 @@ def _inheritance_amortization_incremental(modules: tuple[ParsedModule, ...], ind
         elif use_owner_delta:
             assert base is not None
             old_agg = base.per_file.get(module.file_path)
-            old_p_map = old_agg.pairs_by_owner if old_agg is not None else {}
-            old_c_map = old_agg.consumers_by_owner if old_agg is not None else {}
-            for owner in file_pairs.keys() | old_p_map.keys():
-                old_p = old_p_map.get(owner)
-                new_p = file_pairs.get(owner)
-                if old_p is None:
-                    assert new_p is not None
-                    od = pair_deltas[owner]
-                    for pair in new_p: od[pair] = od.get(pair, 0) + 1
-                elif new_p is None:
-                    od = pair_deltas[owner]
-                    for pair in old_p: od[pair] = od.get(pair, 0) - 1
-                elif new_p != old_p:
-                    od = pair_deltas[owner]
-                    for pair in old_p - new_p: od[pair] = od.get(pair, 0) - 1
-                    for pair in new_p - old_p: od[pair] = od.get(pair, 0) + 1
-            for owner in file_consumers.keys() | old_c_map.keys():
-                old_c = old_c_map.get(owner)
-                new_c = file_consumers.get(owner)
-                if old_c is None:
-                    assert new_c is not None
-                    cd = consumer_deltas[owner]
-                    for consumer in new_c: cd[consumer] = cd.get(consumer, 0) + 1
-                elif new_c is None:
-                    cd = consumer_deltas[owner]
-                    for consumer in old_c: cd[consumer] = cd.get(consumer, 0) - 1
-                elif new_c != old_c:
-                    cd = consumer_deltas[owner]
-                    for consumer in old_c - new_c: cd[consumer] = cd.get(consumer, 0) - 1
-                    for consumer in new_c - old_c: cd[consumer] = cd.get(consumer, 0) + 1
+            _apply_set_deltas(pair_deltas, old_agg.pairs_by_owner if old_agg is not None else {}, file_pairs)
+            _apply_set_deltas(consumer_deltas, old_agg.consumers_by_owner if old_agg is not None else {}, file_consumers)
     if use_owner_delta:
         assert base is not None
         actually_dirty_owners = pair_deltas.keys() | consumer_deltas.keys()

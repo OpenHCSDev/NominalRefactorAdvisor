@@ -159,35 +159,33 @@ def _forwarder_read_accepts(expression: ast.expr) -> bool: return isinstance(exp
 
 def _nested_name_collector(_root, names: set[str]): names.update(n.id for n in ast.walk(_root) if isinstance(n, ast.Name))
 
-class _EnclosingPureLocals:
-    @classmethod
-    def at_call(cls, call_site: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> frozenset[str]:
-        node = parents.get(call_site)
-        while node is not None:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): return cls._of_function(node)
-            if isinstance(node, (ast.ClassDef, ast.Module)): return frozenset()
-            node = parents.get(node)
-        return frozenset()
-    @staticmethod
-    def _of_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
-        local_names: set[str] = set()
-        non_locals: set[str] = set()
-        captured: set[str] = set()
-        def walk(node: ast.AST) -> None:
-            match node:
-                case ast.arg(arg=a): local_names.add(a)
-                case ast.FunctionDef(name=n) | ast.AsyncFunctionDef(name=n) | ast.ClassDef(name=n): local_names.add(n); _nested_name_collector(node, captured)
-                case ast.Lambda(): _nested_name_collector(node, captured)
-                case ast.Global(names=ns) | ast.Nonlocal(names=ns): non_locals.update(ns)
-                case ast.Name(id=n) if is_ast(node.ctx, ast.Store): local_names.add(n)
-                case ast.ExceptHandler(name=n):
-                    if n: local_names.add(n)
-                    for ch in ast.iter_child_nodes(node): walk(ch)
-                case _:
-                    for ch in ast.iter_child_nodes(node): walk(ch)
-        walk(fn.args)
-        for stmt in fn.body: walk(stmt)
-        return frozenset(local_names - non_locals - captured)
+def at_call(call_site: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> frozenset[str]:
+    node = parents.get(call_site)
+    while node is not None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): return _of_function(node)
+        if isinstance(node, (ast.ClassDef, ast.Module)): return frozenset()
+        node = parents.get(node)
+    return frozenset()
+
+def _of_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    local_names: set[str] = set()
+    non_locals: set[str] = set()
+    captured: set[str] = set()
+    def walk(node: ast.AST) -> None:
+        match node:
+            case ast.arg(arg=a): local_names.add(a)
+            case ast.FunctionDef(name=n) | ast.AsyncFunctionDef(name=n) | ast.ClassDef(name=n): local_names.add(n); _nested_name_collector(node, captured)
+            case ast.Lambda(): _nested_name_collector(node, captured)
+            case ast.Global(names=ns) | ast.Nonlocal(names=ns): non_locals.update(ns)
+            case ast.Name(id=n) if is_ast(node.ctx, ast.Store): local_names.add(n)
+            case ast.ExceptHandler(name=n):
+                if n: local_names.add(n)
+                for ch in ast.iter_child_nodes(node): walk(ch)
+            case _:
+                for ch in ast.iter_child_nodes(node): walk(ch)
+    walk(fn.args)
+    for stmt in fn.body: walk(stmt)
+    return frozenset(local_names - non_locals - captured)
 
 def _require_awaited_call(fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.expr, parents: Mapping[ast.AST, ast.AST], file_path: str) -> None:
     if isinstance(fn, ast.AsyncFunctionDef) and (not isinstance(parents.get(call), ast.Await)): raise NeedsInput(f'{file_path}:{call.lineno} does not immediately await {fn.name!r}', NeededInput.PROOF)
@@ -450,7 +448,7 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                     _require_awaited_call(fn, call_node, _parents, parsed.file_path)
                     if not _forwarder.returns and _forwarder.value_used(call_node, _parents):
                         raise NeedsInput(f'{parsed.file_path}:{call_node.lineno} uses the value of {qualname!r}, which returns None', NeededInput.PROOF)
-                    _replacements.setdefault(parsed.file_path, []).append((call_node, _forwarder.inline_call(call_node, parsed.file_path, pure_local_names=_EnclosingPureLocals.at_call(call_node, _parents))))
+                    _replacements.setdefault(parsed.file_path, []).append((call_node, _forwarder.inline_call(call_node, parsed.file_path, pure_local_names=at_call(call_node, _parents))))
             _edits: list[NominalSourceEdit] = []
             rationale = self.rationale or f'Inline the forwarder {qualname!r}.'
             for _file_path, _file_replacements in _replacements.items():
@@ -471,7 +469,7 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             parents = snapshot.parsed_module_for_source_path(call.file_path).fact(ModuleNodeIndex).parents
             _require_awaited_call(method, call.node, parents, call.file_path)
             if not forwarder.returns and forwarder.value_used(call.node, parents): raise NeedsInput(f'{call.where} uses the value of {method_name!r}, which returns None', NeededInput.PROOF)
-            return forwarder.inlined(call.node, call.attribute.value, call.file_path, pure_local_names=_EnclosingPureLocals.at_call(call.node, parents))
+            return forwarder.inlined(call.node, call.attribute.value, call.file_path, pure_local_names=at_call(call.node, parents))
         try: calls = tuple(answered.answering_calls(prevalidate_use=_inlined_use_source))
         except ValueError as exc: raise ValueError(forwarder.enrich_bound_method_refusal(str(exc), snapshot, source_class)) from exc
         replacements: dict[str, list[tuple[ast.AST, str]]] = {source_path: [(method, '')]}

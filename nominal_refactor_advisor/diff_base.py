@@ -1,83 +1,140 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_preorder
-from nominal_refactor_advisor.class_families.declarative import declare_record
-from abc import ABC, abstractmethod
 import ast
+import gc
+import hashlib
+import json
+import os
+import pickle
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from abc import ABC, abstractmethod
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-import gc
-import hashlib
 from importlib.metadata import PackageNotFoundError, version as package_version
-import json
-import os
-from pathlib import Path
-import sys
-import time
-from typing import cast
-from nominal_refactor_advisor.query_stale_references import DeletedMemberRead, StaleReferences
-from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
-from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
-from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
-from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
-from nominal_refactor_advisor.heavy_run_messages import detector_suite_semantic_identity, type_checker_semantic_identity
-from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
-from nominal_refactor_advisor.source_location import SourceLocation
-from nominal_refactor_advisor.submission_inputs import _GIT_TOPLEVEL_ARGS, DiffInvocation, DiffInputSelection, SubmittedSourceCorpus, _GitPythonDiffChanges, _git_show_batch, _run_git
-from nominal_refactor_advisor.planner import build_refactor_plans
-from nominal_refactor_advisor.detectors._near_duplicate_sibling_template import TemplateBlockRecord, NearDuplicateTemplateModuleFamily
-from nominal_refactor_advisor.detectors._orphaned_noop_hook import _no_op
-from nominal_refactor_advisor.refactor_frontier import RefactorPlanFrontier, codemod_detector_ids
 from nominal_refactor_advisor.analysis import DetectorConfig, ModuleSnapshotAnalysisCacheIdentity, analyze_detector_types, analyze_modules_with_cache, default_detector_types_for_analysis, parse_python_module_roots, sort
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
+from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, ParsedModuleSourceProjection, PythonModuleInputs, ScanCache, _replace_atomically, collect_family_items, release_process_heap_pages
-from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
+from nominal_refactor_advisor.audit.checkers import CheckerSite, LintFindings
+from nominal_refactor_advisor.cache_checkout import checkout_relative_path, relative_posix_path
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, advisor_cache_layout
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
+from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.cache_checkout import checkout_relative_path, relative_posix_path
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.detectors._near_duplicate_sibling_template import NearDuplicateTemplateModuleFamily, TemplateBlockRecord
+from nominal_refactor_advisor.detectors._orphaned_noop_hook import _no_op
+from nominal_refactor_advisor.detectors._sibling_family_duplication import find_parallel_unrooted_peers, repeated_sibling_methods_for_base
 from nominal_refactor_advisor.diff_base_reuse import DiffCommitBaselineKey, DiffRootBaselineKey, carry_forward_pure_compact_detector_findings, relative_module_sources_digest
-from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory, ResidentRepoStore
+from nominal_refactor_advisor.diff_compression_gate import AutoFixPlanCoverage, ChangedCodeSizeDelta, CodeSizeDelta, CompressionGateVerdict, CrossRepoProdNetLoc, GeneralizationTaxRecord, ThinLeafCreationRecord, UncompressedHierarchySplitRecord, YieldGateVerdict, certify_nominal_composition_compression, compute_changed_code_size_delta, compute_cross_repo_prod_net_loc, detect_generalization_tax, detect_uncompressed_hierarchy_split, evaluate_compression_gate, evaluate_yield_gate, is_low_leverage_micro_finding
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
-from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
+from nominal_refactor_advisor.diff_report_grouping import format_compact_new_summary, format_grouped_type_errors, group_type_and_name_cascades, partition_new_findings
 from nominal_refactor_advisor.diff_report_inputs import DiffInputReceipt, DiffReportContext, DiffSourceInput, ReportEnvironment
-from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
+from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
 from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
-from nominal_refactor_advisor.new_type_errors import start_type_errors_written
-from nominal_refactor_advisor.type_checker_session import SourceTexts
-from nominal_refactor_advisor.remembered_facts import remembered_facts_written
-from nominal_refactor_advisor.spelled_locations import spelled_locations_written
-from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
-from nominal_refactor_advisor.string_identity import string_identity_written
-from nominal_refactor_advisor.unresolved_names import unresolved_names_written
+from nominal_refactor_advisor.heavy_run_messages import detector_suite_semantic_identity, type_checker_semantic_identity
+from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.import_cycle_cuts import TopLevelImportEdge, collect_module_lightweight_declarations, collect_top_level_import_edges, rank_cycle_ring_cut_edges
 from nominal_refactor_advisor.installed_ancestry import InstalledAncestry, installed_external_ancestry
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.new_type_errors import start_type_errors_written
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
-from nominal_refactor_advisor.subgraph_leverage import CleanSiblingCluster, CoRelocationCluster, SeamGrowthComparison, TransitiveTaintReport, compute_co_relocation_clusters, compute_proactive_stratum_nudges, compute_seam_growth_comparisons, partition_partial_class_survivors
-from nominal_refactor_advisor.diff_report_grouping import format_compact_new_summary, format_grouped_type_errors, group_type_and_name_cascades, partition_new_findings
-from nominal_refactor_advisor.diff_compression_gate import CrossRepoProdNetLoc, GeneralizationTaxRecord, ThinLeafCreationRecord, compute_cross_repo_prod_net_loc, detect_generalization_tax, AutoFixPlanCoverage, ChangedCodeSizeDelta, CodeSizeDelta, CompressionGateVerdict, UncompressedHierarchySplitRecord, YieldGateVerdict, compute_changed_code_size_delta, detect_uncompressed_hierarchy_split, certify_nominal_composition_compression, evaluate_compression_gate, evaluate_yield_gate, is_low_leverage_micro_finding
+from nominal_refactor_advisor.planner import build_refactor_plans
 from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _constant_str_values
 from nominal_refactor_advisor.query_index import QueryIndexIdentity, QueryRetentionPolicy, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
+from nominal_refactor_advisor.query_stale_references import DeletedMemberRead, StaleReferences
+from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
 from nominal_refactor_advisor.query_verbs.construction_protocols import SkippedSetupCall, construction_protocols
+from nominal_refactor_advisor.refactor_frontier import RefactorPlanFrontier, codemod_detector_ids
+from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
+from nominal_refactor_advisor.remembered_facts import remembered_facts_written
+from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
+from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory, ResidentRepoStore
+from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
+from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
+from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.spelled_locations import spelled_locations_written
+from nominal_refactor_advisor.string_identity import string_identity_written
+from nominal_refactor_advisor.subgraph_leverage import CleanSiblingCluster, CoRelocationCluster, SeamGrowthComparison, TransitiveTaintReport, compute_co_relocation_clusters, compute_proactive_stratum_nudges, compute_seam_growth_comparisons, partition_partial_class_survivors
+from nominal_refactor_advisor.submission_inputs import DiffInputSelection, DiffInvocation, SubmittedSourceCorpus, _GIT_TOPLEVEL_ARGS, _GitPythonDiffChanges, _git_show_batch, _run_git
+from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
-from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.detectors._sibling_family_duplication import find_parallel_unrooted_peers, repeated_sibling_methods_for_base
+from nominal_refactor_advisor.type_checker_session import SourceTexts
 from nominal_refactor_advisor.worker_plan import NraHostProcesses
-import pickle
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-_ERASED_TYPE_ATOMS: frozenset[str] = frozenset({'Any', 'object', 'typing.Any', 'builtins.object'})
+from pathlib import Path
+from typing import cast
 
+UNRESOLVED_NAME_RULES = ('F821', 'F823')
+"""ruff's undefined-name and local-read-before-assignment rules."""
+RuffNameSite = declare_record('RuffNameSite', [('line_text', 'str')], _bases=(CheckerSite,), namespace={'key': property(lambda self: (self.path, self.message, self.line_text))})
+RuffTargetVersion = declare_member('RuffTargetVersion', arguments=property(lambda self: ()))
+ExplicitRuffTargetVersion = declare_record('ExplicitRuffTargetVersion', [('version', 'str')], _bases=(RuffTargetVersion,), namespace={'arguments': property(lambda self: ('--target-version', self.version))})
+@dataclass(frozen=True)
+class RuffInvocation:
+    root: Path
+    def run(self, *arguments: str) -> subprocess.CompletedProcess[str]: return subprocess.run((sys.executable, '-I', '-m', 'ruff', *arguments), cwd=self.root, capture_output=True, text=True, check=True)
+    def target_version(self, relative_path: str) -> RuffTargetVersion:
+        requirement: str | None = None
+        if (project := DeclaredRoot.nearest_pyproject(self.root / relative_path)) is not None:
+            match tomllib.loads(project.read_text()):
+                case {'project': {'requires-python': str(value)}}: requirement = value
+                case {'project': {'requires-python': _}}: raise ValueError(f'{project}: requires-python must be a string')
+        cache_home = advisor_cache_layout.persistent_cache_home()
+        cache_home.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nra-python-target-', dir=cache_home) as scratch:
+            policy_root = Path(scratch)
+            policy = '[tool.ruff]\n'
+            if requirement is not None: policy += '\n[project]\nrequires-python = ' + json.dumps(requirement) + '\n'
+            (policy_root / 'pyproject.toml').write_text(policy)
+            settings = RuffInvocation(policy_root).run('check', '--show-settings', 'pyproject.toml')
+        prefix = 'linter.unresolved_target_version = '
+        if len((versions := tuple((line.removeprefix(prefix).strip() for line in settings.stdout.splitlines() if line.startswith(prefix))))) != 1:
+            raise ValueError(f'{self.root}: Ruff did not report one project Python target')
+        return RuffTargetVersion() if versions[0] == 'none' else ExplicitRuffTargetVersion('py' + versions[0].replace('.', ''))
+def ruff_unresolved_names(root: Path, relative_paths: Sequence[str], *, target_version: RuffTargetVersion) -> list[RuffNameSite]:
+    if not relative_paths: return []
+    completed = RuffInvocation(root).run('check', '--isolated', *target_version.arguments, '--no-cache', '--exit-zero', '--select', ','.join(UNRESOLVED_NAME_RULES), '--output-format', 'concise', *relative_paths)
+    lines = {path: (root / path).read_text().splitlines() for path in relative_paths}
+    return [RuffNameSite(site.path, site.line, site.message, lines[site.path][site.line - 1].strip()) for site in LintFindings.reported(completed.stdout)]
+UnresolvedNameWritten = declare_record('UnresolvedNameWritten', [('diagnostic', 'RuffNameSite'), ('pattern_id', 'ClassVar[PatternId]', PatternId.UNRESOLVED_NAME_WRITTEN)], _bases=(DiffGateFinding,), namespace={'detector_id': 'unresolved_name_written', 'title': 'Diff writes a name nothing binds', 'why': 'Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).', 'capability_gap': 'import the name, or rename the local that shadows it', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS,), 'observation_tags': (ObservationTag.PARTIAL_VIEW,), 'relation': ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy'), 'summary': property(lambda self: f'{self.diagnostic.message}: `{self.diagnostic.line_text}`. It imports cleanly and fails when this line runs.'), 'evidence': property(lambda self: (SourceLocation(self.diagnostic.path, self.diagnostic.line, self.diagnostic.line_text),))})
+def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]) -> tuple[UnresolvedNameWritten, ...]:
+    head_paths = frozenset((path for path in changed_files if path.endswith('.py') and (repo_root / path).is_file()))
+    projects: dict[Path | None, list[str]] = {}
+    for path in sorted(head_paths | base_sources.keys()): projects.setdefault(DeclaredRoot.nearest_pyproject(repo_root / path), []).append(path)
+    if not projects: return ()
+    head: list[RuffNameSite] = []
+    base: Counter[tuple[str, str, str]] = Counter()
+    cache_home = advisor_cache_layout.persistent_cache_home()
+    cache_home.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='nra-base-names-', dir=cache_home) as scratch:
+        base_root = Path(scratch)
+        for path, source in base_sources.items():
+            (base_root / path).parent.mkdir(parents=True, exist_ok=True)
+            (base_root / path).write_text(source)
+        for paths in projects.values():
+            target_version = RuffInvocation(repo_root).target_version(paths[0])
+            head.extend(ruff_unresolved_names(repo_root, tuple((path for path in paths if path in head_paths)), target_version=target_version))
+            base.update((site.key for site in ruff_unresolved_names(base_root, tuple((path for path in paths if path in base_sources)), target_version=target_version)))
+    written = []
+    for diagnostic in head:
+        if base[diagnostic.key]: base[diagnostic.key] -= 1
+        else: written.append(UnresolvedNameWritten(diagnostic))
+    return tuple(written)
+_ERASED_TYPE_ATOMS: frozenset[str] = frozenset({'Any', 'object', 'typing.Any', 'builtins.object'})
 def is_erased_type_text(text: str) -> bool:
     return True if (cleaned := text.strip().strip('\'"')) in _ERASED_TYPE_ATOMS else bool((non_none := [p for p in [p.strip() for p in cleaned.split('|')] if p != 'None'])) and all((p in _ERASED_TYPE_ATOMS for p in non_none)) if '|' in cleaned else next((cleaned[len(prefix):-1].strip() in _ERASED_TYPE_ATOMS for prefix in ('Optional[', 'typing.Optional[') if cleaned.startswith(prefix) and cleaned.endswith(']')), False)
-
 TypeWideningRecord = declare_record('TypeWideningRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol_key', 'str'), ('slot_label', 'str'), ('before_type', 'str'), ('after_type', 'str'), ('relocation_hint', 'str', '')], slots=True)
-
 def _collect_annotation_map(root: ast.AST, module_name: str) -> dict[tuple[str, str], tuple[str, int]]:
     class_stack: list[str] = []
     slots: dict[tuple[str, str], tuple[str, int]] = {}
@@ -103,7 +160,6 @@ def _collect_annotation_map(root: ast.AST, module_name: str) -> dict[tuple[str, 
         for child in ast.iter_child_nodes(node): walk(child)
     walk(root)
     return slots
-
 def collect_type_widening_records(*, repo_root: Path, head_modules: Sequence[ParsedModule], base_modules: Sequence[ParsedModule], changed_files: Sequence[str]) -> tuple[TypeWideningRecord, ...]:
     resolved_root = repo_root.resolve()
     target_paths = frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))
@@ -134,12 +190,10 @@ def collect_type_widening_records(*, repo_root: Path, head_modules: Sequence[Par
                 break
         enriched.append(replace(rec, relocation_hint=reader_index.relocation_hint_for_members((member_name,), owner_module, local_fix_label='adding a local Protocol/ABC seam') if owner_module else ''))
     return tuple(enriched)
-
 _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB = 960 * 1024
 _DIFF_BASE_FULL_GC_GROWTH_KIB = 64 * 1024
 _DIFF_BASE_FULL_GC_EMERGENCY_RSS_KIB = 1400 * 1024
 _LAST_DIFF_BASE_FULL_GC_RSS_KIB = 0
-
 def _reclaim_diff_base_memory() -> None:
     global _LAST_DIFF_BASE_FULL_GC_RSS_KIB
     if (rss_kib := NraHostProcesses.current_rss_kib()) == 0 or rss_kib >= _DIFF_BASE_FULL_GC_EMERGENCY_RSS_KIB or (rss_kib >= _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB and (_LAST_DIFF_BASE_FULL_GC_RSS_KIB == 0 or rss_kib - _LAST_DIFF_BASE_FULL_GC_RSS_KIB >= _DIFF_BASE_FULL_GC_GROWTH_KIB)):
@@ -147,10 +201,8 @@ def _reclaim_diff_base_memory() -> None:
         _LAST_DIFF_BASE_FULL_GC_RSS_KIB = NraHostProcesses.current_rss_kib() or rss_kib
     else: gc.collect(1)
     release_process_heap_pages()
-
 def _normalize_finding_paths(finding: RefactorFinding, root: Path) -> RefactorFinding: return finding.with_normalized_paths(lambda path_text: relative_posix_path(path_text, root))
 def _finding_delta_key(finding: RefactorFinding) -> tuple[str, ...]: return finding.metrics.diff_delta_key(finding)
-
 def _classify_matched_finding(finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> tuple[bool, RefactorFinding]:
     if finding.metrics.regressed_against(base_finding.metrics): return (True, finding.metrics.focus_diff_regression(finding, base_finding, changed_files))
     head_sites = len(finding.evidence)
@@ -158,7 +210,6 @@ def _classify_matched_finding(finding: RefactorFinding, base_finding: RefactorFi
     head_files = len({loc.file_path for loc in finding.evidence})
     base_files = len({loc.file_path for loc in base_finding.evidence})
     return (True, replace(finding, summary=f"{f'[blast radius grew in diff: {base_sites}->{head_sites} site(s), {base_files}->{head_files} file(s)]'} {finding.summary}")) if head_sites > base_sites or head_files > base_files else (False, finding)
-
 def _import_only_changed_files(head_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: Mapping[str, frozenset[int]], whole_files: frozenset[str]) -> frozenset[str]:
     result: set[str] = set()
     for module in head_modules:
@@ -170,10 +221,8 @@ def _import_only_changed_files(head_modules: ParsedModuleSet, *, repo_root: Path
                 import_lines.update(range(start, (getattr(node, 'end_lineno', start) or start) + 1))
         if changed_lines <= import_lines: result.add(rel_path)
     return frozenset(result)
-
 def _ast_node_digest(node: ast.AST) -> str: return hashlib.blake2s(ast.dump(node, include_attributes=False).encode('utf-8'), digest_size=16).hexdigest()
 type _MethodAst = ast.FunctionDef | ast.AsyncFunctionDef
-
 def _collect_top_level_decls(module: ParsedModule) -> tuple[dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]], dict[str, _MethodAst]]:
     classes: dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]] = {}
     functions: dict[str, _MethodAst] = {}
@@ -184,7 +233,6 @@ def _collect_top_level_decls(module: ParsedModule) -> tuple[dict[str, tuple[ast.
             for child in ast.iter_child_nodes(node): walk(child)
     for stmt in module.module.body: walk(stmt)
     return (classes, functions)
-
 @dataclass(frozen=True)
 class _RelocatedSymbols:
     head_to_base_fqns: Mapping[str, str]
@@ -316,10 +364,8 @@ class _RelocatedSymbols:
             candidates.append((base_rel, symbol))
             if rewritten_sym != symbol: candidates.append((base_rel, rewritten_sym))
         return tuple(dict.fromkeys(candidates))
-
 def _identity_evidence_key(file_path: str, symbol: str) -> tuple[tuple[str, str], ...]: return ((file_path, symbol),)
 def _finding_evidence_counter(finding: RefactorFinding) -> Counter[tuple[str, str]]: return Counter(((loc.file_path, loc.symbol) for loc in finding.evidence if loc.file_path or loc.symbol))
-
 def _record_matched_base_evidence(base_remaining_ev: dict[int, Counter[tuple[str, str]]], base_index: int, head_finding: RefactorFinding, resolve_keys: Callable[[str, str], tuple[tuple[str, str], ...]]) -> None:
     if not (rem := base_remaining_ev.get(base_index)): return
     for (fp, sym), count in _finding_evidence_counter(head_finding).items():
@@ -332,7 +378,6 @@ def _record_matched_base_evidence(base_remaining_ev: dict[int, Counter[tuple[str
                 del rem[cand]
             left -= take
             if left == 0: break
-
 def _consume_reparented_hollow_leaves(finding: RefactorFinding, ordered_candidates: Sequence[int], base_remaining_ev: dict[int, Counter[tuple[str, str]]], resolve_keys: Callable[[str, str], tuple[tuple[str, str], ...]]) -> tuple[int, ...] | None:
     if finding.pattern_id is not PatternId.HORIZONTAL_SUBCLASS_EXPLOSION or not (leaf_ev := Counter(((ev.file_path, ev.symbol) for ev in finding.evidence[1:] if ev.symbol))): return None
     staged: dict[int, Counter[tuple[str, str]]] = {}
@@ -358,7 +403,6 @@ def _consume_reparented_hollow_leaves(finding: RefactorFinding, ordered_candidat
         if left > 0: return None
     for base_index, rem in staged.items(): base_remaining_ev[base_index] = rem
     return tuple(used_indices)
-
 def _match_evidence_subset(head_ev: Counter[tuple[str, str]], base_ev: Counter[tuple[str, str]], resolve_keys: Callable[[str, str], tuple[tuple[str, str], ...]]) -> Counter[tuple[str, str]] | None:
     if not head_ev or not base_ev or (not all((sym for _fp, sym in head_ev))): return None
     remaining = Counter(base_ev)
@@ -374,7 +418,6 @@ def _match_evidence_subset(head_ev: Counter[tuple[str, str]], base_ev: Counter[t
             if left == 0: break
         if left > 0: return None
     return consumed
-
 def _diff_normalized_findings(head_findings: Sequence[RefactorFinding], base_findings: Sequence[RefactorFinding], *, changed_files: frozenset[str]=frozenset(), relocated: _RelocatedSymbols | None=None) -> tuple[tuple[RefactorFinding, ...], tuple[RefactorFinding, ...], tuple[RefactorFinding, ...]]:
     resolve_evidence_keys: Callable[[str, str], tuple[tuple[str, str], ...]] = relocated.candidate_evidence_keys if relocated is not None else _identity_evidence_key
     base_by_key: dict[tuple[str, ...], deque[tuple[int, RefactorFinding]]] = defaultdict(deque)
@@ -452,9 +495,7 @@ def _diff_normalized_findings(head_findings: Sequence[RefactorFinding], base_fin
             subset_matched = True
         if not subset_matched: new_findings.append(finding.metrics.focus_diff_addition(finding, changed_files))
     return (tuple(new_findings), tuple((finding for index, finding in enumerate(base_findings) if index not in consumed_base_indices)), tuple(unchanged_findings))
-
 class DiffBaseArgumentError(ValueError): pass
-
 def _project_base_modules(repo_root: Path, head_modules: ParsedModuleSet, analysis_roots: tuple[Path, ...], source_policy: PythonSourcePathPolicy, *, git_changes: _GitPythonDiffChanges, untracked_paths: tuple[str, ...], base_sources: Mapping[str, str]) -> ParsedModuleSet:
     resolved_root = repo_root.resolve()
     root_exacts = frozenset((os.fspath(root) for root in tuple((root.resolve() for root in analysis_roots))))
@@ -464,20 +505,17 @@ def _project_base_modules(repo_root: Path, head_modules: ParsedModuleSet, analys
     retained_head = tuple((module for module in head_modules if module.resolved_file_path not in added_or_untracked_resolved and within_analysis_roots_text(module.resolved_file_path)))
     overlay: dict[str, str] = {abs_text: base_sources[rel] for rel in git_changes.restore_from_base if not (not within_analysis_roots_text((abs_text := os.fspath((abs_path := (resolved_root / rel).resolve())))) or not source_policy.allows_file_path(abs_path))}
     return ParsedModuleSet.of(retained_head) if not overlay else ParsedModuleSet.of(ParsedModuleSourceProjection(modules=retained_head, source_overlay_by_file_path=overlay, analysis_roots=analysis_roots, persist_cache=True).projected_modules)
-
 def _cross_subpackage_edge(source_module: str, target_module: str) -> str | None:
     if not target_module or target_module.partition('.')[0] != (root_package := source_module.partition('.')[0]): return None
     source_subpackage = top_subpackage(source_module)
     target_subpackage = top_subpackage(target_module)
     return None if source_subpackage == root_package or target_subpackage == root_package or target_subpackage == source_subpackage else f'{source_subpackage} -> {target_subpackage}'
-
 def _cross_subpackage_edges_in_module(module: ParsedModule) -> frozenset[str]:
     edges: set[str] = set()
     index = module.syntax_index
     for _, import_node in index.indexed_nodes_of_type(ast.Import): edges.update((edge for alias in import_node.names if (edge := _cross_subpackage_edge(module.module_name, alias.name)) is not None))
     edges.update((edge for _, import_from_node in index.indexed_nodes_of_type(ast.ImportFrom) if import_from_node.level == 0 and (edge := _cross_subpackage_edge(module.module_name, import_from_node.module or '')) is not None))
     return frozenset(edges)
-
 def _edges_absent_from_untouched_subpackages(candidate_edges: frozenset[str], modules: ParsedModuleSet, target_paths: frozenset[str]) -> tuple[str, ...]:
     if not candidate_edges: return ()
     source_subpackages = frozenset((edge.partition(' -> ')[0] for edge in candidate_edges))
@@ -487,7 +525,6 @@ def _edges_absent_from_untouched_subpackages(candidate_edges: frozenset[str], mo
         remaining.difference_update(_cross_subpackage_edges_in_module(module))
         if not remaining: return ()
     return tuple(sorted(remaining))
-
 def _measure_changed_modules(modules: ParsedModuleSet, target_paths: frozenset[str]) -> tuple[int, int, int, frozenset[str]]:
     class_defs = none_checks = type_checks = 0
     edges: set[str] = set()
@@ -509,7 +546,6 @@ def _measure_changed_modules(modules: ParsedModuleSet, target_paths: frozenset[s
             elif isinstance(node, ast.ImportFrom) and node.level == 0:
                 if (edge := _cross_subpackage_edge(mod_name, node.module or '')) is not None: edges.add(edge)
     return (class_defs, none_checks, type_checks, frozenset(edges))
-
 @dataclass(frozen=True)
 class StructuralCouplingDelta(CodeSizeDelta):
     none_check_delta: int = 0
@@ -539,10 +575,7 @@ class StructuralCouplingDelta(CodeSizeDelta):
         if relocation_signals:
             out.append('Proxy check: ' + '; '.join(relocation_signals) + ' — verify this couples real shared states at their owning type/mixin instead of relocating checks into wrappers or coupling unrelated packages.')
         return tuple(out)
-
-
 def _line_overlaps_changed(start: int, stop: int, changed_lines: frozenset[int], whole_file: bool) -> bool: return True if whole_file else any((start <= line <= stop for line in changed_lines))
-
 def _touched_symbol_existing_findings(unchanged_findings: Sequence[RefactorFinding], head_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str]) -> tuple[RefactorFinding, ...]:
     if not unchanged_findings: return ()
     needed_whole: set[str] = set()
@@ -572,7 +605,6 @@ def _touched_symbol_existing_findings(unchanged_findings: Sequence[RefactorFindi
         if not (changed_lines := changed_lines_by_file.get(rel_path)): continue
         if loc.line in changed_lines or any((start <= loc.line <= stop for start, stop in touched_spans_by_file.get(rel_path, ()))): matched.append(finding)
     return tuple(matched)
-
 @dataclass(frozen=True)
 class TouchedClassFamilyContext(DataclassJsonReport):
     location: SourceLocation
@@ -589,11 +621,9 @@ class TouchedClassFamilyContext(DataclassJsonReport):
         if self.repeated_sibling_methods: parts.append('repeated_sibling_methods=[' + ', '.join(self.repeated_sibling_methods[:6]) + ']')
         if self.unrooted_peers: parts.append('unrooted_peers=[' + ', '.join(self.unrooted_peers[:4]) + ']')
         return '- ' + ' | '.join(parts)
-
 def _format_callout_preview(items: Sequence[str], *, limit: int=8) -> str:
     preview = ', '.join(items[:limit])
     return f'{preview} (+{len(items) - limit} more)' if len(items) > limit else preview
-
 @dataclass(frozen=True)
 class SiblingSweepCallout(DataclassJsonReport, ABC):
     @property
@@ -603,7 +633,6 @@ class SiblingSweepCallout(DataclassJsonReport, ABC):
     def severity_prefix(self) -> str: return '[BLOCKING] ' if self.blocks_fail_on_new else '[advisory] '
     @abstractmethod
     def render_callout_lines(self) -> tuple[str, ...]: ...
-
 @dataclass(frozen=True)
 class PartialFamilySweepCallout(SiblingSweepCallout):
     base_name: str
@@ -623,17 +652,13 @@ class PartialFamilySweepCallout(SiblingSweepCallout):
         if self.untouched_missing: lines.append('  - untouched siblings missing touched/hoisted method(s): ' + _format_callout_preview(self.untouched_missing))
         if self.remaining_implementation_copies: lines.append("  - unchanged implementations matching the touched family's head or baseline AST: " + _format_callout_preview(self.remaining_implementation_copies))
         return tuple(lines)
-
 PartialBaseClusterCallout = declare_record('PartialBaseClusterCallout', [('shared_bases', 'tuple[str, ...]'), ('touched_count', 'int'), ('total_count', 'int'), ('untouched_peers', 'tuple[str, ...]'), ('header_touched', 'bool', False)], _bases=(SiblingSweepCallout,), namespace={'blocks_fail_on_new': property(lambda self: self.touched_count >= 2 or self.header_touched), 'render_callout_lines': lambda self: (f"- {self.severity_prefix}Base cluster `[{', '.join(self.shared_bases)}]`: touched {self.touched_count}/{self.total_count} concrete class(es)", f'  - untouched cluster peers: {_format_callout_preview(self.untouched_peers)}')})
 PartialTemplateHelperSweepCallout = declare_record('PartialTemplateHelperSweepCallout', [('package_name', 'str'), ('added_helpers', 'tuple[str, ...]'), ('untouched_template_sites', 'tuple[str, ...]')], _bases=(SiblingSweepCallout,), namespace={'blocks_fail_on_new': ConstantProperty[bool](True), 'render_callout_lines': lambda self: (f"- {self.severity_prefix}Package `{self.package_name}` added template helper(s) [{', '.join((f'`{h}`' for h in self.added_helpers[:4]))}] while {len(self.untouched_template_sites)} untouched sibling site(s) still hold inline templates", '  - untouched inline template sites: ' + _format_callout_preview(self.untouched_template_sites))})
-
 def _concrete_non_test_descendants(base_symbol: str, class_index: CompactClassFamilyIndex) -> tuple[CompactIndexedClass, ...]:
     result: list[CompactIndexedClass] = [decl for desc in class_index.descendant_symbols(base_symbol) if not ((decl := class_index.classes_by_symbol.get(desc)) is None or class_index.is_effectively_abstract(desc) or PythonSourcePathPolicy.is_test_path(Path(decl.file_path)))]
     result.sort(key=lambda item: (item.file_path, item.line, item.symbol))
     return tuple(result)
-
 def _concrete_descendant_count(base_symbol: str, class_index: CompactClassFamilyIndex) -> int: return len(_concrete_non_test_descendants(base_symbol, class_index))
-
 def _primary_repo_base(decl: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> CompactIndexedClass | None:
     candidates: list[CompactIndexedClass] = []
     seen: set[str] = set()
@@ -644,9 +669,7 @@ def _primary_repo_base(decl: CompactIndexedClass, class_index: CompactClassFamil
     for candidate in candidates:
         if _concrete_descendant_count(candidate.symbol, class_index) >= 2: return candidate
     return candidates[0] if candidates else None
-
 def _compact_class_family_index_for_modules(modules: ParsedModuleSet) -> CompactClassFamilyIndex: return CompactClassFamilyIndex.from_modules(modules.modules)
-
 class _HeadClassFamilyIndexHolder:
     def __init__(self, head_modules: ParsedModuleSet) -> None:
         self._head_modules = head_modules
@@ -661,7 +684,6 @@ class _HeadClassFamilyIndexHolder:
             )
         return self._built[0]
     def release(self) -> None: self._built = ()
-
 def _has_touched_non_test_class(head_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str]) -> bool:
     for parsed in head_modules:
         rel_path = relative_posix_path(parsed.file_path, repo_root)
@@ -671,7 +693,6 @@ def _has_touched_non_test_class(head_modules: ParsedModuleSet, *, repo_root: Pat
         for _idx, node in parsed.syntax_index.indexed_nodes_of_type(ast.ClassDef):
             if _line_overlaps_changed(node.lineno, node.end_lineno or node.lineno, changed_lines, is_whole): return True
     return False
-
 def _build_touched_family_contexts(head_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str], class_index_holder: _HeadClassFamilyIndexHolder) -> tuple[TouchedClassFamilyContext, ...]:
     if not head_modules or not _has_touched_non_test_class(head_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files): return ()
     class_index = class_index_holder.index()
@@ -711,7 +732,6 @@ def _build_touched_family_contexts(head_modules: ParsedModuleSet, *, repo_root: 
         unrooted_peers = tuple((f"{peer.qualname} ({', '.join(shared[:3])})" for peer, shared in find_parallel_unrooted_peers(decl, class_index)[:4]))
         contexts.append(TouchedClassFamilyContext(location=SourceLocation(rel_path, decl.line, decl.qualname), mro_length=mro_length, direct_bases=decl.declared_base_names, primary_base=primary_base_name, sibling_count=sibling_count, repeated_sibling_methods=repeated_methods, unrooted_peers=unrooted_peers))
     return tuple(contexts)
-
 def _class_method_line_spans(module: ParsedModule) -> dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]]:
     spans_by_class: dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]] = {}
     for node in ClassDefinition.within(ast.walk(module.module)):
@@ -725,13 +745,11 @@ def _class_method_line_spans(module: ParsedModule) -> dict[tuple[int, str], dict
         spans_by_class[node.lineno, node.name] = method_spans
         spans_by_class[cls_start, node.name] = method_spans
     return spans_by_class
-
 def _class_overlaps_diff(decl: CompactIndexedClass, rel_by_file_path: dict[str, str], changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str]) -> tuple[bool, frozenset[int], bool]:
     if (rel_path := rel_by_file_path.get(decl.file_path)) is None: return (False, frozenset(), False)
     is_whole = rel_path in whole_files
     changed_lines = changed_lines_by_file.get(rel_path, frozenset())
     return (False, frozenset(), False) if not is_whole and (not changed_lines) else (_line_overlaps_changed(decl.line, decl.end_line if decl.end_line else decl.line, changed_lines, is_whole), changed_lines, is_whole)
-
 def _build_partial_base_cluster_callouts(class_index: CompactClassFamilyIndex, *, repo_root: Path, rel_by_file_path: dict[str, str], changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str], relocated: _RelocatedSymbols | None=None) -> tuple[PartialBaseClusterCallout, ...]:
     by_base_key: dict[tuple[str, ...], list[CompactIndexedClass]] = defaultdict(list)
     for decl in class_index.classes_by_symbol.values():
@@ -755,15 +773,12 @@ def _build_partial_base_cluster_callouts(class_index: CompactClassFamilyIndex, *
         if touched_count == 0 or not untouched: continue
         callouts.append(PartialBaseClusterCallout(shared_bases=tuple((class_index.classes_by_symbol[sym].simple_name if sym in class_index.classes_by_symbol else sym.rsplit('.', 1)[-1] for sym in base_key)), touched_count=touched_count, total_count=len(cluster), untouched_peers=tuple(untouched), header_touched=header_touched))
     return tuple(callouts)
-
 def _template_owner_class_symbol(symbol: str, class_index: CompactClassFamilyIndex) -> str:
     owner, _, _ = symbol.rpartition('.')
     return owner if owner in class_index.classes_by_symbol else ''
-
 def _matches_added_template_helper(untouched_block: TemplateBlockRecord, added_entries: Sequence[tuple[str, TemplateBlockRecord, str]], class_index: CompactClassFamilyIndex) -> bool:
     untouched_owner = _template_owner_class_symbol(untouched_block.location.symbol, class_index)
     return any((added_block.shares_structure_with(untouched_block) for _, added_block, added_owner in added_entries if not not (True if not added_owner or not untouched_owner or added_owner == untouched_owner else bool({added_owner, *class_index.ancestor_symbols(added_owner)} & {untouched_owner, *class_index.ancestor_symbols(untouched_owner)} & class_index.classes_by_symbol.keys()))))
-
 def _build_partial_template_helper_callouts(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_file_set: frozenset[str], class_index_holder: _HeadClassFamilyIndexHolder, relocated: _RelocatedSymbols | None=None) -> tuple[PartialTemplateHelperSweepCallout, ...]:
     if not changed_file_set or not head_modules or (not (changed_head := [mod for mod in head_modules.modules if relative_posix_path(mod.file_path, repo_root) in changed_file_set and (not PythonSourcePathPolicy.is_test_path(Path(mod.file_path)))])):
         return ()
@@ -803,7 +818,6 @@ def _build_partial_template_helper_callouts(head_modules: ParsedModuleSet, base_
         if untouched_sites:
             callouts.append(PartialTemplateHelperSweepCallout(package_name=pkg, added_helpers=tuple(dict.fromkeys((short_sym for short_sym, _ in helper_blocks))), untouched_template_sites=tuple(untouched_sites)))
     return tuple(callouts)
-
 def _method_owned_by_stricter_ancestor(base_sym: str, method_name: str, touching_syms: frozenset[str], class_index: CompactClassFamilyIndex, declared_by_sym: Mapping[str, frozenset[str]]) -> bool:
     if not touching_syms or base_sym in touching_syms: return False
     if all((any((sub_sym != sym or _concrete_descendant_count(sub_sym, class_index) >= 1 for sub_sym in (sym, *class_index.ancestor_symbols(sym)) if not (sub_sym == base_sym or sub_sym not in class_index.classes_by_symbol or base_sym not in class_index.ancestor_symbols(sub_sym) or (method_name not in declared_by_sym.get(sub_sym, frozenset()))))) for sym in touching_syms)):
@@ -815,7 +829,6 @@ def _method_owned_by_stricter_ancestor(base_sym: str, method_name: str, touching
         common &= {sym, *class_index.ancestor_symbols(sym)}
         if not common: return False
     return any((method_name in declared_by_sym.get(sub_sym, frozenset()) or _concrete_descendant_count(sub_sym, class_index) >= 2 for sub_sym in common if not (sub_sym == base_sym or sub_sym not in class_index.classes_by_symbol or base_sym not in class_index.ancestor_symbols(sub_sym))))
-
 def _concrete_inherited_methods_under_base(sib_sym: str, base_sym: str, class_index: CompactClassFamilyIndex, concrete_declared_by_sym: Mapping[str, frozenset[str]]) -> frozenset[str]:
     inherited: set[str] = set()
     abstract_seen: set[str] = set()
@@ -834,10 +847,8 @@ def _concrete_inherited_methods_under_base(sib_sym: str, base_sym: str, class_in
         if anc_sym == base_sym or base_sym in class_index.ancestor_symbols(anc_sym): inherited.update(concrete_declared_by_sym.get(anc_sym, frozenset()).difference(abstract_seen))
         elif anc_sym in base_ancestors: inherited.update(concrete_declared_by_sym.get(anc_sym, frozenset()).difference(abstract_seen).difference(base_abstract))
     return frozenset(inherited)
-
 def _untouched_sibling_matching_methods(family_methods: Sequence[str], sib_names: frozenset[str], base_abstract: frozenset[str], sibling_touched_methods: frozenset[str], binding_fixed_methods: dict[str, str], sib_bindings: dict[str, str]) -> list[str]:
     return [name for name in family_methods if not (name not in sib_names or (name in base_abstract and name not in sibling_touched_methods)) if not ((fixed_kind := binding_fixed_methods.get(name)) is not None and sib_bindings.get(name) == fixed_kind)]
-
 class _FamilyImplementationIndex:
     def __init__(self, modules: ParsedModuleSet) -> None:
         self.modules = {module.file_path: module for module in modules}
@@ -859,7 +870,6 @@ class _FamilyImplementationIndex:
             method_node = self._methods_by_path[path].get(key)
             digests[key] = None if method_node is None or _no_op(method_node) else _ast_node_digest(method_node)
         return digests[key]
-
 def _build_partial_family_sweep_callouts(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str], changed_file_set: frozenset[str], class_index_holder: _HeadClassFamilyIndexHolder, relocated: _RelocatedSymbols | None=None) -> tuple[SiblingSweepCallout, ...]:
     template_callouts = _build_partial_template_helper_callouts(head_modules, base_modules, repo_root=repo_root, changed_file_set=changed_file_set, class_index_holder=class_index_holder, relocated=relocated)
     if not head_modules or not _has_touched_non_test_class(head_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files): return template_callouts
@@ -969,7 +979,6 @@ def _build_partial_family_sweep_callouts(head_modules: ParsedModuleSet, base_mod
     callouts.extend(_build_partial_base_cluster_callouts(class_index, repo_root=repo_root, rel_by_file_path=rel_by_file_path, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files, relocated=relocated))
     callouts.extend(template_callouts)
     return tuple(callouts)
-
 def resolve_detector_ids_for_class_tokens(raw_tokens: Sequence[str], *, config: DetectorConfig | None=None) -> tuple[str, ...]:
     if not (tokens := [piece.strip() for raw in raw_tokens for piece in raw.split(',') if piece.strip()]): return ()
     all_detectors = default_detector_types_for_analysis()
@@ -992,9 +1001,7 @@ def resolve_detector_ids_for_class_tokens(raw_tokens: Sequence[str], *, config: 
                 resolved.append(det_id)
     if unknown: raise DiffBaseArgumentError('unknown pattern/detector class token(s): ' + ', '.join((repr(item) for item in unknown)) + ' (pass e.g. P37, P24, P14, or a detector_id like family_flattened)')
     return tuple(sorted(resolved))
-
 _EMPTY_FRONTIER = RefactorPlanFrontier.from_plans(())
-
 @dataclass(frozen=True)
 class ClassCompleteAuditReport(DataclassJsonReport):
     checked_detector_ids: tuple[str, ...]
@@ -1020,7 +1027,6 @@ class ClassCompleteAuditReport(DataclassJsonReport):
     def format_standalone_markdown(self) -> str:
         classes = ', '.join(self.checked_detector_ids) if self.checked_detector_ids else 'none'
         return '\n'.join([f'# Class-complete check ({classes})', '', f"Status: {('FAILED' if self.survivors else 'PASSED')} | Survivors: {len(self.survivors)} | Wall: {self.audit_seconds:.2f}s", *self.format_markdown_lines()])
-
 def _run_class_complete_audit_on_modules(head_modules: ParsedModuleSet, *, detector_ids: Sequence[str], config: DetectorConfig, repo_root: Path, analysis_roots: tuple[Path, ...]=(), analysis_cache_dir: Path | None=None, analysis_workers: int=1, source_policy: PythonSourcePathPolicy | None=None) -> ClassCompleteAuditReport:
     t_audit = time.perf_counter()
     if not (target_ids := tuple(dict.fromkeys(detector_ids))) or not head_modules: return ClassCompleteAuditReport(checked_detector_ids=target_ids, survivors=(), audit_seconds=round(time.perf_counter() - t_audit, 3))
@@ -1030,7 +1036,6 @@ def _run_class_complete_audit_on_modules(head_modules: ParsedModuleSet, *, detec
     def _sort_key(finding: RefactorFinding) -> tuple[str, str, int, str]: return (finding.detector_id, loc.file_path if (loc := finding.primary_evidence) is not None else '', loc.line if loc is not None else 0, finding.summary)
     survivors.sort(key=_sort_key)
     return ClassCompleteAuditReport(checked_detector_ids=target_ids, survivors=tuple(survivors), audit_seconds=round(time.perf_counter() - t_audit, 3))
-
 def run_class_zero_audit(requested_paths: Sequence[Path], *, target_class_tokens: Sequence[str], config: DetectorConfig, source_policy: PythonSourcePathPolicy, cache_dir: Path | None, use_parse_cache: bool, auto_context_root: bool, context_roots: Sequence[Path]=()) -> ClassCompleteAuditReport:
     detector_ids = resolve_detector_ids_for_class_tokens(target_class_tokens, config=config)
     anchor = (ExecutionWorkingDirectory.resolve(requested_paths[0]) if requested_paths else ExecutionWorkingDirectory.current()).resolve()
@@ -1040,10 +1045,8 @@ def run_class_zero_audit(requested_paths: Sequence[Path], *, target_class_tokens
     scope = AnalysisPathScope.from_requested_roots(tuple(requested_paths), tuple(context_roots), auto_context=auto_context_root)
     with ScanCache.isolated_scope(), InstalledModule.cached_for_parse_cache(parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache, scanned=scope.analysis_roots[0]):
         return _run_class_complete_audit_on_modules(parse_python_module_roots(scope.analysis_roots, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy), detector_ids=detector_ids, config=config, repo_root=repo_root)
-
 UnverifiedZeroCallerCandidate = declare_record('UnverifiedZeroCallerCandidate', [('location', 'str'), ('symbol', 'str'), ('scanned_module_count', 'int')], _bases=(DataclassJsonReport,))
 UncoveredContextRootDetail = declare_record('UncoveredContextRootDetail', [('root', 'str'), ('relation', 'str'), ('triggered_by', 'tuple[str, ...]'), ('suggested_with', 'str'), ('reason', 'str')], _bases=(DataclassJsonReport,))
-
 @dataclass(frozen=True)
 class RelatedUneditedBatchCallout(DataclassJsonReport):
     relation: str
@@ -1060,13 +1063,11 @@ class RelatedUneditedBatchCallout(DataclassJsonReport):
         if self.caller_files: lines.append(f'  callers ({len(self.caller_files)}): {_format_callout_preview(self.caller_files, limit=6)}')
         if self.preview_command: lines.append(f'  preview: `{self.preview_command}`')
         return tuple(lines)
-
 def _rel_posix(file_path: str, repo_root: Path) -> str:
     if (path := Path(file_path)).is_absolute():
         try: return path.resolve().relative_to(repo_root.resolve()).as_posix()
         except ValueError: return path.as_posix()
     return path.as_posix()
-
 def _resolve_batch_caller_files(batch_files: tuple[str, ...], *, repo_root: Path, head_import_graph: SourceModuleImportGraph) -> tuple[str, ...]:
     batch_set = set(batch_files)
     batch_modules: set[str] = set()
@@ -1078,7 +1079,6 @@ def _resolve_batch_caller_files(batch_files: tuple[str, ...], *, repo_root: Path
     if not batch_modules: return ()
     caller_files: set[str] = {caller_rel for importer_mod, imported_mods in head_import_graph.import_edges_by_module.items() if not (importer_mod in batch_modules or not imported_mods & batch_modules) if (source_file := head_import_graph.unique_source_file_for_module_name(importer_mod)) is not None if (caller_rel := _rel_posix(source_file.file_path, repo_root)) not in batch_set}
     return tuple(sorted(caller_files))
-
 def _build_next_related_unedited_batch(*, unchanged_findings: Sequence[RefactorFinding], gone_findings: Sequence[RefactorFinding], changed_files: Sequence[str], touched_family_contexts: Sequence[TouchedClassFamilyContext], head_import_graph: SourceModuleImportGraph, repo_root: Path) -> RelatedUneditedBatchCallout | None:
     if not (changed_set := {_rel_posix(fp, repo_root) for fp in changed_files}) or not unchanged_findings: return None
     resolved_detectors = {finding.detector_id for finding in gone_findings}
@@ -1115,7 +1115,6 @@ def _build_next_related_unedited_batch(*, unchanged_findings: Sequence[RefactorF
     caller_files = _resolve_batch_caller_files(batch_files, repo_root=repo_root, head_import_graph=head_import_graph)
     preview_command = f"nra fix {' '.join(batch_files)} --detector {detector_id}" if len(batch_files) <= 4 else f'nra fix --frontier --detector {detector_id} {pkg_dir}' if pkg_dir and pkg_dir != '.' else f'nra fix --frontier --detector {detector_id} .'
     return RelatedUneditedBatchCallout(relation=top_relation, detector_id=detector_id, scope_label=pkg_dir or '.', finding_count=len(items), estimated_loc=est_loc, file_paths=batch_files, symbols=symbols, caller_files=caller_files, preview_command=preview_command)
-
 @dataclass(frozen=True)
 class DiffBaseReport(DataclassJsonReport):
     base_ref: str
@@ -1282,9 +1281,7 @@ class DiffBaseReport(DataclassJsonReport):
                         lines.append(_fix_line(finding, frontier=self.refactor_frontier))
             lines.extend(format_compact_new_summary(structural_sorted, type_groups))
         return '\n'.join(lines)
-
 def _estimated_removable_loc(finding: RefactorFinding) -> int: return finding.metrics.estimated_removable_loc()
-
 def _class_subclass_counts(modules: Iterable[ParsedModule]) -> dict[str, int]:
     counts: dict[str, int] = {}
     defined: set[str] = set()
@@ -1296,7 +1293,6 @@ def _class_subclass_counts(modules: Iterable[ParsedModule]) -> dict[str, int]:
                 if isinstance((base_node := (base.value if isinstance(base, ast.Subscript) else base)), ast.Name): counts[base_node.id] = counts.get(base_node.id, 0) + 1
                 elif isinstance(base_node, ast.Attribute): counts[base_node.attr] = counts.get(base_node.attr, 0) + 1
     return {name: counts.get(name, 0) for name in defined}
-
 def _split_unlocked_cascade_findings(new_findings: tuple[RefactorFinding, ...], gone_findings: tuple[RefactorFinding, ...], *, base_modules: Iterable[ParsedModule], head_modules: Iterable[ParsedModule]) -> tuple[tuple[RefactorFinding, ...], tuple[RefactorFinding, ...]]:
     if not gone_findings or not any((finding.pattern_id is PatternId.SINGLE_CONSUMER_MIXIN for finding in new_findings)): return (new_findings, ())
     base_counts = _class_subclass_counts(base_modules)
@@ -1309,12 +1305,10 @@ def _split_unlocked_cascade_findings(new_findings: tuple[RefactorFinding, ...], 
             continue
         remaining_new.append(finding)
     return (tuple(remaining_new), tuple(cascades))
-
 def _finding_line(finding: RefactorFinding) -> str:
     loc = finding.primary_evidence
     est_loc = _estimated_removable_loc(finding)
     return f"- [{finding.detector_id}]{(f' (~{est_loc} LOC)' if est_loc > 0 else '')} `{(f'{loc.file_path}:{loc.line}' if loc is not None else '')}` {finding.title} — {finding.summary}"
-
 def finding_leverage_sort_key(finding: RefactorFinding) -> tuple[int, int, int, int, int, str, str]:
     micro_tier = 1 if is_low_leverage_micro_finding(finding) else 0
     est_loc = _estimated_removable_loc(finding)
@@ -1322,7 +1316,6 @@ def finding_leverage_sort_key(finding: RefactorFinding) -> tuple[int, int, int, 
     has_codemod = finding.detector_id in codemod_detector_ids() and FixAnchor.of_finding(finding) is not None
     primary = finding.primary_evidence
     return (micro_tier, -est_loc, -files, -len(finding.evidence), 0 if has_codemod else 1, finding.detector_id, f'{primary.file_path}:{primary.line}' if primary is not None else '')
-
 def _compute_autofix_plan_coverage(*, gone_findings: Sequence[RefactorFinding], remaining_findings: Sequence[RefactorFinding]) -> AutoFixPlanCoverage | None:
     covered_ids = codemod_detector_ids()
     gone_autofix = [finding for finding in gone_findings if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None]
@@ -1333,14 +1326,12 @@ def _compute_autofix_plan_coverage(*, gone_findings: Sequence[RefactorFinding], 
             seen_remaining.add(finding.stable_id)
             remaining_autofix.append(finding)
     return None if (total := (len(gone_autofix) + len(remaining_autofix))) == 0 else AutoFixPlanCoverage(gone_autofix_count=len(gone_autofix), remaining_autofix_count=len(remaining_autofix), total_autofix_count=total, remaining_autofix_files=tuple(sorted({loc.file_path for finding in remaining_autofix for loc in finding.evidence})))
-
 def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
     covered_ids = codemod_detector_ids()
     if not (covered := [finding for finding in findings if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None]): return None
     total_sites = sum((len(finding.evidence) for finding in covered))
     unique_files = sorted({loc.file_path for finding in covered for loc in finding.evidence})
     return None if len(covered) <= 1 and total_sites <= 1 else f"BULK PLAN (1 command -> -{len(covered)} findings, {total_sites} sites across {len(unique_files)} file(s)): `nra fix {(' '.join(unique_files) if 0 < len(unique_files) <= 4 else '.')} --apply --drop-failing`"
-
 def _touched_file_recipes_callout(findings: Sequence[RefactorFinding], *, frontier: RefactorPlanFrontier=_EMPTY_FRONTIER) -> str | None:
     covered_ids = codemod_detector_ids()
     if not (covered := [finding for finding in findings if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None and (not frontier.is_assessed_unproved(finding))]): return None
@@ -1349,7 +1340,6 @@ def _touched_file_recipes_callout(findings: Sequence[RefactorFinding], *, fronti
     breakdown = ', '.join((f'{det} x{cnt}' for det, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:4]))
     unique_files = sorted({loc.file_path for finding in covered for loc in finding.evidence})
     return f"TOUCHED-FILE RECIPES: {len(covered)} deterministic auto-fixable finding(s) in touched files ({breakdown}) -> `nra fix {(' '.join(unique_files) if 0 < len(unique_files) <= 4 else '.')} --apply --drop-failing`"
-
 def _fix_line(finding: RefactorFinding, *, frontier: RefactorPlanFrontier=_EMPTY_FRONTIER) -> str:
     sites = len(finding.evidence)
     files = len({loc.file_path for loc in finding.evidence})
@@ -1360,12 +1350,9 @@ def _fix_line(finding: RefactorFinding, *, frontier: RefactorPlanFrontier=_EMPTY
         reason = frontier.refusal_summary_for(finding)
         return f"  fix [design lead — {scope}]: manual overhaul required — 1-command codemod skipped, not a design veto{(f' ({reason})' if reason else '')}; trace callers and factor at the owning class/module (internal signatures/call sites can change or be removed)"
     return f"  fix [{(f'1-command global refactor — {scope}' if sites > 1 or files > 1 else '1-command refactor')}]: `{anchor.command()}` (preview, then add `--apply`)"
-
 def _build_diff_refactor_frontier(actionable_findings: tuple[RefactorFinding, ...], repo_root: Path, *, head_modules: ParsedModuleSet, query_index: RepositoryQueryIndex | None=None, analysis_cache_dir: Path | None=None, prove_recipes: bool=True) -> RefactorPlanFrontier:
     return RefactorPlanFrontier.from_plans(()) if not (unique_findings := list({finding.stable_id: finding for finding in actionable_findings}.values())) else RefactorPlanFrontier.from_source_context(unique_findings, build_refactor_plans(unique_findings, repo_root), repo_root, modules=head_modules, query_index=query_index, analysis_cache_dir=analysis_cache_dir, prove_recipes=prove_recipes, unification_candidates=())
-
 def _has_untouched_evidence(finding: RefactorFinding, changed_files: frozenset[str]) -> bool: return any((loc.file_path not in changed_files for loc in finding.evidence))
-
 def _filter_surviving_cross_file_gone_findings(gone_findings: tuple[RefactorFinding, ...], head_modules: ParsedModuleSet, *, config: DetectorConfig, repo_root: Path, changed_files: frozenset[str], analysis_roots: tuple[Path, ...]=(), analysis_cache_dir: Path | None=None, analysis_workers: int=1, source_policy: PythonSourcePathPolicy | None=None) -> tuple[tuple[RefactorFinding, ...], int]:
     if not gone_findings or not head_modules or (not (cross_file_detector_ids := frozenset((finding.detector_id for finding in gone_findings if _has_untouched_evidence(finding, changed_files))))) or (not (selected_detectors := tuple((detector_type for detector_type in config.selected_detector_types(default_detector_types_for_analysis()) if detector_type.effective_detector_id() in cross_file_detector_ids)))):
         return (gone_findings, 0)
@@ -1383,9 +1370,7 @@ def _filter_surviving_cross_file_gone_findings(gone_findings: tuple[RefactorFind
         if _has_untouched_evidence(finding, changed_files) and _finding_delta_key(finding) in surviving_keys: surviving_unchanged += 1
         else: retained.append(finding)
     return (tuple(retained), surviving_unchanged)
-
 _LocatedGateFinding = declare_record('_LocatedGateFinding', [('location', 'SourceLocation')], _bases=(DiffGateFinding,), namespace={'evidence': property(lambda self: (self.location,))})
-
 @dataclass(frozen=True)
 class NewTopLevelImportCycle(_LocatedGateFinding):
     importer: str
@@ -1402,7 +1387,6 @@ class NewTopLevelImportCycle(_LocatedGateFinding):
     @property
     def summary(self) -> str:
         return f'`{self.importer}` adds a top-level import closing a runtime import cycle: `{self.cycle_text}`. {init_layering}{self.cut_note}' if (init_layering := _package_init_cycle_layering_advice(self.cycle_text)) is not None else f'`{self.importer}` adds a top-level import closing a runtime import cycle: `{self.cycle_text}`. Cut the cycle by moving shared declarations below both modules instead of hoisting a cycle-closing import.{self.cut_note}'
-
 def _package_init_cycle_layering_advice(cycle_text: str) -> str | None:
     if len((nodes := [part.strip() for part in cycle_text.split('->') if part.strip()])) < 3: return None
     for pkg, high_mod in zip(nodes, nodes[1:]):
@@ -1410,10 +1394,8 @@ def _package_init_cycle_layering_advice(cycle_text: str) -> str | None:
         if (other_pkg := (other_nodes[0].rpartition('.')[0] or other_nodes[0])) == pkg.rpartition('.')[0]: other_pkg = other_nodes[0]
         return f'`{high_mod}` sits above `{other_pkg}` which depends on `{pkg}` — move `{high_mod}` out of `{pkg}` into a subpackage above `{{{pkg}, {other_pkg}}}` rather than exporting it from `{pkg}/__init__.py`.'
     return None
-
 ZeroCallerCapabilityMethod = declare_record('ZeroCallerCapabilityMethod', [('text', 'str')], _bases=(_LocatedGateFinding,), namespace={'pattern_id': PatternId.ZERO_CALLER_CAPABILITY_METHOD, 'detector_id': 'zero_caller_capability_method', 'title': 'Diff introduces a zero-caller suitcase capability method', 'why': 'Adding a public method on a capability/policy/mixin class with zero external callers leaves an unused suitcase alongside existing free functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10).', 'capability_gap': 'wire at least one live consumer to the capability method and delete any parallel copy', 'relation_context': 'new public non-override capability method added in changed file with 0 external callers', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'summary': AliasProperty[str]('text')})
 DuplicateDomainTypeFactory = declare_record('DuplicateDomainTypeFactory', [('domain_location', 'SourceLocation'), ('producer', 'str'), ('return_name', 'str'), ('domain_symbol', 'str'), ('factory_list', 'str')], _bases=(_LocatedGateFinding,), namespace={'pattern_id': PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY, 'detector_id': 'duplicate_domain_type_factory', 'title': "Diff introduces a consumer factory duplicating an owned domain type's factories", 'why': 'Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) inside a new consumer factory when that type already owns parametric `@classmethod` factories duplicates construction authority and hardcodes parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7).', 'capability_gap': "call or hoist onto the domain type's own `@classmethod` factory family", 'relation_context': 'new consumer function/method returning an owned domain type via direct construction or `.parse` despite existing `@classmethod` factories', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'evidence': property(lambda self: (self.location, self.domain_location)), 'summary': property(lambda self: f'`{self.producer}` introduces a new producer returning `{self.return_name}` via direct construction/`.parse`, while `{self.domain_symbol}` already owns structured `@classmethod` factories ({self.factory_list}); reuse or hoist onto `{self.return_name}` instead of adding a consumer-side copy (IMPL-12 / TIME-7).')})
-
 def _newly_introduced_top_level_cycle_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_files: Sequence[str], head_graph: SourceModuleImportGraph | None=None, base_graph: SourceModuleImportGraph | None=None) -> tuple[RefactorFinding, ...]:
     if not head_modules or not changed_files: return ()
     resolved_root = repo_root.resolve()
@@ -1449,7 +1431,6 @@ def _newly_introduced_top_level_cycle_findings(head_modules: ParsedModuleSet, ba
         cut_note = (f' Symbol graph: {sym_graph.classify_file_scc(item.cycle).summary_line()}.' if sym_graph is not None else '') + (' Cheapest cut edge(s): ' + '; '.join((edge.format_prescription() for edge in cut_edges)) + '.' if cut_edges else '')
         findings.append(NewTopLevelImportCycle(location=SourceLocation(rel_path, item.lineno, item.importer), importer=item.importer, cycle_text=cycle_text, cut_note=cut_note).finding())
     return tuple(findings)
-
 @dataclass(frozen=True)
 class TypeAnnotationWideningEscape(_LocatedGateFinding):
     record: TypeWideningRecord
@@ -1465,7 +1446,6 @@ class TypeAnnotationWideningEscape(_LocatedGateFinding):
     def summary(self) -> str:
         rec = self.record
         return f"`{rec.symbol_key}` ({rec.slot_label}) widened `{rec.before_type}` -> `{rec.after_type}`. Do not erase concrete types to `object`/`Any` to dodge an import or stratum error — relocate the field/method to its owning upper layer or legal stratum first, and only introduce a typed Protocol/ABC seam if lower layers also consume it.{(f' {rec.relocation_hint}' if rec.relocation_hint else '')}"
-
 @dataclass(frozen=True)
 class UncompressedHierarchySplit(_LocatedGateFinding):
     record: UncompressedHierarchySplitRecord
@@ -1482,7 +1462,6 @@ class UncompressedHierarchySplit(_LocatedGateFinding):
         rec = self.record
         d = rec.size_delta
         return f"Added class(es) {', '.join((f'`{name}`' for name in rec.added_class_names[:4]))} (classes {d.class_delta:+d}, net LOC {d.loc_delta:+d}, net AST {d.ast_node_delta:+d}) while clearing low-MDL finding(s) [{', '.join(rec.cleared_detectors[:4])}]. Do not proliferate intermediate classes to farm GONE ticks — delete the unused hook or collapse a positive-MDL family from HIGH-LEVERAGE REFACTOR FRONTIER.{rec.format_collapse_hint()}"
-
 @dataclass(frozen=True)
 class GeneralizationTax(_LocatedGateFinding):
     record: GeneralizationTaxRecord
@@ -1498,7 +1477,6 @@ class GeneralizationTax(_LocatedGateFinding):
     def summary(self) -> str:
         rec = self.record
         return f'Added `{rec.symbol}` ({rec.abstraction_kind}, {rec.class_loc} LOC) with only {rec.consumer_count} concrete consumer(s) while net prod LOC grew ({rec.effective_loc_delta:+d}). Inline or defer this abstraction until >=2 concrete consumers delete more LOC than the abstraction adds.'
-
 @dataclass(frozen=True)
 class ThinLeafCreation(_LocatedGateFinding):
     record: ThinLeafCreationRecord
@@ -1514,13 +1492,10 @@ class ThinLeafCreation(_LocatedGateFinding):
     def summary(self) -> str:
         rec = self.record
         return f'Minted thin leaf `{rec.symbol}` ({rec.data_field_count} field(s)) into dense family `{rec.family_owner}` ({rec.existing_sibling_count} existing sibling(s), {rec.thin_sibling_count} thin; net classes {rec.class_delta:+d}). Prefer an Enum variant or optional field on the existing owner rather than adding another thin leaf.'
-
 def newly_introduced_type_widening_findings(*, repo_root: Path, head_modules: Sequence[ParsedModule], base_modules: Sequence[ParsedModule], changed_files: Sequence[str]) -> tuple[RefactorFinding, ...]:
     return tuple((TypeAnnotationWideningEscape(location=SourceLocation(rec.rel_path, rec.line, rec.symbol_key), record=rec).finding() for rec in collect_type_widening_records(repo_root=repo_root, head_modules=head_modules, base_modules=base_modules, changed_files=changed_files)))
-
 _CAPABILITY_CLASS_SUFFIXES = ('Capability', 'Policy', 'Mixin', 'Controller')
 _RAW_PARSE_METHOD_NAMES = frozenset({'parse', 'from_str', 'from_string', 'from_text', 'decode_str'})
-
 def _return_type_short_names(returns: ast.expr | None) -> frozenset[str]:
     if not returns: return frozenset()
     text = ast.unparse(returns)
@@ -1533,16 +1508,13 @@ def _return_type_short_names(returns: ast.expr | None) -> frozenset[str]:
             cur.clear()
     if cur: tokens.add(''.join(cur))
     return frozenset(tokens)
-
 def _is_dataclass_or_family_class(node: ast.ClassDef) -> bool:
     for dec in node.decorator_list:
         if ExpressionReference.decoded(dec).called_name == 'dataclass': return True
     for base in node.bases:
         if (tail := ast.unparse(base).rsplit('.', 1)[-1]) == DeclaredFamily.__name__ or tail.endswith('Family'): return True
     return any((kw.arg in {'affix', 'declared_name'} for kw in node.keywords))
-
 def _is_public_concrete_method(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, dec_names: frozenset[str]) -> bool: return not fn_node.name.startswith('_') and 'abstractmethod' not in dec_names
-
 def _child_stmt_blocks(stmt: ast.stmt) -> Iterator[Sequence[ast.stmt]]:
     if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)): yield stmt.body; yield stmt.orelse
     elif isinstance(stmt, (ast.With, ast.AsyncWith)): yield stmt.body
@@ -1552,7 +1524,6 @@ def _child_stmt_blocks(stmt: ast.stmt) -> Iterator[Sequence[ast.stmt]]:
         yield stmt.orelse; yield stmt.finalbody
     elif isinstance(stmt, ast.Match):
         for c in stmt.cases: yield c.body
-
 def _collect_class_method_implementations(tree: ast.Module) -> dict[tuple[str, str], _MethodAst]:
     methods: dict[tuple[str, str], _MethodAst] = {}
     scope_stack: list[str] = []
@@ -1572,7 +1543,6 @@ def _collect_class_method_implementations(tree: ast.Module) -> dict[tuple[str, s
                 for block in _child_stmt_blocks(stmt): walk(block)
     walk(tree.body)
     return methods
-
 def _collect_module_diff_gate_facts(parsed: ParsedModule) -> tuple[dict[tuple[str, str], tuple[str, int, str, _MethodAst]], dict[tuple[str, str], tuple[str, int, str, str, frozenset[str], _MethodAst]]]:
     capability_methods: dict[tuple[str, str], tuple[str, int, str, _MethodAst]] = {}
     producers: dict[tuple[str, str], tuple[str, int, str, str, frozenset[str], _MethodAst]] = {}
@@ -1599,7 +1569,6 @@ def _collect_module_diff_gate_facts(parsed: ParsedModule) -> tuple[dict[tuple[st
                 for block in _child_stmt_blocks(stmt): walk(block)
     walk(parsed.module.body)
     return (capability_methods, producers)
-
 def _collect_diff_gate_context_facts(parsed: ParsedModule, *, needed_refs: frozenset[str], needed_domain_names: frozenset[str]) -> tuple[dict[str, set[str]], dict[str, tuple[str, str, int, tuple[str, ...]]]]:
     class_stack: list[str] = []
     scope_stack: list[str] = []
@@ -1630,7 +1599,6 @@ def _collect_diff_gate_context_facts(parsed: ParsedModule, *, needed_refs: froze
         for child in ast.iter_child_nodes(node): walk(child)
     walk(parsed.module)
     return (refs_by_name, domain_factories)
-
 def _newly_introduced_adoption_and_factory_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_files: Sequence[str], class_index_holder: _HeadClassFamilyIndexHolder, base_relocation_files: Sequence[str]=(), uncovered_context_roots: tuple[Path, ...]=()) -> tuple[tuple[RefactorFinding, ...], tuple[UnverifiedZeroCallerCandidate, ...]]:
     if not head_modules or not changed_files: return ((), ())
     resolved_root = repo_root.resolve()
@@ -1732,7 +1700,6 @@ def _newly_introduced_adoption_and_factory_findings(head_modules: ParsedModuleSe
             factory_list = ', '.join((f'`{name}`' for name in non_parse_factories[:5]))
             findings.append(DuplicateDomainTypeFactory(location=SourceLocation(rel_path, lineno, fn_qual), domain_location=SourceLocation(dom_rel, dom_line, ret_name), producer=fn_qual, return_name=ret_name, domain_symbol=dom_sym, factory_list=factory_list).finding())
     return (tuple(findings), tuple(unverified_zero_callers))
-
 def _collect_keyword_parameters(modules: ParsedModuleSet, paths: frozenset[str]) -> dict[str, frozenset[str]]:
     by_function: dict[str, frozenset[str]] = {}
     for module in modules:
@@ -1750,7 +1717,6 @@ def _collect_keyword_parameters(modules: ParsedModuleSet, paths: frozenset[str])
                     for block in _child_stmt_blocks(stmt): walk(block)
         walk(module.module.body)
     return by_function
-
 def _collect_module_declared_member_names(mod_name: str, tree: ast.Module, names_by_class: dict[str, set[str]]) -> None:
     scope_stack: list[str] = []
     class_stack: list[ast.ClassDef] = []
@@ -1785,13 +1751,11 @@ def _collect_module_declared_member_names(mod_name: str, tree: ast.Module, names
             else:
                 for block in _child_stmt_blocks(stmt): walk(block)
     walk(tree.body)
-
 def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> dict[str, set[str]]:
     names_by_class: dict[str, set[str]] = {}
     for module in modules:
         if module.resolved_file_path in paths: _collect_module_declared_member_names(module.module_name, module.module, names_by_class)
     return names_by_class
-
 def _newly_written_index_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, index: RepositoryQueryIndex, changed_files: Sequence[str], renamed: Mapping[str, str], relocated: _RelocatedSymbols | None=None) -> tuple[RefactorFinding, ...]:
     resolved_root = index.root
     if not (changed := frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))): return ()
@@ -1821,7 +1785,6 @@ def _newly_written_index_findings(head_modules: ParsedModuleSet, base_modules: P
     missing_arguments = tuple((item for item in (stale.missing_arguments(within) if within else ()) if written_here(item.path, item.line_number)))
     skipped = tuple((SkippedSetupCall(protocol, site) for protocol in construction_protocols(index) for site in protocol.skipping if absolute(site.path) in changed and f'{site.bound} = {protocol.short}(' not in base_sources.get(absolute(site.path), '')))
     return tuple((finding.finding() for finding in (*keywords, *missing_arguments, *reads, *skipped)))
-
 def _diff_query_retention_policy(repo_root: Path, head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, changed_files: Sequence[str]) -> QueryRetentionPolicy:
     resolved_root = repo_root.resolve()
     changed_paths = frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))
@@ -1831,7 +1794,6 @@ def _diff_query_retention_policy(repo_root: Path, head_modules: ParsedModuleSet,
     base_keywords = _collect_keyword_parameters(base_modules, changed_paths)
     head_keywords = _collect_keyword_parameters(head_modules, changed_paths)
     return QueryRetentionPolicy(full_paths=changed_paths, deleted_member_names=deleted_names, removed_keywords=frozenset((keyword for fn, names in base_keywords.items() for keyword in names - head_keywords.get(fn, frozenset()))))
-
 def _newly_orphaned_attribute_read_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, index: RepositoryQueryIndex, changed_files: Sequence[str]) -> tuple[RefactorFinding, ...]:
     resolved_root = index.root
     changed_paths = frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))
@@ -2003,16 +1965,12 @@ def _newly_orphaned_attribute_read_findings(head_modules: ParsedModuleSet, base_
             else: continue
             findings.append(DeletedMemberRead(location=f'{source_path.relative_to(resolved_root).as_posix()}:{line}', scope=scope, expression=f'{hint}.{name}', member=name, owners=owners, receiver_text=receiver_text, no_owner_text=no_owner_text).finding())
     return tuple(findings)
-
 _DECLARATION_FILE_NAMES = ('pyproject.toml', 'setup.cfg', 'setup.py', '.gitmodules')
-
 """The project declarations NRA reads beside the modules it parses (`DeclaredRoot`,
 `python_module_identity`, the entry-point and installed-owner detectors): in each module's
 directory and every directory above it, up to the filesystem root, as the nearest-`pyproject`
 walk goes."""
-
 _MAX_PRIOR_BASELINE_DIFF_FILES = 32
-
 def _project_prior_commit_modules(repo_root: Path, base_modules: ParsedModuleSet, analysis_roots: tuple[Path, ...], source_policy: PythonSourcePathPolicy, *, prior_commit: str, target_commit: str, expected_base_sources: str, max_changed_files: int=_MAX_PRIOR_BASELINE_DIFF_FILES) -> ParsedModuleSet | None:
     try: changes = _GitPythonDiffChanges.from_commit_range(repo_root, prior_commit, target_commit)
     except (OSError, RuntimeError, ValueError): return None
@@ -2025,12 +1983,10 @@ def _project_prior_commit_modules(repo_root: Path, base_modules: ParsedModuleSet
             if id(module) not in base_ids: module.release_family_batches()
         return None
     return prior_modules
-
 def _module_sources_digest(modules: ParsedModuleSet) -> str:
     digest = hashlib.blake2s(digest_size=16)
     for entry in sorted(((module.resolved_file_path, module.file_path, module.module_name, module.source_signature) for module in modules)): digest.update(('\x00'.join(entry) + '\n').encode())
     return digest.hexdigest()
-
 @dataclass(frozen=True)
 class DiffReportKey(ForkPointIdentity, DiffReportContext, ReuseKey[DiffBaseReport]):
     base_ref: str
@@ -2043,7 +1999,6 @@ class DiffReportKey(ForkPointIdentity, DiffReportContext, ReuseKey[DiffBaseRepor
         print(f"nra: answered from an identical --diff-base run in this server (fork point {self.fork_point[:8]}); its Wall line shows that run's timings", file=sys.stderr, flush=True)
         return value
     def matches_diff_sources(self, repo_root: str, fork_point: str, module_sources: str) -> bool: return self.repo_root == repo_root and self.fork_point == fork_point and (self.module_sources == module_sources)
-
 def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, config: DetectorConfig, source_policy: PythonSourcePathPolicy, cache_dir: Path | None, use_parse_cache: bool, analysis_workers: int, auto_context_root: bool, context_roots: Sequence[Path]=(), class_complete: bool=False, target_class_tokens: Sequence[str]=(), require_compression: bool=False, min_net_reduction: int | None=None, prove_recipes: bool=False, min_gone: int | None=None, drain_plan: bool=False) -> DiffBaseReport:
     t_start = time.perf_counter()
     invocation = DiffInvocation(requested_paths=tuple((str(path) for path in requested_paths)), working_directory=str(ExecutionWorkingDirectory.current()), context_roots=tuple((str(path) for path in context_roots)), auto_context_root=auto_context_root, class_complete=class_complete, target_class_tokens=tuple(target_class_tokens), use_parse_cache=use_parse_cache, cache_dir=str(cache_dir) if cache_dir is not None else None, analysis_workers=analysis_workers)
@@ -2299,11 +2254,9 @@ def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, co
                 built_report = report()
                 result_report = ResultReuse.reports.recall(_make_report_key(deferred_query_readers[0]), lambda: built_report) if deferred_query_readers else built_report
         return replace(result_report, yield_gate=evaluate_yield_gate(actual_gone=len(result_report.gone_findings), min_gone=min_gone or 0, drain_plan=drain_plan, autofix_coverage=result_report.autofix_coverage or AutoFixPlanCoverage())) if min_gone is not None and min_gone > 0 or drain_plan else result_report
-
 def _installed_nra_version() -> str:
     try: return package_version('nominal-refactor-advisor')
     except PackageNotFoundError: return 'unknown'
-
 def write_clean_diff_base_receipt(report: DiffBaseReport, requested_paths: Sequence[Path]) -> Path | None:
     if not report.is_clean_pass(): return None
     repo_root = Path(report.repo_root).resolve()
@@ -2318,28 +2271,22 @@ def write_clean_diff_base_receipt(report: DiffBaseReport, requested_paths: Seque
     receipt_path = receipt_dir / f'{head_sha}.json'
     _replace_atomically(receipt_path, (json.dumps(payload, indent=2, sort_keys=True) + '\n').encode('utf-8'))
     return receipt_path
-
 def _diff_baseline_store_entry_path(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> Path: return analysis_cache_dir / 'diff-baselines' / (token := key.cache_token)[:2] / f'{token}.pkl'
-
 def diff_baseline_store_load(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> tuple[RefactorFinding, ...] | None:
     path = _diff_baseline_store_entry_path(analysis_cache_dir, key)
     try:
         saved_key, findings = pickle.loads(path.read_bytes())
         return None if saved_key != key else tuple(findings)
     except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError): return None
-
 def _diff_baseline_store_latest_slot_path(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> Path: return analysis_cache_dir / 'diff-baselines' / 'latest' / (token := key.latest_slot_token)[:2] / f'{token}.pkl'
-
 def _diff_baseline_store_load_exact_latest_prior(analysis_cache_dir: Path, target_key: DiffRootBaselineKey) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
     path = _diff_baseline_store_latest_slot_path(analysis_cache_dir, target_key)
     try:
         if (saved_key := pickle.loads(path.read_bytes())).latest_slot_identity() != target_key.latest_slot_identity() or saved_key.commit.fork_point == target_key.commit.fork_point: return None
     except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError): return None
     return None if (findings := diff_baseline_store_load(analysis_cache_dir, saved_key)) is None else (saved_key, findings)
-
 def diff_baseline_store_load_latest_prior(analysis_cache_dir: Path, target_key: DiffRootBaselineKey) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
     return exact if (exact := _diff_baseline_store_load_exact_latest_prior(analysis_cache_dir, target_key)) is not None else target_key.resolve_latest_prior_from_covering_root(lambda covering_key: _diff_baseline_store_load_exact_latest_prior(analysis_cache_dir, covering_key))
-
 def diff_baseline_store_load_shared_prior(analysis_cache_dir: Path, commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None]) -> tuple[DiffCommitBaselineKey, tuple[RefactorFinding, ...]] | None:
     if not (target_root_keys := _diff_baseline_store_root_keys(commit_key, report_roots)): return None
     if len(target_root_keys) == 1:
@@ -2378,7 +2325,6 @@ def diff_baseline_store_load_shared_prior(analysis_cache_dir: Path, commit_key: 
             if not all_covered: continue
         return (candidate_commit, _diff_baseline_store_combine_root_findings(candidate_root_keys, resolved))
     return None
-
 def diff_baseline_store_store(analysis_cache_dir: Path, key: DiffRootBaselineKey, findings: tuple[RefactorFinding, ...]) -> None:
     path = _diff_baseline_store_entry_path(analysis_cache_dir, key)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2386,7 +2332,6 @@ def diff_baseline_store_store(analysis_cache_dir: Path, key: DiffRootBaselineKey
     latest_path = _diff_baseline_store_latest_slot_path(analysis_cache_dir, key)
     latest_path.parent.mkdir(parents=True, exist_ok=True)
     _replace_atomically(latest_path, pickle.dumps(key, protocol=pickle.HIGHEST_PROTOCOL))
-
 def _diff_baseline_store_combine_root_findings(root_keys: tuple[DiffRootBaselineKey, ...], resolved: Mapping[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]]) -> tuple[RefactorFinding, ...]:
     if len(root_keys) == 1: return resolved[root_keys[0]]
     unique_findings: list[RefactorFinding] = []
@@ -2397,9 +2342,7 @@ def _diff_baseline_store_combine_root_findings(root_keys: tuple[DiffRootBaseline
                 seen.add(unnumbered)
                 unique_findings.append(unnumbered)
     return tuple(sort(unique_findings))
-
 def _diff_baseline_store_root_keys(commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None]) -> tuple[DiffRootBaselineKey, ...]: return tuple((DiffRootBaselineKey(commit=commit_key, report_root=root) for root in tuple(dict.fromkeys(report_roots))))
-
 def _diff_baseline_store_covering_loader(analysis_cache_dirs: Sequence[Path], candidate_keys: Sequence[DiffRootBaselineKey]) -> Callable[[DiffRootBaselineKey], tuple[RefactorFinding, ...] | None]:
     all_covering = tuple(dict.fromkeys((covering_key for key in candidate_keys for covering_key in key.covering_keys())))
     in_memory = ResultReuse.baselines.peek_many(all_covering) if all_covering else {}
@@ -2414,7 +2357,6 @@ def _diff_baseline_store_covering_loader(analysis_cache_dirs: Sequence[Path], ca
         checked[covering_key] = loaded
         return loaded
     return load_covering
-
 def diff_baseline_store_peek_cached_roots(analysis_cache_dirs: tuple[Path, ...], commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None]) -> tuple[RefactorFinding, ...] | None:
     if not (root_keys := _diff_baseline_store_root_keys(commit_key, report_roots)): return ()
     resolved: dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]] = dict(ResultReuse.baselines.peek_many(root_keys))
@@ -2429,7 +2371,6 @@ def diff_baseline_store_peek_cached_roots(analysis_cache_dirs: tuple[Path, ...],
         remembered_hits.append((cast(ReuseKey[object], key), persisted))
     if remembered_hits: ResultReuse.baselines.remember(remembered_hits)
     return _diff_baseline_store_combine_root_findings(root_keys, resolved)
-
 def diff_baseline_store_recall_roots(analysis_cache_dir: Path | None, commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None], compute_missing: Callable[[tuple[str | None, ...]], Mapping[str | None, tuple[RefactorFinding, ...]]]) -> tuple[RefactorFinding, ...]:
     if not (root_keys := _diff_baseline_store_root_keys(commit_key, report_roots)): return ()
     root_key_by_reuse: dict[ReuseKey[tuple[RefactorFinding, ...]], DiffRootBaselineKey] = {key: key for key in root_keys}

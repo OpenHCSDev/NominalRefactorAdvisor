@@ -999,357 +999,71 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                     else: other_b.extend(unit)
                 return (class_only_dirty, tuple(other_a), tuple(other_b))
         return (class_only_dirty, other_dirty)
-    def _overlapped_exact_reproof(
-        self,
-        *,
-        scan: CodemodWorkflowScan,
-        before_by_path: Mapping[str, ParsedModule],
-        removed_paths: frozenset[str],
-        changed_or_created: tuple[ParsedModule, ...],
-        per_module_types: tuple[type[IssueDetector], ...],
-        in_process_cross: tuple[type[IssueDetector], ...],
-        pooled_cross: tuple[type[IssueDetector], ...],
-        effective_workers: int,
-    ) -> tuple[list[RefactorFinding], list[RefactorFinding], frozenset[str]]:
+    def _overlapped_exact_reproof(self, *, scan: CodemodWorkflowScan, before_by_path: Mapping[str, ParsedModule], removed_paths: frozenset[str], changed_or_created: tuple[ParsedModule, ...], per_module_types: tuple[type[IssueDetector], ...], in_process_cross: tuple[type[IssueDetector], ...], pooled_cross: tuple[type[IssueDetector], ...], effective_workers: int) -> tuple[list[RefactorFinding], list[RefactorFinding], frozenset[str]]:
         gc_was_enabled = gc.isenabled()
         if gc_was_enabled: gc.disable()
         stage0_prewarm = _ACTIVE_STAGE0_PREWARM.get()
-        pure_families: tuple[type[CollectedFamily], ...] = tuple(
-            dict.fromkeys(
-                family
-                for dt in pooled_cross
-                if issubclass(dt, CompactModuleProjectionDetectorMixin)
-                and dt.pure_compact_projection_function
-                for family in dt.compact_projection_families()
-            )
-        )
-        # Fast path when speculative stage-0 prewarm already computed compact
-        # families and per-module findings: install them in the parent before
-        # forking so direct child workers share the prewarmed batches and class
-        # index via copy-on-write with zero nested grandchild forks and while
-        # the parent overlaps mypy + one pooled shard.
-        if stage0_prewarm and changed_or_created and (per_module_types or pure_families):
-            prewarmed_parent: dict[
-                str,
-                tuple[
-                    str,
-                    dict[type[CollectedFamily], tuple[tuple[object, ...], str]],
-                    list[RefactorFinding],
-                ],
-            ] = {}
+        pure_families: tuple[type[CollectedFamily], ...] = tuple(dict.fromkeys(family for dt in pooled_cross if issubclass(dt, CompactModuleProjectionDetectorMixin) and dt.pure_compact_projection_function for family in dt.compact_projection_families()))
+        def _consume_prewarm() -> tuple[list[RefactorFinding], tuple[ParsedModule, ...]]:
+            if not (stage0_prewarm and changed_or_created and (per_module_types or pure_families)): return ([], changed_or_created)
+            prewarmed: dict[str, tuple[str, dict[type[CollectedFamily], tuple[tuple[object, ...], str]], list[RefactorFinding]]] = {}
             for pw in stage0_prewarm:
-                pw_entries = pw.read_entries()
-                if pw_entries: prewarmed_parent.update(pw_entries)
-            if prewarmed_parent:
-                wanted_local_ids = frozenset(
-                    dt.effective_detector_id() for dt in per_module_types
-                )
-                parent_local: list[RefactorFinding] = []
-                parent_misses: list[ParsedModule] = []
-                for module in changed_or_created:
-                    hit = prewarmed_parent.get(module.file_path)
-                    if (
-                        hit is not None
-                        and hit[0] == module.source
-                        and all(fam in hit[1] for fam in pure_families)
-                    ):
-                        for fam in pure_families:
-                            items, sig = hit[1][fam]
-                            module.install_family_batch(fam, items, sig)
-                        if wanted_local_ids:
-                            parent_local.extend(
-                                f
-                                for f in hit[2]
-                                if f.detector_id in wanted_local_ids
-                            )
-                    else: parent_misses.append(module)
-                if len(parent_misses) <= 2:
-                    if parent_misses:
-                        parent_local.extend(
-                            prewarm_compact_families_and_analyze_per_module(
-                                ParsedModuleSet.of(tuple(parent_misses)),
-                                self.config,
-                                per_module_types=per_module_types,
-                                families=pure_families,
-                                analysis_workers=1,
-                            )
-                        )
-                    dirty_pooled, skipped_ids = self._partition_unchanged_cross_detectors(
-                        before_by_path=before_by_path,
-                        removed_paths=removed_paths,
-                        changed_or_created=changed_or_created,
-                        cross_detectors=pooled_cross,
-                        analysis_workers=1,
-                    )
-                    if dirty_pooled:
-                        groups = self._partition_dirty_pooled_groups(
-                            dirty_pooled,
-                            three_way=False,
-                        )
-                        scan.warm_compact_class_index()
-                        in_process_findings: list[RefactorFinding] = []
-                        def _run_in_process_cross() -> None:
-                            if (
-                                TypeCheckerSession.has_active_incremental()
-                                and any(
-                                    dt.prefers_in_process_execution()
-                                    for dt in in_process_cross
-                                )
-                            ):
-                                TypeCheckerSession.started(
-                                    SourceTexts(tuple(scan.modules))
-                                )
-                            in_process_findings.extend(
-                                analyze_detector_types(
-                                    scan.modules,
-                                    self.config,
-                                    detector_types=in_process_cross,
-                                    analysis_workers=1,
-                                )
-                            )
-                        try:
-                            group_results = fork_run_tasks(
-                                [
-                                    lambda grp=group: analyze_detector_types(
-                                        scan.modules,
-                                        self.config,
-                                        detector_types=grp,
-                                        analysis_workers=1,
-                                    )
-                                    for group in groups
-                                ],
-                                parent_task=_run_in_process_cross,
-                                flush_sqlite=False,
-                                initialize_scan_cache=False,
-                                worker_label="direct exact reproof worker",
-                            )
-                            pooled_findings = [
-                                finding for chunk in group_results for finding in chunk
-                            ]
-                        finally:
-                            if gc_was_enabled: gc.enable()
-                        return (
-                            parent_local,
-                            [*in_process_findings, *pooled_findings],
-                            skipped_ids,
-                        )
-                    if (
-                        TypeCheckerSession.has_active_incremental()
-                        and any(
-                            dt.prefers_in_process_execution()
-                            for dt in in_process_cross
-                        )
-                    ):
-                        TypeCheckerSession.started(SourceTexts(tuple(scan.modules)))
-                    in_process_findings = analyze_detector_types(
-                        scan.modules,
-                        self.config,
-                        detector_types=in_process_cross,
-                        analysis_workers=1,
-                    )
-                    if gc_was_enabled: gc.enable()
-                    return (
-                        parent_local,
-                        list(in_process_findings),
-                        skipped_ids,
-                    )
-        reader, writer = os.pipe()
-        _enlarge_pipe(writer)
-        sys.stdout.flush()
-        sys.stderr.flush()
-        pid = os.fork()
-        if pid == 0:
-            os.close(reader)
-            gc.disable()
-            try:
-                try:
-                    pooled_workers = self._pooled_exact_reproof_workers(
-                        effective_workers
-                    )
-                    local: list[RefactorFinding] = []
-                    remaining_changed = changed_or_created
-                    if (
-                        stage0_prewarm
-                        and changed_or_created
-                        and (per_module_types or pure_families)
-                    ):
-                        prewarmed: dict[
-                            str,
-                            tuple[
-                                str,
-                                dict[
-                                    type[CollectedFamily],
-                                    tuple[tuple[object, ...], str],
-                                ],
-                                list[RefactorFinding],
-                            ],
-                        ] = {}
-                        for pw in stage0_prewarm:
-                            pw_entries = pw.read_entries()
-                            if pw_entries: prewarmed.update(pw_entries)
-                        if prewarmed:
-                            wanted_local_ids = frozenset(
-                                dt.effective_detector_id() for dt in per_module_types
-                            )
-                            misses: list[ParsedModule] = []
-                            for module in changed_or_created:
-                                hit = prewarmed.get(module.file_path)
-                                if (
-                                    hit is not None
-                                    and hit[0] == module.source
-                                    and all(fam in hit[1] for fam in pure_families)
-                                ):
-                                    for fam in pure_families:
-                                        items, sig = hit[1][fam]
-                                        module.install_family_batch(fam, items, sig)
-                                    if wanted_local_ids:
-                                        local.extend(
-                                            f
-                                            for f in hit[2]
-                                            if f.detector_id in wanted_local_ids
-                                        )
-                                else: misses.append(module)
-                            remaining_changed = tuple(misses)
-                    if remaining_changed and (per_module_types or pure_families):
-                        local.extend(
-                            prewarm_compact_families_and_analyze_per_module(
-                                ParsedModuleSet.of(remaining_changed),
-                                self.config,
-                                per_module_types=per_module_types,
-                                families=pure_families,
-                                analysis_workers=(
-                                    max(pooled_workers, 2)
-                                    if len(remaining_changed) >= 8
-                                    else pooled_workers
-                                ),
-                            )
-                        )
-                    dirty_pooled, skipped_ids = self._partition_unchanged_cross_detectors(
-                        before_by_path=before_by_path,
-                        removed_paths=removed_paths,
-                        changed_or_created=changed_or_created,
-                        cross_detectors=pooled_cross,
-                        analysis_workers=1,
-                    )
-                    if dirty_pooled:
-                        # Re-query live shared worker budget after prewarm_local:
-                        # peer plays may have finished while prewarm ran, freeing
-                        # cores for the remaining cross-module detectors.
-                        live_pooled_workers = self._pooled_exact_reproof_workers(
-                            self.effective_analysis_workers()
-                        )
-                        if len(changed_or_created) >= 8: live_pooled_workers = max(live_pooled_workers, 2)
-                        groups = (
-                            self._partition_dirty_pooled_groups(
-                                dirty_pooled,
-                                three_way=live_pooled_workers >= 3,
-                            )
-                            if live_pooled_workers >= 2
-                            else (dirty_pooled,)
-                        )
-                        if len(groups) >= 2:
-                            scan.warm_compact_class_index()
-                            sub_groups = groups[:-1]
-                            local_group = groups[-1]
-                            pooled: list[RefactorFinding] = []
-                            def _run_local_group() -> None:
-                                pooled.extend(
-                                    analyze_detector_types(
-                                        scan.modules,
-                                        self.config,
-                                        detector_types=local_group,
-                                        analysis_workers=1,
-                                    )
-                                )
-                            sub_results = fork_run_tasks(
-                                [
-                                    lambda grp=group: analyze_detector_types(
-                                        scan.modules,
-                                        self.config,
-                                        detector_types=grp,
-                                        analysis_workers=1,
-                                    )
-                                    for group in sub_groups
-                                ],
-                                parent_task=_run_local_group,
-                                close_fds=(writer,),
-                                flush_sqlite=False,
-                                initialize_scan_cache=False,
-                                worker_label="split exact reproof worker",
-                            )
-                            for sub_val in sub_results: pooled.extend(sub_val)
-                        else:
-                            pooled = analyze_detector_types(
-                                scan.modules,
-                                self.config,
-                                detector_types=dirty_pooled,
-                                analysis_workers=live_pooled_workers,
-                            )
-                    else: pooled = []
-                    changed_projections = {
-                        module.file_path: (
-                            (b := module.family_batch(CompactModuleClassProjectionFamily)).items,
-                            b.content_signature,
-                        )
-                        for module in changed_or_created
-                        if module.has_family_batch(CompactModuleClassProjectionFamily)
-                    }
-                    payload = pickle.dumps(
-                        (True, (local, pooled, skipped_ids, changed_projections))
-                    )
-                except BaseException:  # noqa: BLE001
-                    payload = pickle.dumps((False, traceback.format_exc()))
-                with os.fdopen(writer, "wb") as out: out.write(payload)
-                sys.stdout.flush()
-                sys.stderr.flush()
-            finally: os._exit(0)
-        os.close(writer)
-        try:
-            if (
-                TypeCheckerSession.has_active_incremental()
-                and any(
-                    dt.prefers_in_process_execution() for dt in in_process_cross
-                )
-            ):
-                # Sync the full changed corpus once (including files without
-                # ForeignAbsenceSite) so a parallel split covers every edited
-                # module and follow-up score(end) hits zero changes without
-                # flushing a deferred split delta.
+                if (pw_entries := pw.read_entries()): prewarmed.update(pw_entries)
+            if not prewarmed: return ([], changed_or_created)
+            wanted_local_ids = frozenset(dt.effective_detector_id() for dt in per_module_types)
+            local_out: list[RefactorFinding] = []
+            misses: list[ParsedModule] = []
+            for module in changed_or_created:
+                if (hit := prewarmed.get(module.file_path)) is not None and hit[0] == module.source and all(fam in hit[1] for fam in pure_families):
+                    for fam in pure_families:
+                        items, sig = hit[1][fam]
+                        module.install_family_batch(fam, items, sig)
+                    if wanted_local_ids: local_out.extend(f for f in hit[2] if f.detector_id in wanted_local_ids)
+                else: misses.append(module)
+            return (local_out, tuple(misses))
+        def _run_in_process() -> list[RefactorFinding]:
+            if TypeCheckerSession.has_active_incremental() and any(dt.prefers_in_process_execution() for dt in in_process_cross):
                 TypeCheckerSession.started(SourceTexts(tuple(scan.modules)))
-            in_process_findings = analyze_detector_types(
-                scan.modules,
-                self.config,
-                detector_types=in_process_cross,
-                analysis_workers=1,
-            )
-            chunks: list[bytes] = []
-            while chunk := os.read(reader, 1 << 20):
-                chunks.append(chunk)
-        except BaseException:
-            os.close(reader)
-            try: os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError: pass
-            os.waitpid(pid, 0)
+            return list(analyze_detector_types(scan.modules, self.config, detector_types=in_process_cross, analysis_workers=1))
+        try:
+            parent_local, parent_misses = _consume_prewarm()
+            if stage0_prewarm and changed_or_created and (per_module_types or pure_families) and len(parent_misses) < len(changed_or_created) and len(parent_misses) <= 2:
+                if parent_misses:
+                    parent_local.extend(prewarm_compact_families_and_analyze_per_module(ParsedModuleSet.of(parent_misses), self.config, per_module_types=per_module_types, families=pure_families, analysis_workers=1))
+                dirty_pooled, skipped_ids = self._partition_unchanged_cross_detectors(before_by_path=before_by_path, removed_paths=removed_paths, changed_or_created=changed_or_created, cross_detectors=pooled_cross, analysis_workers=1)
+                if not dirty_pooled: return (parent_local, _run_in_process(), skipped_ids)
+                groups = self._partition_dirty_pooled_groups(dirty_pooled, three_way=False)
+                scan.warm_compact_class_index()
+                in_process_findings: list[RefactorFinding] = []
+                group_results = fork_run_tasks([lambda grp=group: analyze_detector_types(scan.modules, self.config, detector_types=grp, analysis_workers=1) for group in groups], parent_task=lambda: in_process_findings.extend(_run_in_process()), flush_sqlite=False, initialize_scan_cache=False, worker_label="direct exact reproof worker")
+                return (parent_local, [*in_process_findings, *(finding for chunk in group_results for finding in chunk)], skipped_ids)
+            def _child_reproof() -> tuple[list[RefactorFinding], list[RefactorFinding], frozenset[str], dict[str, tuple[tuple[object, ...], str]]]:
+                pooled_workers = self._pooled_exact_reproof_workers(effective_workers)
+                local, remaining_changed = _consume_prewarm()
+                if remaining_changed and (per_module_types or pure_families):
+                    local.extend(prewarm_compact_families_and_analyze_per_module(ParsedModuleSet.of(remaining_changed), self.config, per_module_types=per_module_types, families=pure_families, analysis_workers=max(pooled_workers, 2) if len(remaining_changed) >= 8 else pooled_workers))
+                dirty_pooled, skipped_ids = self._partition_unchanged_cross_detectors(before_by_path=before_by_path, removed_paths=removed_paths, changed_or_created=changed_or_created, cross_detectors=pooled_cross, analysis_workers=1)
+                pooled: list[RefactorFinding] = []
+                if dirty_pooled:
+                    live_pooled_workers = self._pooled_exact_reproof_workers(self.effective_analysis_workers())
+                    if len(changed_or_created) >= 8: live_pooled_workers = max(live_pooled_workers, 2)
+                    groups = self._partition_dirty_pooled_groups(dirty_pooled, three_way=live_pooled_workers >= 3) if live_pooled_workers >= 2 else (dirty_pooled,)
+                    if len(groups) >= 2:
+                        scan.warm_compact_class_index()
+                        sub_results = fork_run_tasks([lambda grp=group: analyze_detector_types(scan.modules, self.config, detector_types=grp, analysis_workers=1) for group in groups[:-1]], parent_task=lambda: pooled.extend(analyze_detector_types(scan.modules, self.config, detector_types=groups[-1], analysis_workers=1)), flush_sqlite=False, initialize_scan_cache=False, worker_label="split exact reproof worker")
+                        for sub_val in sub_results: pooled.extend(sub_val)
+                    else: pooled = list(analyze_detector_types(scan.modules, self.config, detector_types=dirty_pooled, analysis_workers=live_pooled_workers))
+                changed_projections = {module.file_path: ((b := module.family_batch(CompactModuleClassProjectionFamily)).items, b.content_signature) for module in changed_or_created if module.has_family_batch(CompactModuleClassProjectionFamily)}
+                return (local, pooled, skipped_ids, changed_projections)
+            in_process_findings = []
+            (local_findings, pooled_findings, skipped_ids, changed_projections), = fork_run_tasks([_child_reproof], parent_task=lambda: in_process_findings.extend(_run_in_process()), flush_sqlite=False, initialize_scan_cache=False, worker_label="exact reproof worker")
+            if changed_projections:
+                modules_by_path = {module.file_path: module for module in changed_or_created}
+                for file_path, (items, sig) in changed_projections.items():
+                    if (module := modules_by_path.get(file_path)) is not None: module.install_family_batch(CompactModuleClassProjectionFamily, items, sig)
+            return (local_findings, [*in_process_findings, *pooled_findings], skipped_ids)
+        finally:
             if gc_was_enabled: gc.enable()
-            raise
-        os.close(reader)
-        if gc_was_enabled: gc.enable()
-        raw = b"".join(chunks)
-        if not raw:
-            _, status = os.waitpid(pid, 0)
-            raise RuntimeError(
-                f"exact reproof worker exited without findings (wait status {status})"
-            )
-        ScanCache.defer_child_reap(pid)
-        ok, value = pickle.loads(raw)
-        if not ok: raise RuntimeError(f"exact reproof worker failed:\n{value}")
-        local_findings, pooled_findings, skipped_ids, changed_projections = value
-        if changed_projections:
-            modules_by_path = {module.file_path: module for module in changed_or_created}
-            for file_path, (items, sig) in changed_projections.items():
-                module = modules_by_path.get(file_path)
-                if module is not None: module.install_family_batch(CompactModuleClassProjectionFamily, items, sig)
-        return local_findings, [*in_process_findings, *pooled_findings], skipped_ids
     def certified(self, scan: CodemodWorkflowScan) -> CodemodWorkflowScan: return self.migration_type.stage_proof.certified(self, scan)
     def report_scoped_findings(self, findings: Iterable[RefactorFinding]) -> list[RefactorFinding]:
         scoped = AnalysisPathScope(analysis_roots=self.roots, report_roots=self.report_roots).filter_findings(list(findings))

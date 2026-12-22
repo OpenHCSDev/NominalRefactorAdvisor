@@ -110,7 +110,7 @@ class SemanticRefactorGateReport(SemanticRecord):
     report_raw_findings_default = json_report_alias('raw_findings_default', field_name='raw_findings_default')
     @staticmethod
     def _boundary_evidence(ssot_findings: tuple[RefactorFinding, ...], certificate_authority: DescentCertificateFindingAuthority) -> tuple[SemanticRefactorBoundaryEvidence, ...]:
-        return tuple(sorted(tuple((SemanticRefactorBoundaryEvidence.from_ssot_finding_group(group, certificate_authority=certificate_authority) for group in certificate_authority.finding_groups(ssot_findings))), key=lambda item: (item.group_key.authority_label, item.group_key.descent_path, item.finding_ids)))
+        return tuple(sorted((SemanticRefactorBoundaryEvidence.from_ssot_finding_group(group, certificate_authority=certificate_authority) for group in certificate_authority.finding_groups(ssot_findings)), key=lambda item: (item.group_key.authority_label, item.group_key.descent_path, item.finding_ids)))
     @property
     def finding_reports(self) -> tuple[JsonReport, ...]: return (*self.boundary_evidence, *self.authority_discovery_findings)
     @property

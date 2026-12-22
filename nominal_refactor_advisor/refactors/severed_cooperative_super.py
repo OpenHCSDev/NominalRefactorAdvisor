@@ -111,18 +111,6 @@ def _called_own_helpers(func: FunctionNode) -> frozenset[str]:
             case ast.Attribute(value=ast.Name(id=recv), attr=helper_name, ctx=ast.Load()) if recv == receiver and helper_name != func.name: called.add(helper_name)
     return frozenset(called)
 
-def _method_calls_super_or_mixin(methods: dict[str, FunctionNode], start_method: str, target_method_name: str, mixin_names: frozenset[str]) -> bool:
-    visited: set[str] = set()
-    stack: list[str] = [start_method]
-    while stack:
-        if (current := stack.pop()) in visited: continue
-        visited.add(current)
-        if (func := methods.get(current)) is None: continue
-        for node in _body_non_nested_nodes(func):
-            if _is_super_call_to(node, target_method_name) or _is_direct_mixin_call(node, mixin_names, target_method_name): return True
-        stack.extend((helper for helper in _called_own_helpers(func) if helper in methods and helper not in visited))
-    return False
-
 def _has_void_only_returns(func: FunctionNode) -> bool:
     for node in _body_non_nested_nodes(func):
         match node:

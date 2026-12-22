@@ -174,15 +174,6 @@ def return_value(statement: ast.stmt) -> ast.AST | None: return None if (returne
 
 def return_call(statement: ast.stmt) -> ast.Call | None: return as_ast(return_value(statement), ast.Call)
 
-def single_return_call(body: Sequence[ast.stmt]) -> ast.Call | None: return as_ast(single_return_value(body), ast.Call)
-
-def single_call_arg(node: ast.AST) -> ast.AST | None: return None if (call := as_ast(node, ast.Call)) is None else single_item(call.args)
-
-def single_named_call_argument(node: ast.AST, *, call_name: str, argument_type: type[AstT]) -> AstT | None:
-    call = as_ast(node, ast.Call)
-    argument = single_item(call.args) if call is not None else None
-    return None if call is None or name_id(call.func) != call_name or call.keywords or (argument is None) else as_ast(argument, argument_type)
-
 def call_argument_match(call: ast.Call, *, argument_name: str | None=None, required: bool=False, argument_count: int | None=None, allow_keywords: bool=True) -> CallArgumentMatch | None:
     return None if not allow_keywords and call.keywords or (argument_count is not None and len(call.args) != argument_count) else CallArgumentMatch(None, tuple(call.args)) if argument_name is None and (not required) else Maybe.of(single_item(call.args)).project(lambda argument: argument if argument_name is None or name_id(argument) == argument_name else None).map(lambda argument: CallArgumentMatch(argument, tuple(call.args))).unwrap_or_none()
 
@@ -196,12 +187,8 @@ def attribute_name(node: ast.AST | None, *, owner_name: str | None=None) -> str 
 
 def node_has_owner_name(node: ast.AST | None, owner_name: str) -> bool: return name_id(node) == owner_name or attribute_name(node, owner_name=owner_name) is not None
 
-def call_attribute_name(node: ast.AST | None, *, owner_name: str | None=None) -> str | None: return None if (call := as_ast(node, ast.Call)) is None else attribute_name(call.func, owner_name=owner_name)
-
 def attribute_call_match(call: ast.Call, *, method_name: str='', method_names: frozenset[str]=frozenset(), owner_type: type[OwnerT], owner_name: str | None=None, single_argument_name: str | None=None, single_argument_required: bool=False, argument_count: int | None=None, allow_keywords: bool=True) -> AttributeCallMatch[OwnerT] | None:
     return Maybe.of(call).bind(_AttributeCallMethodStep(method_names if method_names else frozenset({method_name}) if method_name else frozenset())).bind(_AttributeCallOwnerStep(owner_type, owner_name)).bind(_AttributeCallArgumentStep(single_argument_name, single_argument_required, argument_count, allow_keywords)).unwrap_or_none()
-
-def single_call_arg_name(node: ast.AST | None) -> str | None: return None if (call := as_ast(node, ast.Call)) is None else name_id(single_item(call.args))
 
 def single_assign_target(node: ast.stmt) -> ast.AST | None: return None if (assignment := as_ast(node, ast.Assign)) is None else single_item(assignment.targets)
 
@@ -213,12 +200,7 @@ def constant_str(node: ast.AST | None) -> str | None:
 def constant_bool(node: ast.AST | None) -> bool | None:
     return constant.value if (constant := as_ast(node, ast.Constant)) is not None and isinstance(constant.value, bool) else None
 
-def constant_int(node: ast.AST | None) -> int | None:
-    return constant.value if (constant := as_ast(node, ast.Constant)) is not None and isinstance(constant.value, int) and not isinstance(constant.value, bool) else None
-
 def is_none_constant(node: ast.AST | None) -> bool: return (constant := as_ast(node, ast.Constant)) is not None and constant.value is None
-
-def is_ellipsis_constant(node: ast.AST | None) -> bool: return (constant := as_ast(node, ast.Constant)) is not None and constant.value is Ellipsis
 
 def dotted_name(expr: ast.AST | None) -> str:
     parts: list[str] = []
@@ -271,10 +253,6 @@ def is_load_context(ctx: ast.expr_context) -> bool: return is_ast(ctx, ast.Load)
 def is_store_context(ctx: ast.expr_context) -> bool: return is_ast(ctx, ast.Store)
 
 def is_write_context(ctx: ast.expr_context) -> bool: return is_ast(ctx, ast.Store) or is_ast(ctx, ast.Del)
-
-def method_call_parts(node: ast.AST | None) -> tuple[ast.Call, ast.expr, str] | None: return None if (call := as_ast(node, ast.Call)) is None else None if (attr := as_ast(call.func, ast.Attribute)) is None else (call, attr.value, attr.attr)
-
-def call_callee_name(node: ast.AST | None) -> str | None: return None if (call := as_ast(node, ast.Call)) is None else name_id(call.func) or attribute_name(call.func)
 
 def base_simple_name(expr: ast.expr) -> str:
     sub = as_ast(expr, ast.Subscript)

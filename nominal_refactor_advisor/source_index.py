@@ -78,7 +78,7 @@ class TupleIndex(Mapping[IndexKeyT, tuple[IndexValueT, ...]], Generic[IndexKeyT,
     def __len__(self) -> int: return len(self.items_by_key)
     def items(self) -> Iterable[tuple[IndexKeyT, tuple[IndexValueT, ...]]]: return self.items_by_key.items()
     def values(self) -> Iterable[tuple[IndexValueT, ...]]: return self.items_by_key.values()
-    def tuple_for_key(self, key: IndexKeyT) -> tuple[IndexValueT, ...]: return () if key not in self.items_by_key else self.items_by_key[key]
+    def tuple_for_key(self, key: IndexKeyT) -> tuple[IndexValueT, ...]: return self.items_by_key.get(key, ())
 
 @dataclass(frozen=True)
 class EvidenceTargetRelation:
@@ -117,7 +117,7 @@ def evidence_digest_builder_append_finding(_source_location_index: UniqueIdentit
 def evidence_digest_builder_build(_source_location_index: UniqueIdentityIndexAuthority[str, SourceLocation, SourceLocation], _finding_ids_by_evidence_id: TupleListIndexBuilder[str, str], *, file_ids_by_path: dict[str, str], target_resolver: EvidenceTargetResolver) -> tuple[EvidenceDigest, ...]:
     finding_ids_by_evidence = _finding_ids_by_evidence_id.to_tuple_index()
     source_locations_by_id = _source_location_index.values_by_handle()
-    return tuple((EvidenceDigest(evidence_id=evidence_id, file_id=None if source_location.file_path not in file_ids_by_path else file_ids_by_path[source_location.file_path], file_path=source_location.file_path, line=source_location.line, symbol=source_location.symbol, finding_ids=sorted_tuple(set(finding_ids_by_evidence[evidence_id])), target_ids=target_resolver.target_ids_for_evidence(source_location)) for evidence_id, source_location in sorted(source_locations_by_id.items())))
+    return tuple((EvidenceDigest(evidence_id=evidence_id, file_id=file_ids_by_path.get(source_location.file_path, None), file_path=source_location.file_path, line=source_location.line, symbol=source_location.symbol, finding_ids=sorted_tuple(set(finding_ids_by_evidence[evidence_id])), target_ids=target_resolver.target_ids_for_evidence(source_location)) for evidence_id, source_location in sorted(source_locations_by_id.items())))
 
 @dataclass
 class TupleListIndexBuilder(Generic[IndexKeyT, IndexValueT]):
@@ -183,7 +183,7 @@ class SourceIndex(DataclassJsonReport):
     @cached_property
     def finding_ids_by_target_id(self) -> TupleIndex[str, str]: return self.evidence_target_relation.finding_ids_by_target_id
     def target_ids_for_finding_ids(self, finding_ids: Iterable[str]) -> tuple[str, ...]: return sorted_tuple({_item for finding_id in finding_ids if finding_id in self.target_ids_by_finding_id for _item in self.target_ids_by_finding_id[finding_id]})
-    def finding_ids_for_target_id(self, target_id: str) -> tuple[str, ...]: return () if target_id not in self.finding_ids_by_target_id else self.finding_ids_by_target_id[target_id]
+    def finding_ids_for_target_id(self, target_id: str) -> tuple[str, ...]: return self.finding_ids_by_target_id.get(target_id, ())
     def source_target_keys_for_finding(self, finding: RefactorFinding) -> tuple[SourceTargetKey, ...]:
         keys_by_target_id: dict[str, SourceTargetKey] = {}
         for source_location in finding.evidence:
@@ -324,7 +324,7 @@ class EvidenceTargetResolver:
         non_module_matches: list[AstTargetDigest] = []
         module_matches: list[AstTargetDigest] = []
         line_matches: list[AstTargetDigest] = []
-        for target in () if evidence.file_path not in self.targets_by_file else self.targets_by_file[evidence.file_path]:
+        for target in self.targets_by_file.get(evidence.file_path, ()):
             if not target.contains_line(evidence.line): continue
             line_matches.append(target)
             if target.matches_symbol(symbol): symbol_matches.append(target)
@@ -403,7 +403,5 @@ class SourceIndexBuildAuthority:
 def _source_index_build_authority(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildAuthority: return SourceIndexBuildAuthority(modules=tuple(modules), findings=tuple(findings))
 
 def build_source_index(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndex: return _source_index_build_authority(modules, findings).build()
-
-def build_source_index_artifacts(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildArtifacts: return _source_index_build_authority(modules, findings).build_artifacts()
 
 def build_lazy_source_index_artifacts(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildArtifacts: return _source_index_build_authority(modules, findings).build_lazy_artifacts()

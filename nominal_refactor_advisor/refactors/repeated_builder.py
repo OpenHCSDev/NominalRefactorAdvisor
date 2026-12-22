@@ -399,7 +399,7 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         templates = tuple((cls.source_projection_template_for_call(context, site, field_names) for site in call_sites))
         return None if any((template is None for template in templates)) else tuple((template for template in templates if template is not None))
     @staticmethod
-    def source_projection_templates_share_shape(templates: tuple[RepeatedBuilderSourceProjectionTemplate, ...]) -> bool: return len(set(tuple((template.normalized_value_fingerprints for template in templates)))) == 1 and len(set(tuple((template.source_symbol for template in templates)))) == 1
+    def source_projection_templates_share_shape(templates: tuple[RepeatedBuilderSourceProjectionTemplate, ...]) -> bool: return len(set((template.normalized_value_fingerprints for template in templates))) == 1 and len(set((template.source_symbol for template in templates))) == 1
     @classmethod
     def source_projection_template_for_call(cls, context: CodemodSelectorContext, call_site: RepeatedBuilderCallSite, field_names: tuple[str, ...]) -> RepeatedBuilderSourceProjectionTemplate | None:
         if (root_name := cls.call_source_root_name(call_site.call)) is None: return None

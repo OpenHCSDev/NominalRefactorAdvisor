@@ -317,7 +317,7 @@ class DeclaredDefinition:
     node: ast.FunctionDef | ast.AsyncFunctionDef
     @classmethod
     def every(cls, module: ModuleScope) -> dict[str, DeclaredDefinition]:
-        found = [node for node in FunctionDefinition.within(ast.walk(module.tree))]
+        found = list(FunctionDefinition.within(ast.walk(module.tree)))
         opened = Counter((module.scope(node) for node in found))
         return {module.scope(node): cls(module, node) for node in found if opened[module.scope(node)] == 1}
     @cached_property

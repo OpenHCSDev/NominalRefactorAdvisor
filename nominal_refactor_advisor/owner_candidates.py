@@ -594,7 +594,7 @@ def ranked(candidates: Iterable[CandidateT]) -> tuple[CandidateT, ...]:
     permitted = [candidate for candidate in candidates if candidate.permitted]
     top = max((candidate.log_odds for candidate in permitted), default=0.0)
     mass = sum((math.exp(candidate.log_odds - top) for candidate in permitted))
-    return tuple(sorted(tuple((replace(candidate, confidence=round(math.exp(candidate.log_odds - top) / mass, 4) if candidate.permitted else 0.0) for candidate in candidates)), key=lambda candidate: (-candidate.confidence, -candidate.log_odds, candidate.candidate_id)))
+    return tuple(sorted((replace(candidate, confidence=round(math.exp(candidate.log_odds - top) / mass, 4) if candidate.permitted else 0.0) for candidate in candidates), key=lambda candidate: (-candidate.confidence, -candidate.log_odds, candidate.candidate_id)))
 
 def _location(indexed_class: CompactIndexedClass) -> SourceLocation: return SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.qualname)
 __all__ = ('BlockOwnerCandidate', 'BlockOwnerQuestion', 'ExistingClassOwner', 'ComposeExistingOwner', 'ModuleImportGraph', 'HoldSourceOwner', 'NewMixinOwner', 'NewModuleMixinOwner', 'DeleteAndRedirectOwner', 'OwnerCandidate', 'OwnerCost', 'Receipt', 'OwnerReceiptKind', 'SharedBaseOwner', 'ranked')

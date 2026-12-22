@@ -72,7 +72,7 @@ def _searched_names(pattern: str) -> tuple[str, ...]:
     text = _REGEX_GROUPING.sub('', _REGEX_SPACE.sub(' ', pattern.replace('\\|', '|').replace('\\.', '.')))
     names: list[str] = []
     for alternative in text.split('|'):
-        words = [word for word in alternative.split()]
+        words = list(alternative.split())
         name_words = words[1:] if words[:1] and words[0] in _DECLARATION_WORDS else words
         if len((name_words := (name_words[1:] if name_words[:1] == ['def'] else name_words))) != 1 or not _DOTTED_NAME.fullmatch((name := name_words[0])) or keyword.iskeyword(name): return ()
         names.append(name)

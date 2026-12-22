@@ -94,7 +94,7 @@ def _anti_unify_bodies(bodies: Sequence[tuple[ast.stmt, ...]], self_param: str) 
                     if all((isinstance(elem, ast.AST) for elem in elem_group)):
                         rebuilt_list.append(_unify_node(elem_group, allow_constant_slot=child_allows_slot and isinstance(elem_group[0], ast.expr), inside_joined_str=child_in_joined_str and field_name == 'values'))
                     elif all((elem is None for elem in elem_group)): rebuilt_list.append(None)
-                    elif len({elem for elem in elem_group}) == 1: rebuilt_list.append(elem_group[0])
+                    elif len(set(elem_group)) == 1: rebuilt_list.append(elem_group[0])
                     else: raise NeedsInput('sibling methods differ in non-constant syntax; hook/property factoring needs a separate operation', NeededInput.OPERATION)
                 rebuilt_fields[field_name] = rebuilt_list
             elif isinstance(sample, ast.AST):

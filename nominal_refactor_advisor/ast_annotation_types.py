@@ -169,11 +169,11 @@ class AstAnnotationResolver:
         return self._resolve_expr(expr, idx, cls_stack, fn_stack, depth=0)
     def _resolve_dotted_symbol(self, dotted: str, idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...]) -> str | None:
         if '.' not in dotted:
-            return f"{idx.module_name}.{'.'.join((c.name for c in cls_stack))}" if dotted == 'Self' and cls_stack else None if dotted in _DYNAMIC_NAMES else f'{idx.module_name}.{dotted}' if dotted in idx.classes else idx.imports[dotted] if dotted in idx.imports else f'builtins.{dotted}' if dotted in _BUILTIN_TYPE_NAMES else None
+            return f"{idx.module_name}.{'.'.join((c.name for c in cls_stack))}" if dotted == 'Self' and cls_stack else None if dotted in _DYNAMIC_NAMES else f'{idx.module_name}.{dotted}' if dotted in idx.classes else idx.imports.get(dotted, f'builtins.{dotted}' if dotted in _BUILTIN_TYPE_NAMES else None)
         head, _, tail = dotted.partition('.')
         return f'{idx.imports[head]}.{tail}' if head in idx.imports else f'{idx.module_name}.{dotted}' if head in idx.classes else None
     def _resolve_base_symbol(self, dotted: str, idx: _AstModuleIndex) -> str | None:
-        if '.' not in dotted: return f'{idx.module_name}.{dotted}' if dotted in idx.classes else idx.imports[dotted] if dotted in idx.imports else f'builtins.{dotted}' if dotted in _BUILTIN_TYPE_NAMES else None
+        if '.' not in dotted: return f'{idx.module_name}.{dotted}' if dotted in idx.classes else idx.imports.get(dotted, f'builtins.{dotted}' if dotted in _BUILTIN_TYPE_NAMES else None)
         head, _, tail = dotted.partition('.')
         return f'{idx.imports[head]}.{tail}' if head in idx.imports else f'{idx.module_name}.{dotted}' if head in idx.classes else dotted if head == 'builtins' else None
     def _inherits_metaclass(self, symbol: str, anchor_file_path: str, seen: set[str]) -> bool:

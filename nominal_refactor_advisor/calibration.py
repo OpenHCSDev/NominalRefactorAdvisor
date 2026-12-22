@@ -1,7 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import json
-from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
@@ -18,13 +17,8 @@ from nominal_refactor_advisor.json_reports import SemanticRecord, DataclassJsonR
 _DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS = 20.0
 ManifestT = TypeVar('ManifestT')
 
-class ManifestDecoder(ABC, Generic[ManifestT]):
-    @abstractmethod
-    def decode(self, value: object, context: str) -> ManifestT: raise NotImplementedError
-    def __call__(self, value: object, context: str) -> ManifestT: return self.decode(value, context)
-
 @dataclass(frozen=True)
-class TypedManifestDecoder(ManifestDecoder[ManifestT]):
+class TypedManifestDecoder(Generic[ManifestT]):
     expected_types: tuple[type[object], ...]
     type_label: str
     projection: Callable[[object], ManifestT]
@@ -32,6 +26,7 @@ class TypedManifestDecoder(ManifestDecoder[ManifestT]):
     allow_none: bool = False
     none_value: ManifestT | None = None
     validation_error: Callable[[ManifestT], str | None] = lambda value: None
+    def __call__(self, value: object, context: str) -> ManifestT: return self.decode(value, context)
     def decode(self, value: object, context: str) -> ManifestT:
         if value is None and self.allow_none: return cast(ManifestT, self.none_value)
         if self.reject_bool and isinstance(value, bool): raise TypeError(f'{context} must be {self.type_label}')

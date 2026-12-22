@@ -63,18 +63,16 @@ class _RecordVariableAudit:
         for stmt in fn.body: walk(stmt, False)
         return cls(reads, escape)
 
-class _PurePrefixExpressionVisitor:
-    @staticmethod
-    def check(expr: ast.expr, folded_call_ids: frozenset[int], *, allow_outer_call_id: int=-1) -> bool:
-        def ok(node: ast.AST) -> bool:
-            if isinstance(node, (ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)): return False
-            if isinstance(node, ast.Call):
-                if id(node) in folded_call_ids: return True
-                if id(node) == allow_outer_call_id or (isinstance(node.func, ast.Name) and node.func.id in _PURE_BUILTIN_CALLS):
-                    return all(ok(a) for a in node.args) and all(ok(kw.value) for kw in node.keywords)
-                return False
-            return all(ok(ch) for ch in ast.iter_child_nodes(node))
-        return ok(expr)
+def check(expr: ast.expr, folded_call_ids: frozenset[int], *, allow_outer_call_id: int=-1) -> bool:
+    def ok(node: ast.AST) -> bool:
+        if isinstance(node, (ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)): return False
+        if isinstance(node, ast.Call):
+            if id(node) in folded_call_ids: return True
+            if id(node) == allow_outer_call_id or (isinstance(node.func, ast.Name) and node.func.id in _PURE_BUILTIN_CALLS):
+                return all(ok(a) for a in node.args) and all(ok(kw.value) for kw in node.keywords)
+            return False
+        return all(ok(ch) for ch in ast.iter_child_nodes(node))
+    return ok(expr)
 
 def _coercion_call_collector(expr: ast.AST, var_name: str, field_names: frozenset[str], decoder_types: Mapping[str, str]) -> tuple[_CoercedFieldPlan, ...]:
     (plans): list[_CoercedFieldPlan] = []
@@ -216,7 +214,7 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
             match _stmt:
                 case ast.Assign(targets=[ast.Name()], value=val) | ast.AnnAssign(target=ast.Name(), value=ast.expr() as val):
                     stmt_plans = _coercion_call_collector(val, var_name, field_names, decoder_types)
-                    if not _PurePrefixExpressionVisitor.check(val, (folded_ids := frozenset((id(_plan.call_node) for _plan in stmt_plans))), allow_outer_call_id=(allow_outer := _non_pure_outer_call_id(val, folded_ids))):
+                    if not check(val, (folded_ids := frozenset((id(_plan.call_node) for _plan in stmt_plans))), allow_outer_call_id=(allow_outer := _non_pure_outer_call_id(val, folded_ids))):
                         break
                     for _plan in stmt_plans:
                         if _plan.field_name not in seen_fields and len(audit.attr_reads_by_field[_plan.field_name]) == 1:
@@ -225,7 +223,7 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
                     if allow_outer >= 0: break
                 case ast.Return(value=ast.expr() as val) | ast.Expr(value=ast.Yield(value=ast.expr() as val)):
                     stmt_plans = _coercion_call_collector(val, var_name, field_names, decoder_types)
-                    if _PurePrefixExpressionVisitor.check(val, (folded_ids := frozenset((id(_plan.call_node) for _plan in stmt_plans))), allow_outer_call_id=(allow_outer := _non_pure_outer_call_id(val, folded_ids))):
+                    if check(val, (folded_ids := frozenset((id(_plan.call_node) for _plan in stmt_plans))), allow_outer_call_id=(allow_outer := _non_pure_outer_call_id(val, folded_ids))):
                         for _plan in stmt_plans:
                             if _plan.field_name not in seen_fields and len(audit.attr_reads_by_field[_plan.field_name]) == 1:
                                 seen_fields.add(_plan.field_name)

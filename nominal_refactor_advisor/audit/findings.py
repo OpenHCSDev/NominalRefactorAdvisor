@@ -64,8 +64,7 @@ class FlagTerm(TermKind):
     clean_form = 'an explicit lifecycle state that answers the question; the flags go'
     @classmethod
     def matches(cls, term: ast.expr) -> bool:
-        if isinstance(term, ast.Attribute) and (_rooted_at_self(term)): return True
-        return False
+        return bool(isinstance(term, ast.Attribute) and _rooted_at_self(term))
 
 class SameValueTerm(TermKind):
     pattern = 'IDEN-1'
@@ -81,8 +80,7 @@ class PredicateTerm(TermKind):
     clean_form = 'inspect the predicate declarations; existing owner queries may already be correct'
     @classmethod
     def matches(cls, term: ast.expr) -> bool:
-        if isinstance(term, ast.Call): return True
-        return False
+        return bool(isinstance(term, ast.Call))
 
 class LiteralTerm(TermKind):
     pattern = 'IMPL-1'
