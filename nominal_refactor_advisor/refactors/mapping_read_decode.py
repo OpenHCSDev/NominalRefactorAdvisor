@@ -182,11 +182,11 @@ class _ReadOccurrence:
     mutable_empty_default: bool
     conditional_required: bool
     is_expr_default: bool
-    node: ast.Subscript | ast.Call
-    stmt_chain: tuple[tuple[ast.AST, tuple[ast.stmt, ...], int], ...]
-    expr_chain: tuple[_ExprGuardStep, ...]
-    default_expr_node: ast.expr | None
-    binding_comp: tuple[_ComprehensionNode, int] | None
+    node: ast.Subscript | ast.Call | None = None
+    stmt_chain: tuple[tuple[ast.AST, tuple[ast.stmt, ...], int], ...] = ()
+    expr_chain: tuple[_ExprGuardStep, ...] = ()
+    default_expr_node: ast.expr | None = None
+    binding_comp: tuple[_ComprehensionNode, int] | None = None
     binding_for: ast.For | ast.AsyncFor | None = None
     lazy_default: bool = False
     @classmethod
