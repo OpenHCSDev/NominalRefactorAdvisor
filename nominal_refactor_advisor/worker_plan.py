@@ -441,6 +441,15 @@ class NraHostProcesses:
         return int(statm.split()[1]) * os.sysconf('SC_PAGE_SIZE') // 1024
     @classmethod
     def current_rss_kib(cls) -> int: return cls._resident_kib(os.getpid()) or 0
+    @classmethod
+    def current_footprint_kib(cls) -> int:
+        try: status = Path('/proc/self/status').read_text(encoding='ascii')
+        except OSError: return cls.current_rss_kib()
+        rss = swap = 0
+        for line in status.splitlines():
+            if line.startswith('VmRSS:'): rss = int(line.split()[1])
+            elif line.startswith('VmSwap:'): swap = int(line.split()[1])
+        return rss + swap if (rss or swap) else cls.current_rss_kib()
     def resident_kib(self) -> int: return sum(self.resident_kib_by_pid.values())
     def own_resident_kib(self) -> int: return self.resident_kib_by_pid[os.getpid()]
 
