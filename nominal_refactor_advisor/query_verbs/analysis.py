@@ -495,7 +495,7 @@ class ParallelPathsQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixi
         for row in method_clusters:
             if limit.full(len(steps)): break
             if row.avg_body_similarity < 0.95 or row.member_count < 2 or row.method in _UNHOISTABLE_DUNDER_METHODS: continue
-            member_fqns = tuple((fqn for fqn, _loc in row.members if (rec := index.classes_by_fqn.get(fqn)) is not None and '.' not in rec.local_qualname))
+            member_fqns = tuple((fqn for fqn, _loc in row.members if (rec := index.classes_by_fqn.get(fqn)) is not None and not rec.is_dynamic_factory and '.' not in rec.local_qualname))
             if len(member_fqns) < 2: continue
             pure_owner: str | None = None
             for fqn in member_fqns:

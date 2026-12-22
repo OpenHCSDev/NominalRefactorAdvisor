@@ -140,6 +140,8 @@ def _factory_callee_name(func: ast.expr) -> str | None:
         case ast.Attribute(attr=name): return name
     return None
 
+class SyntheticClassDef(ast.ClassDef): pass
+
 def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
     """Index top-level `types.new_class`, `dataclasses.make_dataclass`, 3-arg `type()`, and `declare_*` dynamic class factories as synthetic `ast.ClassDef` nodes."""
     bound_name: str | None = None
@@ -201,19 +203,21 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
         if '_annotations' in kw_by_name and isinstance(kw_by_name['_annotations'], ast.Dict):
             body.extend((ast.copy_location(ast.AnnAssign(target=ast.Name(id=k.value, ctx=ast.Store()), annotation=v, value=None, simple=1), statement) for k, v in zip(kw_by_name['_annotations'].keys, kw_by_name['_annotations'].values) if isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier() and (v is not None)))
-        skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', 'module', '_module', '_kwds', '_annotations', 'frozen', 'slots', 'kw_only', 'eq', 'order', 'repr'})
+        skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', '_namespace', 'module', '_module', '_kwds', '_annotations', 'frozen', '_frozen', 'slots', '_slots', 'kw_only', '_kw_only', 'eq', '_eq', 'order', '_order', 'repr', '_repr', 'init', '_init', 'match_args', '_match_args', 'unsafe_hash', '_unsafe_hash', 'weakref_slot', '_weakref_slot', 'doc', '_doc', 'declared_name', '_declared_name', 'affix', '_affix', 'abstract', '_abstract'})
         for kw in call.keywords:
             if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
                 if (mdef := _lambda_to_method_def(kw.arg, kw.value, statement)) is not None: body.append(mdef)
                 else: body.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=kw.arg, ctx=ast.Store())], value=kw.value), statement))
-        if 'record' in callee or 'dataclass' in callee: decorators = [ast.copy_location(ast.Call(func=ast.Name(id='dataclass', ctx=ast.Load()), args=[], keywords=[ast.keyword(arg='kw_only', value=kw_by_name['kw_only'])]) if 'kw_only' in kw_by_name else ast.Name(id='dataclass', ctx=ast.Load()), statement)]
+        if 'record' in callee or 'dataclass' in callee:
+            dc_kws = [ast.keyword(arg=opt, value=val) for opt in ('kw_only', 'frozen', 'slots') if (val := (kw_by_name.get(opt) or kw_by_name.get(f'_{opt}'))) is not None]
+            decorators = [ast.copy_location(ast.Call(func=ast.Name(id='dataclass', ctx=ast.Load()), args=[], keywords=dc_kws) if dc_kws else ast.Name(id='dataclass', ctx=ast.Load()), statement)]
     elif callee in ('StrEnum', 'IntEnum', 'Enum') and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str) and call.args[0].value.isidentifier():
         cls_name = cls_name or call.args[0].value
         bases = [ast.copy_location(ast.Name(id=callee, ctx=ast.Load()), statement)]
         if isinstance(call.args[1], ast.Dict): body.extend(_dict_literal_assigns(call.args[1], statement))
     else: return None
     if not body: body = [ast.copy_location(ast.Pass(), statement)]
-    return ast.copy_location(ast.ClassDef(name=cls_name, bases=bases, keywords=[], body=body, decorator_list=decorators), statement)
+    return ast.copy_location(SyntheticClassDef(name=cls_name, bases=bases, keywords=[], body=body, decorator_list=decorators), statement)
 
 def iter_class_definitions(statements: list[ast.stmt], *, parent_qualname: str | None=None) -> tuple[tuple[str, ast.ClassDef], ...]:
     classes: list[tuple[str, ast.ClassDef]] = []

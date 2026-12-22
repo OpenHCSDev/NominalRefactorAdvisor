@@ -755,7 +755,7 @@ def dto_overlap_hoist_steps(index: RepositoryQueryIndex, dto_overlaps: Sequence[
         candidate_set = frozenset(candidate_names)
         by_dc_mode: dict[tuple[bool, bool], list[str]] = defaultdict(list)
         for cls_fqn in dto.classes:
-            if not (cls_fqn in claimed_classes or (rec := index.classes_by_fqn.get(cls_fqn)) is None or (not rec.is_dataclass_class) or ('.' in rec.local_qualname) or (len({df[0] for df in rec.dataclass_fields} & candidate_set) < net_positive_floor)):
+            if not (cls_fqn in claimed_classes or (rec := index.classes_by_fqn.get(cls_fqn)) is None or rec.is_dynamic_factory or (not rec.is_dataclass_class) or ('.' in rec.local_qualname) or (len({df[0] for df in rec.dataclass_fields} & candidate_set) < net_positive_floor)):
                 by_dc_mode[rec.is_frozen, rec.kw_only_default].append(cls_fqn)
         ordered_buckets = [bucket for bucket in sorted(by_dc_mode.values(), key=len, reverse=True) if len(bucket) >= 2]
         selected_group: tuple[tuple[str, ...], tuple[str, ...]] | None = None
