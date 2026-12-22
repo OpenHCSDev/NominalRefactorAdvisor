@@ -23,7 +23,7 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import _active_targe
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.semantic_match import as_ast, is_load_context, name_id
 
-_MAX_STATEFUL_LEAF_EXTRA_FIELDS = 2
+_MAX_STATEFUL_LEAF_EXTRA_FIELDS = 6
 _MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS = 2
 _DECLARED_FAMILY_STRIPPED_KEYWORDS: frozenset[str] = frozenset({'affix', 'declared_name', 'discovery_package'})
 _ENUM_BASES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
@@ -559,23 +559,18 @@ def partition_stateful_thin_leaf_candidates_ast(base_node: ast.ClassDef, base_so
     if len(leaf_nodes_and_sources) < 2 or _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True, allow_declared_name=uses_df): return ((), False)
     base_fields = _extract_dataclass_body_parts(base_node, base_source)[0]
     base_field_names = {f.name for f in base_fields}
-    field_types: dict[str, str] = {}
-    qualifying: list[int] = []
-    any_dc_or_stateful = _has_dataclass_decorator(base_node)
-    has_trivial = False
+    schema_groups: dict[tuple[tuple[tuple[str, str, bool, str, bool], ...], bool], list[tuple[int, bool]]] = defaultdict(list)
     for idx, (leaf_node, leaf_source) in enumerate(leaf_nodes_and_sources):
-        if len(leaf_node.bases) != 1 or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False, allow_declared_name=uses_df): continue
+        if len(leaf_node.bases) != 1 or not _has_dataclass_decorator(leaf_node) or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False, allow_declared_name=uses_df): continue
         fields, methods, trivial_decls, unsupported = _extract_dataclass_body_parts(leaf_node, leaf_source)
-        extra = [f for f in fields if f.name not in base_field_names]
-        if unsupported or methods or len(extra) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS or any(field_types.get(fd.name) not in (None, fd.normalized_type) for fd in extra) or len(field_types | {fd.name: fd.normalized_type for fd in extra}) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS: continue
-        if _has_dataclass_decorator(leaf_node) or extra: any_dc_or_stateful = True
-        if trivial_decls: has_trivial = True
-        for fd in extra: field_types[fd.name] = fd.normalized_type
-        qualifying.append(idx)
-    if len(qualifying) < 2 or not any_dc_or_stateful: return ((), False)
-    if not base_field_names and field_types and all((leaf_fsets := [frozenset(f.name for f in _extract_dataclass_body_parts(leaf_nodes_and_sources[i][0], leaf_nodes_and_sources[i][1])[0]) for i in qualifying])) and not frozenset.intersection(*leaf_fsets):
-        return ((), False)
-    return (tuple(qualifying), has_trivial)
+        if unsupported or methods or any(f.name in base_field_names for f in fields): continue
+        extra = tuple(f for f in fields if f.name not in base_field_names)
+        if len(extra) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS or any(f.kw_only for f in extra): continue
+        sig = (tuple((f.name, f.normalized_type, f.has_default, f.default_src, f.kw_only) for f in extra), _class_is_frozen_dataclass(leaf_node))
+        schema_groups[sig].append((idx, bool(trivial_decls)))
+    best_group = max((grp for grp in schema_groups.values() if len(grp) >= 2), key=lambda grp: (len(grp), sum(1 for _, t in grp if t)), default=None)
+    if best_group is None: return ((), False)
+    return (tuple(i for i, _ in best_group), any(t for _, t in best_group))
 
 def is_stateful_thin_leaf_enum_candidate_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> bool:
     qualifying, has_trivial = partition_stateful_thin_leaf_candidates_ast(base_node, base_source, leaf_nodes_and_sources)

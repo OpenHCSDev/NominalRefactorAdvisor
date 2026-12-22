@@ -266,20 +266,26 @@ def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: Ov
     order = (mixin.symbol, *anc_syms)
     cand_names = [*anc_syms, *mixin.facts.declared_base_names]
     autoreg_label = ''
+    df_authority_syms: set[str] = set()
+    if allow_declared_family:
+        for sym in (mixin.symbol, *anc_syms):
+            if (anc := verdicts.ancestor(sym)) is not None and any(b.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES for b in (*anc.declared_base_names, *anc.resolved_base_symbols)):
+                df_authority_syms.add(sym)
     for sym in anc_syms:
         if (anc := verdicts.ancestor(sym)) is None: continue
         if allow_declared_family and anc.simple_name in _DECLARED_FAMILY_BASE_NAMES: continue
+        is_df_inter = allow_declared_family and (sym in df_authority_syms or bool(df_authority_syms)) and not anc.declares_autoregister_meta and not any(b.rsplit('.', 1)[-1] in reg_bases for b in anc.declared_base_names)
         if '__init_subclass__' in anc.method_names and sym not in _STDLIB_INERT_INIT_SUBCLASS_BASES:
-            if not ((anc.simple_name in reg_bases and is_unreg) or ((anc.is_registration_authority or anc.declares_autoregister_meta) and _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order))):
+            if not (is_df_inter or (anc.simple_name in reg_bases and is_unreg) or ((anc.is_registration_authority or anc.declares_autoregister_meta) and _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order))):
                 return f'`{mixin.qualname}` inherits custom `__init_subclass__` from `{sym}`; collapsing it would alter subclass registration hooks.'
-        if not autoreg_label and (anc.is_registration_authority or anc.declares_autoregister_meta): autoreg_label = anc.simple_name
+        if not autoreg_label and not is_df_inter and (anc.is_registration_authority or anc.declares_autoregister_meta): autoreg_label = anc.simple_name
         cand_names.extend(anc.declared_base_names)
     if is_unreg: return ''
     for nm in cand_names:
         leaf = nm.rsplit('.', 1)[-1]
         if leaf == 'AutoRegisterMeta': autoreg_label = autoreg_label or leaf
         elif leaf in reg_bases: return f'`{mixin.qualname}` is a concrete registered `{leaf}` member (no `declared_name=None` opt-out); collapsing it would delete a registered family member.'
-    if (autoreg_label or mixin.facts.is_registration_authority) and not _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order):
+    if (autoreg_label or (mixin.facts.is_registration_authority and not (allow_declared_family and df_authority_syms and not mixin.facts.declares_autoregister_meta))) and not _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order):
         return f"`{mixin.qualname}` is a concrete registered {(f'`{autoreg_label}` ' if autoreg_label else '')}member (no `declared_name=None` opt-out); collapsing it would delete a registered family member."
     return ''
 
@@ -1151,7 +1157,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if((r := _non_direct_import_refusal_reason(snapshot, {mixin_parsed.module_name: frozenset({mixin_simple})}, {mixin_simple: mixin.file_path})), r, NeededInput.PROOF)
         short_mod = mixin_parsed.module_name.rsplit('.', 1)[-1]
         for p in snapshot.parsed_modules:
-            if p.module_name != mixin_parsed.module_name and short_mod in p.source:
+            if p.module_name != mixin_parsed.module_name and short_mod in p.source and mixin_simple in p.source:
                 try: _SourceModuleObjectReads.of(p, PythonModulePathIdentity.from_retained_name(Path(p.file_path), p.module_name), source_module_name=mixin_parsed.module_name, moved_names=frozenset({mixin_simple}), file_path=p.file_path, selector_context=snapshot)
                 except ValueError as exc: raise NeedsInput(f'module `{mixin_parsed.module_name}` escapes as a module object ({exc}); collapsing `{mixin_simple}` could break runtime MRO or member enumeration.', NeededInput.PROOF) from exc
         index, verdicts = snapshot.overlap_class_index, snapshot.class_overlap_verdicts

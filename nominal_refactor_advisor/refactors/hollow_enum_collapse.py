@@ -264,7 +264,7 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
         uses_df = any(sym.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES or ((anc_f := (index.classes_by_symbol.get(sym) or verdicts.ancestor(sym))) is not None and any(raw_b.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES for raw_b in anc_f.declared_base_names)) for sym in lineage)
         lineage_names: set[str] = {base.facts.simple_name}
         for sym in lineage:
-            if sym == 'builtins.object': continue
+            if sym in ('builtins.object', 'abc.ABC'): continue
             leaf = sym.rsplit('.', 1)[-1]
             if leaf in _DECLARED_FAMILY_BASE_NAMES:
                 uses_df = True
@@ -382,13 +382,16 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 def is_stateless_hollow_enum_candidate_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> bool:
-    if len(leaf_nodes_and_sources) < 2 or base_node.decorator_list or base_node.bases or _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True): return False
+    base_names = tuple((name_id(b) or '').rsplit('.', 1)[-1] for b in base_node.bases)
+    uses_df = any(bn in _DECLARED_FAMILY_BASE_NAMES for bn in base_names)
+    allowed_base_names = frozenset({'object', 'ABC', *_DECLARED_FAMILY_BASE_NAMES})
+    if len(leaf_nodes_and_sources) < 2 or base_node.decorator_list or any(bn not in allowed_base_names for bn in base_names) or _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True, allow_declared_name=uses_df): return False
     base_body = _extract_class_body_attrs(base_node, base_source)
     if base_body.unsupported_reason or _base_method_refusal(base_body.methods): return False
     schema_attrs: set[str] = set(base_body.attr_order)
     leaf_attr_sets: list[set[str]] = []
     for leaf_node, leaf_source in leaf_nodes_and_sources:
-        if leaf_node.decorator_list or len(leaf_node.bases) != 1 or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False): return False
+        if leaf_node.decorator_list or len(leaf_node.bases) != 1 or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False, allow_declared_name=uses_df): return False
         leaf_body = _extract_class_body_attrs(leaf_node, leaf_source)
         if leaf_body.unsupported_reason or leaf_body.methods: return False
         for attr in leaf_body.attr_order:
