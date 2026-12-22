@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TypeAlias
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.cache_paths import default_parse_cache_dir
+from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunClient
 from nominal_refactor_advisor.heavy_run_messages import DiffAnalysisRequest, ExecutionOptions, ParsedAnalysisInvocation, ThinCliExecutionOptions
 from nominal_refactor_advisor.json_reports import JsonValue
 from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
@@ -62,3 +63,11 @@ def _build_thin_diff_parser() -> argparse.ArgumentParser:
     for spec in DIFF_BASE_CLI_SPECS: spec.add_to_parser(parser)
     return parser
 
+def try_submit_thin_diff_base(argv: tuple[str, ...], *, fallback: Callable[[], int]) -> int | None:
+    if HeavyRun.holding(): return None
+    parser = _build_thin_diff_parser()
+    try: args, unknown = parser.parse_known_args(argv)
+    except (argparse.ArgumentError, SystemExit): return None
+    if unknown or args.diff_base is None or args.json_payload not in {'agent', 'full', 'summary', 'loop'}: return None
+    invocation = DiffRequestInvocation(args=args, argv=argv)
+    return None if any((not path.exists() for path in invocation.requested_paths)) else HeavyRunClient.outcome(invocation.heavy_request).result(fallback)
