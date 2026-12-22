@@ -92,8 +92,10 @@ class SemanticMirrorRecipeBuilder(CodemodSourceSnapshot):
     @staticmethod
     def proof_obstacles(builders: tuple[Self, ...]) -> tuple[FindingRecipeProofObstacle, ...]: return tuple((builder.proof_obstacle() for builder in builders))
     @classmethod
-    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None:
+    def _from_context(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self:
         return cls(source_index=context.source_index, sources_by_file_path=context.sources_by_file_path, class_family_index=context.class_family_index, module_node_cache=context.module_nodes_by_file_path, ast_target_node_cache=context.ast_target_nodes_by_id, module_import_graph_cache=context.module_import_graph, finding=finding)
+    @classmethod
+    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None: return cls._from_context(finding, context)
     @abstractmethod
     def recipe(self) -> RefactorRecipe | None: raise NotImplementedError
     @abstractmethod

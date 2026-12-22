@@ -510,6 +510,10 @@ class RefactorRecipe(SourceRewriteBatchContainer):
         recipe = self.with_operation(operation)
         recipe.operations[-1].resolve_for_context(context).source_edits(context)
         return recipe
+    def with_proved_operations(self, operations: Sequence[RefactorRecipeOperation], context: CodemodSelectorContext) -> RefactorRecipe:
+        recipe = self
+        for operation in operations: recipe = recipe.with_proved_operation(operation, context)
+        return recipe
     def source_rewrite_batch(self, snapshot: CodemodSourceSnapshot) -> tuple[PlannedSourceRewrite, ...]: return CodemodPlanDocument(recipes=(self,)).source_rewrite_batch(snapshot)
     def created_source_paths(self, context: CodemodSelectorContext) -> tuple[str, ...]: return tuple((creation.file_path for creation in self.source_file_creations(context)))
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]: return tuple((creation for operation in self.operations for creation in operation.source_file_creations(context)))

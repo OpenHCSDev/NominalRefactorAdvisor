@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _class_line_bounds
@@ -632,5 +632,5 @@ class CollapseShallowAstProbeOperation(RepositorySourceReprovedOperation):
         for mod in snapshot.parsed_modules: NeedsInput.fail_if(mod.file_path != source_path and qualname in mod.source, f'`{qualname}` is referenced outside `{source_path}` (in `{mod.file_path}`).', NeededInput.PROOF)
         updated, collapsed = collapse_probes_in_source(parsed_source.source, target_names=frozenset({qualname}))
         NeedsInput.fail_if(qualname not in collapsed or updated == parsed_source.source, f'`{qualname}` does not match a provable collapsible AST probe pattern.', NeededInput.PROOF)
-        return (SourceSpanEdit(file_path=source_path, start_line=1, end_line=len(parsed_source.source.splitlines()), replacement=updated, rationale=self.rationale_text(f'Collapse `{qualname}` AST probe onto direct `semantic_match` / `@singledispatch`.')),)
+        return (SourceTextGeometry(parsed_source.source).nominal_edit(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=0, end_offset=len(parsed_source.source), replacement_source=updated),), rationale=self.rationale_text(f'Collapse `{qualname}` AST probe onto direct `semantic_match` / `@singledispatch`.')),)
 __all__ = ['CollapseShallowAstProbeOperation', 'collapse_probes_in_source']
