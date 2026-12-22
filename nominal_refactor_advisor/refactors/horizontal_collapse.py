@@ -33,7 +33,10 @@ _REGISTRY_CLASS_KEYWORDS: frozenset[str] = frozenset({'registry_key', 'registry_
 _NON_DECLARED_FAMILY_REGISTRY_KEYWORDS: frozenset[str] = _REGISTRY_CLASS_KEYWORDS - _DECLARED_FAMILY_CLASS_KEYWORDS
 _STANDARD_METACLASS_NAMES: frozenset[str] = frozenset({'ABCMeta', 'type'})
 _REGISTRATION_MEMBER_NAMES: frozenset[str] = frozenset({'__registry_config__', '__registry_key__', '__registry_family__', '__registry__'})
-_DECLARED_FAMILY_API_ATTRS: frozenset[str] = frozenset({'member_named', 'members', 'members_with', 'member_names', 'declared_name', 'declared_names', 'decode', 'decoded', 'encode', 'lookup', 'by_name', 'concrete_families', 'adapters', 'within'})
+_DECLARED_FAMILY_BASE_NAMES: frozenset[str] = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
+_ENUM_COMPAT_DECLARED_FAMILY_APIS: frozenset[str] = frozenset({'declared_name', 'declared_names', 'names', 'members', 'member_names', 'member_named', 'recorded_member', 'decode', 'members_with', 'display_label', 'compact_name', 'selection_key'})
+_DECLARED_FAMILY_API_ATTRS: frozenset[str] = _ENUM_COMPAT_DECLARED_FAMILY_APIS | frozenset({'decoded', 'encode', 'lookup', 'by_name', 'concrete_families', 'adapters', 'within'})
+_NON_ENUM_DECLARED_FAMILY_APIS: frozenset[str] = _DECLARED_FAMILY_API_ATTRS - _ENUM_COMPAT_DECLARED_FAMILY_APIS
 _DECLARED_FAMILY_CODEC_OWNERS: frozenset[str] = frozenset({'FieldCodec', 'TypedTable', 'LockedStore'})
 _MAX_ABSORBABLE_OPTIONAL_FIELDS = 2
 
@@ -322,8 +325,10 @@ def _extract_constant_getter(stmt: ast.FunctionDef, source: str, *, allow_class_
     return _ConstantGetterSpec(name=stmt.name, is_property=is_prop, return_expr_source=_source_segment(source, ret_expr), return_expr_node=ret_expr, return_annotation=f'{kind}|{ret_ann}' if allow_class_static else ret_ann)
 
 
-def _extract_hollow_body_members(cls_node: ast.ClassDef, source: str, qualname: str, *, allow_declarative: bool = False) -> tuple[list[tuple[str, str, ast.expr]], list[_ConstantGetterSpec]]:
-    if not allow_declarative: NeedsInput.fail_if(cls_node.keywords, f'`{qualname}` passes class keywords and cannot be collapsed as a hollow subclass.', NeededInput.PROOF)
+def _extract_hollow_body_members(cls_node: ast.ClassDef, source: str, qualname: str, *, allow_declarative: bool = False, allow_declared_name_kw: bool = False) -> tuple[list[tuple[str, str, ast.expr]], list[_ConstantGetterSpec]]:
+    if not allow_declarative:
+        extra_kws = [kw for kw in cls_node.keywords if not (allow_declared_name_kw and kw.arg == 'declared_name')]
+        NeedsInput.fail_if(extra_kws, f'`{qualname}` passes class keywords and cannot be collapsed as a hollow subclass.', NeededInput.PROOF)
     NeedsInput.fail_if(cls_node.decorator_list, f'`{qualname}` carries class decorators and cannot be collapsed as a hollow subclass.', NeededInput.PROOF)
     attrs: list[tuple[str, str, ast.expr]] = []
     getters: list[_ConstantGetterSpec] = []
@@ -343,19 +348,19 @@ def _extract_hollow_body_members(cls_node: ast.ClassDef, source: str, qualname: 
     return (attrs, getters)
 
 
-def is_hollow_subclass_ast_compatible(cls_node: ast.ClassDef, source: str) -> bool:
-    try: _extract_hollow_body_members(cls_node, source, cls_node.name); return True
+def is_hollow_subclass_ast_compatible(cls_node: ast.ClassDef, source: str, *, allow_declared_name_kw: bool = False) -> bool:
+    try: _extract_hollow_body_members(cls_node, source, cls_node.name, allow_declared_name_kw=allow_declared_name_kw); return True
     except NeedsInput: return False
 
 
-def _inspect_hollow_subclass(snapshot: CodemodSourceSnapshot, base: OverlapClass, sub: OverlapClass, sub_parsed: ParsedModule) -> _HollowSubclassSpec:
+def _inspect_hollow_subclass(snapshot: CodemodSourceSnapshot, base: OverlapClass, sub: OverlapClass, sub_parsed: ParsedModule, *, allow_declared_family: bool = True) -> _HollowSubclassSpec:
     NeedsInput.fail_if(sub.facts.is_abstract, f'`{sub.qualname}` is abstract and cannot be collapsed.', NeededInput.PROOF)
     NeedsInput.fail_if(snapshot.overlap_class_index.descendant_symbols(sub.symbol), f'`{sub.qualname}` has subclasses of its own; collapse leaf subclasses only.', NeededInput.PROOF)
     NeedsInput.fail_if(len(sub.node.bases) != 1 or base.symbol not in sub.facts.resolved_base_symbols, f'`{sub.qualname}` must inherit solely from `{base.qualname}`.', NeededInput.PROOF)
-    NeedsInput.fail_if((r := _registered_family_refusal_reason(snapshot, sub)), r, NeededInput.PROOF)
+    NeedsInput.fail_if((r := _registered_family_refusal_reason(snapshot, sub, allow_declared_family=allow_declared_family)), r, NeededInput.PROOF)
     NeedsInput.fail_if((r := _open_extension_ancestor_refusal_reason(snapshot, sub)), r, NeededInput.PROOF)
     NeedsInput.fail_if((r := _string_import_refusal_reason(snapshot, sub_parsed.module_name, sub.facts.simple_name)), r, NeededInput.PROOF)
-    attrs, getters = _extract_hollow_body_members(sub.node, sub_parsed.source, sub.qualname)
+    attrs, getters = _extract_hollow_body_members(sub.node, sub_parsed.source, sub.qualname, allow_declared_name_kw=allow_declared_family)
     return _HollowSubclassSpec(cls_obj=sub, module_name=sub_parsed.module_name, attr_bindings=tuple(attrs), getters=tuple(getters))
 
 
@@ -463,11 +468,12 @@ def _module_calls_subclasses_on_names(tree: ast.AST, target_names: frozenset[str
     return 0
 
 
-def _find_declared_family_usage_hit(snapshot: CodemodSourceSnapshot, tracked_names: frozenset[str]) -> tuple[str, int, str] | None:
+def _find_declared_family_usage_hit(snapshot: CodemodSourceSnapshot, tracked_names: frozenset[str], *, allow_enum_compat_apis: bool = False) -> tuple[str, int, str] | None:
+    blocked_attrs = _NON_ENUM_DECLARED_FAMILY_APIS if allow_enum_compat_apis else _DECLARED_FAMILY_API_ATTRS
     for parsed in snapshot.parsed_modules:
         if not any(n in parsed.source for n in tracked_names) or (tree_mod := as_ast(parsed.module, ast.Module)) is None: continue
         for node in iter_ast_preorder(tree_mod):
-            if isinstance(node, ast.Attribute) and node.attr in _DECLARED_FAMILY_API_ATTRS and (on := name_id(node.value)) in tracked_names:
+            if isinstance(node, ast.Attribute) and node.attr in blocked_attrs and (on := name_id(node.value)) in tracked_names:
                 return (parsed.file_path, node.lineno, f'calls/reads `DeclaredFamily` API `{on}.{node.attr}`')
             if isinstance(node, ast.Call):
                 if name_id(node.func) == 'issubclass':
@@ -477,6 +483,20 @@ def _find_declared_family_usage_hit(snapshot: CodemodSourceSnapshot, tracked_nam
                     for arg in node.args:
                         if (an := name_id(arg)) in tracked_names: return (parsed.file_path, node.lineno, f'passes `{an}` to `{ast.unparse(node.func)}(...)`')
     return None
+
+
+def _collect_enum_compat_df_apis(snapshot: CodemodSourceSnapshot, tracked_names: frozenset[str], extra_nodes: Sequence[ast.AST] = ()) -> frozenset[str]:
+    used: set[str] = set()
+    for node in extra_nodes:
+        for attr_node in iter_ast_nodes(node, ast.Attribute):
+            if attr_node.attr in _ENUM_COMPAT_DECLARED_FAMILY_APIS:
+                used.add(attr_node.attr)
+    for parsed in snapshot.parsed_modules:
+        if not any(n in parsed.source for n in tracked_names) or (tree_mod := as_ast(parsed.module, ast.Module)) is None: continue
+        for attr_node in iter_ast_nodes(tree_mod, ast.Attribute):
+            if attr_node.attr in _ENUM_COMPAT_DECLARED_FAMILY_APIS and (name_id(attr_node.value) in tracked_names or attr_node.attr == 'declared_name'):
+                used.add(attr_node.attr)
+    return frozenset(used)
 
 
 def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, base: OverlapClass) -> str:
@@ -489,16 +509,16 @@ def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, bas
             seen.add(cur); lineage.append(cur)
             if (anc := verdicts.ancestor(cur)) is not None: queue.extend(anc.resolved_base_symbols)
     lineage_names = {base.facts.simple_name}
-    uses_df = any(sym.rsplit('.', 1)[-1] == DeclaredFamily.__name__ or ((af := index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)) is not None and any(rb.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for rb in af.declared_base_names)) for sym in lineage)
+    uses_df = any(sym.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES or ((af := index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)) is not None and any(rb.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES for rb in af.declared_base_names)) for sym in lineage)
     for sym in lineage:
-        if sym in _STANDARD_INIT_SUBCLASS_PROVIDERS or (sym_leaf := sym.rsplit('.', 1)[-1]) == DeclaredFamily.__name__: continue
+        if sym in _STANDARD_INIT_SUBCLASS_PROVIDERS or (sym_leaf := sym.rsplit('.', 1)[-1]) in _DECLARED_FAMILY_BASE_NAMES: continue
         if sym_leaf in _REGISTERING_FAMILY_BASE_NAMES: return f'`{base.qualname}` inherits registering family `{sym_leaf}`; collapsing subclasses would break automatic class registration.'
         if (facts := index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)) is not None:
             lineage_names.add(facts.simple_name)
             if facts.declares_autoregister_meta or (facts.is_registration_authority and not uses_df): return f'`{facts.qualname}` is a registering family authority; collapsing subclasses of `{base.qualname}` would break automatic registration.'
             for rb in facts.declared_base_names:
-                if (bl := rb.rsplit('.', 1)[-1]) != DeclaredFamily.__name__ and bl in _REGISTERING_FAMILY_BASE_NAMES: return f'`{facts.qualname}` inherits registering family `{bl}`; collapsing subclasses of `{base.qualname}` would break registration.'
-            if '__init_subclass__' in facts.method_names: return f'`{facts.qualname}` defines `__init_subclass__`; collapsing subclasses of `{base.qualname}` would break subclass registration.'
+                if (bl := rb.rsplit('.', 1)[-1]) not in _DECLARED_FAMILY_BASE_NAMES and bl in _REGISTERING_FAMILY_BASE_NAMES: return f'`{facts.qualname}` inherits registering family `{bl}`; collapsing subclasses of `{base.qualname}` would break registration.'
+            if '__init_subclass__' in facts.method_names and not uses_df: return f'`{facts.qualname}` defines `__init_subclass__`; collapsing subclasses of `{base.qualname}` would break subclass registration.'
         if sym in index.classes_by_symbol:
             anc_obj = OverlapClass.for_symbol(snapshot, sym)
             anc_members = _declared_member_names(anc_obj.node)

@@ -225,6 +225,27 @@ def _collect_callable_headers(root: ast.Module, module_name: str, lines: tuple[s
     return headers
 _ModuleCallableHeaders = declare_record('_ModuleCallableHeaders', [('headers', 'Mapping[str, tuple[_CallableHeaderEntry, ...]]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(MappingProxyType({symbol: tuple(entries) for symbol, entries in _collect_callable_headers(module.module, module.module_name, tuple(module.source.splitlines(keepends=True))).items()})))})
 
+def _is_enum_classmethod_to_instance(before: _CallableHeaderEntry, after: _CallableHeaderEntry, enum_owners: frozenset[str]) -> bool:
+    if before.owner_class_qualname is None or before.owner_class_qualname != after.owner_class_qualname or before.owner_class_qualname not in enum_owners: return False
+    b_decs = [ast.dump(d) for d in before.node.decorator_list]
+    a_decs = [ast.dump(d) for d in after.node.decorator_list]
+    cm_dump = ast.dump(ast.Name(id='classmethod', ctx=ast.Load()))
+    if cm_dump not in b_decs or [d for d in b_decs if d != cm_dump] != a_decs: return False
+    ba, aa = before.node.args, after.node.args
+    if not ba.args or not aa.args or ba.args[0].arg != 'cls' or aa.args[0].arg != 'self': return False
+    if len(ba.args) != len(aa.args): return False
+    if [ast.dump(a) for a in ba.args[1:]] != [ast.dump(a) for a in aa.args[1:]]: return False
+    if (ast.dump(ast.arguments(posonlyargs=ba.posonlyargs, args=[], vararg=ba.vararg, kwonlyargs=ba.kwonlyargs, kw_defaults=ba.kw_defaults, kwarg=ba.kwarg, defaults=ba.defaults)) != ast.dump(ast.arguments(posonlyargs=aa.posonlyargs, args=[], vararg=aa.vararg, kwonlyargs=aa.kwonlyargs, kw_defaults=aa.kw_defaults, kwarg=aa.kwarg, defaults=aa.defaults))): return False
+    return ('' if before.node.returns is None else ast.dump(before.node.returns)) == ('' if after.node.returns is None else ast.dump(after.node.returns))
+
+def _enum_class_qualnames(modules: tuple[ParsedModule, ...]) -> frozenset[str]:
+    names: set[str] = set()
+    for m in modules:
+        for st in m.module.body:
+            if isinstance(st, ast.ClassDef) and any((name_id(b) or '').rsplit('.', 1)[-1] in ('Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag') for b in st.bases):
+                names.add(st.name)
+    return frozenset(names)
+
 @dataclass(frozen=True)
 class ChangedCallBindingProof:
     before: SourceProductFlowRepository
@@ -268,11 +289,12 @@ class ChangedCallBindingProof:
                 for module in unchanged_by_name.get('.'.join(parts[:length]), ()):
                     if symbol in module.fact(_ModuleCallableHeaders).headers: return True
             return False
+        after_enum_owners = _enum_class_qualnames(after_modules)
         changed: set[str] = set()
         for symbol in before_headers.keys() | after_headers.keys():
             before_entries = before_headers.get(symbol)
             after_entries = after_headers.get(symbol)
-            if False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) for before, after in zip(before_entries, after_entries, strict=True))):
+            if False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) or _is_enum_classmethod_to_instance(before, after, after_enum_owners) for before, after in zip(before_entries, after_entries, strict=True))):
                 continue
             if before_entries is not None and after_entries is not None or _exists_in_unchanged(symbol): changed.add(symbol)
         return frozenset(changed)

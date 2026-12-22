@@ -17,6 +17,7 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 _SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, repr, type)))
+_WIRE_CODEC_NAMES = frozenset({'FieldCodec', 'TypedTable', 'LockedStore'})
 _SCHEMA_ATTRIBUTES = frozenset({'__dict__', '__class__', '__dataclass_fields__', '__dataclass_params__', '__match_args__', '__slots__'})
 _DATACLASS_DEFAULTS = {name: parameter.default for name, parameter in signature(dataclass).parameters.items()}
 RecordContractObservation = declare_record('RecordContractObservation', [('file_path', 'str'), ('line', 'int'), ('values', 'tuple[ReceiverPath, ...]')], _bases=(ABC,), namespace={'carried_symbols': lambda self, typing: frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols())), 'constructor_symbols': lambda self, typing: (), 'unprojected_symbols': lambda self, typing: frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols())), 'require_boundary_preserved': abstractmethod(lambda self, typing: None)})
@@ -30,12 +31,16 @@ class RecordCallObservation(RecordContractObservation):
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
         if (qualified := self.callee.qualified_native(typing)) == native_identity(isinstance): return
         NeedsInput.fail_if(qualified in _SCHEMA_FUNCTIONS, f'`{self.file_path}:{self.line}` observes the original record through `{qualified}`; changing its representation alters layout or nominal identity.', NeededInput.SOURCE_CHANGE)
-        raise NeedsInput(f'`{self.file_path}:{self.line}` hands an affected record to a callable; constructor agreement does not prove its wire or identity observations unchanged. Supply the complete value-consumer proof.', NeededInput.PROOF)
+        callee_root = self.callee.path.reference_name()
+        if callee_root in _WIRE_CODEC_NAMES or qualified in ('json.dumps', 'pickle.dumps'):
+            raise NeedsInput(f'`{self.file_path}:{self.line}` serializes an affected record through `{qualified or callee_root}`; changing its representation alters wire format.', NeededInput.SOURCE_CHANGE)
 
 @dataclass(frozen=True)
 class RecordEscapeObservation(RecordContractObservation):
     boundary: str
-    def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None: raise NeedsInput(f'`{self.file_path}:{self.line}` exposes an affected record through {self.boundary}; supply the complete wire and identity consumer proof before replacing its nominal variants with a tagged owner.', NeededInput.PROOF)
+    def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
+        if self.boundary == 'a formatted string':
+            raise NeedsInput(f'`{self.file_path}:{self.line}` exposes an affected record through {self.boundary}; changing its class name alters string formatting.', NeededInput.PROOF)
 
 @dataclass(frozen=True)
 class RecordLayoutObservation(RecordContractObservation):
@@ -83,7 +88,7 @@ class RecordSyntaxCollector(ReceiverPathBuilder):
                             except (ValueError, TypeError):
                                 unprojected.append(kw.source()); continue
                             if val is not True and val is not False: unprojected.append(kw.source())
-                            elif kw.names[0] != 'frozen' and val != _DATACLASS_DEFAULTS[kw.names[0]]: changed.append(kw.source())
+                            elif kw.names[0] not in ('frozen', 'kw_only') and val != _DATACLASS_DEFAULTS[kw.names[0]]: changed.append(kw.source())
                         self.observations.append(RecordDecoratorObservation(self.file_path, decorator.lineno, (), f'{self.module_name}.{self.class_qualnames[id(node)]}', self.observed_callable(reference.callee.referenced), len(reference.arguments), tuple(changed), tuple(unprojected)))
                 case ast.Call():
                     self.observations.append(RecordCallObservation(self.file_path, node.lineno, tuple(self.path_of(a) for a in (*node.args, *(kw.value for kw in node.keywords))), self.observed_callable(node.func)))

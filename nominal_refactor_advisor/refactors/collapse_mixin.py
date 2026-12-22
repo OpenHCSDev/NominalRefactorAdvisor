@@ -1289,7 +1289,9 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 fdl = owner.node.decorator_list[0].lineno
                 edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=fdl, end_line=fdl, replacement_lines=(*xfer_dec_lines, owner_source.splitlines(keepends=True)[fdl - 1]), rationale=rationale))
             else: hdr_lines = (*xfer_dec_lines, *hdr_lines)
-        edits.extend(owner_header.source_edits(hdr_lines, file_path=owner.file_path, rationale=rationale))
+        inline_pass_folded = len(owner.node.body) == 1 and isinstance(owner.node.body[0], ast.Pass) and owner.node.body[0].lineno <= owner_header.end_line and bool(field_lines or other_lines)
+        if not inline_pass_folded:
+            edits.extend(owner_header.source_edits(hdr_lines, file_path=owner.file_path, rationale=rationale))
         owner_name, pb_root, owner_end = owner.facts.simple_name, promoted_base.split('.', 1)[0], owner.node.end_lineno or owner.node.lineno
         ext_edits: list[NominalSourceEdit] = []
         owner_updated_lines: dict[int, str] = {}
@@ -1339,7 +1341,11 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             rl = (*s_lines, '\n', *rem_other) if rem_other and s_e == owner_end else s_lines
             if rem_other and s_e == owner_end: rem_other = []
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=s_s, end_line=s_e, replacement_lines=rl, rationale=rationale))
-        _append_folded_member_edits(edits, owner, owner_source, field_lines, rem_other, rationale, owner_updated_lines=owner_updated_lines, hoisted_owner_stmts=tuple(hoisted_stmts))
+        if inline_pass_folded:
+            comb = [*field_lines, *(['\n'] if field_lines and rem_other else []), *rem_other]
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=owner_header.start_line, end_line=owner_header.end_line, replacement_lines=(*hdr_lines, *comb), rationale=rationale))
+        else:
+            _append_folded_member_edits(edits, owner, owner_source, field_lines, rem_other, rationale, owner_updated_lines=owner_updated_lines, hoisted_owner_stmts=tuple(hoisted_stmts))
         edits.extend(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=ln, end_line=ln, replacement_lines=(u,), rationale=rationale) for ln, u in sorted(owner_updated_lines.items()))
         raw_s, raw_e = _class_line_bounds(mixin.node)
         ms_lines = mixin_source.splitlines(keepends=True)
