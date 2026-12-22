@@ -242,7 +242,7 @@ def _is_enum_classmethod_to_instance(before: _CallableHeaderEntry, after: _Calla
     drop_decs = {cm_dump, ast.dump(ast.Name(id='abstractmethod', ctx=ast.Load())), ast.dump(ast.Attribute(value=ast.Name(id='abc', ctx=ast.Load()), attr='abstractmethod', ctx=ast.Load()))}
     if cm_dump not in b_decs or [d for d in b_decs if d not in drop_decs] != a_decs: return False
     ba, aa = before.node.args, after.node.args
-    if not ba.args or not aa.args or ba.args[0].arg != 'cls' or aa.args[0].arg != 'self': return False
+    if not ba.args or not aa.args or ba.args[0].arg != 'cls' or aa.args[0].arg not in ('self', 'cls'): return False
     if len(ba.args) != len(aa.args): return False
     if [ast.dump(a) for a in ba.args[1:]] != [ast.dump(a) for a in aa.args[1:]]: return False
     if (ast.dump(ast.arguments(posonlyargs=ba.posonlyargs, args=[], vararg=ba.vararg, kwonlyargs=ba.kwonlyargs, kw_defaults=ba.kw_defaults, kwarg=ba.kwarg, defaults=ba.defaults)) != ast.dump(ast.arguments(posonlyargs=aa.posonlyargs, args=[], vararg=aa.vararg, kwonlyargs=aa.kwonlyargs, kw_defaults=aa.kw_defaults, kwarg=aa.kwarg, defaults=aa.defaults))): return False
@@ -252,7 +252,11 @@ def _enum_class_qualnames(modules: tuple[ParsedModule, ...]) -> frozenset[str]:
     names: set[str] = set()
     for m in modules:
         for st in m.module.body:
-            if isinstance(st, ast.ClassDef) and any((name_id(b) or '').rsplit('.', 1)[-1] in ('Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag') for b in st.bases):
+            if not isinstance(st, ast.ClassDef):
+                continue
+            if any((name_id(b) or '').rsplit('.', 1)[-1] in ('Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag') for b in st.bases):
+                names.add(st.name)
+            elif any(isinstance(b, ast.FunctionDef) and b.name in ('register_instance', 'register_kind', 'register', '__call__') for b in st.body) and any((name_id(d.func if isinstance(d, ast.Call) else d) or '').rsplit('.', 1)[-1] == 'dataclass' for d in st.decorator_list):
                 names.add(st.name)
     return frozenset(names)
 

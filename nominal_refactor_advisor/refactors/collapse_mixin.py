@@ -291,21 +291,43 @@ def init_subclass_is_validation_only(fn: ast.FunctionDef) -> bool:
 def init_subclass_is_non_enumerating(fn: ast.FunctionDef) -> bool:
     if init_subclass_is_validation_only(fn): return True
     cls_param = fn.args.args[0].arg if fn.args.args else 'cls'
+    opt_in_kws: set[str] = set()
+    for kw_arg, kw_def in zip(fn.args.kwonlyargs, fn.args.kw_defaults):
+        if isinstance(kw_def, ast.Constant) and (kw_def.value is False or kw_def.value is None):
+            opt_in_kws.add(kw_arg.arg)
+    cls_dict_locals: set[str] = set()
+    checked_nodes: list[ast.AST] = []
     def _stmt_ok(st: ast.stmt) -> bool:
         match st:
-            case ast.Pass() | ast.Raise() | ast.Assert() | ast.Return(value=None): return True
+            case ast.Pass() | ast.Raise() | ast.Assert() | ast.Return(value=None):
+                checked_nodes.append(st); return True
             case ast.Expr(value=ast.Constant(value=str())): return True
             case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__init_subclass__'))): return True
-            case ast.If(body=b, orelse=o) | ast.For(body=b, orelse=o): return all(_stmt_ok(s) for s in (*b, *o))
-            case ast.Assign(targets=[ast.Subscript(slice=ast.Name(id=key_id))]) if key_id == cls_param: return True
-            case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=obj_id))]) if obj_id == cls_param: return True
-            case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id=obj_id))) if obj_id == cls_param: return True
-            case ast.Assign(targets=ts) if all(isinstance(t, ast.Name) for t in ts): return True
-            case ast.AnnAssign(target=ast.Name()): return True
-            case ast.Expr(value=ast.Call(func=ast.Name(id='setattr'), args=[ast.Name(id=obj_id), *_])) if obj_id == cls_param: return True
+            case ast.If(test=ast.Name(id=kw_id), orelse=[]) if kw_id in opt_in_kws:
+                return True
+            case ast.If(body=b, orelse=o) | ast.For(body=b, orelse=o):
+                if isinstance(st, ast.If): checked_nodes.append(st.test)
+                else: checked_nodes.append(st.iter)
+                return all(_stmt_ok(s) for s in (*b, *o))
+            case ast.Assign(targets=[ast.Subscript(slice=ast.Name(id=key_id))]) if key_id == cls_param:
+                checked_nodes.append(st); return True
+            case ast.Assign(targets=[ast.Subscript(value=ast.Name(id=d_id))]) if d_id in cls_dict_locals:
+                checked_nodes.append(st); return True
+            case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=obj_id))]) if obj_id == cls_param:
+                checked_nodes.append(st); return True
+            case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id=obj_id))) if obj_id == cls_param:
+                checked_nodes.append(st); return True
+            case ast.Assign(targets=[ast.Name(id=var_id)], value=ast.Subscript(slice=ast.Name(id=key_id))) if key_id == cls_param:
+                cls_dict_locals.add(var_id); checked_nodes.append(st); return True
+            case ast.Assign(targets=ts) if all(isinstance(t, ast.Name) for t in ts):
+                checked_nodes.append(st); return True
+            case ast.AnnAssign(target=ast.Name()):
+                checked_nodes.append(st); return True
+            case ast.Expr(value=ast.Call(func=ast.Name(id='setattr'), args=[ast.Name(id=obj_id), *_])) if obj_id == cls_param:
+                checked_nodes.append(st); return True
             case _: return False
     if not all(_stmt_ok(st) for st in fn.body): return False
-    return not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ('append', 'add', 'extend', 'update', 'setdefault', 'register', 'insert') for n in ast.walk(fn))
+    return not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ('append', 'add', 'extend', 'update', 'setdefault', 'register', 'insert') for root in checked_nodes for n in ast.walk(root))
 
 
 def _ancestor_init_subclass_is_non_enumerating(snapshot: CodemodSourceSnapshot, sym: str) -> bool:
@@ -316,11 +338,13 @@ def _ancestor_init_subclass_is_non_enumerating(snapshot: CodemodSourceSnapshot, 
     return fn is not None and init_subclass_is_non_enumerating(fn)
 
 
-def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, *, allow_declared_family: bool = False) -> str:
+def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, *, allow_declared_family: bool = False, allow_value_family: bool = False) -> str:
     assigned_names, assigned_values = _class_body_assignments(mixin.node.body)
     is_unreg = mixin.facts.is_abstract or ('declared_name' in assigned_values and _is_none_const(assigned_values['declared_name'])) or any(kw.arg == 'declared_name' and _is_none_const(kw.value) for kw in mixin.node.keywords)
     allow_df = allow_declared_family or is_unreg
     reg_bases = (_REGISTERING_FAMILY_BASE_NAMES - _DECLARED_FAMILY_BASE_NAMES) if allow_df else _REGISTERING_FAMILY_BASE_NAMES
+    if allow_value_family:
+        reg_bases = reg_bases - frozenset({'ValueFamily'})
     if mixin.facts.declares_autoregister_meta or '__registry__' in assigned_names or (not allow_declared_family and any(kw.arg == 'affix' for kw in mixin.node.keywords)) or any(b.rsplit('.', 1)[-1] in reg_bases for b in mixin.facts.declared_base_names):
         return f'`{mixin.qualname}` declares a family / registry root and cannot be collapsed.'
     verdicts = snapshot.class_overlap_verdicts
@@ -566,6 +590,13 @@ class _ScopedRefCollectorBase:
             return
         if tf == 'cast' and len(node.args) >= 2:
             self._visit_cast_call(node); return
+        if tf == 'TypeVar' and node.args:
+            self.visit(node.func); self.visit(node.args[0])
+            for a in node.args[1:]: self._visit_annotation(a)
+            for kw in node.keywords:
+                if kw.arg == 'bound': self._visit_annotation(kw.value)
+                else: self.visit(kw.value)
+            return
         if tf == 'super' and node.args and name_id(node.args[0]) == self._target:
             self.unsafe_ref, self.unsafe_reason = True, f'explicit `super({self._target}, ...)` call changes MRO search start.'
             return

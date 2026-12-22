@@ -153,6 +153,9 @@ def _module_runtime_value_lines(abs_path: str) -> dict[str, frozenset[int]]:
                 case ast.Attribute(value=ast.Name()): return
                 case ast.Call(func=ast.Name(id='isinstance'), args=[arg0, _], keywords=[]):
                     _visit(arg0)
+                case ast.Call(func=ast.Name(id='TypeVar')):
+                    for kw in node.keywords:
+                        if kw.arg != 'bound': _visit(kw.value)
                 case ast.ClassDef():
                     for c in (*node.decorator_list, *node.body): _visit(c)
                 case ast.FunctionDef() | ast.AsyncFunctionDef():
@@ -1099,12 +1102,15 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
     for base in index.classes_by_fqn.values():
         if base.is_dynamic_factory or base.fqn in excluded_base_fqns: continue
         bmro = index.c3_mro(base.fqn)
+        has_vf = any(af.rsplit('.', 1)[-1] == 'ValueFamily' for af in bmro) or any(_base_tail(rb) == 'ValueFamily' for rb in base.raw_bases)
+        has_reg_kind = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == 'register_kind' and m[5] for m in a.members) for af in bmro)
         uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
-        if blocked or base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers: continue
+        if blocked and has_vf:
+            blocked = any(af.rsplit('.', 1)[-1] in (_HOLLOW_ENUM_EXCLUDED_BASES - {'ValueFamily'}) for af in bmro)
+        if blocked or (not has_reg_kind and (base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers)): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and (not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members)) for af in bmro): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and a.is_dataclass_class and any(not dt for _, _, dt in a.dataclass_fields) for af in bmro): continue
-        has_reg_kind = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == 'register_kind' and m[5] for m in a.members) for af in bmro)
-        has_ex_reg = has_reg_kind or any((a := index.classes_by_fqn.get(af)) is not None and (a.short_name == 'ValueFamily' or any(m[0] in ('register', 'register_instance') and m[5] for m in a.members)) for af in bmro)
+        has_ex_reg = has_reg_kind or has_vf or any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] in ('register', 'register_instance') and m[5] for m in a.members) for af in bmro)
         allow_extra_caps = has_reg_kind or (uses_df and not has_ex_reg)
         dsubs = sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: r.fqn)
         if len(dsubs) < 2: continue
@@ -1114,9 +1120,11 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         cands: list[QueryClassRecord] = []
         for s in dsubs:
             if s.is_dynamic_factory or s.is_abstract or index.direct_subclasses.get(s.fqn) or s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names: continue
+            if any(eb != base.fqn and (ebr := index.classes_by_fqn.get(eb)) is not None and (any(m[5] for m in ebr.members) or ebr.is_dataclass_class) for eb in s.resolved_bases):
+                continue
             ssrc, snodes = _load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache)
             if (sn := snodes.get(s.start_line)) is None: continue
-            if is_family_instance_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df, allow_extra_caps=allow_extra_caps):
+            if is_family_instance_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df or has_ex_reg, allow_extra_caps=allow_extra_caps):
                 cands.append(s)
         if len(cands) < 2: continue
         del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in cands)
