@@ -8,7 +8,7 @@ import tokenize
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import cached_property, singledispatch
+from functools import cached_property
 from pathlib import Path
 from nominal_refactor_advisor.analysis import DetectorConfig, default_detector_types_for_analysis
 from nominal_refactor_advisor.analysis_cache import PythonVersion
@@ -156,71 +156,41 @@ _FAMILY_MATCH_DIFFER = _FamilyDiffMatchResult(is_clean=False, is_exact=False)
 _ABSOLUTE_LINE_FIELD_NAMES = frozenset({'line', 'end_line', 'lineno', 'end_lineno', 'col', 'col_offset', 'end_col_offset', 'start_line_index', 'end_line_index'})
 _LINE_SPAN_FIELD_PAIRS = (('line', 'end_line'), ('lineno', 'end_lineno'), ('start_line_index', 'end_line_index'))
 
-@singledispatch
-def _exact_int_or_none(value: object) -> int | None: return None
-
-@_exact_int_or_none.register(int)
-def _exact_int_from_int(value: int) -> int | None: return value
-
-@_exact_int_or_none.register(bool)
-def _exact_int_from_bool(value: bool) -> int | None: return None
+def _exact_int_or_none(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 def _line_span_entries(fmap: dict[str, object]) -> list[tuple[str, int]]:
-    spans: list[tuple[str, int]] = []
-    for start_name, end_name in _LINE_SPAN_FIELD_PAIRS:
-        start_val = _exact_int_or_none(fmap.get(start_name))
-        end_val = _exact_int_or_none(fmap.get(end_name))
-        if start_val is not None and end_val is not None: spans.append((f'{start_name}_span', end_val - start_val))
-    return spans
-
-@singledispatch
-def _normalize_top_level_definition_entry(entry: object) -> object: return _normalize_value_for_line_shift(entry)
-
-@_normalize_top_level_definition_entry.register(tuple)
-def _normalize_top_level_definition_tuple(entry: tuple[object, ...]) -> object: return entry[0] if len(entry) == 2 and _exact_int_or_none(entry[1]) is not None else _normalize_value_for_line_shift(entry)
-
-@singledispatch
-def _normalize_top_level_definitions(entries: object) -> object: return _normalize_value_for_line_shift(entries)
-
-@_normalize_top_level_definitions.register(tuple)
-def _normalize_top_level_definitions_tuple(entries: tuple[object, ...]) -> tuple[object, ...]: return tuple((_normalize_top_level_definition_entry(entry) for entry in entries))
+    return [(f'{s}_span', ev - sv) for s, e in _LINE_SPAN_FIELD_PAIRS if (sv := _exact_int_or_none(fmap.get(s))) is not None and (ev := _exact_int_or_none(fmap.get(e))) is not None]
 
 def _normalize_record_fields(record_type: type[object], field_names: tuple[str, ...], fmap: dict[str, object]) -> tuple[object, ...]:
     out: list[object] = [record_type, *_line_span_entries(fmap)]
     for name in field_names:
         val = fmap[name]
-        if (name in _ABSOLUTE_LINE_FIELD_NAMES or name.endswith(('_line', '_lineno'))) and (val is None or _exact_int_or_none(val) is not None): continue
-        if name == 'top_level_definitions':
-            out.append((name, _normalize_top_level_definitions(val)))
+        if (name in _ABSOLUTE_LINE_FIELD_NAMES or name.endswith(('_line', '_lineno'))) and (val is None or _exact_int_or_none(val) is not None):
+            continue
+        if name == 'top_level_definitions' and isinstance(val, tuple):
+            out.append((name, tuple(e[0] if isinstance(e, tuple) and len(e) == 2 and _exact_int_or_none(e[1]) is not None else _normalize_value_for_line_shift(e) for e in val)))
             continue
         out.append((name, _normalize_value_for_line_shift(val)))
     return tuple(out)
 
-@singledispatch
 def _normalize_value_for_line_shift(obj: object) -> object:
+    if isinstance(obj, type):
+        return obj
+    if isinstance(obj, tuple):
+        if (nt_fields := getattr(obj, '_fields', None)) is not None:
+            return _normalize_record_fields(type(obj), nt_fields, dict(zip(nt_fields, obj)))
+        return tuple(_normalize_value_for_line_shift(item) for item in obj)
+    if isinstance(obj, list):
+        return tuple(_normalize_value_for_line_shift(item) for item in obj)
+    if isinstance(obj, frozenset):
+        return frozenset(_normalize_value_for_line_shift(item) for item in obj)
+    if isinstance(obj, dict):
+        return tuple((key, _normalize_value_for_line_shift(val)) for key, val in obj.items())
     if dataclasses.is_dataclass(obj):
-        flds = tuple((f.name for f in dataclasses.fields(obj)))
+        flds = tuple(f.name for f in dataclasses.fields(obj))
         return _normalize_record_fields(type(obj), flds, {name: getattr(obj, name) for name in flds})
     return obj
-
-@_normalize_value_for_line_shift.register(type)
-def _normalize_type_for_line_shift(obj: type) -> type: return obj
-
-@_normalize_value_for_line_shift.register(tuple)
-def _normalize_tuple_for_line_shift(obj: tuple[object, ...]) -> tuple[object, ...]:
-    try:
-        nt_fields: tuple[str, ...] = obj._fields  # type: ignore[attr-defined]
-    except AttributeError: return tuple(_normalize_value_for_line_shift(item) for item in obj)
-    return _normalize_record_fields(type(obj), nt_fields, dict(zip(nt_fields, obj)))
-
-@_normalize_value_for_line_shift.register(list)
-def _normalize_list_for_line_shift(obj: list[object]) -> tuple[object, ...]: return tuple((_normalize_value_for_line_shift(item) for item in obj))
-
-@_normalize_value_for_line_shift.register(frozenset)
-def _normalize_frozenset_for_line_shift(obj: frozenset[object]) -> frozenset[object]: return frozenset((_normalize_value_for_line_shift(item) for item in obj))
-
-@_normalize_value_for_line_shift.register(dict)
-def _normalize_dict_for_line_shift(obj: dict[object, object]) -> tuple[tuple[object, object], ...]: return tuple(((key, _normalize_value_for_line_shift(val)) for key, val in obj.items()))
 
 def _family_items_match_status_across_diff(family: type[CollectedFamily], differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]], *, skip_disk_cache_read: bool=False) -> _FamilyDiffMatchResult:
     ordered_pairs = differing_pairs if len(differing_pairs) <= 1 else sorted(differing_pairs, key=lambda pair: _pair_check_priority(family, pair))

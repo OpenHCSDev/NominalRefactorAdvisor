@@ -5,8 +5,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
-from typing import ClassVar, TYPE_CHECKING, cast
-from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
+from typing import ClassVar, cast
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, ParsedModule
 from nominal_refactor_advisor.captured_reference import SingleFlowPrefix
 from nominal_refactor_advisor.declaration_dependencies import DeclarationDependencyUse, ModuleBindingResolutionPhase, _DeclarationDependencyCollector
@@ -17,8 +16,6 @@ from nominal_refactor_advisor.product_flow import CompactCallableReferenceUse, C
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects as LiteralExpressionEffects
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-
-if TYPE_CHECKING: pass
 
 PROMOTABLE_METHOD_DECORATOR_IDENTITIES = frozenset((native.qualified_name for native in NativeDecoratorContract.admitted_native_declarations()))
 
@@ -163,63 +160,32 @@ class SourceExecutionEffectEvidence:
 
 ClassNamespaceExecutionEvidence = declare_record('ClassNamespaceExecutionEvidence', [('binding_names', 'frozenset[str]'), ('sites', 'tuple[SourceEffectSite, ...]')], namespace={'effects': property(lambda self: tuple((effect for site in self.sites for effect in site.effects))), 'from_class': classmethod(lambda cls, owner: SourceExecutionEffectEvidence.from_source(owner).class_evidence(owner)), 'require_closed': lambda self, bindings, module, owner: (bindings.native_reference_environment(module).require_class_creation(owner), None)[1]})
 
-@dataclass(frozen=True)
-class _AnnotatedAssignmentSource(StatementValueQuestion[None]):
-    projection: _ClassNamespaceEffectProjection
-    statement: ast.AnnAssign
-    def supplied(self, value: SuppliedValue) -> None: self.projection.visit_Assign(self.statement)
-    def bare(self, value: NoStatementValue) -> None: """A bare annotation assigns nothing."""
-
-class _ClassNamespaceEffectProjection(ast.NodeVisitor):
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._record_effect(DefinitionHeaderEffect, node)
-        self._record_effect(ClassCreationEffect, node)
-    def visit_Import(self, node: ast.Import | ast.ImportFrom) -> None: self._record_effect(ImportSourceEffect, node)
-    visit_ImportFrom = visit_Import
-    def visit_Attribute(self, node: ast.Attribute) -> None: self._record_effect(ReferenceAccessEffect if isinstance(node.ctx, ast.Load) else NamespaceWriteEffect, node)
-    def visit_Expr(self, node: ast.Expr) -> None: self._record_effect(ExpressionStatementEffect, node)
-    @classmethod
-    def project(cls, trigger: ast.AST, scope: _DeclarationDependencyCollector) -> tuple[ClassNamespaceEffect, ...]:
-        projection = cls(scope)
-        projection.visit(trigger)
-        return tuple(projection.effects)
-    def __init__(self, scope: _DeclarationDependencyCollector) -> None:
-        self.scope = scope
-        self.effects: list[ClassNamespaceEffect] = []
-    def _record_effect(self, effect_type: type[ClassNamespaceEffect], node: ast.AST) -> None: self.effects.append(effect_type(node, self.scope.use))
-    def generic_visit(self, node: ast.AST) -> None:
-        # Unknown executable forms require proof rather than implicit trust.
-        if isinstance(node, (ast.expr, ast.stmt)): self._record_effect(LiteralSourceEffect, node)
-    def visit_Pass(self, node: ast.AST) -> None: pass
-    def visit_Name(self, node: ast.Name) -> None:
-        # Loads are captured by their consuming operation. Stores retain their
-        # distinct mutation cut, after the right-hand-side capture.
-        if not isinstance(node.ctx, ast.Load): self._record_effect(BindingSourceEffect, node)
-    visit_Delete = visit_Lambda = visit_Tuple = visit_List = visit_Pass
-    visit_Global = visit_Nonlocal = visit_Pass
-    def visit_Call(self, node: ast.Call) -> None: self._record_effect(CallClassNamespaceEffect, node)
-    def visit_Subscript(self, node: ast.Subscript) -> None: self._record_effect(SubscriptionClassNamespaceEffect if isinstance(node.ctx, ast.Load) else ItemWriteEffect, node)
-    def visit_Dict(self, node: ast.Dict) -> None: self._record_effect(DictionaryConstructionEffect, node)
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._record_effect(DefinitionHeaderEffect, node)
-        self._record_effect(BindingSourceEffect, node)
-        for decorator in node.decorator_list: self._record_effect(DecoratorClassNamespaceEffect, decorator)
-    visit_AsyncFunctionDef = visit_FunctionDef
-    def visit_Assign(self, node: ast.Assign | ast.AnnAssign | ast.NamedExpr) -> None: self._record_effect(AssignmentSourceEffect, node)
-    visit_NamedExpr = visit_Assign
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        if isinstance(node.target, ast.Attribute): self._record_effect(AugmentedReferenceAccessEffect, node.target)
-        elif isinstance(node.target, ast.Subscript): self._record_effect(AugmentedSubscriptionEffect, node.target)
-        self._record_effect(AugmentedAssignmentSourceEffect, node)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        StatementValue.of(node).answer(_AnnotatedAssignmentSource(self, node))
-        if node.simple and self.scope.scopes[-1].records_variable_annotations: self._record_effect(AnnotationStorageEffect, node)
-    def visit_Return(self, node: ast.Return) -> None: self._record_effect(ReturnSourceEffect, node)
-    def visit_If(self, node: ast.If | ast.IfExp) -> None: self._record_effect(LiteralSourceEffect, node.test)
-    visit_IfExp = visit_If
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        # Python obtains the outer iterator immediately; its body is deferred.
-        self._record_effect(LiteralIterationEffect, node.generators[0].iter)
+def _project_class_namespace_effects(trigger: ast.AST, scope: _DeclarationDependencyCollector) -> tuple[ClassNamespaceEffect, ...]:
+    use = scope.use
+    match trigger:
+        case ast.ClassDef(): return (DefinitionHeaderEffect(trigger, use), ClassCreationEffect(trigger, use))
+        case ast.Import() | ast.ImportFrom(): return (ImportSourceEffect(trigger, use),)
+        case ast.Attribute(): return (ReferenceAccessEffect(trigger, use) if isinstance(trigger.ctx, ast.Load) else NamespaceWriteEffect(trigger, use),)
+        case ast.Expr(): return (ExpressionStatementEffect(trigger, use),)
+        case ast.Pass() | ast.Delete() | ast.Lambda() | ast.Tuple() | ast.List() | ast.Global() | ast.Nonlocal(): return ()
+        case ast.Name(): return () if isinstance(trigger.ctx, ast.Load) else (BindingSourceEffect(trigger, use),)
+        case ast.Call(): return (CallClassNamespaceEffect(trigger, use),)
+        case ast.Subscript(): return (SubscriptionClassNamespaceEffect(trigger, use) if isinstance(trigger.ctx, ast.Load) else ItemWriteEffect(trigger, use),)
+        case ast.Dict(): return (DictionaryConstructionEffect(trigger, use),)
+        case ast.FunctionDef() | ast.AsyncFunctionDef(): return (DefinitionHeaderEffect(trigger, use), BindingSourceEffect(trigger, use), *(DecoratorClassNamespaceEffect(d, use) for d in trigger.decorator_list))
+        case ast.Assign() | ast.NamedExpr(): return (AssignmentSourceEffect(trigger, use),)
+        case ast.AugAssign():
+            target_eff: tuple[ClassNamespaceEffect, ...] = (AugmentedReferenceAccessEffect(trigger.target, use),) if isinstance(trigger.target, ast.Attribute) else (AugmentedSubscriptionEffect(trigger.target, use),) if isinstance(trigger.target, ast.Subscript) else ()
+            return (*target_eff, AugmentedAssignmentSourceEffect(trigger, use))
+        case ast.AnnAssign():
+            out: list[ClassNamespaceEffect] = [AssignmentSourceEffect(trigger, use)] if trigger.value is not None else []
+            if trigger.simple and scope.scopes[-1].records_variable_annotations: out.append(AnnotationStorageEffect(trigger, use))
+            return tuple(out)
+        case ast.Return(): return (ReturnSourceEffect(trigger, use),)
+        case ast.If() | ast.IfExp(): return (LiteralSourceEffect(trigger.test, use),)
+        case ast.GeneratorExp(): return (LiteralIterationEffect(trigger.generators[0].iter, use),)
+        case ast.expr() | ast.stmt(): return (LiteralSourceEffect(trigger, use),)
+        case _: return ()
 
 class _SourceExecutionEffectCollector(_DeclarationDependencyCollector):
     def __init__(self) -> None:
@@ -227,7 +193,7 @@ class _SourceExecutionEffectCollector(_DeclarationDependencyCollector):
         self.effect_sites: list[SourceEffectSite] = []
         self.completed_scopes: list[LexicalScopeABC] = []
     def visit(self, node: ast.AST) -> None:
-        if self.scopes and (effects := _ClassNamespaceEffectProjection.project(node, self)): self.effect_sites.append(SourceEffectSite(node, effects, tuple(self.scopes), self.binding_phase))
+        if self.scopes and (effects := _project_class_namespace_effects(node, self)): self.effect_sites.append(SourceEffectSite(node, effects, tuple(self.scopes), self.binding_phase))
         super().visit(node)
     def _scope(self, scope: LexicalScopeABC) -> _CompletedScopeGuard: return _CompletedScopeGuard(self.scopes, scope, self.completed_scopes)
 

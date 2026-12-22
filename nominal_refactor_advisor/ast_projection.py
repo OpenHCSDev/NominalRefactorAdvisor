@@ -28,14 +28,7 @@ def iter_ast_non_nested(root: ast.AST) -> Iterator[ast.AST]:
         if (children := list(ast.iter_child_nodes(node))): stack.extend(reversed(children))
 FunctionDefVisitorMixin = declare_member('FunctionDefVisitorMixin', (ast.NodeVisitor,), visit_FunctionDef=lambda self, node: (self.generic_visit(node), None)[1], visit_AsyncFunctionDef=lambda self, node: (self.visit_FunctionDef(node), None)[1])
 
-class ForLoopVisitor(ast.NodeVisitor, ABC):
-    @abstractmethod
-    def _loop_nodes(self, node: ast.For | ast.AsyncFor, /) -> Iterable[ast.AST]: ...
-    def visit_For(self, node: ast.For | ast.AsyncFor) -> None:
-        for child in self._loop_nodes(node): self.visit(child)
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None: self.visit_For(node)
 
-ComprehensionVisitor = declare_member('ComprehensionVisitor', (ABC,), _visit_comprehension=abstractmethod(lambda self, generators, payloads, /: None), visit_ListComp=lambda self, node: (self._visit_comprehension(node.generators, (node.elt,)), None)[1], visit_SetComp=lambda self, node: (self._visit_comprehension(node.generators, (node.elt,)), None)[1], visit_GeneratorExp=lambda self, node: (self._visit_comprehension(node.generators, (node.elt,)), None)[1], visit_DictComp=lambda self, node: (self._visit_comprehension(node.generators, (node.key, node.value)), None)[1])
 EXIT_STATEMENT_NODES: Final = (ast.Return, ast.Raise)
 YIELD_EXPRESSION_NODES: Final = (ast.Yield, ast.YieldFrom)
 SCOPE_DECLARATION_NODES: Final = (ast.Global, ast.Nonlocal)

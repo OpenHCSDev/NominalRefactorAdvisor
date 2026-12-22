@@ -384,7 +384,7 @@ def _apply_cross_file_import_edits(edits: list[NominalSourceEdit], mixin_module_
         edits.append(_append_import_lines_edit(owner_file_path, owner_source, owner_mod, owner_bindings.import_nodes, imports_to_add, dropped_lines, rationale))
 
 
-class _ScopedRefCollectorBase(FunctionDefVisitorMixin, ast.NodeVisitor):
+class _ScopedRefCollectorBase:
     _isinstance_allowed: bool = True
     def __init__(self, target_name: str, owner_name: str, excluded_ids: frozenset[int], *, in_owner_file: bool, owner_lineno: int, has_future_annotations: bool, owner_end_lineno: int = 0, owner_node_id: int = 0) -> None:
         self._target, self._owner_name, self._excluded = target_name, owner_name, excluded_ids
@@ -453,9 +453,28 @@ class _ScopedRefCollectorBase(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.visit(node.name)
         for tp in node.type_params: self._visit_annotation(tp)
         self._visit_annotation(node.value)
+    def generic_visit(self, node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node): self.visit(child)
+    def visit_Assign(self, node: ast.Assign) -> None: self.generic_visit(node)
+    def visit_Attribute(self, node: ast.Attribute) -> None: self.generic_visit(node)
+    def visit_Constant(self, node: ast.Constant) -> None: pass
     def visit(self, node: ast.AST) -> None:
         if self.unsafe_ref or id(node) in self._excluded: return
-        super().visit(node)
+        match node:
+            case ast.ClassDef(): self.visit_ClassDef(node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): self._visit_function(node)
+            case ast.Lambda(): self.visit_Lambda(node)
+            case ast.ListComp() | ast.SetComp() | ast.GeneratorExp(): self._visit_elt_comp(node)
+            case ast.DictComp(): self.visit_DictComp(node)
+            case ast.AnnAssign(): self.visit_AnnAssign(node)
+            case ast.Assign(): self.visit_Assign(node)
+            case ast.TypeAlias(): self.visit_TypeAlias(node)
+            case ast.Call(): self.visit_Call(node)
+            case ast.Subscript(): self.visit_Subscript(node)
+            case ast.Attribute(): self.visit_Attribute(node)
+            case ast.Name(): self.visit_Name(node)
+            case ast.Constant(): self.visit_Constant(node)
+            case _: self.generic_visit(node)
     def _visit_cast_call(self, node: ast.Call) -> None:
         self.visit(node.func); self._visit_annotation(node.args[0])
         for x in (*node.args[1:], *node.keywords): self.visit(x)
@@ -598,14 +617,14 @@ def _apply_type_param_substitutions(lines: list[str], substitutions: dict[str, s
 
 def _super_calls_in_stmts(roots: Sequence[ast.AST]) -> tuple[bool, set[str]]:
     has_super, attrs = False, set()
-    def _visit(node: ast.AST) -> None:
-        nonlocal has_super
-        if isinstance(node, ast.ClassDef): return
+    stack: list[ast.AST] = list(roots)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.ClassDef): continue
         if isinstance(node, ast.Call) and name_id(node.func) == 'super': has_super = True
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call) and name_id(node.value.func) == 'super':
             has_super = True; attrs.add(node.attr)
-        visit_children(node, _visit)
-    for r in roots: _visit(r)
+        stack.extend(ast.iter_child_nodes(node))
     return (has_super, attrs)
 
 

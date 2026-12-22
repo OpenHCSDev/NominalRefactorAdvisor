@@ -5,7 +5,6 @@ import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from functools import singledispatch
 from typing import Any, Callable, ClassVar, Generic, Sequence, TypeVar, cast, overload, Never
 T = TypeVar('T')
 U = TypeVar('U')
@@ -42,17 +41,6 @@ class GuardedEffectStep(EffectStep[T, U], Generic[T, U]):
     @abstractmethod
     def project(self, value: T) -> U | None: raise NotImplementedError
 
-class AstPredicateRule(ABC, Generic[ContextT, AstT, U]):
-    node_type: ClassVar[type[AstT]]
-    def apply(self, node: ast.AST, context: ContextT) -> U | None: return None if (narrowed := as_ast(node, self.node_type)) is None else self.project_ast(narrowed, context)
-    @abstractmethod
-    def project_ast(self, node: AstT, context: ContextT) -> U | None: raise NotImplementedError
-    @classmethod
-    def rules(cls) -> tuple[AstPredicateRule[ContextT, ast.AST, U], ...]: return tuple((cast(AstPredicateRule[ContextT, ast.AST, U], rule_type()) for rule_type in loaded_concrete_nominal_descendants(cls)))
-    @classmethod
-    def matches_anywhere(cls, root: ast.AST, context: ContextT) -> tuple[U, ...]: return tuple((match for node in ast.walk(root) for rule in cls.rules() if (match := rule.apply(node, context)) is not None))
-    @classmethod
-    def first_match_anywhere(cls, root: ast.AST, context: ContextT) -> U | None: return single_item(cls.matches_anywhere(root, context))
 SingleCompareMatch = declare_record('SingleCompareMatch', [('left', 'ast.AST'), ('operator', 'ast.cmpop'), ('right', 'ast.AST')])
 _AttributeCallParts = declare_record('_AttributeCallParts', [('call', 'ast.Call'), ('attribute', 'ast.Attribute')])
 _AttributeCallOwnedParts = declare_record('_AttributeCallOwnedParts', [('owner', 'OwnerT')], _bases=(_AttributeCallParts, Generic[OwnerT]))
@@ -219,32 +207,14 @@ def single_assign_target(node: ast.stmt) -> ast.AST | None: return None if (assi
 
 def is_ast(node: ast.AST | None, node_type: type[ast.AST]) -> bool: return as_ast(node, node_type) is not None
 
-@singledispatch
-def _value_as_str(value: object) -> str | None: return None
+def constant_str(node: ast.AST | None) -> str | None:
+    return constant.value if (constant := as_ast(node, ast.Constant)) is not None and isinstance(constant.value, str) else None
 
-@_value_as_str.register(str)
-def _value_as_str_str(value: str) -> str | None: return value
+def constant_bool(node: ast.AST | None) -> bool | None:
+    return constant.value if (constant := as_ast(node, ast.Constant)) is not None and isinstance(constant.value, bool) else None
 
-@singledispatch
-def _value_as_bool(value: object) -> bool | None: return None
-
-@_value_as_bool.register(bool)
-def _value_as_bool_bool(value: bool) -> bool | None: return value
-
-@singledispatch
-def _value_as_int(value: object) -> int | None: return None
-
-@_value_as_int.register(int)
-def _value_as_int_int(value: int) -> int | None: return value
-
-@_value_as_int.register(bool)
-def _value_as_int_bool(value: bool) -> int | None: return None
-
-def constant_str(node: ast.AST | None) -> str | None: return None if (constant := as_ast(node, ast.Constant)) is None else _value_as_str(constant.value)
-
-def constant_bool(node: ast.AST | None) -> bool | None: return None if (constant := as_ast(node, ast.Constant)) is None else _value_as_bool(constant.value)
-
-def constant_int(node: ast.AST | None) -> int | None: return None if (constant := as_ast(node, ast.Constant)) is None else _value_as_int(constant.value)
+def constant_int(node: ast.AST | None) -> int | None:
+    return constant.value if (constant := as_ast(node, ast.Constant)) is not None and isinstance(constant.value, int) and not isinstance(constant.value, bool) else None
 
 def is_none_constant(node: ast.AST | None) -> bool: return (constant := as_ast(node, ast.Constant)) is not None and constant.value is None
 

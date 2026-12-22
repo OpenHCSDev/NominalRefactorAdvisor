@@ -25,7 +25,7 @@ from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import CallSiteTuple, ClassMemberTuple, QueryClassRecord, UseAccess, _is_receiver_param_name, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import IndexRepoMap, MergedSiblingsQueryVerbMixin, PlanEmittingQueryMixin, _OptionalTargetQueryVerb
-from nominal_refactor_advisor.query_verbs.family_shared_work import NO_STATEMENT_REGION_MATCH, StatementRegionMatch, _CallableLocator, _store_locator_cache_entry, is_pure_literal_data_callable, match_cluster_statement_regions_cached
+from nominal_refactor_advisor.query_verbs.family_shared_work import NO_STATEMENT_REGION_MATCH, StatementRegionMatch, _CallableMap, _callables_from_parsed_module, _store_locator_cache_entry, is_pure_literal_data_callable, match_cluster_statement_regions_cached
 from nominal_refactor_advisor.query_verbs.shared_members import _UNHOISTABLE_DUNDER_METHODS, SharedDeclarations, _pascal_token
 from nominal_refactor_advisor.query_verbs.sinks import SinkReach, _AllSinkCategory, _InterproceduralCallResolver
 from nominal_refactor_advisor.query_verbs.state_shapes import ConverterChainRow, DtoOverlapCluster, StateShapeCluster, StateSlotGroup, converter_chain_step, dto_overlap_hoist_steps, find_converter_chains, find_dto_overlap_clusters, find_state_shape_clusters, find_value_type_restatements, index_has_project_dataclass
@@ -224,7 +224,7 @@ def parallel_methods_input_digest(index: RepositoryQueryIndex, subtrees: Sequenc
     method_consumers: list[tuple[str, tuple[tuple[str, str, str], ...]]] = [(m_name, tuple(sorted(((index.relpath(src_path), caller_scope, owner_hint) for src_path, _lineno, caller_scope, _mode, owner_hint, _loop_depth, _recv_type in use_accesses.get(m_name, ()) if not subtrees or matches_subtrees(index.relpath(src_path), subtrees))))) for m_name in sorted(candidate_methods)]
     return hashlib.blake2s(pickle.dumps((index.class_hierarchy_digest(), tuple(sorted(class_entries, key=lambda item: str(item[0]))), tuple(((scope, tuple(sorted(scope_ops.get(scope, ())))) for scope in sorted(candidate_scopes))), tuple(method_consumers)), protocol=pickle.HIGHEST_PROTOCOL), digest_size=16).hexdigest()
 
-def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str, min_cluster: int, siblings: Sequence[RepositoryQueryIndex]=(), locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> list[_ParallelMethodCluster]:
+def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str, min_cluster: int, siblings: Sequence[RepositoryQueryIndex]=(), locator_cache: dict[str, tuple[str, _CallableMap]] | None=None) -> list[_ParallelMethodCluster]:
     effective_min = 2 if target_filter else max(min_cluster, 3)
     target_leaf = target_filter.rsplit('.', 1)[-1] if target_filter else ''
     groups: dict[tuple[str, tuple[str, ...]], list[tuple[QueryClassRecord, ClassMemberTuple, str]]] = defaultdict(list)
@@ -265,12 +265,12 @@ def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Seque
         for cls_rec, member_tup, rel_f in root_entries:
             src_p = index.module_source_path(cls_rec.owner_module)
             cached_loc = shared_locators.get(src_p) if src_p else None
-            loc_obj: _CallableLocator | None
+            loc_map: _CallableMap | None
             if cached_loc is None and src_p:
-                loc_obj = _CallableLocator.from_parsed_module(index.module_parsed_source(cls_rec.owner_module))
-                _store_locator_cache_entry(shared_locators, src_p, (rel_f, loc_obj))
-            else: loc_obj = cached_loc[1] if cached_loc is not None else None
-            if (fn_ast := (loc_obj.by_qualname.get(f'{cls_rec.local_qualname}.{m_name}') if loc_obj is not None else None)) is not None and is_pure_literal_data_callable(fn_ast): continue
+                loc_map = _callables_from_parsed_module(index.module_parsed_source(cls_rec.owner_module))
+                _store_locator_cache_entry(shared_locators, src_p, (rel_f, loc_map))
+            else: loc_map = cached_loc[1] if cached_loc is not None else None
+            if (fn_ast := (loc_map.get(f'{cls_rec.local_qualname}.{m_name}') if loc_map is not None else None)) is not None and is_pure_literal_data_callable(fn_ast): continue
             non_literal_entries.append((cls_rec, member_tup, rel_f))
         if len((root_entries := non_literal_entries)) < effective_min or (len((distinct_modules := {cls_rec.owner_module for cls_rec, _m, _f in root_entries})) < 2 and (not target_leaf)): continue
         root_fqns = {cls_rec.fqn for cls_rec, _m, _f in root_entries}
@@ -350,7 +350,7 @@ def _score_motif_pair(prof_a: _ScopeMotifProfile, prof_b: _ScopeMotifProfile, *,
 
 def _candidate_joins_seed_cluster(*, seed_neighbours: int, strong_edge: float, shares_sole_kernel: bool, min_similarity: float) -> bool: return seed_neighbours >= 2 or strong_edge >= min_similarity + 0.08 or shares_sole_kernel
 
-def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str, min_ops: int, min_similarity: float, min_cluster: int, convergent_only: bool, edge_scope: type[_MotifEdgeScope], profiles: Sequence[_ScopeMotifProfile] | None=None, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None, cache_dir: Path | None=None) -> list[_MotifClusterRow]:
+def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str, min_ops: int, min_similarity: float, min_cluster: int, convergent_only: bool, edge_scope: type[_MotifEdgeScope], profiles: Sequence[_ScopeMotifProfile] | None=None, locator_cache: dict[str, tuple[str, _CallableMap]] | None=None, cache_dir: Path | None=None) -> list[_MotifClusterRow]:
     if (n_scopes := len((profiles := (list(profiles) if profiles is not None else _extract_scope_motifs(index, subtrees, min_ops=min_ops))))) < 2: return []
     df: Counter[str] = Counter()
     for prof in profiles:

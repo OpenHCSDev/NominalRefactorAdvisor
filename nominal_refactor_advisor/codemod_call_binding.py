@@ -1,9 +1,8 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from types import MappingProxyType
@@ -54,134 +53,79 @@ class PreservedAnnotationSignatures(CallableSignatureAuthority):
 ComposedCallBindings = declare_record('ComposedCallBindings', [('changed_symbols', 'tuple[str, ...]'), ('obligation', 'str')], _bases=(DataclassJsonReport,), namespace={'sentence': property(lambda self: f"Changed call interfaces {', '.join(self.changed_symbols)} need native binding proof: {self.obligation}")})
 _PURE_BUILTIN_CALLS: frozenset[str] = frozenset({'abs', 'all', 'any', 'ascii', 'bin', 'bool', 'bytearray', 'bytes', 'chr', 'complex', 'dict', 'divmod', 'enumerate', 'float', 'format', 'frozenset', 'hash', 'hex', 'id', 'int', 'isinstance', 'issubclass', 'iter', 'len', 'list', 'max', 'memoryview', 'min', 'next', 'object', 'oct', 'ord', 'pow', 'print', 'range', 'repr', 'reversed', 'round', 'set', 'slice', 'str', 'sum', 'tuple', 'type', 'zip'})
 
-def _write_ctx_visitor_fn(_target: ast.AST):
-    is_write = False
-    match _target:
-        case ast.Store() as node: is_write = True
-        case ast.Del() as node: is_write = True
-    return is_write
-
-def _import_targets_visitor_fn(_target: ast.AST, current_module: str) -> set[str]:
-    targets: set[str] = set()
-    match _target:
-        case ast.Import() as node: targets.update((alias.name for alias in node.names))
-        case ast.ImportFrom() as node:
-            if (base := _resolve_relative_import(current_module, node.module, node.level)): targets.add(base)
-            targets.update((f'{base}.{alias.name}' for alias in node.names if base and alias.name != '*'))
-    return targets
-
-def _mentioned_names_visitor(_root, target_names: frozenset[str]):
-    found = False
-    def _visit(_node):
-        nonlocal found
-        match _node:
-            case ast.Name() as node:
-                if node.id in target_names: found = True
-            case ast.Attribute() as node:
-                if node.attr in target_names: found = True
-                if not found: visit_children(node, _visit)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return found
-
-def _module_bound_names_and_calls_visitor(_root):
-    _s_bound = set()
-    _s_calls_by_line = {}
-    _s_constants = set()
-    def _visit(_node):
-        match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                _s_bound.add(node.name)
-                visit_children(node, _visit)
-            case ast.ClassDef() as node:
-                _s_bound.add(node.name)
-                visit_children(node, _visit)
-            case ast.Import() as node: _s_bound.update((alias.asname or alias.name.split('.', 1)[0] for alias in node.names))
-            case ast.ImportFrom() as node: _s_bound.update((alias.asname or alias.name for alias in node.names))
-            case ast.Call() as node:
-                _s_calls_by_line.setdefault(node.lineno, []).append(node)
-                visit_children(node, _visit)
-            case ast.Constant() as node: _s_constants.add(node.value)
-            case ast.Name() as node:
-                if _write_ctx_visitor_fn(node.ctx): _s_bound.add(node.id)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return (_s_bound, _s_calls_by_line, _s_constants)
-
-class _PureBuiltinCallProbe(ast.NodeVisitor):
-    def __init__(self, changed_leaf_names: frozenset[str]) -> None:
-        self._changed_leaf_names = changed_leaf_names
-        self.callee_name: str | None = None
-        self.has_hazard = False
-        self._checking_args = False
-    def probe_callee(self, expr: ast.expr) -> str | None:
-        self._checking_args = False
-        self.callee_name = None
-        self.visit(expr)
-        return self.callee_name
-    def probe_args(self, node: ast.Call) -> bool:
-        self._checking_args = True
-        self.has_hazard = False
-        for arg in (*node.args, *(kw.value for kw in node.keywords)):
-            self.visit(arg)
-            if self.has_hazard: return True
-        return False
-    def visit_Call(self, node: ast.Call) -> None:
-        if self._checking_args: self.has_hazard = True
-    def visit_Name(self, node: ast.Name) -> None:
-        if not self._checking_args:
-            self.callee_name = node.id
-            return
-        if node.id in self._changed_leaf_names: self.has_hazard = True
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if not self._checking_args: return
-        if node.attr in self._changed_leaf_names: self.has_hazard = True
-        self.generic_visit(node)
-
 def _resolve_relative_import(module_name: str, imported_module: str | None, level: int) -> str:
     if level <= 0: return imported_module or ''
     parts = module_name.split('.')
     prefix = parts[:-level] if level < len(parts) else []
     return '.'.join((*prefix, imported_module)) if imported_module else '.'.join(prefix)
 
-def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]: return frozenset(_import_targets_visitor_fn(tree, current_module))
+def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]:
+    targets: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import): targets.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if (base := _resolve_relative_import(current_module, node.module, node.level)):
+                targets.add(base)
+                targets.update(f'{base}.{alias.name}' for alias in node.names if alias.name != '*')
+    return frozenset(targets)
 
-def _module_mentions_any_name(tree: ast.AST, names: frozenset[str]) -> bool: return False if not names else _mentioned_names_visitor(tree, names)
+def _module_mentions_any_name(tree: ast.AST, names: frozenset[str]) -> bool:
+    return bool(names) and any((isinstance(n, ast.Name) and n.id in names) or (isinstance(n, ast.Attribute) and n.attr in names) for n in ast.walk(tree))
 
-def _module_bound_names(tree: ast.AST) -> frozenset[str]:
-    _visitor_bound, _, _ = _module_bound_names_and_calls_visitor(tree)
-    return frozenset(_visitor_bound)
+def _scan_module_bound_calls_constants(root: ast.AST) -> tuple[set[str], dict[int, list[ast.Call]], set[object]]:
+    bound: set[str] = set()
+    calls_by_line: dict[int, list[ast.Call]] = {}
+    constants: set[object] = set()
+    for node in ast.walk(root):
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): bound.add(node.name)
+            case ast.Import(): bound.update(alias.asname or alias.name.split('.', 1)[0] for alias in node.names)
+            case ast.ImportFrom(): bound.update(alias.asname or alias.name for alias in node.names)
+            case ast.Call(): calls_by_line.setdefault(node.lineno, []).append(node)
+            case ast.Constant(): constants.add(node.value)
+            case ast.Name(ctx=ast.Store() | ast.Del()): bound.add(node.id)
+    return (bound, calls_by_line, constants)
+
+def _module_bound_names(tree: ast.AST) -> frozenset[str]: return frozenset(_scan_module_bound_calls_constants(tree)[0])
 
 def _module_calls_by_line(tree: ast.AST) -> dict[int, tuple[ast.Call, ...]]:
-    _, _visitor_calls_by_line, _ = _module_bound_names_and_calls_visitor(tree)
-    return {line: tuple(calls) for line, calls in _visitor_calls_by_line.items()}
+    return {line: tuple(calls) for line, calls in _scan_module_bound_calls_constants(tree)[1].items()}
 
 def _is_unshadowed_pure_builtin_call(node: ast.Call, bound_names: frozenset[str], changed_leaf_names: frozenset[str]) -> bool:
-    probe = _PureBuiltinCallProbe(changed_leaf_names)
-    return False if (name := probe.probe_callee(node.func)) is None or not (False if name not in _PURE_BUILTIN_CALLS or not hasattr(builtins, name) else name not in bound_names and name not in changed_leaf_names) else not probe.probe_args(node)
+    if not isinstance(node.func, ast.Name): return False
+    name = node.func.id
+    if name not in _PURE_BUILTIN_CALLS or not hasattr(builtins, name) or name in bound_names or name in changed_leaf_names: return False
+    for arg in (*node.args, *(kw.value for kw in node.keywords)):
+        if any(isinstance(n, ast.Call) or (isinstance(n, ast.Name) and n.id in changed_leaf_names) or (isinstance(n, ast.Attribute) and n.attr in changed_leaf_names) for n in ast.walk(arg)):
+            return False
+    return True
+
 _NestedFunctionLocation = declare_record('_NestedFunctionLocation', [('symbol', 'str'), ('leaf_name', 'str'), ('nested_node', 'ast.AST'), ('enclosing_symbol', 'str'), ('enclosing_node', 'ast.AST')])
 _NestedEscapeSummary = declare_record('_NestedEscapeSummary', [('enclosing_symbols', 'frozenset[str]'), ('escaped_attr_names', 'frozenset[str]'), ('escaped_target_names', 'frozenset[str]'), ('leaf_names', 'frozenset[str]'), ('unbounded_escape', 'bool')])
 
-class _NestedFunctionScopeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, module_name: str) -> None:
-        self._scope: list[str] = [module_name]
-        self._enclosing_funcs: list[tuple[str, ast.AST]] = []
-        self.nested: dict[str, _NestedFunctionLocation] = {}
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._scope.append(node.name)
-        self.generic_visit(node)
-        self._scope.pop()
-    def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        symbol = '.'.join((*self._scope, node.name))
-        if self._enclosing_funcs:
-            enc_symbol, enc_node = self._enclosing_funcs[-1]
-            self.nested[symbol] = _NestedFunctionLocation(symbol=symbol, leaf_name=node.name, nested_node=node, enclosing_symbol=enc_symbol, enclosing_node=enc_node)
-        self._scope.append(node.name)
-        self._enclosing_funcs.append((symbol, node))
-        self.generic_visit(node)
-        self._enclosing_funcs.pop()
-        self._scope.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_func(node)
+def _collect_nested_functions(tree: ast.AST, module_name: str) -> dict[str, _NestedFunctionLocation]:
+    scope: list[str] = [module_name]
+    enclosing: list[tuple[str, ast.AST]] = []
+    nested: dict[str, _NestedFunctionLocation] = {}
+    def scan(node: ast.AST) -> None:
+        match node:
+            case ast.ClassDef():
+                scope.append(node.name)
+                for child in ast.iter_child_nodes(node): scan(child)
+                scope.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                symbol = '.'.join((*scope, node.name))
+                if enclosing:
+                    nested[symbol] = _NestedFunctionLocation(symbol=symbol, leaf_name=node.name, nested_node=node, enclosing_symbol=enclosing[-1][0], enclosing_node=enclosing[-1][1])
+                scope.append(node.name)
+                enclosing.append((symbol, node))
+                for child in ast.iter_child_nodes(node): scan(child)
+                enclosing.pop()
+                scope.pop()
+            case _:
+                for child in ast.iter_child_nodes(node): scan(child)
+    scan(tree)
+    return nested
 
 def _nested_attr_target(node: ast.AST) -> tuple[str, str] | None:
     if (attr := as_ast(node, ast.Attribute)) is None: return None
@@ -200,48 +144,33 @@ def _nested_direct_callee_names(node: ast.AST) -> frozenset[str] | None:
         return None if left is None or right is None else left | right
     return None
 
-class _NestedEscapeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, leaf_name: str, nested_symbol_node: ast.AST) -> None:
-        self._leaf_name = leaf_name
-        self._nested_node = nested_symbol_node
-        self.escaped_attrs: set[str] = set()
-        self.escaped_targets: set[str] = set()
-        self.unbounded = False
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node is self._nested_node: return
-        self.generic_visit(node)
-    def visit_Call(self, node: ast.Call) -> None:
-        if name_id(node.func) == self._leaf_name:
-            for arg in node.args: self.visit(arg)
-            for kw in node.keywords: self.visit(kw.value)
-            return
-        self.generic_visit(node)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if name_id(node.value) == self._leaf_name and node.targets:
-            pairs = [_nested_attr_target(target) for target in node.targets]
-            if all((pair is not None for pair in pairs)):
-                for pair in pairs:
-                    if pair is not None:
-                        self.escaped_targets.add(pair[0])
-                        self.escaped_attrs.add(pair[1])
+def _scan_nested_escapes(enclosing_node: ast.AST, leaf_name: str, nested_node: ast.AST) -> tuple[set[str], set[str], bool]:
+    escaped_attrs: set[str] = set()
+    escaped_targets: set[str] = set()
+    unbounded = False
+    def scan(node: ast.AST) -> None:
+        nonlocal unbounded
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() if node is nested_node: return
+            case ast.Call() if name_id(node.func) == leaf_name:
+                for arg in (*node.args, *(kw.value for kw in node.keywords)): scan(arg)
                 return
-        self.generic_visit(node)
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self._leaf_name: self.unbounded = True
+            case ast.Assign() if name_id(node.value) == leaf_name and node.targets:
+                pairs = [_nested_attr_target(t) for t in node.targets]
+                if all(p is not None for p in pairs):
+                    for p in pairs:
+                        if p is not None:
+                            escaped_targets.add(p[0]); escaped_attrs.add(p[1])
+                    return
+            case ast.Name() if node.id == leaf_name:
+                unbounded = True
+                return
+        for child in ast.iter_child_nodes(node): scan(child)
+    scan(enclosing_node)
+    return (escaped_attrs, escaped_targets, unbounded)
 
-def _call_args_mention_visitor(_root, targets: frozenset[str]):
-    _s_found = False
-    def _visit(_node):
-        nonlocal _s_found
-        match _node:
-            case ast.Name() as node:
-                if node.id in targets: _s_found = True
-            case ast.Attribute() as node:
-                if node.attr in targets: _s_found = True
-                visit_children(node, _visit)
-            case _: visit_children(_node, _visit)
-    for _item in _root: _visit(_item)
-    return _s_found
+def _nodes_mention_any(roots: Iterable[ast.AST], targets: frozenset[str]) -> bool:
+    return any((isinstance(n, ast.Name) and n.id in targets) or (isinstance(n, ast.Attribute) and n.attr in targets) for r in roots for n in ast.walk(r))
 
 def _is_unrelated_super_call_on_line(module: ParsedModule, owner_symbol: str, line: int, summary: _NestedEscapeSummary, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
     if (call_map := call_nodes_cache.get(module.file_path)) is None:
@@ -255,8 +184,7 @@ def _is_unrelated_super_call_on_line(module: ParsedModule, owner_symbol: str, li
         elif (super_method := _nested_super_call_method(call_node)) is not None:
             if super_method in summary.escaped_attr_names: return False
         elif (callee_names := _nested_direct_callee_names(call_node.func)) is None or bool(callee_names & forbidden_callees): return False
-        _arg_visitor_found = _call_args_mention_visitor((*call_node.args, *(kw.value for kw in call_node.keywords)), forbidden_args)
-        if _arg_visitor_found: return False
+        if _nodes_mention_any((*call_node.args, *(kw.value for kw in call_node.keywords)), forbidden_args): return False
     return True
 _CallableHeaderEntry = declare_record('_CallableHeaderEntry', [('owner_class_qualname', 'str | None'), ('raw_header', 'str'), ('node', 'ast.FunctionDef | ast.AsyncFunctionDef')], slots=True, namespace={'structural_key': lambda self: (self.owner_class_qualname, ast.dump(self.node.args), tuple((ast.dump(decorator) for decorator in self.node.decorator_list)), '' if self.node.returns is None else ast.dump(self.node.returns)), 'matches': lambda self, other: True if self.owner_class_qualname == other.owner_class_qualname and self.raw_header == other.raw_header else self.structural_key() == other.structural_key()})
 
@@ -267,66 +195,37 @@ def _raw_callable_header(lines: tuple[str, ...], node: ast.FunctionDef | ast.Asy
         return ''.join(lines[start_line - 1:end_line - 1]) + lines[end_line - 1][:first_body.col_offset] if (end_line := first_body.lineno) > start_line else lines[start_line - 1][node.col_offset:first_body.col_offset]
     return ''.join(lines[start_line - 1:node.end_lineno or node.lineno])
 
-def _callable_header_visitor(_root, module_name: str, lines: tuple[str, ...]):
-    (_scope_names): list[str] = []
-    (_class_depth_flags): list[bool] = []
-    (_class_qualnames): list[str] = []
-    (headers): dict[str, list[_CallableHeaderEntry]] = {}
-    def _visit_statements(statements: list[ast.stmt]) -> None:
-        for statement in statements: _visit(statement)
-    def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        qualname = '.'.join((*_scope_names, node.name))
-        entry = _CallableHeaderEntry(owner_class_qualname=_class_qualnames[-1] if _class_depth_flags and _class_depth_flags[-1] else None, raw_header=_raw_callable_header(lines, node), node=node)
-        headers.setdefault(f'{module_name}.{qualname}', []).append(entry)
-        _scope_names.append(node.name)
-        _class_depth_flags.append(False)
-        _visit_statements(node.body)
-        _class_depth_flags.pop()
-        _scope_names.pop()
-    def _generic_visit(node: ast.AST) -> None: del node
-    def _visit(_node):
-        match _node:
-            case ast.Module() as node: _visit_statements(node.body)
-            case ast.ClassDef() as node:
-                qualname = '.'.join((*_scope_names, node.name))
-                _scope_names.append(node.name)
-                _class_depth_flags.append(True)
-                _class_qualnames.append(qualname)
-                _visit_statements(node.body)
-                _class_qualnames.pop()
-                _class_depth_flags.pop()
-                _scope_names.pop()
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _visit_function(node)
-            case ast.If() as node:
-                _visit_statements(node.body)
-                _visit_statements(node.orelse)
-            case ast.For() as node:
-                _visit_statements(node.body)
-                _visit_statements(node.orelse)
-            case ast.AsyncFor() as node:
-                _visit_statements(node.body)
-                _visit_statements(node.orelse)
-            case ast.While() as node:
-                _visit_statements(node.body)
-                _visit_statements(node.orelse)
-            case ast.With() as node: _visit_statements(node.body)
-            case ast.AsyncWith() as node: _visit_statements(node.body)
-            case ast.Try() as node:
-                _visit_statements(node.body)
-                for handler in node.handlers: _visit_statements(handler.body)
-                _visit_statements(node.orelse)
-                _visit_statements(node.finalbody)
-            case ast.TryStar() as node:
-                _visit_statements(node.body)
-                for handler in node.handlers: _visit_statements(handler.body)
-                _visit_statements(node.orelse)
-                _visit_statements(node.finalbody)
-            case ast.Match() as node:
-                for case in node.cases: _visit_statements(case.body)
-            case _: _generic_visit(_node)
-    _visit(_root)
+def _collect_callable_headers(root: ast.Module, module_name: str, lines: tuple[str, ...]) -> dict[str, list[_CallableHeaderEntry]]:
+    headers: dict[str, list[_CallableHeaderEntry]] = {}
+    scope: list[str] = []
+    def walk_suite(stmts: list[ast.stmt], owner_cls: str | None) -> None:
+        for stmt in stmts:
+            match stmt:
+                case ast.ClassDef():
+                    qn = '.'.join((*scope, stmt.name))
+                    scope.append(stmt.name)
+                    walk_suite(stmt.body, qn)
+                    scope.pop()
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    qn = '.'.join((*scope, stmt.name))
+                    headers.setdefault(f'{module_name}.{qn}', []).append(_CallableHeaderEntry(owner_class_qualname=owner_cls, raw_header=_raw_callable_header(lines, stmt), node=stmt))
+                    scope.append(stmt.name)
+                    walk_suite(stmt.body, None)
+                    scope.pop()
+                case ast.If() | ast.For() | ast.AsyncFor() | ast.While():
+                    walk_suite(stmt.body, owner_cls)
+                    walk_suite(stmt.orelse, owner_cls)
+                case ast.With() | ast.AsyncWith(): walk_suite(stmt.body, owner_cls)
+                case ast.Try() | ast.TryStar():
+                    walk_suite(stmt.body, owner_cls)
+                    for h in stmt.handlers: walk_suite(h.body, owner_cls)
+                    walk_suite(stmt.orelse, owner_cls)
+                    walk_suite(stmt.finalbody, owner_cls)
+                case ast.Match():
+                    for c in stmt.cases: walk_suite(c.body, owner_cls)
+    walk_suite(root.body, None)
     return headers
-_ModuleCallableHeaders = declare_record('_ModuleCallableHeaders', [('headers', 'Mapping[str, tuple[_CallableHeaderEntry, ...]]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(MappingProxyType({symbol: tuple(entries) for symbol, entries in _callable_header_visitor(module.module, module.module_name, tuple(module.source.splitlines(keepends=True))).items()})))})
+_ModuleCallableHeaders = declare_record('_ModuleCallableHeaders', [('headers', 'Mapping[str, tuple[_CallableHeaderEntry, ...]]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(MappingProxyType({symbol: tuple(entries) for symbol, entries in _collect_callable_headers(module.module, module.module_name, tuple(module.source.splitlines(keepends=True))).items()})))})
 
 @dataclass(frozen=True)
 class ChangedCallBindingProof:
@@ -395,11 +294,7 @@ class ChangedCallBindingProof:
     @cached_property
     def preserved_annotations(self) -> PreservedAnnotationSignatures: return PreservedAnnotationSignatures(self.parameter_changes, self.before_modules, self.modules)
     def _nested_escape_summary_by_file(self, modules: Mapping[str, ParsedModule]) -> dict[str, _NestedEscapeSummary]:
-        nested_by_file: dict[str, dict[str, _NestedFunctionLocation]] = {}
-        for file_path, module in modules.items():
-            visitor = _NestedFunctionScopeVisitor(module.module_name)
-            visitor.visit(module.module)
-            nested_by_file[file_path] = visitor.nested
+        nested_by_file = {fp: _collect_nested_functions(mod.module, mod.module_name) for fp, mod in modules.items()}
         if not (changed_decls := tuple((declaration for change in self.changes for declaration in change.after))): return {}
         imports_by_file = {file_path: _imported_module_targets(module.module, module.module_name) for file_path, module in modules.items()}
         summaries: dict[str, _NestedEscapeSummary] = {}
@@ -419,11 +314,10 @@ class ChangedCallBindingProof:
                     break
                 enclosing_symbols.add(loc.enclosing_symbol)
                 leaf_names.add(loc.leaf_name)
-                esc_visitor = _NestedEscapeVisitor(loc.leaf_name, loc.nested_node)
-                esc_visitor.visit(loc.enclosing_node)
-                if esc_visitor.unbounded: unbounded = True
-                escaped_attrs.update(esc_visitor.escaped_attrs)
-                escaped_targets.update(esc_visitor.escaped_targets)
+                esc_attrs, esc_tgts, esc_unb = _scan_nested_escapes(loc.enclosing_node, loc.leaf_name, loc.nested_node)
+                if esc_unb: unbounded = True
+                escaped_attrs.update(esc_attrs)
+                escaped_targets.update(esc_tgts)
             if all_nested:
                 summaries[file_path] = _NestedEscapeSummary(enclosing_symbols=frozenset(enclosing_symbols), escaped_attr_names=frozenset(escaped_attrs), escaped_target_names=frozenset(escaped_targets), leaf_names=frozenset(leaf_names), unbounded_escape=unbounded)
         return summaries
@@ -483,7 +377,7 @@ class ChangedCallBindingProof:
         dynamic_lookup_names = frozenset({'getattr', 'setattr', '__getattribute__'})
         for module in modules_by_path.values():
             tree = module.module
-            _, _visitor_calls_by_line, _visitor_constants = _module_bound_names_and_calls_visitor(tree)
+            _, _visitor_calls_by_line, _visitor_constants = _scan_module_bound_calls_constants(tree)
             if not _visitor_constants.isdisjoint(changed_leaf_names): return frozenset()
             call_funcs: set[int] = set()
             for calls_on_line in _visitor_calls_by_line.values():

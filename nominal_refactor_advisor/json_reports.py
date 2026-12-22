@@ -5,7 +5,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import MISSING, dataclass, field, fields as dataclass_fields
 from enum import StrEnum
-from functools import cached_property, lru_cache, singledispatchmethod
+from functools import cached_property, lru_cache
 from typing import Self, TypeAlias, TypeVar, cast
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 JsonScalar: TypeAlias = str | int | float | bool | None
@@ -37,28 +37,40 @@ class DataclassJsonRow(JsonProjectable, ABC):
 
 class JsonReportValueProjection:
     def project(self, value: object) -> JsonValue:
-        return cast(JsonScalar, value) if (value_type := type(value)) is str or value_type is int or value_type is bool or (value_type is float) or (value is None) else tuple((self.project(item) for item in cast(tuple[object, ...], value))) if value_type is tuple else [self.project(item) for item in cast(list[object], value)] if value_type is list else JsonObject({key if type(key) is str else self.mapping_key(key): self.project(item) for key, item in cast(dict[object, object], value).items()}) if value_type is dict else value.project_json_value(self) if isinstance(value, JsonProjectable) else value.value if isinstance(value, StrEnum) else self._project_dispatch(value)
-    @singledispatchmethod
-    def _project_dispatch(self, value: object) -> JsonValue: raise TypeError(f'No JSON report projection is declared for {type(value).__name__}')
-    @_project_dispatch.register
-    def _project_scalar(self, value: JsonScalar) -> JsonScalar: return value
-    @_project_dispatch.register
-    def _project_enum(self, value: StrEnum) -> str: return value.value
-    @_project_dispatch.register
-    def _project_tuple(self, value: tuple) -> tuple[JsonValue, ...]: return tuple((self.project(item) for item in value))
-    @_project_dispatch.register
-    def _project_list(self, value: list) -> list[JsonValue]: return [self.project(item) for item in value]
-    @_project_dispatch.register
-    def _project_frozenset(self, value: frozenset) -> tuple[JsonValue, ...]: return tuple(sorted((self.project(item) for item in value)))
-    @_project_dispatch.register
-    def _project_mapping(self, value: Mapping) -> JsonObject: return JsonObject({self.mapping_key(key): self.project(item) for key, item in value.items()})
-    def mapping_key(self, key: object) -> str: return cast(str, key) if type(key) is str else key.project_json_key() if isinstance(key, JsonMappingKey) else self._mapping_key_dispatch(key)
-    @singledispatchmethod
-    def _mapping_key_dispatch(self, key: object) -> str: raise TypeError('JSON report mappings require string, StrEnum, case class or JsonText keys')
-    @_mapping_key_dispatch.register
-    def _string_key(self, key: str) -> str: return key
-    @_mapping_key_dispatch.register
-    def _enum_key(self, key: StrEnum) -> str: return key.value
+        vt = type(value)
+        if vt is str or vt is int or vt is bool or vt is float or value is None:
+            return cast(JsonScalar, value)
+        if vt is tuple:
+            return tuple(self.project(item) for item in cast(tuple[object, ...], value))
+        if vt is list:
+            return [self.project(item) for item in cast(list[object], value)]
+        if vt is dict:
+            return JsonObject({key if type(key) is str else self.mapping_key(key): self.project(item) for key, item in cast(dict[object, object], value).items()})
+        if isinstance(value, JsonProjectable):
+            return value.project_json_value(self)
+        if isinstance(value, StrEnum):
+            return value.value
+        if isinstance(value, (str, int, float, bool)):
+            return cast(JsonScalar, value)
+        if isinstance(value, tuple):
+            return tuple(self.project(item) for item in value)
+        if isinstance(value, list):
+            return [self.project(item) for item in value]
+        if isinstance(value, frozenset):
+            return tuple(sorted(self.project(item) for item in value))
+        if isinstance(value, Mapping):
+            return JsonObject({self.mapping_key(key): self.project(item) for key, item in value.items()})
+        raise TypeError(f'No JSON report projection is declared for {type(value).__name__}')
+    def mapping_key(self, key: object) -> str:
+        if type(key) is str:
+            return cast(str, key)
+        if isinstance(key, JsonMappingKey):
+            return key.project_json_key()
+        if isinstance(key, StrEnum):
+            return key.value
+        if isinstance(key, str):
+            return key
+        raise TypeError('JSON report mappings require string, StrEnum, case class or JsonText keys')
 JSON_REPORT_VALUE_PROJECTION = JsonReportValueProjection()
 JsonReportFieldDeclaration = declare_record('JsonReportFieldDeclaration', [('field_name', 'str | None', None), ('included', 'bool', True), ('flattened', 'bool', False), ('omit_none', 'bool', False)])
 _JSON_REPORT_FIELD_DECLARATION = object()

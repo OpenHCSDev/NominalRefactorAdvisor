@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import fnmatch
-from functools import cached_property, singledispatch
+from functools import cached_property
 import os
 from pathlib import Path
 import tomllib
@@ -152,22 +152,15 @@ def _contains_python_sources(directory: Path, *, max_depth: int=2) -> bool:
         if not _is_ignored_sibling_dir(entry.name) and entry.is_file() and (entry.suffix == '.py'): return True
     return False if max_depth == 0 else any((_contains_python_sources(entry, max_depth=max_depth - 1) for entry in entries if not (_is_ignored_sibling_dir(entry.name) or not entry.is_dir() or (entry / '.git').exists())))
 
-@singledispatch
-def _as_toml_mapping(value: object) -> Mapping[str, object]: return {}
-
-@_as_toml_mapping.register
-def _as_toml_mapping_dict(value: dict) -> Mapping[str, object]: return value
-
-@singledispatch
-def _toml_str_list(value: object) -> tuple[str, ...]: return ()
-
-@_toml_str_list.register
-def _toml_str_list_list(value: list) -> tuple[str, ...]: return tuple((str(item) for item in value))
+def _toml_str_list(value: object) -> tuple[str, ...]:
+    return tuple(str(item) for item in value) if isinstance(value, list) else ()
 
 def _toml_table(data: Mapping[str, object], *keys: str) -> Mapping[str, object]:
     current: Mapping[str, object] = data
     for key in keys:
-        if not (current := _as_toml_mapping(current.get(key))): return {}
+        if not isinstance((nxt := current.get(key)), dict) or not nxt:
+            return {}
+        current = nxt
     return current
 
 @dataclass(frozen=True)

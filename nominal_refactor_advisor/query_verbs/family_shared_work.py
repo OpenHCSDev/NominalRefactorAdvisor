@@ -7,7 +7,6 @@ import pickle
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from functools import singledispatch
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -33,11 +32,8 @@ def is_pure_literal_expr(node: ast.AST) -> bool:
         case ast.BinOp(): return is_ast(node.op, (ast.Add, ast.Sub)) and is_pure_literal_expr(node.left) and is_pure_literal_expr(node.right)
         case _: return False
 
-@singledispatch
-def _is_docstring_stmt(stmt: ast.AST) -> bool: return False
-
-@_is_docstring_stmt.register
-def _docstring_expr_stmt(stmt: ast.Expr) -> bool: return is_pure_literal_expr(stmt.value)
+def _is_docstring_stmt(stmt: ast.AST) -> bool:
+    return isinstance(stmt, ast.Expr) and is_pure_literal_expr(stmt.value)
 
 def _strip_docstring(stmts: Sequence[ast.stmt]) -> Sequence[ast.stmt]: return stmts[1:] if stmts and _is_docstring_stmt(stmts[0]) else stmts
 
@@ -59,20 +55,11 @@ StatementRegionMatch = declare_record('StatementRegionMatch', [('matched_stateme
 NO_STATEMENT_REGION_MATCH = StatementRegionMatch()
 
 def _record_call_op(node: ast.AST, out: list[str]) -> None:
-    match node:
-        case ast.Call():
-            if (parts := extract_pure_attr_chain(node.func)):
-                if (tail := parts[-1]) not in _PLUMBING_OPS: out.append(tail)
-                return
-            if (tail_name := _attr_tail(node.func)) and tail_name not in _PLUMBING_OPS: out.append(tail_name)
-        case _:
-            del node, out
-
-@singledispatch
-def _attr_tail(node: ast.AST) -> str: return ''
-
-@_attr_tail.register
-def _attr_tail_attribute(node: ast.Attribute) -> str: return node.attr
+    if isinstance(node, ast.Call):
+        if (parts := extract_pure_attr_chain(node.func)):
+            if (tail := parts[-1]) not in _PLUMBING_OPS: out.append(tail)
+        elif isinstance(node.func, ast.Attribute) and node.func.attr not in _PLUMBING_OPS:
+            out.append(node.func.attr)
 
 def _node_start_line(node: ast.AST) -> int:
     match node:
@@ -228,33 +215,21 @@ def _select_dense_pair_window(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_Stm
                 best_slice = (start, end + 1)
     return pairs[best_slice[0]:best_slice[1]]
 
-@singledispatch
-def _extract_subscript_base(node: ast.AST) -> tuple[str, ...]: return ()
-
-@_extract_subscript_base.register
-def _subscript_base_chain(node: ast.Subscript) -> tuple[str, ...]: return extract_pure_attr_chain(node.value)
-
-@singledispatch
-def _extract_mutated_attr_receiver(func: ast.AST) -> str: return ''
-
-@_extract_mutated_attr_receiver.register
-def _mutated_attr_receiver(func: ast.Attribute) -> str: return '' if func.attr not in _MUTATING_METHOD_TAILS else direct[0] if (direct := extract_pure_attr_chain(func.value)) else sub[0] if (sub := _extract_subscript_base(func.value)) else ''
+def _extract_mutated_attr_receiver(func: ast.AST) -> str:
+    if not isinstance(func, ast.Attribute) or func.attr not in _MUTATING_METHOD_TAILS:
+        return ''
+    if (direct := extract_pure_attr_chain(func.value)):
+        return direct[0]
+    if isinstance(func.value, ast.Subscript) and (sub := extract_pure_attr_chain(func.value.value)):
+        return sub[0]
+    return ''
 
 def _record_top_unconditional_kills(stmt: ast.AST, stmt_loads: frozenset[str], killed: list[str]) -> None:
-    match stmt:
-        case ast.Assign(): killed.extend((parts[0] for tgt in stmt.targets if len((parts := extract_pure_attr_chain(tgt))) == 1 and parts[0] not in stmt_loads))
-        case ast.AnnAssign():
-            if not optional_values(stmt): return
-            if len((parts := extract_pure_attr_chain(stmt.target))) == 1 and parts[0] not in stmt_loads: killed.append(parts[0])
-        case _:
-            del stmt, stmt_loads, killed
-
-@singledispatch
-def _record_return_loads(node: ast.AST, out: set[str]) -> None: del node, out
-
-@_record_return_loads.register
-def _record_ast_return_loads(node: ast.Return, out: set[str]) -> None:
-    for val in optional_values(node): out.update(collect_loaded_names(val))
+    if isinstance(stmt, ast.Assign):
+        killed.extend(parts[0] for tgt in stmt.targets if len((parts := extract_pure_attr_chain(tgt))) == 1 and parts[0] not in stmt_loads)
+    elif isinstance(stmt, ast.AnnAssign) and optional_values(stmt):
+        if len((parts := extract_pure_attr_chain(stmt.target))) == 1 and parts[0] not in stmt_loads:
+            killed.append(parts[0])
 
 def _compute_region_liveness(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, core_stmts: Sequence[ast.stmt], start_idx: int, end_idx: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
     params: list[str] = [*(a.arg for a in fn_node.args.posonlyargs), *(a.arg for a in fn_node.args.args), *(a.arg for a in fn_node.args.kwonlyargs)]
@@ -290,60 +265,45 @@ def _compute_region_liveness(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, co
     written_in_region.discard('cls')
     read_after = set(collect_loaded_names(*after_stmts)) if after_stmts else set()
     for r_stmt in region_stmts:
-        for child in ast.walk(r_stmt): _record_return_loads(child, read_after)
+        for child in ast.walk(r_stmt):
+            if isinstance(child, ast.Return) and child.value is not None:
+                read_after.update(collect_loaded_names(child.value))
     return (tuple([p for p in params if p in live_in_set] + sorted(live_in_set - set(params))), tuple(sorted(written_in_region & read_after)))
 
-class _CallableLocator(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self._stack: list[str] = []
-        self.by_qualname: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-    @classmethod
-    def from_parsed_module(cls, parsed: ParsedModule) -> _CallableLocator:
-        locator = cls()
-        with parsed.transient_ast() as tree: locator.visit(tree)
-        return locator
-    @classmethod
-    def from_source_path(cls, src_path: str) -> _CallableLocator:
-        locator = cls()
-        try:
-            tree: ast.AST = ast.parse(Path(src_path).read_text(encoding='utf-8'), filename=src_path)
-        except (OSError, SyntaxError): tree = ast.Module(body=[], type_ignores=[])
-        locator.visit(tree)
-        return locator
-    def generic_visit(self, node: ast.AST) -> None: return
-    def _visit_suite(self, stmts: Sequence[ast.stmt]) -> None:
-        for stmt in stmts: self.visit(stmt)
-    def _visit_body_only(self, node: ast.Module | ast.With | ast.AsyncWith) -> None: self._visit_suite(node.body)
-    def _visit_body_orelse(self, node: ast.If | ast.For | ast.AsyncFor | ast.While) -> None:
-        self._visit_suite(node.body)
-        self._visit_suite(node.orelse)
-    def _visit_try(self, node: ast.Try | ast.TryStar) -> None:
-        self._visit_suite(node.body)
-        for handler in node.handlers: self._visit_suite(handler.body)
-        self._visit_suite(node.orelse)
-        self._visit_suite(node.finalbody)
-    def visit_Match(self, node: ast.Match) -> None:
-        for case in node.cases: self._visit_suite(case.body)
-    visit_Module = _visit_body_only
-    visit_With = _visit_body_only
-    visit_AsyncWith = _visit_body_only
-    visit_If = _visit_body_orelse
-    visit_For = _visit_body_orelse
-    visit_AsyncFor = _visit_body_orelse
-    visit_While = _visit_body_orelse
-    visit_Try = _visit_try
-    visit_TryStar = _visit_try
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._stack.append(node.name)
-        self._visit_suite(node.body)
-        self._stack.pop()
-    def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._stack.append(node.name)
-        self.by_qualname.setdefault('.'.join(self._stack), node)
-        self._visit_suite(node.body)
-        self._stack.pop()
-    visit_FunctionDef = _visit_fn
-    visit_AsyncFunctionDef = _visit_fn
+def _collect_callables_by_qualname(tree: ast.AST) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    by_qualname: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    stack: list[str] = []
+    def walk_suite(stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            match stmt:
+                case ast.ClassDef():
+                    stack.append(stmt.name)
+                    walk_suite(stmt.body)
+                    stack.pop()
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    stack.append(stmt.name)
+                    by_qualname.setdefault('.'.join(stack), stmt)
+                    walk_suite(stmt.body)
+                    stack.pop()
+                case ast.If() | ast.For() | ast.AsyncFor() | ast.While():
+                    walk_suite(stmt.body)
+                    if stmt.orelse: walk_suite(stmt.orelse)
+                case ast.With() | ast.AsyncWith():
+                    walk_suite(stmt.body)
+                case ast.Try() | ast.TryStar():
+                    walk_suite(stmt.body)
+                    for h in stmt.handlers: walk_suite(h.body)
+                    if stmt.orelse: walk_suite(stmt.orelse)
+                    if stmt.finalbody: walk_suite(stmt.finalbody)
+                case ast.Match():
+                    for c in stmt.cases: walk_suite(c.body)
+    if isinstance(tree, ast.Module):
+        walk_suite(tree.body)
+    return by_qualname
+
+def _callables_from_parsed_module(parsed: ParsedModule) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    with parsed.transient_ast() as tree:
+        return _collect_callables_by_qualname(tree)
 
 def resolve_common_family_owner(index: RepositoryQueryIndex, scope_fqns: Sequence[str]) -> str:
     enclosing_classes: list[str] = []
@@ -379,24 +339,24 @@ def _split_scope_module_and_qualname(index: RepositoryQueryIndex, scope_fqn: str
         if (cand := '.'.join(parts[:k])) in index.modules_by_name: return (cand, '.'.join(parts[k:]))
     return ('', '')
 
+_CallableMap = dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
 _MAX_LOCATOR_CACHE_ENTRIES = 64
 
-def _store_locator_cache_entry(locator_cache: dict[str, tuple[str, _CallableLocator]], src_path: str, entry: tuple[str, _CallableLocator]) -> None:
+def _store_locator_cache_entry(locator_cache: dict[str, tuple[str, _CallableMap]], src_path: str, entry: tuple[str, _CallableMap]) -> None:
     if src_path in locator_cache: locator_cache.pop(src_path, None)
     elif len(locator_cache) >= _MAX_LOCATOR_CACHE_ENTRIES: locator_cache.pop(next(iter(locator_cache)), None)
     locator_cache[src_path] = entry
 
-def _resolve_scope_ast(index: RepositoryQueryIndex, scope_fqn: str, locator_cache: dict[str, tuple[str, _CallableLocator]]) -> tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef] | None:
+def _resolve_scope_ast(index: RepositoryQueryIndex, scope_fqn: str, locator_cache: dict[str, tuple[str, _CallableMap]]) -> tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef] | None:
     mod_name, local_qn = _split_scope_module_and_qualname(index, scope_fqn)
     if not mod_name or not local_qn or (not (src_path := index.module_source_path(mod_name))): return None
     if (cached := locator_cache.get(src_path)) is None:
-        loc = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
-        cached = (index.relpath(src_path), loc)
+        cached = (index.relpath(src_path), _callables_from_parsed_module(index.module_parsed_source(mod_name)))
         _store_locator_cache_entry(locator_cache, src_path, cached)
-    rel_file, locator = cached
-    return None if (fn_node := locator.by_qualname.get(local_qn)) is None else (rel_file, local_qn, fn_node)
+    rel_file, by_qualname = cached
+    return None if (fn_node := by_qualname.get(local_qn)) is None else (rel_file, local_qn, fn_node)
 
-def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqns: Sequence[str], *, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> StatementRegionMatch:
+def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqns: Sequence[str], *, locator_cache: dict[str, tuple[str, _CallableMap]] | None=None) -> StatementRegionMatch:
     cache = locator_cache if locator_cache is not None else {}
     resolved: list[tuple[str, str, str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
     for fqn in member_scope_fqns:
@@ -456,22 +416,22 @@ _STATEMENT_REGION_CODE_DIGEST = hashlib.blake2b(Path(__file__).read_bytes(), dig
 _CALLABLE_SOURCE_DIGEST_CACHE_LIMIT = 2048
 _CALLABLE_SOURCE_DIGEST_CACHE: dict[tuple[str, str], dict[str, str]] = {}
 
-def _callable_source_digests_for_module(index: RepositoryQueryIndex, mod_name: str, src_path: str, file_digest: str, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> dict[str, str]:
+def _callable_source_digests_for_module(index: RepositoryQueryIndex, mod_name: str, src_path: str, file_digest: str, locator_cache: dict[str, tuple[str, _CallableMap]] | None=None) -> dict[str, str]:
     if (cached := _CALLABLE_SOURCE_DIGEST_CACHE.get((cache_id := (src_path, file_digest)))) is not None: return cached
-    if (locator_entry := (locator_cache.get(src_path) if locator_cache is not None else None)) is not None: locator = locator_entry[1]
+    if (locator_entry := (locator_cache.get(src_path) if locator_cache is not None else None)) is not None: by_qualname = locator_entry[1]
     else:
-        locator = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
-        if locator_cache is not None: _store_locator_cache_entry(locator_cache, src_path, (index.relpath(src_path), locator))
+        by_qualname = _callables_from_parsed_module(index.module_parsed_source(mod_name))
+        if locator_cache is not None: _store_locator_cache_entry(locator_cache, src_path, (index.relpath(src_path), by_qualname))
     source_lines = index.module_source_snapshot(mod_name).source_text.text.splitlines()
     digests: dict[str, str] = {}
-    for local_qn, fn_node in locator.by_qualname.items():
+    for local_qn, fn_node in by_qualname.items():
         end = int(fn_node.end_lineno or fn_node.lineno)
         digests[local_qn] = hashlib.blake2b(f"{fn_node.lineno}:{end}:{'\n'.join(source_lines[max(int(fn_node.lineno) - 1, 0):end])}".encode('utf-8'), digest_size=12).hexdigest()
     if len(_CALLABLE_SOURCE_DIGEST_CACHE) >= _CALLABLE_SOURCE_DIGEST_CACHE_LIMIT: _CALLABLE_SOURCE_DIGEST_CACHE.pop(next(iter(_CALLABLE_SOURCE_DIGEST_CACHE)))
     _CALLABLE_SOURCE_DIGEST_CACHE[cache_id] = digests
     return digests
 
-def _statement_region_cluster_cache_key(index: RepositoryQueryIndex, member_scope_fqns: Sequence[str], *, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> str:
+def _statement_region_cluster_cache_key(index: RepositoryQueryIndex, member_scope_fqns: Sequence[str], *, locator_cache: dict[str, tuple[str, _CallableMap]] | None=None) -> str:
     entries: list[tuple[str, str, str, str, str]] = []
     for fqn in member_scope_fqns:
         mod_name, local_qn = _split_scope_module_and_qualname(index, fqn)
@@ -495,7 +455,7 @@ def _decode_cached_statement_region(cache_key: str, payload: bytes) -> Statement
     except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError): return None
     return None if saved_key != cache_key else StatementRegionMatch(matched_statements=int(matched_statements), shared_loc=int(shared_loc), removable_loc=int(removable_loc), member_spans=tuple(member_spans), common_owner=str(common_owner), live_ins=tuple(live_ins), live_outs=tuple(live_outs), divergent_branches=tuple(divergent_branches))
 
-def match_cluster_statement_regions_cached(index: RepositoryQueryIndex, cluster_member_fqns_list: Sequence[Sequence[str]], *, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None, cache_dir: Path | None=None) -> tuple[StatementRegionMatch, ...]:
+def match_cluster_statement_regions_cached(index: RepositoryQueryIndex, cluster_member_fqns_list: Sequence[Sequence[str]], *, locator_cache: dict[str, tuple[str, _CallableMap]] | None=None, cache_dir: Path | None=None) -> tuple[StatementRegionMatch, ...]:
     if not cluster_member_fqns_list: return ()
     cache = locator_cache if locator_cache is not None else {}
     keys = [_statement_region_cluster_cache_key(index, fqns, locator_cache=cache) for fqns in cluster_member_fqns_list]
@@ -532,32 +492,19 @@ def _record_union_base(expr: ast.AST, out: list[str]) -> None:
     if not (parts := extract_annotation_base(expr)): return
     if (leaf := parts[-1]) not in _IGNORED_DISPATCH_TYPES and leaf not in out: out.append(leaf)
 
-def _subscript_union_elts(node: ast.AST) -> tuple[ast.AST, ...]:
-    if isinstance(node, ast.Tuple): return tuple(node.elts)
-    return (node,)
-
 def _extract_union_types(expr: object, out: list[str]) -> None:
     match expr:
-        case ast.BinOp():
-            if _is_bitor_op(expr.op):
-                _extract_union_types(expr.left, out)
-                _extract_union_types(expr.right, out)
-                return
-            _record_union_base(expr, out)
+        case ast.BinOp(op=ast.BitOr()):
+            _extract_union_types(expr.left, out)
+            _extract_union_types(expr.right, out)
         case ast.Subscript():
             if (head := extract_pure_attr_chain(expr.value)) and head[-1] == 'Union':
-                for elt in _subscript_union_elts(expr.slice): _extract_union_types(elt, out)
-                return
+                for elt in (expr.slice.elts if isinstance(expr.slice, ast.Tuple) else (expr.slice,)):
+                    _extract_union_types(elt, out)
+            else:
+                _record_union_base(expr, out)
+        case ast.AST():
             _record_union_base(expr, out)
-        case ast.AST(): _record_union_base(expr, out)
-        case _:
-            del expr, out
-
-@singledispatch
-def _is_bitor_op(op: ast.AST) -> bool: return False
-
-@_is_bitor_op.register
-def _bitor_true(op: ast.BitOr) -> bool: return True
 
 def _is_singledispatch_decorator(dec: ast.expr) -> bool: return bool((parts := extract_pure_attr_chain(dec))) and parts[-1] in ('singledispatch', 'singledispatchmethod')
 
@@ -647,18 +594,9 @@ def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence
         handlers_by_op: dict[str, list[_DispatchHandlerInfo]] = defaultdict(list)
         fn_nodes: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         for top in tree.body:
-            node, out = (top, fn_nodes)
-            match node:
-                case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append(node)
-                case ast.ClassDef():
-                    for member in node.body:
-                        _node, _out = (member, out)
-                        match _node:
-                            case ast.FunctionDef() | ast.AsyncFunctionDef(): _out.append(_node)
-                            case _:
-                                del _node, _out
-                case _:
-                    del node, out
+            if isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)): fn_nodes.append(top)
+            elif isinstance(top, ast.ClassDef):
+                fn_nodes.extend(m for m in top.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)))
         for fn_node in fn_nodes:
             if not fn_node.decorator_list: continue
             dec_start = min((d.lineno for d in fn_node.decorator_list), default=fn_node.lineno)

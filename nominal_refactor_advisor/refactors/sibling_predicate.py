@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, FunctionDefVisitorMixin, iter_ast_non_nested
+from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_non_nested
 import ast
 import builtins
 import keyword
@@ -47,192 +47,117 @@ def _strip_outer_not(expr: ast.expr) -> ast.expr:
     while isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not): expr = expr.operand
     return expr
 
-def _nontrivial_predicate_probe(_node: ast.AST):
-    matched: bool = False
-    match _node:
-        case ast.Call():
-            if _name_only(_node.func) in _QUANTIFIER_BUILTINS and len(_node.args) == 1:
-                matched: bool = False
-                match _node.args[0]:
-                    case ast.GeneratorExp(): matched = True
-                    case ast.ListComp(): matched = True
-                    case ast.SetComp(): matched = True
-                matched = matched
-        case ast.BoolOp():
-            if len(_node.values) < 2 or _expr_node_count(_node) < _MIN_BOOLOP_EXPR_NODES: return matched
-            matched = any((not _is_trivial_guard_term(value) for value in _node.values))
-        case ast.Compare():
-            if _contains_none_identity_compare(_node): return matched
-            matched = len(_node.ops) >= 2 or _expr_node_count(_node) >= _MIN_COMPARE_EXPR_NODES
-    return matched
+def _is_nontrivial_predicate(node: ast.AST) -> bool:
+    if isinstance(node, ast.Call): return isinstance(node.func, ast.Name) and node.func.id in _QUANTIFIER_BUILTINS and len(node.args) == 1 and isinstance(node.args[0], (ast.GeneratorExp, ast.ListComp, ast.SetComp))
+    if isinstance(node, ast.BoolOp): return len(node.values) >= 2 and _expr_node_count(node) >= _MIN_BOOLOP_EXPR_NODES and any(not _is_trivial_guard_term(v) for v in node.values)
+    if isinstance(node, ast.Compare): return not _contains_none_identity_compare(node) and (len(node.ops) >= 2 or _expr_node_count(node) >= _MIN_COMPARE_EXPR_NODES)
+    return False
 
-class _TargetBinder(ast.NodeTransformer):
-    def __init__(self, normalizer: _AlphaNormalizer, mapping: dict[str, str]) -> None:
-        self._normalizer = normalizer
-        self._mapping = mapping
-    def visit_Name(self, node: ast.Name) -> ast.AST:
-        replacement = self._normalizer.next_placeholder()
-        self._mapping[node.id] = replacement
-        return ast.Name(id=replacement, ctx=node.ctx)
-    def visit_Tuple(self, node: ast.Tuple) -> ast.AST: return ast.Tuple(elts=[self.visit(elt) for elt in node.elts], ctx=node.ctx)
-
-class _AlphaNormalizer(ast.NodeTransformer):
-    def __init__(self) -> None:
-        self._scopes: list[dict[str, str]] = []
-        self._counter = 0
-    def next_placeholder(self) -> str:
-        name = f'_v{self._counter}'
-        self._counter += 1
-        return name
-    def _visit_comprehension_expr(self, generators: list[ast.comprehension], elt: ast.expr) -> tuple[list[ast.comprehension], ast.expr]:
-        mapping: dict[str, str] = {}
-        binder = _TargetBinder(self, mapping)
-        new_gens: list[ast.comprehension] = []
-        for gen in generators:
-            iter_node = self.visit(gen.iter)
-            self._scopes.append(mapping)
-            new_target = binder.visit(gen.target)
-            new_ifs = [self.visit(cond) for cond in gen.ifs]
-            self._scopes.pop()
-            new_gens.append(ast.comprehension(target=new_target, iter=iter_node, ifs=new_ifs, is_async=gen.is_async))
-        self._scopes.append(mapping)
-        visited_elt = self.visit(elt)
-        self._scopes.pop()
-        return (new_gens, visited_elt)
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> ast.AST:
-        gens, elt = self._visit_comprehension_expr(node.generators, node.elt)
-        return ast.GeneratorExp(elt=elt, generators=gens)
-    def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
-        gens, elt = self._visit_comprehension_expr(node.generators, node.elt)
-        return ast.ListComp(elt=elt, generators=gens)
-    def visit_SetComp(self, node: ast.SetComp) -> ast.AST:
-        gens, elt = self._visit_comprehension_expr(node.generators, node.elt)
-        return ast.SetComp(elt=elt, generators=gens)
-    def visit_Name(self, node: ast.Name) -> ast.AST: return next((ast.Name(id=scope[node.id], ctx=node.ctx) for scope in reversed(self._scopes) if node.id in scope), node)
-
-def _normalize_predicate_key(expr: ast.expr) -> str: return ast.unparse(_AlphaNormalizer().visit(ast.parse(ast.unparse(expr), mode='eval').body))
+def _normalize_predicate_key(expr: ast.expr) -> str:
+    scopes: list[dict[str, str]] = []
+    counter = 0
+    def bind_target(node: ast.expr, mapping: dict[str, str]) -> ast.expr:
+        nonlocal counter
+        if isinstance(node, ast.Name):
+            rep = f'_v{counter}'
+            counter += 1
+            mapping[node.id] = rep
+            return ast.Name(id=rep, ctx=node.ctx)
+        if isinstance(node, ast.Tuple): return ast.Tuple(elts=[bind_target(e, mapping) for e in node.elts], ctx=node.ctx)
+        return node
+    def rewrite(node: ast.AST) -> ast.AST:
+        if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
+            mapping: dict[str, str] = {}
+            new_gens: list[ast.comprehension] = []
+            for gen in node.generators:
+                iter_node = rewrite(gen.iter)
+                scopes.append(mapping)
+                new_target = bind_target(gen.target, mapping)
+                new_ifs = [rewrite(c) for c in gen.ifs]
+                scopes.pop()
+                new_gens.append(ast.comprehension(target=new_target, iter=iter_node, ifs=new_ifs, is_async=gen.is_async))
+            scopes.append(mapping)
+            elt = rewrite(node.elt)
+            scopes.pop()
+            return type(node)(elt=elt, generators=new_gens)
+        if isinstance(node, ast.Name): return next((ast.Name(id=s[node.id], ctx=node.ctx) for s in reversed(scopes) if node.id in s), node)
+        for field_name, val in ast.iter_fields(node):
+            if isinstance(val, list): setattr(node, field_name, [rewrite(v) if isinstance(v, ast.AST) else v for v in val])
+            elif isinstance(val, ast.AST): setattr(node, field_name, rewrite(val))
+        return node
+    return ast.unparse(rewrite(ast.parse(ast.unparse(expr), mode='eval').body))
 
 def _iter_method_predicates(method: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[tuple[int, str, str]]:
-    _roots = function_nodes(method)
-    hits: list[tuple[int, str, str]] = []
-    def _record(lineno: int, test: ast.expr) -> None:
-        if _nontrivial_predicate_probe((candidate := _strip_outer_not(test))): hits.append((lineno, _normalize_predicate_key(candidate), ast.unparse(candidate)))
-    for _node in _roots:
-        match _node:
-            case ast.If(): _record(_node.lineno, _node.test)
-            case ast.IfExp(): _record(_node.lineno, _node.test)
-            case ast.While(): _record(_node.lineno, _node.test)
-            case ast.Assert(): _record(_node.lineno, _node.test)
-    yield from hits
+    for node in function_nodes(method):
+        if isinstance(node, (ast.If, ast.IfExp, ast.While, ast.Assert)) and _is_nontrivial_predicate((cand := _strip_outer_not(node.test))):
+            yield (node.lineno, _normalize_predicate_key(cand), ast.unparse(cand))
 
-class _ClassBodyCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
+class _ClassBodyCollector:
     def __init__(self) -> None:
-        self._prefix: list[str] = []
         self.classes: list[tuple[str, list[ast.FunctionDef | ast.AsyncFunctionDef]]] = []
         self.class_bases: dict[str, tuple[str, ...]] = {}
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._prefix.append(node.name)
-        qualname = '.'.join(self._prefix)
-        self.class_bases[qualname] = tuple((ast.unparse(base).rsplit('.', 1)[-1] for base in node.bases))
-        methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        _roots, target = (node.body, methods)
-        _target = target
-        def _add(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-            if not _is_dunder(node.name) and (not _has_skipped_decorator(node)): _target.append(node)
-        for _node in _roots:
-            match _node:
-                case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _add(node)
-        self.classes.append((qualname, methods))
-        for stmt in node.body: self.visit(stmt)
-        self._prefix.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: del node
+    def visit(self, root: ast.AST) -> None:
+        prefix: list[str] = []
+        def walk(node: ast.AST) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): return
+            if isinstance(node, ast.ClassDef):
+                prefix.append(node.name)
+                qn = '.'.join(prefix)
+                self.class_bases[qn] = tuple(ast.unparse(base).rsplit('.', 1)[-1] for base in node.bases)
+                self.classes.append((qn, [s for s in node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and not _is_dunder(s.name) and not _has_skipped_decorator(s)]))
+                for s in node.body: walk(s)
+                prefix.pop()
+                return
+            for child in ast.iter_child_nodes(node): walk(child)
+        walk(root)
 
-def _unsafe_expr_probe_fn(expr: ast.AST) -> str:
-    unsafe_reason = ''
-    match expr:
-        case ast.NamedExpr() as node:
-            del node
-            unsafe_reason = 'contains walrus assignment (`:=`)'
-        case ast.Yield() as node:
-            del node
-            unsafe_reason = 'contains `yield`'
-        case ast.YieldFrom() as node:
-            del node
-            unsafe_reason = 'contains `yield from`'
-        case ast.Await() as node:
-            del node
-            unsafe_reason = 'contains `await`'
-        case ast.Lambda() as node:
-            del node
-            unsafe_reason = 'contains nested `lambda`'
-    return unsafe_reason
+_UNSAFE_EXPR_REASONS: dict[type[ast.AST], str] = {ast.NamedExpr: 'contains walrus assignment (`:=`)', ast.Yield: 'contains `yield`', ast.YieldFrom: 'contains `yield from`', ast.Await: 'contains `await`', ast.Lambda: 'contains nested `lambda`'}
 
-def _target_name_collector(_root, target_set: set[str]):
-    def _visit(_node):
-        match _node:
-            case ast.Name() as node: target_set.add(node.id)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-
-def _free_var_collector(expr: ast.AST) -> tuple[str, ...]:
-    (_bound_scopes): list[set[str]] = []
-    (free_names): list[str] = []
-    (_seen): set[str] = set()
-    def _is_bound(name: str) -> bool: return any((name in scope for scope in _bound_scopes))
-    def _visit_comp(generators: list[ast.comprehension], *exprs: ast.AST) -> None:
-        scope: set[str] = set()
-        _bound_scopes.append(scope)
-        try:
-            for gen in generators:
-                _visit(gen.iter)
-                _target_name_collector(gen.target, scope)
-                for cond in gen.ifs: _visit(cond)
-            for expr in exprs: _visit(expr)
-        finally: _bound_scopes.pop()
-    def _visit(_node):
-        match _node:
-            case ast.GeneratorExp() as node: _visit_comp(node.generators, node.elt)
-            case ast.ListComp() as node: _visit_comp(node.generators, node.elt)
-            case ast.SetComp() as node: _visit_comp(node.generators, node.elt)
-            case ast.DictComp() as node: _visit_comp(node.generators, node.key, node.value)
-            case ast.Name() as node:
-                if not _is_bound(node.id) and node.id not in _seen:
-                    _seen.add(node.id)
-                    free_names.append(node.id)
-            case _: visit_children(_node, _visit)
-    _visit(expr)
+def _free_vars(expr: ast.AST) -> tuple[str, ...]:
+    bound_scopes: list[set[str]] = []
+    free_names: list[str] = []
+    seen: set[str] = set()
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)):
+            scope: set[str] = set()
+            bound_scopes.append(scope)
+            try:
+                for gen in node.generators:
+                    walk(gen.iter)
+                    scope.update(n.id for n in ast.walk(gen.target) if isinstance(n, ast.Name))
+                    for cond in gen.ifs: walk(cond)
+                if isinstance(node, ast.DictComp): walk(node.key); walk(node.value)
+                else: walk(node.elt)
+            finally: bound_scopes.pop()
+            return
+        if isinstance(node, ast.Name):
+            if not any(node.id in s for s in bound_scopes) and node.id not in seen:
+                seen.add(node.id)
+                free_names.append(node.id)
+            return
+        for child in ast.iter_child_nodes(node): walk(child)
+    walk(expr)
     return tuple(free_names)
 
-def _predicate_occurrence_collector(_roots: Iterable[ast.AST], target_key: str):
-    matches: list[ast.expr] = []
-    def _check_test(test: ast.expr) -> None:
-        if _nontrivial_predicate_probe((candidate := _strip_outer_not(test))) and _normalize_predicate_key(candidate) == target_key: matches.append(candidate)
-    for _root in _roots:
-        for _node in iter_ast_non_nested(_root):
-            match _node:
-                case ast.If(): _check_test(_node.test)
-                case ast.IfExp(): _check_test(_node.test)
-                case ast.While(): _check_test(_node.test)
-                case ast.Assert(): _check_test(_node.test)
-    return matches
+def _predicate_occurrences(roots: Iterable[ast.AST], target_key: str) -> list[ast.expr]:
+    return [cand for root in roots for node in iter_ast_non_nested(root) if isinstance(node, (ast.If, ast.IfExp, ast.While, ast.Assert)) and _is_nontrivial_predicate((cand := _strip_outer_not(node.test))) and _normalize_predicate_key(cand) == target_key]
 
-class _ClassNodeLocator(ast.NodeVisitor):
-    def __init__(self, target_qualname: str) -> None:
-        self._target = target_qualname
-        self._stack: list[str] = []
-        self.node: ast.ClassDef | None = None
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._stack.append(node.name)
-        if '.'.join(self._stack) == self._target:
-            self.node = node
-            return
-        self.generic_visit(node)
-        self._stack.pop()
+class _ClassNodeLocator:
     @classmethod
     def find(cls, module: ast.Module, target_qualname: str) -> ast.ClassDef | None:
-        locator = cls(target_qualname)
-        locator.visit(module)
-        return locator.node
+        stack: list[str] = []
+        def walk(node: ast.AST) -> ast.ClassDef | None:
+            if isinstance(node, ast.ClassDef):
+                stack.append(node.name)
+                if '.'.join(stack) == target_qualname: return node
+                for child in ast.iter_child_nodes(node):
+                    if (found := walk(child)) is not None: return found
+                stack.pop()
+                return None
+            for child in ast.iter_child_nodes(node):
+                if (found := walk(child)) is not None: return found
+            return None
+        return walk(module)
 
 def _choose_helper_name(predicate_text: str, forbidden: frozenset[str], explicit: str | None) -> str:
     if explicit:
@@ -267,7 +192,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             NeedsInput.fail_if(not (viable := [(len(names), key) for key, names in counts.items() if len(names) >= 3]), f'no predicate is repeated across >=3 sibling methods on `{class_qualname}`', NeededInput.PROOF)
             viable.sort(key=lambda item: (-item[0], item[1]))
             target_key = viable[0][1]
-        matched_by_method: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, MethodBindingKind, list[ast.expr]]] = [(method, _method_binding_kind(method), occ) for method in methods if (occ := _predicate_occurrence_collector(method.body, target_key))]
+        matched_by_method: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, MethodBindingKind, list[ast.expr]]] = [(method, _method_binding_kind(method), occ) for method in methods if (occ := _predicate_occurrences(method.body, target_key))]
         NeedsInput.fail_if(len(matched_by_method) < 3, f'fewer than 3 sibling methods on `{class_qualname}` match the target predicate', NeededInput.PROOF)
         global_names = _BUILTIN_NAMES | {name for name, _ in CompactModuleClassHeader.from_module(parsed).import_aliases} | _collect_bound_names_in_stmts(parsed.module.body)
         canonical_expr: ast.expr | None = None
@@ -281,8 +206,8 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             pos_args = tuple((a.arg for a in (*method.args.posonlyargs, *method.args.args)))
             first_param = binding.receiver_from_params(pos_args) if pos_args else ''
             for expr in exprs:
-                NeedsInput.fail_if((unsafe := _unsafe_expr_probe_fn(expr)), f'`{class_qualname}.{method.name}` predicate {unsafe}', NeededInput.PROOF)
-                local_vars = tuple((v for v in _free_var_collector(expr) if v not in global_names))
+                NeedsInput.fail_if((unsafe := _UNSAFE_EXPR_REASONS.get(type(expr), '')), f'`{class_qualname}.{method.name}` predicate {unsafe}', NeededInput.PROOF)
+                local_vars = tuple((v for v in _free_vars(expr) if v not in global_names))
                 if first_param and first_param in local_vars:
                     uses_receiver = True
                     receiver_param = first_param

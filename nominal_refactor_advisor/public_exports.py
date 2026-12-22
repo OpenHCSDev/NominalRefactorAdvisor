@@ -1,6 +1,6 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from nominal_refactor_advisor.ast_projection import iter_ast_preorder, FunctionDefVisitorMixin, StatementValues, single_name_targets
+from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder, StatementValues, single_name_targets
 import ast
 import json
 from abc import ABC, abstractmethod
@@ -57,136 +57,67 @@ class PublicExportNameReference:
     def renamed_source(self, literal_source: str, new_name: str) -> str:
         if literal_source.count(self.name) != 1: raise ValueError('Public export reference cannot be reconstructed')
         return literal_source.replace(self.name, new_name, 1)
-_ShallowNodeVisitor = declare_member('_ShallowNodeVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: None)
+def _collect_public_names_bindings(module: ast.Module) -> tuple[set[str], set[str], dict[str, int], dict[str, str]]:
+    direct_helpers: set[str] = set()
+    module_helpers: set[str] = set()
+    binding_counts: dict[str, int] = {}
+    direct_objs: dict[str, str] = {}
+    simple_aliases: dict[str, str] = {}
+    for stmt in module.body:
+        for bn in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt,)): binding_counts[bn] = binding_counts.get(bn, 0) + 1
+        match stmt:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): direct_objs[stmt.name] = stmt.name
+            case ast.Import(): module_helpers.update(a.asname or a.name for a in stmt.names if a.name == 'python_introspect')
+            case ast.ImportFrom():
+                is_intro = stmt.module == 'python_introspect' and stmt.level == 0
+                for a in stmt.names:
+                    bound = a.asname or a.name
+                    if is_intro and a.name == 'public_names_from_objects': direct_helpers.add(bound)
+                    elif bound == a.name and a.name != '*': direct_objs[a.name] = a.name
+            case ast.Assign():
+                if len((tgts := single_name_targets(stmt))) == 1 and isinstance(stmt.value, ast.Name): simple_aliases[tgts[0].id] = stmt.value.id
+            case ast.AnnAssign():
+                if len((tgts := single_name_targets(stmt))) == 1 and isinstance(stmt.value, ast.Name): simple_aliases[tgts[0].id] = stmt.value.id
+    obj_map: dict[str, str] = {n: r for n, r in direct_objs.items() if binding_counts.get(n) == 1}
+    for alias in simple_aliases:
+        if binding_counts.get(alias) != 1: continue
+        cur, seen = alias, set()
+        while cur in simple_aliases and cur not in seen and binding_counts.get(cur) == 1:
+            seen.add(cur); cur = simple_aliases[cur]
+        if cur in obj_map: obj_map[alias] = obj_map[cur]
+    return (direct_helpers, module_helpers, binding_counts, obj_map)
 
-def _single_name_id_reader(expr: ast.expr) -> str | None:
-    name_id: str | None = None
-    if isinstance(expr, ast.Name): name_id = expr.id
-    return name_id
+def _string_constant_ref(expr: ast.expr) -> PublicExportNameReference | None:
+    return PublicExportNameReference(expr) if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else None
 
-class _PublicNamesModuleBindingCollector(FunctionDefVisitorMixin, _ShallowNodeVisitor):
-    def __init__(self) -> None:
-        self.direct_helper_names: set[str] = set()
-        self.module_helper_names: set[str] = set()
-        self.binding_counts: dict[str, int] = {}
-        self.direct_object_names: dict[str, str] = {}
-        self.simple_aliases: dict[str, str] = {}
-    def collect(self, module: ast.Module) -> None:
-        for statement in module.body:
-            for bound_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,)): self.binding_counts[bound_name] = self.binding_counts.get(bound_name, 0) + 1
-            self.visit(statement)
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: self.direct_object_names[node.name] = node.name
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self.direct_object_names[node.name] = node.name
-    def visit_Import(self, node: ast.Import) -> None: self.module_helper_names.update((alias.asname or alias.name for alias in node.names if alias.name == 'python_introspect'))
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        is_introspect = node.module == 'python_introspect' and node.level == 0
-        for alias in node.names:
-            bound = alias.asname or alias.name
-            if is_introspect and alias.name == 'public_names_from_objects': self.direct_helper_names.add(bound)
-            elif bound == alias.name and alias.name != '*': self.direct_object_names[alias.name] = alias.name
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len((targets := single_name_targets(node))) != 1: return
-        if (source_name := _single_name_id_reader(node.value)) is not None: self.simple_aliases[targets[0].id] = source_name
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if len((targets := single_name_targets(node))) != 1: return
-        for _target, supplied in StatementValues.keyed(((targets[0], node),)).supplied:
-            if (source_name := _single_name_id_reader(supplied.value)) is not None: self.simple_aliases[targets[0].id] = source_name
-    def resolved_object_name_map(self) -> dict[str, str]:
-        object_name_map: dict[str, str] = {name: resolved for name, resolved in self.direct_object_names.items() if self.binding_counts.get(name) == 1}
-        for alias_name in self.simple_aliases:
-            if self.binding_counts.get(alias_name) != 1: continue
-            cursor = alias_name
-            seen: set[str] = set()
-            while cursor in self.simple_aliases and cursor not in seen:
-                if self.binding_counts.get(cursor) != 1: break
-                seen.add(cursor)
-                cursor = self.simple_aliases[cursor]
-            if cursor in object_name_map: object_name_map[alias_name] = object_name_map[cursor]
-        return object_name_map
-
-def _public_names_callee_matcher(_node: ast.AST, collector: _PublicNamesModuleBindingCollector):
-    matched = False
-    match _node:
-        case ast.Name(): matched = _node.id in collector.direct_helper_names and collector.binding_counts.get(_node.id) == 1
-        case ast.Attribute():
-            if _node.attr != 'public_names_from_objects': return matched
-            mod_name = _single_name_id_reader(_node.value)
-            matched = mod_name is not None and mod_name in collector.module_helper_names and (collector.binding_counts.get(mod_name) == 1)
-    return matched
-
-def _string_constant_decoder(expr: ast.expr) -> PublicExportNameReference | None:
-    reference: PublicExportNameReference | None = None
-    if isinstance(expr, ast.Constant):
-        try: reference = PublicExportNameReference(expr)
-        except ValueError: reference = None
-    return reference
-
-def _string_sequence_decoder(_node: ast.AST):
-    references: list[PublicExportNameReference] = []
-    valid = False
-    is_tuple = False
-    def _decode_elements(elements: list[ast.expr]) -> None:
-        nonlocal references, valid
-        refs: list[PublicExportNameReference] = []
-        for elt in elements:
-            if (ref := _string_constant_decoder(elt)) is None: return
-            refs.append(ref)
-        references = refs
-        valid = True
-    match _node:
-        case ast.List():
-            is_tuple = False
-            _decode_elements(_node.elts)
-        case ast.Tuple():
-            is_tuple = True
-            _decode_elements(_node.elts)
-    return (is_tuple, references, valid)
-
-class _PublicNamesArgDecoder(ast.NodeVisitor):
-    def __init__(self, object_name_map: dict[str, str]) -> None:
-        self._object_name_map = object_name_map
-        self.exported: list[str] = []
-        self.literal_refs: list[PublicExportNameReference] = []
-        self.valid = True
-    def visit_Constant(self, node: ast.Constant) -> None:
-        try: ref = PublicExportNameReference(node)
-        except ValueError:
-            self.valid = False
-            return
-        self.exported.append(ref.name)
-        self.literal_refs.append(ref)
-    def visit_Name(self, node: ast.Name) -> None:
-        if (resolved := self._object_name_map.get(node.id)) is None:
-            self.valid = False
-            return
-        self.exported.append(resolved)
-    def generic_visit(self, node: ast.AST) -> None: self.valid = False
+def _decode_string_sequence(node: ast.AST) -> tuple[bool, list[PublicExportNameReference]] | None:
+    if not isinstance(node, (ast.List, ast.Tuple)): return None
+    refs: list[PublicExportNameReference] = []
+    for elt in node.elts:
+        if (ref := _string_constant_ref(elt)) is None: return None
+        refs.append(ref)
+    return (isinstance(node, ast.Tuple), refs)
 
 def _resolve_public_names_from_objects_call(module: ast.Module, value: ast.expr) -> tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None:
-    collector = _PublicNamesModuleBindingCollector()
-    collector.collect(module)
-    _collector = collector
-    result: tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None = None
-    if isinstance(value, ast.Call):
-        if not _public_names_callee_matcher(value.func, _collector): return result
-        arg_decoder = _PublicNamesArgDecoder(_collector.resolved_object_name_map())
-        for arg in value.args:
-            arg_decoder.visit(arg)
-            if not arg_decoder.valid: return result
-        for keyword in value.keywords:
-            if keyword.arg != 'extra_names': return result
-            _seq_decoder_is_tuple, _seq_decoder_references, _seq_decoder_valid = _string_sequence_decoder(keyword.value)
-            if not _seq_decoder_valid: return result
-            for ref in _seq_decoder_references:
-                arg_decoder.exported.append(ref.name)
-                arg_decoder.literal_refs.append(ref)
-        result = (sorted_tuple(arg_decoder.exported), tuple(arg_decoder.literal_refs))
-    return result
-
-def _export_assignment_prefix_reader(statement: ast.Assign | ast.AnnAssign) -> str:
-    prefix: str = f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT} = '
-    if isinstance(statement, ast.AnnAssign): prefix = f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT}: {ast.unparse(statement.annotation)} = '
-    return prefix
+    if not isinstance(value, ast.Call): return None
+    direct_helpers, module_helpers, counts, obj_map = _collect_public_names_bindings(module)
+    match value.func:
+        case ast.Name(id=nid) if nid in direct_helpers and counts.get(nid) == 1: pass
+        case ast.Attribute(value=ast.Name(id=mid), attr='public_names_from_objects') if mid in module_helpers and counts.get(mid) == 1: pass
+        case _: return None
+    exported: list[str] = []
+    literal_refs: list[PublicExportNameReference] = []
+    for arg in value.args:
+        if (ref := _string_constant_ref(arg)) is not None:
+            exported.append(ref.name); literal_refs.append(ref)
+        elif isinstance(arg, ast.Name) and (resolved := obj_map.get(arg.id)) is not None:
+            exported.append(resolved)
+        else: return None
+    for kw in value.keywords:
+        if kw.arg != 'extra_names' or (seq := _decode_string_sequence(kw.value)) is None: return None
+        for ref in seq[1]:
+            exported.append(ref.name); literal_refs.append(ref)
+    return (sorted_tuple(exported), tuple(literal_refs))
 
 def format_export_string_sequence(names: tuple[str, ...], *, is_tuple: bool, multiline: bool, indent: str='', double_quotes: bool=False) -> str:
     open_ch, close_ch = ('(', ')') if is_tuple else ('[', ']')
@@ -196,61 +127,31 @@ def format_export_string_sequence(names: tuple[str, ...], *, is_tuple: bool, mul
         item_indent = f'{indent}    '
         return f"{open_ch}\n{'\n'.join((f'{item_indent}{render_name(name)},' for name in names))}\n{indent}{close_ch}"
     return f'({render_name(names[0])},)' if is_tuple and len(names) == 1 else f"{open_ch}{', '.join((render_name(name) for name in names))}{close_ch}"
-def _pruned_export_value_renderer(module: ast.Module, removed_names: frozenset[str], statement: ast.Assign | ast.AnnAssign, value: ast.expr, *, multiline: bool):
-    _s_rendered_value = None
-    _s_pruned_name_ids = set()
-    def _h__render_sequence(elements: list[ast.expr], *, is_tuple: bool) -> None:
-        nonlocal _s_rendered_value
-        kept: list[str] = []
-        for elt in elements:
-            if (ref := _string_constant_decoder(elt)) is None: return
-            if ref.name not in removed_names: kept.append(ref.name)
-        _s_rendered_value = format_export_string_sequence(tuple(kept), is_tuple=is_tuple, multiline=multiline)
-    def _visit(_node):
-        nonlocal _s_rendered_value
-        match _node:
-            case ast.List() as node: _h__render_sequence(node.elts, is_tuple=False)
-            case ast.Tuple() as node: _h__render_sequence(node.elts, is_tuple=True)
-            case ast.Call() as node:
-                collector = _PublicNamesModuleBindingCollector()
-                collector.collect(module)
-                object_name_map = collector.resolved_object_name_map()
-                kept_args: list[str] = []
-                for arg in node.args:
-                    _object_name_map = object_name_map
-                    _removed_names = removed_names
-                    keep = True
-                    pruned_name_id: str = ''
-                    match arg:
-                        case ast.Name():
-                            if _object_name_map.get(arg.id, arg.id) in _removed_names or arg.id in _removed_names:
-                                keep = False
-                                pruned_name_id = arg.id
-                        case ast.Constant():
-                            if (_ref := _string_constant_decoder(arg)) is not None and _ref.name in _removed_names: keep = False
-                    _filt_keep, _filt_pruned_name_id = (keep, pruned_name_id)
-                    if _filt_keep: kept_args.append(ast.unparse(arg))
-                    elif _filt_pruned_name_id: _s_pruned_name_ids.add(_filt_pruned_name_id)
-                kept_extra_names: list[str] = []
-                has_extra_kw = False
-                extra_is_tuple = True
-                for kw in node.keywords:
-                    if kw.arg != 'extra_names': return
-                    has_extra_kw = True
-                    _seq_decoder_is_tuple, _seq_decoder_references, _seq_decoder_valid = _string_sequence_decoder(kw.value)
-                    if not _seq_decoder_valid: return
-                    extra_is_tuple = _seq_decoder_is_tuple
-                    kept_extra_names.extend((ref.name for ref in _seq_decoder_references if ref.name not in removed_names))
-                if not kept_args and (not kept_extra_names):
-                    _s_rendered_value = '[]'
-                    return
-                callee_src = ast.unparse(node.func)
-                rendered_items = list(kept_args)
-                if has_extra_kw and kept_extra_names: rendered_items.append('extra_names=' + format_export_string_sequence(tuple(kept_extra_names), is_tuple=extra_is_tuple, multiline=False))
-                _s_rendered_value = f"{callee_src}(\n{'\n'.join((f'    {item},' for item in rendered_items))}\n)" if multiline else f"{callee_src}({', '.join(rendered_items)})"
-            case _: pass
-    _visit(value)
-    return None if _s_rendered_value is None else (f'{_export_assignment_prefix_reader(statement)}{_s_rendered_value}', frozenset(_s_pruned_name_ids))
+
+def _pruned_export_value_renderer(module: ast.Module, removed_names: frozenset[str], statement: ast.Assign | ast.AnnAssign, value: ast.expr, *, multiline: bool) -> tuple[str, frozenset[str]] | None:
+    prefix = f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT}: {ast.unparse(statement.annotation)} = ' if isinstance(statement, ast.AnnAssign) else f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT} = '
+    if (seq := _decode_string_sequence(value)) is not None:
+        kept = tuple(ref.name for ref in seq[1] if ref.name not in removed_names)
+        return (f'{prefix}{format_export_string_sequence(kept, is_tuple=seq[0], multiline=multiline)}', frozenset())
+    if not isinstance(value, ast.Call): return None
+    _, _, _, obj_map = _collect_public_names_bindings(module)
+    kept_args: list[str] = []
+    pruned_ids: set[str] = set()
+    for arg in value.args:
+        if isinstance(arg, ast.Name) and (obj_map.get(arg.id, arg.id) in removed_names or arg.id in removed_names): pruned_ids.add(arg.id)
+        elif (ref := _string_constant_ref(arg)) is not None and ref.name in removed_names: continue
+        else: kept_args.append(ast.unparse(arg))
+    kept_extra: list[str] = []
+    has_extra_kw, extra_is_tuple = False, True
+    for kw in value.keywords:
+        if kw.arg != 'extra_names' or (kw_seq := _decode_string_sequence(kw.value)) is None: return None
+        has_extra_kw, extra_is_tuple = True, kw_seq[0]
+        kept_extra.extend(ref.name for ref in kw_seq[1] if ref.name not in removed_names)
+    if not kept_args and not kept_extra: return (f'{prefix}[]', frozenset(pruned_ids))
+    callee_src = ast.unparse(value.func)
+    items = [*kept_args, *([f"extra_names={format_export_string_sequence(tuple(kept_extra), is_tuple=extra_is_tuple, multiline=False)}"] if has_extra_kw and kept_extra else [])]
+    rendered = f"{callee_src}(\n{'\n'.join(f'    {item},' for item in items)}\n)" if multiline else f"{callee_src}({', '.join(items)})"
+    return (f'{prefix}{rendered}', frozenset(pruned_ids))
 
 @dataclass(frozen=True)
 class ModulePublicExportSourceAuthority:
@@ -351,34 +252,15 @@ class LazyExportTableMergeDestinationRewrite(LazyExportTableRewrite):
         dest_indent, _ = _line_indent_at(source, dest_val_start)
         return (source_replacement, (dest_val_start, dest_val_end, format_export_string_sequence(tuple(dict.fromkeys((*self.destination_entry.names, *self.relocated_names))), is_tuple=self.destination_entry.is_tuple, multiline='\n' in dest_slice, indent=dest_indent, double_quotes='"' in dest_slice if '"' in dest_slice or "'" in dest_slice else double_quotes)))
 
-def _lazy_exports_callee_probe(node: ast.expr) -> bool:
-    matched = False
-    match node:
-        case ast.Name(): matched = node.id == 'lazy_exports'
-        case ast.Attribute(): matched = node.attr == 'lazy_exports'
-    return matched
-
-class _DictLiteralCollector(_ShallowNodeVisitor):
-    def __init__(self) -> None: self.dicts: list[ast.Dict] = []
-    def visit_Dict(self, node: ast.Dict) -> None: self.dicts.append(node)
-
 def _decode_static_string_sequence(expr: ast.expr) -> LazyExportTableEntry | None:
-    _decoder_is_tuple, _decoder_references, _decoder_valid = _string_sequence_decoder(expr)
-    return None if not _decoder_valid else LazyExportTableEntry(value_node=expr, names=tuple((ref.name for ref in _decoder_references)), is_tuple=_decoder_is_tuple)
+    return None if (seq := _decode_string_sequence(expr)) is None else LazyExportTableEntry(value_node=expr, names=tuple(ref.name for ref in seq[1]), is_tuple=seq[0])
 
 def lazy_export_table_rewrites(module: ast.Module, *, source_module_name: str, destination_module_name: str, moved_names: frozenset[str]) -> tuple[LazyExportTableRewrite, ...]:
     if not moved_names or source_module_name == destination_module_name: return ()
-    dicts = AliasProperty[list[ast.Dict]]('_collector.dicts')
-    _collector = _DictLiteralCollector()
-    for _ast_node in iter_ast_preorder(module):
-        match _ast_node:
-            case ast.Call() as node:
-                if _lazy_exports_callee_probe(node.func):
-                    for arg in node.args: _collector.visit(arg)
-                    for kw in node.keywords: _collector.visit(kw.value)
+    dicts = [arg for node in iter_ast_preorder(module) if isinstance(node, ast.Call) and ((isinstance(node.func, ast.Name) and node.func.id == 'lazy_exports') or (isinstance(node.func, ast.Attribute) and node.func.attr == 'lazy_exports')) for arg in (*node.args, *(kw.value for kw in node.keywords)) if isinstance(arg, ast.Dict)]
     rewrites: list[LazyExportTableRewrite] = []
     for mapping in dicts:
-        entries_by_module: dict[str, tuple[ast.expr, LazyExportTableEntry]] = {key_ref.name: (key_node, entry) for key_node, val_node in zip(mapping.keys, mapping.values, strict=True) if key_node is not None if (key_ref := _string_constant_decoder(key_node)) is not None if (entry := _decode_static_string_sequence(val_node)) is not None}
+        entries_by_module: dict[str, tuple[ast.expr, LazyExportTableEntry]] = {key_ref.name: (key_node, entry) for key_node, val_node in zip(mapping.keys, mapping.values, strict=True) if key_node is not None if (key_ref := _string_constant_ref(key_node)) is not None if (entry := _decode_static_string_sequence(val_node)) is not None}
         if (source_pair := entries_by_module.get(source_module_name)) is None: continue
         src_key, src_entry = source_pair
         if not (relocated := tuple((name for name in src_entry.names if name in moved_names))): continue
