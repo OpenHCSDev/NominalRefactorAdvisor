@@ -360,10 +360,13 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
         uses_df = any((name_id(b) or '').rsplit('.', 1)[-1] == DeclaredFamily.__name__ for b in base.node.bases)
         if (kw_refusal := _class_keyword_refusal_reason(base.node, allow_standard_metaclass=True, allow_declared_name=uses_df)):
             raise NeedsInput(f'`{base.qualname}` {kw_refusal}', NeededInput.PROOF)
-        for reason in (_registered_family_refusal_reason(snapshot, base), _open_extension_ancestor_refusal_reason(snapshot, base)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
+        for reason in (_registered_family_refusal_reason(snapshot, base, allow_declared_family=True), _open_extension_ancestor_refusal_reason(snapshot, base)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
         for anc_sym in snapshot.class_overlap_verdicts.linearized(base.symbol):
             if (anc_facts := index.classes_by_symbol.get(anc_sym)) is None:
                 if anc_sym in ('builtins.object', 'abc.ABC', 'typing.Generic'): continue
+                if anc_sym.rsplit('.', 1)[-1] == DeclaredFamily.__name__:
+                    uses_df = True
+                    continue
                 raise NeedsInput(f'Inherited provider `{anc_sym}` needs its complete constructor and record protocol before adding a tag.', NeededInput.PROOF)
             for hook in ('__init__', '__new__', '__post_init__'):
                 NeedsInput.fail_if(hook in anc_facts.method_names, f'`{anc_facts.qualname}.{hook}` needs its complete constructor binding proof before adding a tag.', NeededInput.PROOF)
@@ -389,7 +392,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             NeedsInput.fail_if(index.descendant_symbols(leaf.symbol), f'Leaf `{leaf.qualname}` has subclasses; collapse or flatten them first.', NeededInput.PROOF)
             NeedsInput.fail_if(len(leaf.node.bases) != 1, f'Leaf `{leaf.qualname}` has multiple bases; cannot collapse into single owner.', NeededInput.PROOF)
             if (leaf_kw_refusal := _class_keyword_refusal_reason(leaf.node, allow_standard_metaclass=False, allow_declared_name=uses_df)): raise NeedsInput(f'Leaf `{leaf.qualname}` {leaf_kw_refusal}', NeededInput.PROOF)
-            NeedsInput.fail_if((reg_reason := _registered_family_refusal_reason(snapshot, leaf)), reg_reason, NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if((reg_reason := _registered_family_refusal_reason(snapshot, leaf, allow_declared_family=True)), reg_reason, NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if((open_reason := _open_extension_ancestor_refusal_reason(snapshot, leaf)), open_reason, NeededInput.SOURCE_CHANGE)
             leaf_parsed = parsed_by_path[leaf.file_path]
             NeedsInput.fail_if((str_reason := _string_import_refusal_reason(snapshot, leaf_parsed.module_name, leaf.facts.simple_name)), str_reason, NeededInput.PROOF)
