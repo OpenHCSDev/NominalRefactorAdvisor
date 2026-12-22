@@ -1393,6 +1393,9 @@ class ChainCodemodVerb(CodemodCliVerb):
         remaining_step_count = 0
         cumulative_changed_paths: set[str] = set()
         cumulative_deleted_paths: set[str] = set()
+        flushed_sources: dict[str, str] = dict(snapshot.sources_by_file_path)
+        flushed_deleted: set[str] = set()
+        flush_per_round = (apply or bool(getattr(args, 'apply', False))) and fixpoint_mode and (not cls.enforce_net_negative(args))
         def _load_current_query_index() -> RepositoryQueryIndex:
             index = RepositoryQueryIndex.load(primary_root, include_tests=False)
             if not cumulative_changed_paths and (not cumulative_deleted_paths): return index
@@ -1462,6 +1465,21 @@ class ChainCodemodVerb(CodemodCliVerb):
                 cumulative_changed_paths.update(outcome.changed_file_paths)
                 cumulative_deleted_paths.update(outcome.deleted_file_paths)
                 cumulative_changed_paths.difference_update(outcome.deleted_file_paths)
+                if flush_per_round and (outcome.changed_file_paths or outcome.deleted_file_paths):
+                    round_changed = {path: active_snapshot.sources_by_file_path[path] for path in outcome.changed_file_paths if path in active_snapshot.sources_by_file_path and flushed_sources.get(path) != active_snapshot.sources_by_file_path[path]}
+                    round_deleted = {path for path in outcome.deleted_file_paths if path not in flushed_deleted}
+                    if round_changed or round_deleted:
+                        if (ro_report := snapshot.read_only_write_report(frozenset((*round_changed, *round_deleted)), (cls.verb_name,))) is not None:
+                            raise CodemodOperationPreflightError(ro_report)
+                        for path, text in round_changed.items():
+                            Path(path).parent.mkdir(parents=True, exist_ok=True)
+                            Path(path).write_text(text, encoding='utf-8')
+                            flushed_sources[path] = text
+                        for path in round_deleted:
+                            Path(path).unlink(missing_ok=True)
+                            flushed_sources.pop(path, None)
+                            flushed_deleted.add(path)
+                        CodemodProgress.phase(f'round {round_idx}/{max_rounds}: flushed {len(round_changed)} modified and {len(round_deleted)} deleted file(s) to disk')
                 CodemodProgress.phase(f'round {round_idx}/{max_rounds} done: +{len(outcome.proved_operations)} proved (total {len(proved_operations)}), {outcome.waves_executed} wave(s), {len(skipped_steps)} skipped ({monotonic() - round_started:.1f}s)')
                 if outcome.budget_exhausted or budget.is_exhausted():
                     budget_exhausted = True

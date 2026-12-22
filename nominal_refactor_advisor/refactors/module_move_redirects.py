@@ -409,7 +409,7 @@ def _module_identity_reads_only_identity(parsed: ParsedModule, value: ast.expr, 
     holder = _module_identity_reads_index(parsed).parents.get(value)
     if any((access.attr in ATTRIBUTES for access in AttributeAccess.within((holder,)))): return True
     call = ExpressionReference.decoded(holder)
-    return _module_identity_reads_resolved_callee(parsed, call.callee.referenced) in CALLEES if any((argument is value for argument in call.arguments)) else False if holder is None or holder in iterated else LiteralSequence.decoded(holder).holds(value) and _module_identity_reads_iterated_only_for_identity(parsed, holder, iterated | {holder})
+    return _module_identity_reads_resolved_callee(parsed, call.callee.referenced) in CALLEES if any((argument is value for argument in call.arguments)) else False if holder is None or holder in iterated else (seq := LiteralSequence.decoded(holder)) is not None and seq.holds(value) and _module_identity_reads_iterated_only_for_identity(parsed, holder, iterated | {holder})
 
 def _module_identity_reads_iterated_only_for_identity(parsed: ParsedModule, literal: ast.AST, iterated: frozenset[ast.AST]) -> bool:
     return False if (loop := LoopIteration.decoded((index := _module_identity_reads_index(parsed)).parents.get(literal))) is None or loop.iterable is not literal or (name := ExpressionReference.decoded(loop.target).identifier) is None else index.bindings_in(name, (scope := index.binding_scope(loop.target, name))) == 1 and all((use is loop.target or _module_identity_reads_only_identity(parsed, use, iterated) for use in index.uses_of(name, scope)))

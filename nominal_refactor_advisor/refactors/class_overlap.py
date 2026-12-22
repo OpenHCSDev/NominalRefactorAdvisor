@@ -120,7 +120,10 @@ class OverlapClass(ResolvedClassTarget):
     @classmethod
     def require(cls, snapshot: CodemodSourceSnapshot, reference: SourceRewriteTarget) -> OverlapClass:
         try: target = ResolvedClassTarget.from_rewrite_target(snapshot, reference)
-        except ValueError as exc: raise NeedsInput(f'`{reference.qualname or reference.target_id}` is not a rewritable `class` statement ({exc}).', NeededInput.OPERATION) from exc
+        except ValueError as exc:
+            if reference.file_path is not None and reference.qualname is not None and not reference.candidate_targets(snapshot.source_index, reference.optional_file_path(snapshot.source_index)):
+                raise NeedsInput(f'`{reference.qualname}` is no longer present in `{reference.file_path}` (already collapsed or deleted).', NeededInput.OPERATION) from exc
+            raise NeedsInput(f'`{reference.qualname or reference.target_id}` is not a rewritable `class` statement ({exc}).', NeededInput.OPERATION) from exc
         if (facts := snapshot.class_overlap_verdicts.class_index.class_for(target.required_symbol(snapshot))) is None: raise ValueError(f'Class {target.qualname!r} has no compact class facts')
         return cls.of(target, facts)
     @classmethod

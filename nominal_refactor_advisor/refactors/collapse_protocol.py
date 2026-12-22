@@ -501,12 +501,21 @@ def _cascading_dead_helper_protocols(snapshot: CodemodSourceSnapshot, contract: 
         if _is_protocol_class(facts, index) or (_is_pure_abstract_contract_abc((hoc := OverlapClass.for_symbol(snapshot, sym)), _ContractBodyInspector.inspect(node), index) and not _registered_family_refusal_reason(snapshot, hoc) and not _open_extension_ancestor_refusal_reason(snapshot, hoc)):
             candidates.append((node.name, node))
     if not candidates: return ()
+    deleted_nodes: list[ast.ClassDef] = [contract.node]
     deleted_ids = {id(contract.node), *_AllExportFinder.in_module(contract_mod).excluded_ids()}
     cascaded: list[ast.ClassDef] = []
     changed = True
     while changed:
         changed, remaining = False, []
         for cls_name, cls_node in candidates:
+            referenced_by_deleted = False
+            for dnode in deleted_nodes:
+                df = _AnyReferenceFinder(cls_name, frozenset())
+                df.visit(dnode)
+                if df.found: referenced_by_deleted = True; break
+            if not referenced_by_deleted:
+                remaining.append((cls_name, cls_node))
+                continue
             excl = frozenset(deleted_ids | {id(cls_node)})
             ref = False
             for parsed in snapshot.parsed_modules:
@@ -514,7 +523,7 @@ def _cascading_dead_helper_protocols(snapshot: CodemodSourceSnapshot, contract: 
                 f = _AnyReferenceFinder(cls_name, excl if parsed.file_path == contract.file_path else frozenset())
                 f.visit(parsed.module)
                 if f.found: ref = True; break
-            if not ref: cascaded.append(cls_node); deleted_ids.add(id(cls_node)); changed = True
+            if not ref: cascaded.append(cls_node); deleted_nodes.append(cls_node); deleted_ids.add(id(cls_node)); changed = True
             else: remaining.append((cls_name, cls_node))
         candidates = remaining
     return tuple(cascaded)
