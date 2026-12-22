@@ -569,11 +569,12 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     rows: list[_CollapseRow] = []
     excluded: list[dict[str, object]] = []
     for cls_rec in index.classes_by_fqn.values():
-        if _class_has_non_collapsible_ancestor(index, cls_rec) or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members) or cls_rec.fqn in ctx.constructed_fqns or any(mk in cls_rec.short_name for mk in _OPEN_COLLAPSE_EXCLUSION_MARKERS) or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
+        if cls_rec.is_dynamic_factory or _class_has_non_collapsible_ancestor(index, cls_rec) or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members) or cls_rec.fqn in ctx.constructed_fqns or any(mk in cls_rec.short_name for mk in _OPEN_COLLAPSE_EXCLUSION_MARKERS) or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
             continue
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
         if subtrees and not matches_subtrees(rel, subtrees) or not (dsubs := index.direct_subclasses.get(cls_rec.fqn, ())) or (len(dsubs) > 1 and sum(cls_rec.fqn in ch.resolved_bases for ch in dsubs) != 1): continue
         sole_child = dsubs[0]
+        if sole_child.is_dynamic_factory: continue
         if not (len(sole_child.raw_bases) >= 2 or any(b in index.classes_by_fqn for b in cls_rec.resolved_bases) or any(mk in cls_rec.short_name for mk in _WRAPPER_COLLAPSE_MARKERS)): continue
         refs = index.references_to(cls_rec.fqn, short_name='')
         own_prefixes = (cls_rec.fqn, *(ch.fqn for ch in dsubs))
@@ -725,7 +726,7 @@ def _find_dead_private_methods(ctx: _LeverageContext, subtrees: Sequence[str], *
         for refs in repo.references_by_path.values(): ref_priv.update(lf for sf, *_ in refs if (lf := sf.rsplit('.', 1)[-1]).startswith('_'))
     cands: list[tuple[QueryClassRecord, str, str, int]] = []
     for c in index.classes_by_fqn.values():
-        if c.owner_module in dead_module_names: continue
+        if c.is_dynamic_factory or c.owner_module in dead_module_names: continue
         abs_path = str(index.module_source_path(c.owner_module))
         if f'{abs_path}:{c.local_qualname}' in excluded_specs: continue
         rel = index.relpath(abs_path)
@@ -833,7 +834,7 @@ def _find_phantom_abc_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) 
         return False
     rows: list[_CollapseRow] = []
     for c in index.classes_by_fqn.values():
-        if '.' in c.local_qualname: continue
+        if c.is_dynamic_factory or '.' in c.local_qualname: continue
         abs_path = str(index.module_source_path(c.owner_module))
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees) or entry_points.protects(c.owner_module) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or c.fqn in ctx.constructed_fqns or c.short_name in called_cls or c.fqn in aliased_fqns: continue
@@ -845,7 +846,7 @@ def _find_phantom_abc_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) 
         if (all_subs := index.all_subclasses(c.fqn)):
             sub_fqns = frozenset(s.fqn for s in all_subs)
             roots = [s for s in all_subs if not any(a in sub_fqns for a in index.c3_mro(s.fqn)[1:])]
-            if len(roots) == 1 and not all(_inspect_contract(s)[0] for s in (roots[0], *index.all_subclasses(roots[0].fqn))) and not _owner_blocked(c, roots[0], is_proto=is_proto, force_contract_mod=False):
+            if len(roots) == 1 and not roots[0].is_dynamic_factory and not all(_inspect_contract(s)[0] for s in (roots[0], *index.all_subclasses(roots[0].fqn))) and not _owner_blocked(c, roots[0], is_proto=is_proto, force_contract_mod=False):
                 _add('single_owner', roots[0].fqn, roots[0].owner_module == c.owner_module)
             continue
         if 'base' in rks: continue
@@ -856,7 +857,7 @@ def _find_phantom_abc_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) 
             sat = [cand for cand in index.classes_by_fqn.values() if cand.fqn != c.fqn and not any(_base_tail(rb) == 'Protocol' for rb in cand.raw_bases) and (mm := _mro_members(cand.fqn)) and req_all.issubset(mm[0]) and req_m.issubset(mm[1])]
             sat_fqns = frozenset(r.fqn for r in sat)
             sroots = [r for r in sat if not any(a in sat_fqns for a in index.c3_mro(r.fqn)[1:])]
-            if len(sroots) == 1 and not _owner_blocked(c, sroots[0], is_proto=is_proto, force_contract_mod=True):
+            if len(sroots) == 1 and not sroots[0].is_dynamic_factory and not _owner_blocked(c, sroots[0], is_proto=is_proto, force_contract_mod=True):
                 _add('single_owner', sroots[0].fqn, sroots[0].owner_module == c.owner_module)
     rows.sort(key=lambda r: (0 if r.extra['resolution_kind'] == 'dead' else 1, r.estimated_net_loc, r.cls_fqn))
     return rows
@@ -876,7 +877,7 @@ def _find_namespace_class_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         return res
     rows: list[_CollapseRow] = []
     for c in index.classes_by_fqn.values():
-        if '.' in c.local_qualname or c.resolved_bases or any(b != 'object' for b in c.raw_bases) or index.all_subclasses(c.fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, c) or (c.is_dataclass_class and c.dataclass_fields) or any(d.rsplit('.', 1)[-1] != 'dataclass' for d in c.decorator_names) or not any(m[5] for m in c.members) or any(m[0].startswith('__') and m[0].endswith('__') and m[5] for m in c.members): continue
+        if c.is_dynamic_factory or '.' in c.local_qualname or c.resolved_bases or any(b != 'object' for b in c.raw_bases) or index.all_subclasses(c.fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, c) or (c.is_dataclass_class and c.dataclass_fields) or any(d.rsplit('.', 1)[-1] != 'dataclass' for d in c.decorator_names) or not any(m[5] for m in c.members) or any(m[0].startswith('__') and m[0].endswith('__') and m[5] for m in c.members): continue
         abs_path = str(index.module_source_path(c.owner_module))
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees) or (loaded := _load_top(abs_path)) is None: continue
@@ -922,7 +923,7 @@ def _find_hollow_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[_CollapseRow] = []
     for base in index.classes_by_fqn.values():
-        if base.is_dataclass_class or _class_has_non_collapsible_ancestor(index, base) or any(m[0] in ('__init__', '__init_subclass__') and m[5] for m in base.members) or ((bc := [m for m in base.members if m[5]]) and all(m[1] in ('classmethod', 'staticmethod') for m in bc)): continue
+        if base.is_dynamic_factory or base.is_dataclass_class or _class_has_non_collapsible_ancestor(index, base) or any(m[0] in ('__init__', '__init_subclass__') and m[5] for m in base.members) or ((bc := [m for m in base.members if m[5]]) and all(m[1] in ('classmethod', 'staticmethod') for m in bc)): continue
         bmro = index.c3_mro(base.fqn)
         if any((a := index.classes_by_fqn.get(af)) is not None and (any(m[0] == '__init_subclass__' and m[5] for m in a.members) or a.short_name in ctx.subclasses_dunder_receivers or a.fqn in ctx.subclasses_dunder_receivers) for af in bmro): continue
         base_abs = str(index.module_source_path(base.owner_module))
@@ -930,7 +931,7 @@ def _find_hollow_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         if subtrees and not matches_subtrees(base_rel, subtrees): continue
         by_sig: dict[tuple[str, ...], list[QueryClassRecord]] = {}
         for sub in index.all_subclasses(base.fqn):
-            if len(sub.raw_bases) != 1 or len(sub.resolved_bases) != 1 or sub.resolved_bases[0] != base.fqn or index.all_subclasses(sub.fqn) or sub.fqn in ctx.sib_fqns or sub.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, sub) or sub.fqn in non_call_refs or (sub.fqn not in direct_ctors and sub.short_name not in ctx.direct_called_names): continue
+            if sub.is_dynamic_factory or len(sub.raw_bases) != 1 or len(sub.resolved_bases) != 1 or sub.resolved_bases[0] != base.fqn or index.all_subclasses(sub.fqn) or sub.fqn in ctx.sib_fqns or sub.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, sub) or sub.fqn in non_call_refs or (sub.fqn not in direct_ctors and sub.short_name not in ctx.direct_called_names): continue
             if sub.is_dataclass_class or sub.is_abstract or sub.decorator_names or not sub.members: continue
             keys: list[str] = []
             mcnt, ok = 0, True

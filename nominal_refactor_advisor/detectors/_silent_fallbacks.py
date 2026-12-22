@@ -99,8 +99,9 @@ def _default_fallback_constructor_name(expr: ast.expr) -> str | None:
 
 def _is_silent_fallback_statement(statement: ast.stmt, caught_name: str | None) -> bool:
     if isinstance(statement, (ast.Pass, ast.Continue)): return True
-    if isinstance(statement, ast.Return): return True if (v := statement.value) is None else v.id != caught_name if isinstance(v, ast.Name) else isinstance(v, ast.Constant) or _is_empty_or_sentinel_fallback(v)
-    if isinstance(statement, ast.Assign): return (v := statement.value).id != caught_name if isinstance(v, ast.Name) else isinstance(v, ast.Constant) or _is_empty_or_sentinel_fallback(v)
+    if isinstance(statement, (ast.Return, ast.Assign)):
+        if (v := statement.value) is None: return True
+        return v.id != caught_name if isinstance(v, ast.Name) else isinstance(v, ast.Constant) or _is_empty_or_sentinel_fallback(v)
     return False
 
 def _always_raises(statements: list[ast.stmt]) -> bool:

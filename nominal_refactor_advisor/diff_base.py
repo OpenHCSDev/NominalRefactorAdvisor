@@ -4,7 +4,7 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 import ast
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import gc
 import hashlib
@@ -1754,44 +1754,45 @@ def _collect_keyword_parameters(modules: ParsedModuleSet, paths: frozenset[str])
         walk(module.module.body)
     return by_function
 
+def _collect_module_declared_member_names(mod_name: str, tree: ast.Module, names_by_class: dict[str, set[str]]) -> None:
+    scope_stack: list[str] = []
+    class_stack: list[ast.ClassDef] = []
+    def cur_class_names() -> set[str] | None:
+        return names_by_class.setdefault(f"{mod_name}.{'.'.join((c.name for c in class_stack))}", set()) if class_stack and len(scope_stack) == len(class_stack) else None
+    def walk(stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                scope_stack.append(stmt.name); class_stack.append(stmt)
+                cur_class_names(); walk(stmt.body)
+                class_stack.pop(); scope_stack.pop()
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not class_stack: walk(stmt.body)
+                else:
+                    cls_names = names_by_class[f"{mod_name}.{'.'.join((c.name for c in class_stack))}"]
+                    cls_names.add(stmt.name)
+                    for sub in ast.walk(stmt):
+                        if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == 'self' and isinstance(sub.ctx, ast.Store): cls_names.add(sub.attr)
+                        elif isinstance(sub, ast.ClassDef):
+                            scope_stack.append(sub.name); class_stack.append(sub)
+                            cur_class_names(); walk(sub.body)
+                            class_stack.pop(); scope_stack.pop()
+            elif isinstance(stmt, ast.AnnAssign):
+                if (ns := cur_class_names()) is not None and (attr_name := _bare_name_id(stmt.target)): ns.add(attr_name)
+            elif isinstance(stmt, ast.Assign):
+                if (ns := cur_class_names()) is not None:
+                    for target in stmt.targets:
+                        if not (attr_name := _bare_name_id(target)): continue
+                        ns.add(attr_name)
+                        if attr_name == '__slots__':
+                            for item in ast.walk(stmt.value): ns.update(_constant_str_values(item))
+            else:
+                for block in _child_stmt_blocks(stmt): walk(block)
+    walk(tree.body)
+
 def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> dict[str, set[str]]:
     names_by_class: dict[str, set[str]] = {}
     for module in modules:
-        if module.resolved_file_path not in paths: continue
-        mod_name = module.module_name
-        scope_stack: list[str] = []
-        class_stack: list[ast.ClassDef] = []
-        def cur_class_names() -> set[str] | None:
-            return names_by_class.setdefault(f"{mod_name}.{'.'.join((c.name for c in class_stack))}", set()) if class_stack and len(scope_stack) == len(class_stack) else None
-        def walk(stmts: Sequence[ast.stmt]) -> None:
-            for stmt in stmts:
-                if isinstance(stmt, ast.ClassDef):
-                    scope_stack.append(stmt.name); class_stack.append(stmt)
-                    cur_class_names(); walk(stmt.body)
-                    class_stack.pop(); scope_stack.pop()
-                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if not class_stack: walk(stmt.body)
-                    else:
-                        cls_names = names_by_class[f"{mod_name}.{'.'.join((c.name for c in class_stack))}"]
-                        cls_names.add(stmt.name)
-                        for sub in ast.walk(stmt):
-                            if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == 'self' and isinstance(sub.ctx, ast.Store): cls_names.add(sub.attr)
-                            elif isinstance(sub, ast.ClassDef):
-                                scope_stack.append(sub.name); class_stack.append(sub)
-                                cur_class_names(); walk(sub.body)
-                                class_stack.pop(); scope_stack.pop()
-                elif isinstance(stmt, ast.AnnAssign):
-                    if (ns := cur_class_names()) is not None and (attr_name := _bare_name_id(stmt.target)): ns.add(attr_name)
-                elif isinstance(stmt, ast.Assign):
-                    if (ns := cur_class_names()) is not None:
-                        for target in stmt.targets:
-                            if not (attr_name := _bare_name_id(target)): continue
-                            ns.add(attr_name)
-                            if attr_name == '__slots__':
-                                for item in ast.walk(stmt.value): ns.update(_constant_str_values(item))
-                else:
-                    for block in _child_stmt_blocks(stmt): walk(block)
-        walk(module.module.body)
+        if module.resolved_file_path in paths: _collect_module_declared_member_names(module.module_name, module.module, names_by_class)
     return names_by_class
 
 def _newly_written_index_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, index: RepositoryQueryIndex, changed_files: Sequence[str], renamed: Mapping[str, str], relocated: _RelocatedSymbols | None=None) -> tuple[RefactorFinding, ...]:
@@ -1934,9 +1935,9 @@ def _newly_orphaned_attribute_read_findings(head_modules: ParsedModuleSet, base_
         if (cached_members := ResidentRepoStore.get_external_members(ext_mod, st.st_mtime_ns, st.st_size)) is not None: return cached_members
         if (parsed := InstalledModule.parsed(ext_mod)) is None: cached_members = frozenset()
         else:
-            collector = _DeclaredMemberNames(ext_mod)
-            collector.visit(parsed.module)
-            cached_members = frozenset((member_name for class_members in collector.names_by_class.values() for member_name in class_members))
+            ext_members: dict[str, set[str]] = {}
+            _collect_module_declared_member_names(ext_mod, parsed.module, ext_members)
+            cached_members = frozenset((member_name for class_members in ext_members.values() for member_name in class_members))
         ResidentRepoStore.put_external_members(ext_mod, st.st_mtime_ns, st.st_size, cached_members)
         return cached_members
     reads_by_name = index.accesses_for_names(deleted_names, ReadAccess)
