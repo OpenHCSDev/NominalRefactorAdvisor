@@ -119,7 +119,7 @@ class AnnotationReferences:
     strings: tuple[ast.Constant, ...]
     @classmethod
     def of(cls, module: ast.Module, name: str) -> AnnotationReferences | None:
-        inside = {id(node) for root in [root for root in cls.roots(module)] for node in ast.walk(root)}
+        inside = {id(node) for root in list(cls.roots(module)) for node in ast.walk(root)}
         names, strings = ([], [])
         for node in ast.walk(module):
             if isinstance(node, ast.Name) and node.id == name:

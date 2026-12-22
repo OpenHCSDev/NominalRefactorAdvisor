@@ -1,33 +1,102 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
+import builtins
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import ClassVar
+from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass
+from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
-from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
+from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
+from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, StringArrayPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
-from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextReplacement, SourceTextSpan, SourceTextSpanReplacement
+from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 from nominal_refactor_advisor.refactors.autoregister import AutoRegisterClassRegistryConcept
+from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberMoveProofContext, ClassMemberPromotionStatement
+from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassFieldNameCollectionProjectionTarget, DataclassInstanceFieldRunProjection, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.function_projection_targets import DictProjectionTarget, FunctionReturnProjectionTarget, ResolvedFunctionProjectionTarget, ReturnDictFieldValueExtractor, assigned_dict_statement_at_line, from_assigned_dict_location, from_statement_node, return_dict_projection_target_authority_from_function_location
 from nominal_refactor_advisor.refactors.mapping_read_decode import OutcomeBackedSemanticMirrorRecipeBuilder, SemanticMirrorBuilderOutcome, _immutable_constant_repr, _import_edit_for_class, _name_conflicts_in_module
 from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSemanticMirrorRecipeBuilder, SemanticMirrorImportBoundary, SemanticMirrorOperationTargets, SemanticMirrorRecipeSeedLocations
+from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.semantic_descent import AutoRegisterClassAuthority, SemanticAuthorityKind
-from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from typing import ClassVar
+
+DataclassFieldNameCollectionProjectionDerivation = declare_record('DataclassFieldNameCollectionProjectionDerivation', [('dataclasses_reference', 'DataclassesModuleReference')], _bases=(SourceDerivedDataclassProjection[DataclassFieldNameCollectionProjectionTarget],), namespace={'from_context': classmethod(lambda cls, context, authority_reference, projection_reference: DataclassProjectionBoundary.from_context(context, authority_reference, projection_reference).require_existing_runtime_authority(context, cls)), 'projection_replacement': staticmethod(lambda context, authority, projection, dataclasses_reference: None if (offsets := SourceTextGeometry((source := context.sources_by_file_path[projection.source_path])).node_offsets(projection.collection_node)) is None else None if (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source) else replacement_span.replacement(source, projection.derived_source(dataclasses_reference, authority)))})
+DeriveDataclassFieldNameCollectionProjectionOperation = declare_record('DeriveDataclassFieldNameCollectionProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassFieldNameCollectionProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassFieldNameCollectionProjectionDerivation})
+@dataclass(frozen=True, kw_only=True)
+class DataclassFieldNameCollectionProjectionMappingRecipeBuilder(DataclassAuthorityMappingRecipeBuilder[DataclassFieldNameCollectionProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DataclassFieldNameCollectionProjectionTarget]], DataclassPayloadProjectionConcept):
+    finding: RefactorFinding
+    projection_label = 'dataclass field-name projection'
+    rejection_requirement = 'one local tuple or list that exhaustively names direct dataclass fields in declaration order, with the authority already available at runtime'
+    operation_cls = DeriveDataclassFieldNameCollectionProjectionOperation
+    def projection_shape_is_applicable(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> bool:
+        function = ResolvedFunctionProjectionTarget.from_source_line(self, source_path=source_path, line=seed.projection.line)
+        return function is not None and any((DataclassFieldNameCollectionProjectionTarget.bound_collection(statement, seed.projection.subject_symbol, seed.projection.line) for statement in ast.walk(function.node)))
+    def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> DataclassFieldNameCollectionProjectionTarget | None:
+        return DataclassFieldNameCollectionProjectionTarget.from_binding_location(self, source_path=source_path, binding_name=seed.projection.subject_symbol, line=seed.projection.line, field_names=frozenset(self.finding.metrics.plan_field_names))
+DataclassPayloadProjectionCandidate = declare_record('DataclassPayloadProjectionCandidate', [('projection', 'DictProjectionTarget'), ('field_run', 'DataclassInstanceFieldRunProjection'), ('dataclasses_reference', 'DataclassesModuleReference'), ('source_replacement', 'SourceTextReplacement')])
+@dataclass(frozen=True)
+class DataclassPayloadProjectionDerivation(SourceDerivedDataclassProjection[DictProjectionTarget]):
+    field_run: DataclassInstanceFieldRunProjection
+    dataclasses_reference: DataclassesModuleReference
+    @classmethod
+    def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget) -> DataclassPayloadProjectionDerivation:
+        boundary = DataclassProjectionBoundary.from_context(context, authority_reference, projection_reference)
+        candidates = tuple((candidate for node in walk_function_body_nodes(boundary.function.node.body) if isinstance(node, ast.Return | ast.Assign | ast.AnnAssign) and isinstance(node.value, ast.Dict) if (candidate := cls.candidate_from_statement(context, boundary.authority, boundary.function, node, boundary.authority_import_source)) is not None))
+        if len(candidates) != 1: raise ValueError(f'Dataclass authority and projection function must expose exactly one exhaustive dict projection; found {len(candidates)}')
+        candidate = candidates[0]
+        return cls(authority=boundary.authority, projection=candidate.projection, source_replacement=candidate.source_replacement, import_sources=tuple((import_source for import_source in (boundary.authority_import_source, candidate.dataclasses_reference.import_source) if import_source is not None)), field_run=candidate.field_run, dataclasses_reference=candidate.dataclasses_reference)
+    @classmethod
+    def candidate_from_statement(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, function: ResolvedFunctionProjectionTarget, statement: ast.Return | ast.Assign | ast.AnnAssign, authority_import_source: str | None) -> DataclassPayloadProjectionCandidate | None:
+        if (projection := from_statement_node(function, statement, authority.field_names)) is None: return None
+        field_run = DataclassInstanceFieldRunProjection.from_targets(authority, projection)
+        dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
+        if field_run is None or dataclasses_reference is None or (not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)): return None
+        return None if (source_replacement := cls._payload_replacement(context, authority, projection, field_run, dataclasses_reference)) is None else DataclassPayloadProjectionCandidate(projection=projection, field_run=field_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
+    @staticmethod
+    def _payload_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DictProjectionTarget, field_run: DataclassInstanceFieldRunProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
+        source = context.sources_by_file_path[projection.source_path]
+        geometry = SourceTextGeometry(source)
+        replacement_span = field_run.replacement_span(geometry)
+        owner_source = geometry.segment_for_node(field_run.instance.owner_node)
+        return None if replacement_span is None or owner_source is None or replacement_span.contains_comment(source) else None if (replacement_source := field_run.render_replacement_source(geometry, authority, dataclasses_reference, owner_source)) is None else replacement_span.replacement(source, replacement_source)
+DeriveDataclassPayloadProjectionOperation = declare_record('DeriveDataclassPayloadProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DictProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassPayloadProjectionDerivation})
+@dataclass(frozen=True, kw_only=True)
+class DataclassPayloadProjectionMappingRecipeBuilder(ReturnDictFieldValueExtractor, DataclassAuthorityMappingRecipeBuilder[DictProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget]], DataclassPayloadProjectionConcept):
+    finding: RefactorFinding
+    projection_label = 'dataclass payload projection'
+    executable_recipe_label = 'executable instance-field recipe'
+    rejection_requirement = 'one contiguous, exhaustive, declaration-ordered run with at least one direct field read from a nominally typed authority instance'
+    operation_cls = DeriveDataclassPayloadProjectionOperation
+    def rejection_reason(self) -> str:
+        if not isinstance(self.finding.metrics, MappingMetrics): return 'dataclass payload projection requires mapping metrics'
+        if (seed := SemanticMirrorRecipeSeedLocations.from_finding(self.finding)) is None: return 'dataclass payload projection requires projection and authority locations'
+        return 'dataclass payload projection requires source-index-resolved files' if (import_boundary := SemanticMirrorImportBoundary.from_seed(seed, self)) is None else 'dataclass payload projection import would create a module cycle' if import_boundary.import_would_create_cycle(self) else super().rejection_reason()
+    def projection_shape_is_applicable(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> bool:
+        return True if (function_return := FunctionReturnProjectionTarget.from_return_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line)) is not None and isinstance(function_return.return_node.value, ast.Dict) else (function := ResolvedFunctionProjectionTarget.from_source_line(self, source_path=source_path, line=seed.projection.line)) is not None and assigned_dict_statement_at_line(function, seed.projection.line) is not None
+    def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> DictProjectionTarget | None:
+        return_target = return_dict_projection_target_authority_from_function_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)
+        return return_target if return_target is not None else from_assigned_dict_location(self, source_path=source_path, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)
 _CAMEL_BOUNDARY_RE = re.compile('(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
 FamilyCollectionProjectionSpec = declare_record('FamilyCollectionProjectionSpec', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str')], _bases=(CodemodPayloadRecord,))
 _INLINE_PROJECTION_SUFFIXES = frozenset((':for', ':return', ':if'))
 _ENUM_BASE_NAMES = frozenset(('Enum', 'StrEnum', 'IntEnum'))
-
 class _CollectionShape(ABC):
     def allows_unknown_order(self, *, order_independent: bool) -> bool: return order_independent
     def matches_items(self, items: tuple[str, ...], expected: tuple[str, ...], *, order_independent: bool=False) -> bool: return len(items) == len(expected) and set(items) == set(expected) if order_independent else items == expected
@@ -41,7 +110,6 @@ _ListShape = declare_member('_ListShape', (_CollectionShape,), wrap_expr=lambda 
 _SetShape = declare_member('_SetShape', (_UnorderedCollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'set({base_expr})', comprehension_expr=lambda self, generator_clause: f'{{{generator_clause}}}')
 _FrozensetShape = declare_member('_FrozensetShape', (_UnorderedCollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'frozenset({base_expr})', comprehension_expr=lambda self, generator_clause: f'frozenset({generator_clause})')
 _FamilyMemberFact = declare_record('_FamilyMemberFact', [('class_name', 'str'), ('key_name', 'str'), ('string_attrs', 'tuple[tuple[str, str], ...]')], namespace={'from_descendant': classmethod(lambda cls, desc, *, key_name, attrs: cls(class_name=desc.simple_name, key_name=key_name, string_attrs=tuple(sorted(attrs.items()))))})
-
 @dataclass(frozen=True, kw_only=True)
 class _ClosedFamilyModel(ABC):
     authority_name: str
@@ -83,13 +151,11 @@ _AutoRegisterFamilyModel = declare_record('_AutoRegisterFamilyModel', _bases=(_C
 _InitSubclassRegistryFamilyModel = declare_record('_InitSubclassRegistryFamilyModel', [('registry_attr', 'str', '')], _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'keys_expr': lambda self: f'{self.authority_name}.{self.registry_attr}', 'classes_expr': lambda self: f'{self.authority_name}.{self.registry_attr}.values()'})
 _DirectSubclassesFamilyModel = declare_record('_DirectSubclassesFamilyModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'derive_canonical_dict_expr': lambda self, dict_keys, const_repr: None, 'derive_canonical_keys_expr': lambda self, shape, items, *, order_independent=False: None, 'keys_expr': lambda self: '', 'classes_expr': lambda self: f'{self.authority_name}.__subclasses__()'})
 _DeclaredFamilyBaseModel = declare_record('_DeclaredFamilyBaseModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'classes_already_tuple': ConstantProperty[bool](True)})
-
 @dataclass(frozen=True, kw_only=True)
 class _DeclaredFamilyModel(_DeclaredFamilyBaseModel):
     keys_already_tuple = ConstantProperty[bool](True)
     def keys_expr(self) -> str: return f'{self.authority_name}.names()'
     def classes_expr(self) -> str: return f'{self.authority_name}.members_with({self.authority_name})'
-
 @dataclass(frozen=True, kw_only=True)
 class _CapabilityMixinFamilyModel(_DeclaredFamilyBaseModel):
     root_name: str
@@ -99,7 +165,6 @@ class _CapabilityMixinFamilyModel(_DeclaredFamilyBaseModel):
     def derive_keys_expr(self, shape: _CollectionShape) -> str: return shape.comprehension_expr(f'member.declared_name for member in {self.classes_expr()}')
     def derive_uniform_dict_expr(self, const_repr: str) -> str: return f'{{member.declared_name: {const_repr} for member in {self.classes_expr()}}}'
     def classes_expr(self) -> str: return f'{self.root_name}.members_with({self.authority_name})'
-
 @dataclass(frozen=True, kw_only=True)
 class _EnumFamilyModel(_ClosedFamilyModel):
     def keys_expr(self) -> str: return f'tuple(member.value for member in {self.authority_name})'
@@ -113,7 +178,6 @@ class _EnumFamilyModel(_ClosedFamilyModel):
         return None
     def classes_expr(self) -> str: return self.authority_name
 _LocatedProjectionExpr = declare_record('_LocatedProjectionExpr', [('stmt', 'ast.stmt'), ('value', 'ast.expr'), ('enclosing_class_names', 'frozenset[str]'), ('at_module_top_level', 'bool'), ('order_independent', 'bool', False)])
-
 def _class_keyword_literal_str(class_node: ast.ClassDef, kw_name: str) -> tuple[bool, str]:
     for kw in class_node.keywords:
         if kw.arg != kw_name: continue
@@ -121,7 +185,6 @@ def _class_keyword_literal_str(class_node: ast.ClassDef, kw_name: str) -> tuple[
             case ast.Constant(value=str() as text): return (True, text)
         return (True, '')
     return (False, '')
-
 def _class_keyword_is_none(class_node: ast.ClassDef, kw_name: str) -> bool:
     for kw in class_node.keywords:
         if kw.arg != kw_name: continue
@@ -129,7 +192,6 @@ def _class_keyword_is_none(class_node: ast.ClassDef, kw_name: str) -> bool:
             case ast.Constant(value=None): return True
         return False
     return False
-
 def _class_string_attr_assignments(class_node: ast.ClassDef) -> dict[str, str]:
     attrs: dict[str, str] = {}
     for stmt in class_node.body:
@@ -137,23 +199,19 @@ def _class_string_attr_assignments(class_node: ast.ClassDef) -> dict[str, str]:
             case ast.Assign(targets=[ast.Name(id=attr_name)], value=ast.Constant(value=str() as str_val)): attrs[attr_name] = str_val
             case ast.AnnAssign(target=ast.Name(id=attr_name), value=ast.Constant(value=str() as str_val)): attrs[attr_name] = str_val
     return attrs
-
 def _has_declared_family_base(class_node: ast.ClassDef) -> bool:
     declared_family_name = DeclaredFamily.__name__
     for base in class_node.bases:
         if (chain := ExpressionReference.decoded(base.value if isinstance(base, ast.Subscript) else base).attribute_chain) and chain[-1] == declared_family_name: return True
     return False
-
 def _has_enum_base(class_node: ast.ClassDef) -> bool:
     for base in class_node.bases:
         if (chain := ExpressionReference.decoded(base.value if isinstance(base, ast.Subscript) else base).attribute_chain) and chain[-1] in _ENUM_BASE_NAMES: return True
     return False
-
 def _declared_family_root_for(class_index: ClassFamilyIndex, symbol: str) -> IndexedClass | None:
     if (indexed := class_index.class_for(symbol)) is not None and _has_declared_family_base(indexed.node): return indexed
     roots: list[IndexedClass] = [anc_indexed for anc_sym in class_index.ancestor_symbols(symbol) if (anc_indexed := class_index.class_for(anc_sym)) is not None and _has_declared_family_base(anc_indexed.node)]
     return roots[0] if len(roots) == 1 else None
-
 def _enum_member_facts(class_node: ast.ClassDef) -> tuple[_FamilyMemberFact, ...] | None:
     members: list[_FamilyMemberFact] = []
     seen_keys: set[str] = set()
@@ -168,7 +226,6 @@ def _enum_member_facts(class_node: ast.ClassDef) -> tuple[_FamilyMemberFact, ...
                 seen_keys.add(key_str)
                 members.append(_FamilyMemberFact(class_name=member_name, key_name=key_str, string_attrs=()))
     return None if len(members) < 2 else tuple(members)
-
 def _declared_family_members(authority_qualname: str, root_node: ast.ClassDef, descendants: Sequence[IndexedClass]) -> tuple[_FamilyMemberFact, ...]:
     _, affix = _class_keyword_literal_str(root_node, 'affix')
     seen_keys: set[str] = set()
@@ -188,22 +245,18 @@ def _declared_family_members(authority_qualname: str, root_node: ast.ClassDef, d
         members.append(_FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=_class_string_attr_assignments(desc.node)))
     NeedsInput.fail_if(len(members) < 2, f'family `{authority_qualname}` has fewer than 2 registered concrete members', NeededInput.PROOF)
     return tuple(members)
-
 def _has_autoregister_metaclass(class_node: ast.ClassDef) -> bool:
     try: operand = AutoRegisterClassAuthority(class_node).metaclass_operand
     except ValueError: return False
     return bool((chain := ExpressionReference.decoded(operand).attribute_chain)) and chain[-1] == 'AutoRegisterMeta'
-
 def _resolve_registry_key_attr(class_index: ClassFamilyIndex, authority_symbol: str, authority_node: ast.ClassDef) -> str:
     if (direct := AutoRegisterClassAuthority(authority_node).registry_key_attribute): return direct
     for anc_sym in class_index.ancestor_symbols(authority_symbol):
         if (anc_indexed := class_index.class_for(anc_sym)) is not None and (anc_key := AutoRegisterClassAuthority(anc_indexed.node).registry_key_attribute): return anc_key
     raise NeedsInput(f'AutoRegisterMeta authority `{authority_node.name}` declares no `__registry_key__` attribute', NeededInput.PROOF)
-
 def _autoregister_root_for(class_index: ClassFamilyIndex, symbol: str) -> IndexedClass | None:
     roots: list[IndexedClass] = [anc_indexed for anc_sym in class_index.ancestor_symbols(symbol) if (anc_indexed := class_index.class_for(anc_sym)) is not None and _has_autoregister_metaclass(anc_indexed.node) and AutoRegisterClassAuthority(anc_indexed.node).declares_registry]
     return roots[0] if len(roots) == 1 else None
-
 def _extract_init_subclass_registry(class_node: ast.ClassDef) -> tuple[str, str, bool] | None:
     empty_dict_attrs: set[str] = set()
     init_subclass_node: ast.FunctionDef | None = None
@@ -226,13 +279,11 @@ def _extract_init_subclass_registry(class_node: ast.ClassDef) -> tuple[str, str,
                     _scan_stmts(orelse, True)
     _scan_stmts(init_subclass_node.body, False)
     return None if len(found) != 1 else found[0]
-
 def _last_end_line_by_file(authority_file: str, authority_node: ast.ClassDef, descendants: Sequence[IndexedClass]) -> tuple[tuple[str, int], ...]:
     end_by_file: dict[str, int] = {authority_file: authority_node.end_lineno or authority_node.lineno}
     for desc in descendants:
         if (end_line := (desc.node.end_lineno or desc.node.lineno)) > end_by_file.get(desc.file_path, 0): end_by_file[desc.file_path] = end_line
     return tuple(sorted(end_by_file.items()))
-
 def _guaranteed_loaded_modules(snapshot: CodemodSourceSnapshot, authority_file_path: str, proj_file: str) -> tuple[frozenset[str], frozenset[str]]:
     graph = snapshot.module_import_graph
     auth_loaded: set[str] = set()
@@ -244,7 +295,6 @@ def _guaranteed_loaded_modules(snapshot: CodemodSourceSnapshot, authority_file_p
         all_loaded.add(proj_mod)
         all_loaded.update(graph.reachable_modules(proj_mod))
     return (frozenset(all_loaded), frozenset(auth_loaded))
-
 def _collect_closed_descendants(snapshot: CodemodSourceSnapshot, class_index: ClassFamilyIndex, authority_symbol: str, authority_file_path: str, authority_name: str, proj_file: str) -> list[IndexedClass]:
     loaded_mods, _ = _guaranteed_loaded_modules(snapshot, authority_file_path, proj_file)
     graph = snapshot.module_import_graph
@@ -256,7 +306,6 @@ def _collect_closed_descendants(snapshot: CodemodSourceSnapshot, class_index: Cl
         descendants.append(indexed)
     descendants.sort(key=lambda item: (item.file_path, item.node.lineno))
     return descendants
-
 def _class_has_abstractmethod(class_node: ast.ClassDef) -> bool:
     for stmt in class_node.body:
         match stmt:
@@ -264,7 +313,6 @@ def _class_has_abstractmethod(class_node: ast.ClassDef) -> bool:
                 for dec in decorators:
                     if (chain := ExpressionReference.decoded(dec).attribute_chain) and chain[-1] == 'abstractmethod': return True
     return False
-
 def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: ResolvedClassTarget, proj_file: str) -> _ClosedFamilyModel:
     NeedsInput.fail_if('.' in authority.qualname, f'family authority `{authority.qualname}` is not a top-level class', NeededInput.SOURCE_CHANGE)
     if (authority_symbol := (class_index := snapshot.required_class_family_index).symbol_for(file_path=authority.file_path, qualname=authority.qualname)) is None:
@@ -286,7 +334,7 @@ def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: Res
     NeedsInput.fail_if(not (descendants := _collect_closed_descendants(snapshot, class_index, authority_symbol, auth_file, auth_name, proj_file)), f'family `{auth_qualname}` has no scanned concrete descendants', NeededInput.PROOF)
     end_by_file = _last_end_line_by_file(auth_file, auth_node, descendants)
     member_class_names = frozenset({auth_name, *(desc.simple_name for desc in descendants)})
-    desc_files = frozenset((desc.file_path for desc in descendants))
+    frozenset((desc.file_path for desc in descendants))
     if is_autoregister:
         key_attr = _resolve_registry_key_attr(class_index, authority_symbol, auth_node)
         seen_keys: set[str] = set()
@@ -333,14 +381,12 @@ def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: Res
         direct_files = frozenset((desc.file_path for desc in direct_subclasses))
         return _DirectSubclassesFamilyModel(authority_name=auth_name, authority_file_path=auth_file, members=tuple((_FamilyMemberFact.from_descendant(desc, key_name='', attrs=_class_string_attr_assignments(desc.node)) for desc in direct_subclasses)), last_member_end_line_by_file=_last_end_line_by_file(auth_file, auth_node, direct_subclasses), member_class_names=frozenset({auth_name, *(desc.simple_name for desc in direct_subclasses)}), member_file_paths=direct_files, cross_file_order_unknown=len(direct_files) > 1)
     raise NeedsInput(f'authority `{auth_qualname}` is neither a root AutoRegisterMeta nor {DeclaredFamily.__name__} class', NeededInput.PROOF)
-
 def _inline_in_collections(expr: ast.expr, target_line: int) -> list[ast.expr]:
     found: list[ast.expr] = []
     for node in ast.walk(expr):
         match node:
             case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[comp]) if (node.lineno == target_line or comp.lineno == target_line) and _decode_collection_container(comp) is not None: found.append(comp)
     return found
-
 def _locate_projection_expr(module_node: ast.Module, spec: FamilyCollectionProjectionSpec) -> _LocatedProjectionExpr:
     matches: list[_LocatedProjectionExpr] = []
     symbol = spec.symbol
@@ -381,7 +427,6 @@ def _locate_projection_expr(module_node: ast.Module, spec: FamilyCollectionProje
     _walk_body(module_node.body, frozenset(), True)
     NeedsInput.fail_if(len(matches) != 1, f'projection `{spec.symbol}` at {spec.file_path}:{spec.line} is not a unique collection expression', NeededInput.PROOF)
     return matches[0]
-
 def _decode_collection_container(expr: ast.expr) -> tuple[_CollectionShape, list[ast.expr]] | None:
     match expr:
         case ast.Tuple(elts=elts) if elts: return (_TupleShape(), elts)
@@ -389,7 +434,6 @@ def _decode_collection_container(expr: ast.expr) -> tuple[_CollectionShape, list
         case ast.Set(elts=elts) if elts: return (_SetShape(), elts)
         case ast.Call(func=ast.Name(id='frozenset'), args=[ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts)], keywords=[]) if elts: return (_FrozensetShape(), elts)
     return None
-
 def _extract_string_collection(expr: ast.expr) -> tuple[_CollectionShape, tuple[str, ...]] | None:
     if (decoded := _decode_collection_container(expr)) is None: return None
     shape, items = decoded
@@ -399,7 +443,6 @@ def _extract_string_collection(expr: ast.expr) -> tuple[_CollectionShape, tuple[
             case ast.Constant(value=str() as text): strings.append(text)
             case _: return None
     return (shape, tuple(strings))
-
 def _extract_name_collection(expr: ast.expr) -> tuple[_CollectionShape, tuple[str, ...]] | None:
     if (decoded := _decode_collection_container(expr)) is None: return None
     shape, items = decoded
@@ -409,7 +452,6 @@ def _extract_name_collection(expr: ast.expr) -> tuple[_CollectionShape, tuple[st
             case ast.Name(id=name): names.append(name)
             case _: return None
     return (shape, tuple(names))
-
 def _extract_class_attr_collection(expr: ast.expr) -> tuple[_CollectionShape, str, tuple[str, ...]] | None:
     if (decoded := _decode_collection_container(expr)) is None: return None
     shape, items = decoded
@@ -422,7 +464,6 @@ def _extract_class_attr_collection(expr: ast.expr) -> tuple[_CollectionShape, st
                 class_names.append(cls_name)
             case _: return None
     return None if len(attr_names) != 1 else (shape, next(iter(attr_names)), tuple(class_names))
-
 def _extract_enum_member_collection(expr: ast.expr, authority_name: str) -> tuple[_CollectionShape, tuple[str, ...]] | None:
     if (decoded := _decode_collection_container(expr)) is None: return None
     shape, items = decoded
@@ -432,7 +473,6 @@ def _extract_enum_member_collection(expr: ast.expr, authority_name: str) -> tupl
             case ast.Attribute(value=ast.Name(id=owner), attr=member_name) if owner == authority_name: member_names.append(member_name)
             case _: return None
     return (shape, tuple(member_names))
-
 def _extract_uniform_constant_dict(expr: ast.expr) -> tuple[tuple[str, ...], str] | None:
     if not isinstance(expr, ast.Dict) or not expr.keys: return None
     keys: list[str] = []
@@ -445,7 +485,6 @@ def _extract_uniform_constant_dict(expr: ast.expr) -> tuple[tuple[str, ...], str
                 const_reprs.add(val_repr)
             case _: return None
     return None if len(const_reprs) != 1 else (tuple(keys), next(iter(const_reprs)))
-
 def _extract_uniform_class_key_dict(expr: ast.expr) -> tuple[tuple[str, ...], str] | None:
     if not isinstance(expr, ast.Dict) or not expr.keys: return None
     keys: list[str] = []
@@ -458,7 +497,6 @@ def _extract_uniform_class_key_dict(expr: ast.expr) -> tuple[tuple[str, ...], st
                 const_reprs.add(val_repr)
             case _: return None
     return None if len(const_reprs) != 1 else (tuple(keys), next(iter(const_reprs)))
-
 def _derive_collection_rhs(value_expr: ast.expr, family: _ClosedFamilyModel, *, order_independent: bool=False) -> str:
     ordered_classes = family.ordered_class_names()
     _common_attrs = set(dict(family.members[0].string_attrs))
@@ -483,7 +521,6 @@ def _derive_collection_rhs(value_expr: ast.expr, family: _ClosedFamilyModel, *, 
                     return shape.comprehension_expr(f'member.{attr_name} for member in {family.classes_expr()}')
     if (member_expr := family.derive_member_collection_expr(value_expr, order_independent=order_independent)) is not None: return member_expr
     raise NeedsInput(f'literal collection does not match the exact closed members/keys of `{family.authority_name}`', NeededInput.PROOF)
-
 @dataclass(frozen=True, kw_only=True)
 class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
     operation_key_value: ClassVar[str] = 'derive_family_collection'
@@ -520,7 +557,6 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
         edits: list[NominalSourceEdit] = [geometry.nominal_edit(file_path=proj_file, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=derived_rhs),), rationale=rationale)]
         edits.extend((import_edit for req_file, req_name in family.required_imports() if (import_edit := _import_edit_for_class(snapshot, proj_file, req_file, req_name, rationale)) is not None))
         return tuple(edits)
-
 @dataclass(frozen=True, kw_only=True)
 class FamilyCollectionMirrorRecipeBuilder(OutcomeBackedSemanticMirrorRecipeBuilder, RegistrationSemanticMirrorRecipeBuilder, AutoRegisterClassRegistryConcept):
     @cached_property
@@ -543,4 +579,267 @@ class FamilyCollectionMirrorRecipeBuilder(OutcomeBackedSemanticMirrorRecipeBuild
             recipe = RefactorRecipe(recipe_id=f'{self.finding.stable_id}-{operation.operation_key()}', reason=f'Derive `{projection_spec.symbol}` directly from closed family `{targets.authority.qualname}`.').with_authority_claim(ast_target_authority_claim_from_target(targets.authority, authority_kind=authority_kind)).with_proved_operation(operation, self)
         except ValueError as error: return SemanticMirrorBuilderOutcome(recipe=None, rejection_reason=str(error), rejection_needs=NeedsInput.needs_of(error) or (NeededInput.PROOF,))
         return SemanticMirrorBuilderOutcome(recipe=recipe, rejection_reason='family collection derivation has an executable recipe', rejection_needs=())
-__all__ = ('DeriveFamilyCollectionOperation', 'FamilyCollectionMirrorRecipeBuilder', 'FamilyCollectionProjectionSpec')
+@dataclass(frozen=True, kw_only=True)
+class ServedClass(CodemodPayloadRecord):
+    target: SourceRewriteTarget
+    served_header: str
+    member_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
+    moved_bases: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
+    "Bases that leave the declaration's header; the served header must name each."
+    declaration_keywords: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
+    "Class keywords the declaration gains, such as an intermediate's declared_name=None\n    once moving its abstract members makes it instantiable."
+    @cached_property
+    def header(self) -> ast.ClassDef:
+        if len((module := ast.parse(f'{self.served_header}:\n    pass\n')).body) != 1 or not isinstance(module.body[0], ast.ClassDef): raise ValueError(f'Served header {self.served_header!r} is not one class header')
+        if (node := module.body[0]).decorator_list: raise ValueError('Served header carries decorators; write them on the class body')
+        return node
+    @property
+    def header_source(self) -> str: return ''.join(ClassHeaderSpanSourceAuthority(node=(node := self.header), source=f'{self.served_header}:\n    pass\n').header_lines(tuple((ast.unparse(base) for base in node.bases)), ''))
+    served_name = AliasProperty[str]('header.name')
+    @property
+    def header_reads(self) -> frozenset[str]:
+        node = self.header
+        parameters = frozenset((parameter.name for parameter in node.type_params))
+        return frozenset((name.id for part in (*node.bases, *(keyword.value for keyword in node.keywords)) for name in ast.walk(part) if isinstance(name, ast.Name) and name.id not in parameters and (not hasattr(builtins, name.id))))
+    def serves(self, source_class: ResolvedClassTarget) -> bool: return any((isinstance((named := (base.value if isinstance(base, ast.Subscript) else base)), ast.Name) and named.id == source_class.name for base in self.header.bases))
+@dataclass(frozen=True)
+class ResolvedServedClass:
+    request: ServedClass
+    source_class: ResolvedClassTarget
+    members: tuple[ClassMemberPromotionStatement, ...]
+    @classmethod
+    def require(cls, snapshot: CodemodSourceSnapshot, request: ServedClass) -> ResolvedServedClass:
+        if (source_class := ResolvedClassTarget.from_rewrite_target(snapshot, request.target)).node not in snapshot.module_nodes_by_file_path[source_class.file_path].body:
+            raise ValueError(f'Serving {source_class.qualname!r} requires a module-level class')
+        if not request.serves(source_class): raise ValueError(f'Served header {request.served_header!r} does not name {source_class.name!r} as a base')
+        declared_bases = tuple((ast.unparse(base) for base in source_class.node.bases))
+        served_bases = tuple((ast.unparse(base) for base in request.header.bases))
+        for base in request.moved_bases:
+            if base not in declared_bases: raise ValueError(f'{source_class.qualname!r} has no base {base!r} to move')
+            if base not in served_bases: raise ValueError(f'Served header {request.served_header!r} does not take base {base!r}')
+        members = ClassMemberPromotionStatement.selected(source_class.node, request.member_names)
+        resolved = cls(request, source_class, members)
+        context = ClassMemberMoveProofContext.between(snapshot, source_class, source_class)
+        served_member_scope_require_safe(source_class, frozenset(request.member_names), members, context)
+        return resolved
+    file_path = AliasProperty[str]('source_class.file_path')
+    @property
+    def moved(self) -> frozenset[str]: return frozenset(self.request.member_names)
+    @property
+    def statements(self) -> frozenset[ast.stmt]: return frozenset((member.statement for member in self.members))
+    def module_names(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]: return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(snapshot.module_nodes_by_file_path[self.file_path].body)
+    def declaration_header_replacements(self, source: str) -> tuple[SourceTextSpanReplacement, ...]:
+        if not self.request.moved_bases and (not self.request.declaration_keywords): return ()
+        header = ClassHeaderSpanSourceAuthority(node=self.source_class.node, source=source)
+        return (header.header_replacement(header.with_items(tuple((base for base in header.base_items if base not in self.request.moved_bases)), (*header.keyword_items, *self.request.declaration_keywords))),)
+    def source_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
+        source = snapshot.sources_by_file_path[self.file_path]
+        deletion = StatementDeletionSource(source=source, node=self.source_class.node, file_path=self.file_path)
+        end_line = self.source_class.node.end_lineno or self.source_class.node.lineno
+        insertion_offset = deletion.line_offsets[end_line] if end_line < len(deletion.lines) else deletion.end_offset
+        separator = '' if source[:insertion_offset].endswith('\n') else '\n'
+        body = '\n'.join((member.source_from(source, indentation='    ') for member in self.members)) or '    pass\n'
+        served_source = f'{separator}\n\n{self.request.header_source}{body}'
+        return deletion.physical_edits(file_path=self.file_path, replacements=(*self.declaration_header_replacements(source), *deletion.replacements_for_statements(tuple((member.statement for member in self.members))), SourceTextSpanReplacement.from_offsets(start_offset=insertion_offset, end_offset=insertion_offset, replacement_source=served_source if served_source.endswith('\n') else served_source + '\n')), rationale=rationale or f'Serve {self.request.member_names!r} from {self.request.served_name!r}.')
+@dataclass(frozen=True)
+class ServedHeaderBindings:
+    snapshot: CodemodSourceSnapshot
+    served: tuple[ResolvedServedClass, ...]
+    @cached_property
+    def served_by_name(self) -> Mapping[str, ResolvedServedClass]:
+        names: dict[str, ResolvedServedClass] = {}
+        for served in self.served:
+            if served.request.served_name in names: raise ValueError(f'Two classes would be served as {served.request.served_name!r}')
+            names[served.request.served_name] = served
+        return names
+    def required_imports(self) -> tuple[ModuleImportMutation, ...]:
+        graph = self.snapshot.module_import_graph
+        imports: list[ModuleImportMutation] = []
+        failures: list[str] = []
+        for served in self.served:
+            module_names = served.module_names(self.snapshot)
+            if served.request.served_name in module_names: failures.append(f'{served.request.served_name!r} is already bound in {served.file_path}')
+            for name in sorted(served.request.header_reads - module_names):
+                if (provider := self.served_by_name.get(name)) is None: failures.append(f'{served.request.served_name!r} reads unbound {name!r}')
+                elif provider.file_path == served.file_path:
+                    if provider.source_class.node.lineno > served.source_class.node.lineno: failures.append(f'{served.request.served_name!r} reads {name!r}, served later in its module')
+                else:
+                    try: import_source = graph.required_import_source(importing_file_path=served.file_path, imported_file_path=provider.file_path, imported_name=name)
+                    except ValueError as refusal:
+                        failures.append(str(refusal))
+                        continue
+                    imports.append(ModuleImportMutation.from_source(file_path=served.file_path, import_source=import_source, rationale=f'{served.request.served_name!r} is served from {name!r}.'))
+        if failures: raise ValueError('Served headers cannot bind: ' + '; '.join(failures))
+        return tuple(imports)
+def subclass_keywords_require_given(snapshot: CodemodSourceSnapshot, _wrapper_served: tuple[ResolvedServedClass, ...]) -> None:
+    index = snapshot.required_class_family_index
+    failures: list[str] = []
+    for served in _wrapper_served:
+        symbol = served.source_class.required_symbol(snapshot)
+        given = frozenset((keyword.arg for keyword in served.request.header.keywords))
+        for member in (symbol, *index.ancestor_symbols(symbol)):
+            if (declaration := index.classes_by_symbol.get(member)) is not None:
+                for statement in _class_node(snapshot, declaration.file_path, declaration.qualname).body:
+                    if isinstance(statement, ast.FunctionDef) and statement.name == '__init_subclass__':
+                        failures.extend((f'{served.request.served_name!r} must pass {name!r}, which {declaration.qualname}.__init_subclass__ requires' for name in sorted((argument.arg for argument, default in zip(statement.args.kwonlyargs, statement.args.kw_defaults, strict=True) if default is None and argument.arg not in given))))
+    if failures: raise ValueError('Served headers are missing class keywords: ' + '; '.join(failures))
+def served_member_scope_require_safe(source_class: ResolvedClassTarget, moved: frozenset[str], members: tuple[ClassMemberPromotionStatement, ...], context: ClassMemberMoveProofContext) -> None:
+    left_behind = source_class.bound_names - moved
+    failures: list[str] = []
+    for member in members:
+        context.require_no_attached_leading_comment(member)
+        if (name := member.name) is not None and name.startswith('__') and name.endswith('__'): failures.append(f'{name!r} is looked up implicitly')
+        failures.extend((f'{name!r} uses private name {private!r}, mangled by its owner' for private in sorted(_private_names(member.statement))))
+        failures.extend((f'{name!r} reads class-scope {captured!r}, which stays behind' for captured in sorted(_class_scope_reads(member.statement) & left_behind)))
+    if failures: raise ValueError('Members cannot change class: ' + '; '.join(failures))
+def _private_names(statement: ast.stmt) -> frozenset[str]: return frozenset((found for node in ast.walk(statement) if (found := (node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else '')).startswith('__') and (not found.endswith('__'))))
+def _class_scope_reads(statement: ast.stmt) -> frozenset[str]:
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        arguments = statement.args
+        evaluated: tuple[ast.AST, ...] = (*statement.decorator_list, *arguments.defaults, *(default for default in arguments.kw_defaults if default is not None), *(argument.annotation for argument in ParameterAnnotations.of((*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *((arguments.vararg,) if arguments.vararg else ()), *((arguments.kwarg,) if arguments.kwarg else ()))).annotated), *declared_annotations(statement))
+    else: evaluated = (statement,)
+    return frozenset((node.id for part in evaluated for node in ast.walk(part) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
+@dataclass(frozen=True)
+class FamilyMemberReads:
+    snapshot: CodemodSourceSnapshot
+    served: tuple[ResolvedServedClass, ...]
+    def require_none(self) -> None:
+        index = self.snapshot.required_class_family_index
+        moving = frozenset().union(*(served.statements for served in self.served))
+        failures: list[str] = []
+        for served in self.served:
+            symbol = served.source_class.required_symbol(self.snapshot)
+            departing = frozenset(index.ancestor_symbols(symbol)) - self.ancestors_after(symbol)
+            ancestors = frozenset(index.ancestor_symbols(symbol)) - departing
+            leaving = served.moved | self._bound_names(departing)
+            for member in (*ancestors, symbol, *index.descendant_symbols(symbol)):
+                if (declaration := index.classes_by_symbol.get(member)) is None: continue
+                node = _class_node(self.snapshot, declaration.file_path, declaration.qualname)
+                where = f'{declaration.file_path}:{{line}} {declaration.qualname}'
+                for statement in node.body:
+                    if statement in moving: continue
+                    if member in ancestors and isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and (statement.name in served.moved) and any(map(_names_abstractmethod, statement.decorator_list)):
+                        failures.append(f'{where.format(line=statement.lineno)} declares {statement.name!r} abstract')
+                    failures.extend((f'{where.format(line=read.lineno)} reads {read.attr!r}' for read in ast.walk(statement) if isinstance(read, ast.Attribute) and read.attr in leaving and (isinstance(read.value, ast.Name) and read.value.id in {'self', 'cls'} or (isinstance(read.value, ast.Call) and isinstance(read.value.func, ast.Name) and (read.value.func.id == 'super')))))
+        if failures: raise ValueError('Members cannot leave the declaration: ' + '; '.join(sorted(set(failures))))
+    @cached_property
+    def remaining_inheritance(self) -> DirectedGraph[str]:
+        index = self.snapshot.required_class_family_index
+        removed: set[tuple[str, str]] = set()
+        for served in self.served:
+            symbol = served.source_class.required_symbol(self.snapshot)
+            for base in served.request.moved_bases:
+                root = ast.parse(base, mode='eval').body
+                root = root.value if isinstance(root, ast.Subscript) else root
+                if len((owners := tuple((direct for direct in index.inheritance_graph.neighbors.get(symbol, ()) if isinstance(root, ast.Name) and direct in index.classes_by_symbol and (index.classes_by_symbol[direct].simple_name == root.id))))) != 1:
+                    raise ValueError(f'Moved base {base!r} of {served.source_class.qualname!r} resolves to {len(owners)} repository classes')
+                removed.add((symbol, owners[0]))
+        return DirectedGraph({symbol: tuple((base for base in bases if (symbol, base) not in removed)) for symbol, bases in index.inheritance_graph.neighbors.items()})
+    def ancestors_after(self, symbol: str) -> frozenset[str]: return frozenset(self.remaining_inheritance.reachable_from(symbol))
+    def _bound_names(self, symbols: frozenset[str]) -> frozenset[str]:
+        index = self.snapshot.required_class_family_index
+        return frozenset().union(*(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(_class_node(self.snapshot, index.classes_by_symbol[symbol].file_path, index.classes_by_symbol[symbol].qualname).body) for symbol in symbols))
+def _class_node(snapshot: CodemodSourceSnapshot, file_path: str, qualname: str) -> ast.ClassDef:
+    scope: ast.AST = snapshot.module_nodes_by_file_path[file_path]
+    for part in qualname.split("."):
+        scope = next(
+            statement for statement in scope.body  # type: ignore[attr-defined]
+            if isinstance(statement, ast.ClassDef) and statement.name == part
+        )
+    assert isinstance(scope, ast.ClassDef)
+    return scope
+def _names_abstractmethod(decorator: ast.expr) -> bool: return isinstance(decorator, ast.Name) and decorator.id == 'abstractmethod' or (isinstance(decorator, ast.Attribute) and decorator.attr == 'abstractmethod')
+@dataclass(frozen=True, kw_only=True)
+class ServeClassMembersOperation(RepositorySourceReprovedOperation):
+    classes: tuple[ServedClass, ...]
+    def __post_init__(self) -> None:
+        if not self.classes: raise ValueError('Serving requires at least one class')
+        for served in self.classes:
+            if len(set(served.member_names)) != len(served.member_names): raise ValueError(f'{served.served_name!r} names a member twice')
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        served = tuple((ResolvedServedClass.require(snapshot, request) for request in self.classes))
+        imports = ServedHeaderBindings(snapshot, served).required_imports()
+        subclass_keywords_require_given(snapshot, served)
+        FamilyMemberReads(snapshot, served).require_none()
+        return (*imports, *(edit for each in served for edit in each.source_edits(snapshot, self.rationale)))
+DroppedTypeParameter = declare_record('DroppedTypeParameter', [('target', 'SourceRewriteTarget'), ('parameter', 'str')], _bases=(CodemodPayloadRecord,), kw_only=True)
+@dataclass(frozen=True)
+class GenericDeclaration:
+    source_class: ResolvedClassTarget
+    symbol: str
+    dropped: frozenset[str]
+    @classmethod
+    def require(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, parameters: frozenset[str]) -> GenericDeclaration:
+        source_class = ResolvedClassTarget.from_rewrite_target(snapshot, target)
+        declared = {parameter.name: parameter for parameter in source_class.node.type_params}
+        for name in parameters:
+            if name not in declared: raise ValueError(f'{source_class.qualname!r} declares no type parameter {name!r}')
+            if not isinstance(declared[name], ast.TypeVar): raise ValueError(f"{source_class.qualname!r}'s {name!r} is not a plain type variable; a variadic or parameter-spec argument has no fixed position to drop")
+        return cls(source_class, source_class.required_symbol(snapshot), parameters)
+    @property
+    def arity(self) -> int: return len(self.source_class.node.type_params)
+    @property
+    def kept_positions(self) -> tuple[int, ...]: return tuple((position for position, parameter in enumerate(self.source_class.node.type_params) if parameter.name not in self.dropped))
+    def prefix_replacement(self, geometry: SourceTextGeometry) -> SourceTextSpanReplacement:
+        node = self.source_class.node
+        first = geometry.required_node_offsets(node.type_params[0])[0]
+        last = geometry.required_node_offsets(node.type_params[-1])[1]
+        opening = geometry.source.rindex('[', 0, first)
+        closing = geometry.source.index(']', last)
+        if geometry.source[opening + 1:first].strip() or geometry.source[last:closing].strip(' \t\n,'): raise ValueError(f"{self.source_class.qualname!r}'s type parameters carry comments")
+        kept = tuple((geometry.source[slice(*geometry.required_node_offsets(node.type_params[position]))] for position in self.kept_positions))
+        return SourceTextSpanReplacement.from_offsets(start_offset=opening, end_offset=closing + 1, replacement_source=f"[{', '.join(kept)}]" if kept else '')
+@dataclass(frozen=True)
+class DroppedArgument:
+    subscript: ast.Subscript
+    declaration: GenericDeclaration
+    @property
+    def arguments(self) -> tuple[ast.expr, ...]: return tuple(index.elts) if isinstance((index := self.subscript.slice), ast.Tuple) else (index,)
+    @property
+    def removed(self) -> tuple[ast.expr, ...]:
+        kept = self.declaration.kept_positions
+        return tuple((argument for position, argument in enumerate(self.arguments) if position not in kept))
+    def replacement(self, geometry: SourceTextGeometry, where: str) -> SourceTextSpanReplacement:
+        if len(self.arguments) != self.declaration.arity: raise ValueError(f'{where} passes {len(self.arguments)} arguments to {self.declaration.source_class.qualname!r}, which takes {self.declaration.arity}')
+        start, end = geometry.required_node_offsets(self.subscript)
+        value = geometry.source[slice(*geometry.required_node_offsets(self.subscript.value))]
+        kept = tuple((geometry.source[slice(*geometry.required_node_offsets(self.arguments[position]))] for position in self.declaration.kept_positions))
+        return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f"{value}[{', '.join(kept)}]" if kept else value)
+@dataclass(frozen=True)
+class ModuleTypeArguments:
+    snapshot: CodemodSourceSnapshot
+    file_path: str
+    declarations: Mapping[str, GenericDeclaration]
+    @cached_property
+    def geometry(self) -> SourceTextGeometry: return SourceTextGeometry(self.snapshot.sources_by_file_path[self.file_path])
+    @cached_property
+    def arguments(self) -> tuple[DroppedArgument, ...]:
+        resolver = ModuleClassReferenceResolver(self.snapshot.parsed_module_for_source_path(self.file_path), self.snapshot.required_class_family_index)
+        found = tuple((DroppedArgument(node, self.declarations[symbol]) for node in ast.walk(self.snapshot.module_nodes_by_file_path[self.file_path]) if isinstance(node, ast.Subscript) and (symbol := resolver.symbol_for_reference(node.value)) in self.declarations))
+        if {id(inner.subscript) for outer in found for argument in outer.arguments for inner in found if inner.subscript in ast.walk(argument)}:
+            raise ValueError(f"{self.file_path} subscripts a class losing parameters inside another one's arguments; drop them in separate operations")
+        return found
+    @property
+    def removed_reads(self) -> frozenset[int]: return frozenset((id(name) for argument in self.arguments for removed in argument.removed for name in ast.walk(removed) if isinstance(name, ast.Name)))
+    def replacements(self) -> tuple[SourceTextSpanReplacement, ...]: return tuple((argument.replacement(self.geometry, f'{self.file_path}:{argument.subscript.lineno}') for argument in self.arguments))
+    def string_spellings(self) -> tuple[str, ...]:
+        pattern = re.compile(f"\\b(?:{'|'.join((re.escape(declaration.source_class.name) for declaration in self.declarations.values()))})\\s*\\[")
+        return tuple((f'{self.file_path}:{node.lineno}' for node in ast.walk(self.snapshot.module_nodes_by_file_path[self.file_path]) if isinstance(node, ast.Constant) and isinstance(node.value, str) and pattern.search(node.value)))
+@dataclass(frozen=True, kw_only=True)
+class DropTypeParametersOperation(RepositorySourceReprovedOperation):
+    parameters: tuple[DroppedTypeParameter, ...]
+    def __post_init__(self) -> None:
+        if not self.parameters: raise ValueError('Dropping type parameters requires at least one parameter')
+    def declarations(self, snapshot: CodemodSourceSnapshot) -> dict[str, GenericDeclaration]:
+        by_target: dict[SourceRewriteTarget, set[str]] = {}
+        for dropped in self.parameters: by_target.setdefault(dropped.target, set()).add(dropped.parameter)
+        return {declaration.symbol: declaration for declaration in tuple((GenericDeclaration.require(snapshot, target, frozenset(names)) for target, names in by_target.items()))}
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        declarations = self.declarations(snapshot)
+        names = tuple((declaration.source_class.name for declaration in declarations.values()))
+        modules = tuple((ModuleTypeArguments(snapshot, file_path, declarations) for file_path, source in snapshot.sources_by_file_path.items() if any((name in source for name in names))))
+        if (spelled := tuple((spelling for module in modules for spelling in module.string_spellings()))): raise ValueError('String annotations subscript a class losing parameters: ' + ', '.join(spelled))
+        removed = frozenset().union(*(module.removed_reads for module in modules))
+        if (failures := tuple((f'{declaration.source_class.file_path}:{name.lineno} {declaration.source_class.qualname} reads {name.id!r}' for declaration in declarations.values() for part in (*declaration.source_class.node.bases, *declaration.source_class.node.keywords, *declaration.source_class.node.body) for name in ast.walk(part) if isinstance(name, ast.Name) and name.id in declaration.dropped and (id(name) not in removed)))):
+            raise ValueError('Type parameters are still read: ' + '; '.join(failures))
+        return tuple((_item for module in modules if (replacements := [*module.replacements(), *(declaration.prefix_replacement(module.geometry) for declaration in declarations.values() if declaration.source_class.file_path == module.file_path)]) for _item in module.geometry.physical_edits(file_path=module.file_path, replacements=sorted(replacements, key=lambda each: each.start_offset), rationale=self.rationale or 'Drop type parameters the family no longer reads.')))

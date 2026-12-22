@@ -142,22 +142,20 @@ def _free_vars(expr: ast.AST) -> tuple[str, ...]:
 def _predicate_occurrences(roots: Iterable[ast.AST], target_key: str) -> list[ast.expr]:
     return [cand for root in roots for node in iter_ast_non_nested(root) if isinstance(node, (ast.If, ast.IfExp, ast.While, ast.Assert)) and _is_nontrivial_predicate((cand := _strip_outer_not(node.test))) and _normalize_predicate_key(cand) == target_key]
 
-class _ClassNodeLocator:
-    @classmethod
-    def find(cls, module: ast.Module, target_qualname: str) -> ast.ClassDef | None:
-        stack: list[str] = []
-        def walk(node: ast.AST) -> ast.ClassDef | None:
-            if isinstance(node, ast.ClassDef):
-                stack.append(node.name)
-                if '.'.join(stack) == target_qualname: return node
-                for child in ast.iter_child_nodes(node):
-                    if (found := walk(child)) is not None: return found
-                stack.pop()
-                return None
+def find(module: ast.Module, target_qualname: str) -> ast.ClassDef | None:
+    stack: list[str] = []
+    def walk(node: ast.AST) -> ast.ClassDef | None:
+        if isinstance(node, ast.ClassDef):
+            stack.append(node.name)
+            if '.'.join(stack) == target_qualname: return node
             for child in ast.iter_child_nodes(node):
                 if (found := walk(child)) is not None: return found
+            stack.pop()
             return None
-        return walk(module)
+        for child in ast.iter_child_nodes(node):
+            if (found := walk(child)) is not None: return found
+        return None
+    return walk(module)
 
 def _choose_helper_name(predicate_text: str, forbidden: frozenset[str], explicit: str | None) -> str:
     if explicit:
@@ -181,7 +179,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if(not self.target.file_path, 'extract-sibling-predicate requires a target file path', NeededInput.OPERATION)
         parsed = snapshot.parsed_module_for_source_path(self.target.file_path)
         NeedsInput.fail_if(not (class_qualname := (self.target.qualname or '')), 'extract-sibling-predicate requires a class qualname', NeededInput.OPERATION)
-        if (cls_node := _ClassNodeLocator.find(parsed.module, class_qualname)) is None: raise NeedsInput(f'class `{class_qualname}` not found in `{parsed.file_path}`', NeededInput.OPERATION)
+        if (cls_node := find(parsed.module, class_qualname)) is None: raise NeedsInput(f'class `{class_qualname}` not found in `{parsed.file_path}`', NeededInput.OPERATION)
         collector = _ClassBodyCollector()
         collector.visit(parsed.module)
         NeedsInput.fail_if(len((methods := next((m_list for qn, m_list in collector.classes if qn == class_qualname), ()))) < 3, f'class `{class_qualname}` has fewer than 3 direct non-dunder methods', NeededInput.PROOF)
@@ -246,4 +244,15 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if(not span_edits, f'could not compute source spans for predicate occurrences on `{class_qualname}`', NeededInput.PROOF)
         rationale = self.rationale_text(f'Extract predicate repeated across {len(matched_by_method)} sibling methods on `{class_qualname}` into `{helper_name}`.')
         return (SourceInsertion(file_path=parsed.file_path, insertion_line=min((dec.lineno for dec in first_method.decorator_list)) if first_method.decorator_list else first_method.lineno, inserted_lines=tuple(helper_block.splitlines(keepends=True)), declared_member_names=(helper_name,), rationale=rationale), *coalesce_multiline_span_edits(parsed.file_path, parsed.source, tuple(span_edits), rationale))
-__all__ = ('ExtractSiblingPredicateHelperOperation', '_ClassBodyCollector', '_ClassNodeLocator', '_has_skipped_decorator', '_is_bool_literal', '_is_dunder', '_is_none_literal', '_iter_method_predicates', '_name_only', '_terminal_name')
+__all__ = [
+    'ExtractSiblingPredicateHelperOperation',
+    '_ClassBodyCollector',
+    'find',
+    '_has_skipped_decorator',
+    '_is_bool_literal',
+    '_is_dunder',
+    '_is_none_literal',
+    '_iter_method_predicates',
+    '_name_only',
+    '_terminal_name',
+]

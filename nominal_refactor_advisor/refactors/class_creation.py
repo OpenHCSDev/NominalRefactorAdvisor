@@ -1736,8 +1736,7 @@ class BaseDropReads(OrderPreservingReads):
         return False
     @staticmethod
     def _is_sequence_comprehension(node: ast.AST) -> bool:
-        if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)): return True
-        return False
+        return bool(isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)))
     def _guard_excludes_none_getattr(self, guard: ast.expr, base_var: str, attr_name: str) -> bool:
         for conjunct in guard.values if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else [guard]:
             match conjunct:

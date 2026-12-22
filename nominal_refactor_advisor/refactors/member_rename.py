@@ -120,7 +120,7 @@ class FamilyMember(NamedFamilyMember, ABC):
             replaces = _DataclassReplace(parsed)
             for call in index.calls:
                 where = f'{parsed.file_path}:{call.lineno}'
-                callee = _callee(call.func)
+                _callee(call.func)
                 if (walk := FieldWalk.of(call, index.parents)) is not None and walk.closed: continue
                 if replaces.calls(call):
                     if self.replace_names_member(call):

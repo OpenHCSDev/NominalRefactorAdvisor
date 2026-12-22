@@ -119,7 +119,8 @@ class OverlapClass(ResolvedClassTarget):
         return PlainOverlapClass(target_id=target.target_id, file_id=target.file_id, file_path=target.file_path, node_kind=target.node_kind, name=target.name, qualname=target.qualname, line=target.line, end_line=target.end_line, parameters=target.parameters, decorators=target.decorators, base_names=target.base_names, node=target.node, facts=facts) if (options := target.dataclass_argument_sources) is None else DataclassOverlapClass(target_id=target.target_id, file_id=target.file_id, file_path=target.file_path, node_kind=target.node_kind, name=target.name, qualname=target.qualname, line=target.line, end_line=target.end_line, parameters=target.parameters, decorators=target.decorators, base_names=target.base_names, node=target.node, facts=facts, options=options)
     @classmethod
     def require(cls, snapshot: CodemodSourceSnapshot, reference: SourceRewriteTarget) -> OverlapClass:
-        target = ResolvedClassTarget.from_rewrite_target(snapshot, reference)
+        try: target = ResolvedClassTarget.from_rewrite_target(snapshot, reference)
+        except ValueError as exc: raise NeedsInput(f'`{reference.qualname or reference.target_id}` is not a rewritable `class` statement ({exc}).', NeededInput.OPERATION) from exc
         if (facts := snapshot.class_overlap_verdicts.class_index.class_for(target.required_symbol(snapshot))) is None: raise ValueError(f'Class {target.qualname!r} has no compact class facts')
         return cls.of(target, facts)
     @classmethod

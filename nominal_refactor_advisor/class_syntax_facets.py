@@ -294,7 +294,6 @@ class _ReceiverFieldBranchTally(_BranchReferenceTally):
         if receiver is None: return
         names_by_key: dict[str, set[str]] = defaultdict(set)
         attr_type = ast.Attribute
-        name_type = ast.Name
         skip_types = _TALLY_SKIP_LEAF_TYPES
         list_type = list
         ast_type = ast.AST

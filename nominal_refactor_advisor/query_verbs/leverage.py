@@ -966,13 +966,13 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
     hollow_fqns: set[str] = set()
     if want_hollow:
         for base in index.classes_by_fqn.values():
-            if base.is_dataclass_class: continue
+            if base.is_dynamic_factory or base.is_dataclass_class: continue
             base_abs = str(index.module_source_path(base.owner_module))
             base_rel = index.relpath(base_abs)
             if subtrees and not matches_subtrees(base_rel, subtrees): continue
             uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, index.c3_mro(base.fqn), check_anc_subclasses=True)
             if blocked or (base.is_nominal_family and not uses_df) or (uses_df and base.short_name in ctx.df_api_receivers) or base.short_name in ctx.subclasses_dunder_receivers or base.fqn in ctx.subclasses_dunder_receivers or len((dsubs := sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: r.fqn))) < 2: continue
-            if any(s.is_dataclass_class or index.direct_subclasses.get(s.fqn) or s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names or (uses_df and s.short_name in ctx.df_api_receivers) for s in dsubs): continue
+            if any(s.is_dynamic_factory or s.is_dataclass_class or index.direct_subclasses.get(s.fqn) or s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names or (uses_df and s.short_name in ctx.df_api_receivers) for s in dsubs): continue
             bsrc, bnodes = _load_class_nodes_by_line(base_abs, ast_cache)
             if (bnode := bnodes.get(base.start_line)) is None: continue
             lpairs = [(sn, ssrc) for s in dsubs for ssrc, snodes in (_load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache),) if (sn := snodes.get(s.start_line)) is not None]
@@ -985,13 +985,13 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
     stateful_rows: list[_CollapseRow] = []
     if want_stateful:
         for base in index.classes_by_fqn.values():
-            if base.fqn in hollow_fqns: continue
+            if base.is_dynamic_factory or base.fqn in hollow_fqns: continue
             base_abs = str(index.module_source_path(base.owner_module))
             base_rel = index.relpath(base_abs)
             if subtrees and not matches_subtrees(base_rel, subtrees): continue
             uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, index.c3_mro(base.fqn), check_anc_subclasses=False)
             if blocked or base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers or len((dsubs := sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: r.fqn))) < 2: continue
-            cands = [s for s in dsubs if not index.direct_subclasses.get(s.fqn) and s.fqn not in ctx.sib_fqns]
+            cands = [s for s in dsubs if not s.is_dynamic_factory and not index.direct_subclasses.get(s.fqn) and s.fqn not in ctx.sib_fqns]
             if len(cands) < 2: continue
             bsrc, bnodes = _load_class_nodes_by_line(base_abs, ast_cache)
             if (bnode := bnodes.get(base.start_line)) is None: continue
@@ -1068,7 +1068,7 @@ def _find_parallel_class_merges(ctx: _LeverageContext, subtrees: Sequence[str], 
     rows: list[_CollapseRow] = []
     claimed: set[str] = set()
     for jac, gfqns in groups:
-        recs = [r for f in gfqns if (r := index.classes_by_fqn.get(f)) is not None]
+        recs = [r for f in gfqns if (r := index.classes_by_fqn.get(f)) is not None and not r.is_dynamic_factory]
         if len(recs) < 2: continue
         fmaps = {r.fqn: _mro_dc_fields(index, r.fqn) for r in recs}
         recs.sort(key=lambda r: (-len(fmaps[r.fqn]), -ref_counts.get(r.short_name, 0), r.fqn))
@@ -1445,6 +1445,7 @@ def _find_wrapper_tower_collapses(ctx: _LeverageContext, subtrees: Sequence[str]
     verdicts = ClassOverlapVerdicts(tuple(projs), cidx)
     rows: list[_CollapseRow] = []
     for cand in find_wrapper_tower_candidates(cidx, class_uses=verdicts.uses, declared_c3=verdicts):
+        if not cand.leaf.class_header_is_reconstructible or any(not i.class_header_is_reconstructible for i in cand.intermediate_wrappers): continue
         rel = index.relpath(cand.leaf.file_path)
         if subtrees and not matches_subtrees(rel, subtrees) or any(i.symbol in ctx.sib_fqns or i.simple_name in ctx.sib_names for i in cand.intermediate_wrappers): continue
         dspecs = tuple(f'{index.relpath(i.file_path)}:{i.qualname}' for i in cand.intermediate_wrappers)
@@ -1476,7 +1477,7 @@ def _find_single_caller_wrapper_collapses(ctx: _LeverageContext, subtrees: Seque
         return res
     rows: list[_CollapseRow] = []
     for c in index.classes_by_fqn.values():
-        if _class_has_non_collapsible_ancestor(index, c) or c.is_abstract or index.all_subclasses(c.fqn) or any(_base_tail(b) not in ('object', 'Generic') for b in c.raw_bases) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or any(mk in c.short_name for mk in _OPEN_COLLAPSE_EXCLUSION_MARKERS): continue
+        if c.is_dynamic_factory or _class_has_non_collapsible_ancestor(index, c) or c.is_abstract or index.all_subclasses(c.fqn) or any(_base_tail(b) not in ('object', 'Generic') for b in c.raw_bases) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or any(mk in c.short_name for mk in _OPEN_COLLAPSE_EXCLUSION_MARKERS): continue
         wpath = str(index.module_source_path(c.owner_module))
         rel = index.relpath(wpath)
         if subtrees and not matches_subtrees(rel, subtrees) or not any(m[5] and m[0] not in ('__init__', '__post_init__', '__repr__', '__eq__', '__hash__') for m in c.members): continue
@@ -1515,7 +1516,7 @@ def _find_shadow_enum_strategy_collapses(index: RepositoryQueryIndex, subtrees: 
     cands: list[tuple[_CollapseRow, frozenset[str], int]] = []
     for bfqn, dlist in descs.items():
         base = index.classes_by_fqn[bfqn]
-        if '.' in base.local_qualname or not (menums := enums_by_mod.get(base.owner_module)) or base.local_qualname in menums: continue
+        if base.is_dynamic_factory or any(d.is_dynamic_factory for d in dlist) or '.' in base.local_qualname or not (menums := enums_by_mod.get(base.owner_module)) or base.local_qualname in menums: continue
         sp = str(index.module_source_path(base.owner_module))
         rel = index.relpath(sp)
         if subtrees and not matches_subtrees(rel, subtrees) or any(_base_tail(rb) not in _SHADOW_ENUM_ALLOWED_ROOT_BASES for rb in base.raw_bases) or any(d.owner_module != base.owner_module for d in dlist): continue

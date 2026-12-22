@@ -157,26 +157,23 @@ class RefactorSearch:
         snapshot = scan.source_snapshot
         census = MemberAwarenessCensusBuilder.from_sources(CensusCorpus(tuple(scan.modules), self.config, precomputed_projections=snapshot.compact_class_projections, precomputed_class_index=snapshot.compact_class_index)).report(self.introspection, include_owners=False)
         return StateScore(findings=len(scan.findings), derived=census.derived_total, add_member_edits=census.add_member_edits)
-    def _prewarm_turn_baselines(
-        self,
-        scan: CodemodWorkflowScan,
-        concepts: tuple[type[RefactorConcept], ...],
-        settled_ctx: CompactClassRepositoryContext,
-        verdicts: ClassOverlapVerdicts,
-    ) -> None:
-        projs = tuple(settled_ctx.projections)
-        class_index = settled_ctx.class_index
-        if (
-            not sys.platform.startswith("linux")
-            or self.budget.workers < 2
-            or len(scan.modules) < 32
-        ):
+    def _prewarm_turn_baselines(self, scan: CodemodWorkflowScan, concepts: tuple[type[RefactorConcept], ...], settled_ctx: CompactClassRepositoryContext, verdicts: ClassOverlapVerdicts) -> None:
+        projs, class_index = tuple(settled_ctx.projections), settled_ctx.class_index
+        if not sys.platform.startswith("linux") or self.budget.workers < 2 or len(scan.modules) < 32:
             scan.populate_concept_findings(concepts)
             _ = verdicts.candidates
             _ = scan.source_snapshot.module_import_graph.import_edges_by_module
             return
         raw_class_projs = scan.source_snapshot.compact_class_projections
         raw_class_index = scan.source_snapshot.compact_class_index
+        def _warm_semantic_descent() -> None:
+            if _base_semantic_descent_slot()[0] is not None: return
+            sem_projs = tuple(item for module in scan.modules for item in module.family_batch(CompactSemanticModuleProjectionFamily).items)
+            sem_repo = CompactSemanticDescentRepository.from_projections(sem_projs, raw_class_projs, class_index=raw_class_index)
+            _ = sem_repo.resolve()
+            RedundantTypeCheckDetector()._findings_from_compact_projection_groups_context({CompactSemanticModuleProjectionFamily: sem_projs, CompactModuleClassProjectionFamily: raw_class_projs}, sem_repo, self.config)
+        settled_so_key = not any(p.has_unsettled_field_declarations for p in verdicts.projections)
+        min_descendants = self.config.min_family_cases
         need_rb = _base_restated_base_slot()[0] is None
         need_ro = _base_restated_override_slot()[0] is None
         need_hi = _base_hidden_import_plan_slot()[0] is None
@@ -184,204 +181,66 @@ class RefactorSearch:
         need_ri = _base_restated_identity_slot()[0] is None
         need_es = _base_empty_subclass_slot()[0] is None
         need_ref = _base_reference_index_slot()[0] is None
-        settled_so_key = not any(
-            p.has_unsettled_field_declarations for p in verdicts.projections
-        )
         need_so = settled_so_key not in _base_sibling_override_slots()
         need_sos = settled_so_key not in _base_sibling_override_steps_slots()
-        min_descendants = self.config.min_family_cases
         need_lr = min_descendants not in _base_latent_roster_slots()
-        if not (
-            need_rb
-            or need_ro
-            or need_hi
-            or need_mf
-            or need_ri
-            or need_es
-            or need_ref
-            or need_so
-            or need_sos
-            or need_lr
-        ):
-            if _base_semantic_descent_slot()[0] is None:
-                sem_projs = tuple(
-                    item
-                    for module in scan.modules
-                    for item in module.family_batch(
-                        CompactSemanticModuleProjectionFamily
-                    ).items
-                )
-                sem_repo = CompactSemanticDescentRepository.from_projections(
-                    sem_projs, raw_class_projs, class_index=raw_class_index
-                )
-                _ = sem_repo.resolve()
-                RedundantTypeCheckDetector()._findings_from_compact_projection_groups_context(
-                    {
-                        CompactSemanticModuleProjectionFamily: sem_projs,
-                        CompactModuleClassProjectionFamily: raw_class_projs,
-                    },
-                    sem_repo,
-                    self.config,
-                )
-            HandRolledRegistrationDetector()._candidates_from_compact_context(
-                settled_ctx, self.config
-            )
+        if not (need_rb or need_ro or need_hi or need_mf or need_ri or need_es or need_ref or need_so or need_sos or need_lr):
+            _warm_semantic_descent()
+            HandRolledRegistrationDetector()._candidates_from_compact_context(settled_ctx, self.config)
             _ = scan.source_snapshot.module_import_graph.import_edges_by_module
             scan.populate_concept_findings(concepts)
             return
         def _work_pop_lr_es_mf() -> object:
-            lr_val = None
+            lr_val = es_val = mf_val = None
             if need_lr:
-                cf_ctx = _compact_concrete_family_context(
-                    projs, self.config, class_index=class_index
-                )
-                _compact_latent_implementation_roster_candidates(cf_ctx, self.config)
-                lr_entry = _base_latent_roster_slots().get(min_descendants)
-                if lr_entry is not None:
-                    lr_val = (
-                        lr_entry.candidates_by_root,
-                        lr_entry.root_authority_names,
-                        lr_entry.all_candidates,
-                    )
-            es_val = None
-            if need_es:
-                empty_projs_w = tuple(
-                    item
-                    for module in scan.modules
-                    for item in module.family_batch(EmptySubclassSiteFamily).items
-                )
-                if len(empty_projs_w) >= 20:
-                    es_base = _build_empty_subclass_baseline(empty_projs_w)
-                    es_val = (
-                        es_base.pair_counts,
-                        es_base.kinds_by_name,
-                        es_base.held,
-                        es_base.repositories,
-                        es_base.test_paths_by_repo,
-                    )
-            mf_val = None
+                _compact_latent_implementation_roster_candidates(_compact_concrete_family_context(projs, self.config, class_index=class_index), self.config)
+                if (lr_entry := _base_latent_roster_slots().get(min_descendants)) is not None: lr_val = (lr_entry.candidates_by_root, lr_entry.root_authority_names, lr_entry.all_candidates)
+            if need_es and len(empty_projs_w := tuple(item for module in scan.modules for item in module.family_batch(EmptySubclassSiteFamily).items)) >= 20:
+                es_base = _build_empty_subclass_baseline(empty_projs_w)
+                es_val = (es_base.pair_counts, es_base.kinds_by_name, es_base.held, es_base.repositories, es_base.test_paths_by_repo)
             if need_mf:
                 _MethodFamilyMethodPlan.from_projections(projs, class_index)
-                mf_entry = _base_method_family_plan_slot()[0]
-                if mf_entry is not None:
-                    mf_val = (
-                        mf_entry.class_symbols_by_base,
-                        mf_entry.plans_by_base,
-                        mf_entry.all_plans,
-                    )
+                if (mf_entry := _base_method_family_plan_slot()[0]) is not None: mf_val = (mf_entry.class_symbols_by_base, mf_entry.plans_by_base, mf_entry.all_plans)
             scan.populate_concept_findings(concepts)
             idx_by_id = {id(finding): idx for idx, finding in enumerate(scan.findings)}
-            pop_indices = {
-                concept: tuple(idx_by_id[id(f)] for f in scan.concept_findings(concept))
-                for concept in concepts
-            }
-            return (lr_val, es_val, mf_val, pop_indices)
+            return (lr_val, es_val, mf_val, {concept: tuple(idx_by_id[id(f)] for f in scan.concept_findings(concept)) for concept in concepts})
         def _work_ro_rb() -> object:
-            ro_val = None
+            ro_val = rb_val = None
             if need_ro:
-                RestatedOverrideDetector()._candidates_from_compact_context(
-                    settled_ctx, self.config
-                )
-                ro_entry = _base_restated_override_slot()[0]
-                ro_val = None if ro_entry is None else ro_entry[2]
-            rb_val = None
+                RestatedOverrideDetector()._candidates_from_compact_context(settled_ctx, self.config)
+                if (ro_entry := _base_restated_override_slot()[0]) is not None: ro_val = ro_entry[2]
             if need_rb:
-                RestatedBaseDetector()._candidates_from_compact_context(
-                    settled_ctx, self.config
-                )
-                rb_entry = _base_restated_base_slot()[0]
-                rb_val = None if rb_entry is None else rb_entry[2]
-            imp_from_val = scan.source_snapshot._import_from_names_by_target_module
-            return (ro_val, rb_val, imp_from_val)
-        # Two balanced tiny-IPC workers (~0.40s, ~0.48s; <700KB total IPC) run
-        # pop+lr+es+mf and ro+rb+import_froms while parent runs so+sos+hrr+ri+ig+walks,
-        # keeping ri's 7.6MB baseline local to parent CoW.
-        jobs: list[tuple[str, object]] = [
-            ("pop_lr_es_mf", _work_pop_lr_es_mf),
-            ("ro_rb", _work_ro_rb),
-        ]
+                RestatedBaseDetector()._candidates_from_compact_context(settled_ctx, self.config)
+                if (rb_entry := _base_restated_base_slot()[0]) is not None: rb_val = rb_entry[2]
+            return (ro_val, rb_val, scan.source_snapshot._import_from_names_by_target_module)
         children: dict[int, tuple[str, int, bytearray]] = {}
         try:
-            sys.stdout.flush()
-            sys.stderr.flush()
-            for name, fn in jobs:
+            sys.stdout.flush(); sys.stderr.flush()
+            for name, fn in (("pop_lr_es_mf", _work_pop_lr_es_mf), ("ro_rb", _work_ro_rb)):
                 reader, writer = os.pipe()
                 _enlarge_pipe(writer, 1 << 20)
-                pid = os.fork()
-                if pid == 0:
+                if (pid := os.fork()) == 0:
                     os.close(reader)
                     for fd in list(children): os.close(fd)
                     gc.disable()
                     try:
-                        try:
-                            payload = pickle.dumps((True, fn()))  # type: ignore[operator]
-                        except BaseException:  # noqa: BLE001
-                            payload = pickle.dumps((False, traceback.format_exc()))
+                        try: payload = pickle.dumps((True, fn()))  # type: ignore[operator]
+                        except BaseException: payload = pickle.dumps((False, traceback.format_exc()))  # noqa: BLE001
                         with os.fdopen(writer, "wb") as out: out.write(payload)
-                        sys.stdout.flush()
-                        sys.stderr.flush()
+                        sys.stdout.flush(); sys.stderr.flush()
                     finally: os._exit(0)
                 os.close(writer)
                 children[reader] = (name, pid, bytearray())
-            if need_hi:
-                hidden_projs = tuple(
-                    item
-                    for module in scan.modules
-                    for item in module.family_batch(HiddenImportModuleFamily).items
-                )
-                CompactHiddenImportPlan.from_projections(hidden_projs)
-            if _base_semantic_descent_slot()[0] is None:
-                sem_projs = tuple(
-                    item
-                    for module in scan.modules
-                    for item in module.family_batch(
-                        CompactSemanticModuleProjectionFamily
-                    ).items
-                )
-                sem_repo = CompactSemanticDescentRepository.from_projections(
-                    sem_projs, raw_class_projs, class_index=raw_class_index
-                )
-                _ = sem_repo.resolve()
-                RedundantTypeCheckDetector()._findings_from_compact_projection_groups_context(
-                    {
-                        CompactSemanticModuleProjectionFamily: sem_projs,
-                        CompactModuleClassProjectionFamily: raw_class_projs,
-                    },
-                    sem_repo,
-                    self.config,
-                )
+            if need_hi: CompactHiddenImportPlan.from_projections(tuple(item for module in scan.modules for item in module.family_batch(HiddenImportModuleFamily).items))
+            _warm_semantic_descent()
             if need_so: sibling_override_candidates(verdicts)
             if need_sos: sibling_override_step_candidates(verdicts, projs)
             if need_ri:
-                decl_projs = tuple(
-                    item
-                    for module in scan.modules
-                    for item in module.family_batch(DeclaredIdentityFamily).items
-                )
-                site_projs = tuple(
-                    item
-                    for module in scan.modules
-                    for item in module.family_batch(IdentitySpellingFamily).items
-                )
-                ri_identities = DeclaredIdentities.from_modules(decl_projs)
-                RestatedIdentityDetector()._findings_from_compact_projection_groups_context(
-                    {
-                        IdentitySpellingFamily: site_projs,
-                        DeclaredIdentityFamily: decl_projs,
-                    },
-                    ri_identities,
-                    self.config,
-                )
-            HandRolledRegistrationDetector()._candidates_from_compact_context(
-                settled_ctx, self.config
-            )
-            if need_ref:
-                ref_projs = tuple(
-                    item
-                    for module in scan.modules
-                    for item in module.family_batch(ModuleReferenceFamily).items
-                )
-                if len(ref_projs) >= 20: ReferenceIndex.from_facts(ref_projs)
+                decl_projs = tuple(item for module in scan.modules for item in module.family_batch(DeclaredIdentityFamily).items)
+                site_projs = tuple(item for module in scan.modules for item in module.family_batch(IdentitySpellingFamily).items)
+                RestatedIdentityDetector()._findings_from_compact_projection_groups_context({IdentitySpellingFamily: site_projs, DeclaredIdentityFamily: decl_projs}, DeclaredIdentities.from_modules(decl_projs), self.config)
+            HandRolledRegistrationDetector()._candidates_from_compact_context(settled_ctx, self.config)
+            if need_ref and len(ref_projs := tuple(item for module in scan.modules for item in module.family_batch(ModuleReferenceFamily).items)) >= 20: ReferenceIndex.from_facts(ref_projs)
             ProjectEntryPoints.declared_for(Path(m.file_path) for m in scan.modules)
             _ = scan.source_snapshot.module_import_graph.import_edges_by_module
             for module in scan.modules: module.fact(ModuleWalks)
@@ -390,57 +249,6 @@ class RefactorSearch:
             if need_mf:
                 for proj in projs:
                     for m in proj.class_methods: methods_by_class.setdefault(m.class_symbol, {})[m.method_name] = m
-            def _apply_worker_result(worker_name: str, raw_buf: bytes) -> None:
-                ok, val = pickle.loads(raw_buf)
-                if not ok: return
-                if worker_name == "ro_rb":
-                    ro_val, rb_val, imp_from_val = val  # type: ignore[misc]
-                    if ro_val is not None: _base_restated_override_slot()[0] = (projs, class_index, ro_val)
-                    if rb_val is not None: _base_restated_base_slot()[0] = (projs, class_index, rb_val)
-                    if imp_from_val is not None:
-                        scan.source_snapshot.__dict__[
-                            "_import_from_names_by_target_module"
-                        ] = imp_from_val
-                elif worker_name == "pop_lr_es_mf":
-                    lr_val, es_val, mf_val, pop_indices = val  # type: ignore[misc]
-                    if lr_val is not None:
-                        cands_by_root, root_auth_names, all_lr_cands = lr_val
-                        _base_latent_roster_slots()[min_descendants] = _LatentRosterBaseline(
-                            by_path=projs_by_path,
-                            class_index=class_index,
-                            candidates_by_root=cands_by_root,
-                            root_authority_names=root_auth_names,
-                            all_candidates=all_lr_cands,
-                        )
-                    if es_val is not None:
-                        pair_counts, kinds_by_name, held, repositories, test_paths_by_repo = es_val
-                        empty_projs_p = tuple(
-                            item
-                            for module in scan.modules
-                            for item in module.family_batch(EmptySubclassSiteFamily).items
-                        )
-                        _base_empty_subclass_slot()[0] = _EmptySubclassBaseline(
-                            by_path={m.file_path: m for m in empty_projs_p},
-                            pair_counts=pair_counts,
-                            kinds_by_name=kinds_by_name,
-                            held=held,
-                            repositories=repositories,
-                            test_paths_by_repo=test_paths_by_repo,
-                        )
-                    if mf_val is not None:
-                        class_symbols_by_base, plans_by_base, all_plans = mf_val
-                        _base_method_family_plan_slot()[0] = _MethodFamilyPlanBaseline(
-                            by_path=projs_by_path,
-                            methods_by_class=methods_by_class,  # type: ignore[arg-type]
-                            class_symbols_by_base=class_symbols_by_base,
-                            plans_by_base=plans_by_base,
-                            all_plans=all_plans,
-                        )
-                    if pop_indices is not None:
-                        all_findings = scan.findings
-                        by_concept = scan._findings_by_concept
-                        for concept, idxs in pop_indices.items():  # type: ignore[attr-defined]
-                            by_concept[concept] = tuple(all_findings[i] for i in idxs)
             populated_from_worker = False
             with selectors.DefaultSelector() as selector:
                 for fd in children: selector.register(fd, selectors.EVENT_READ)
@@ -448,17 +256,35 @@ class RefactorSearch:
                     for key, _ in selector.select():
                         fd = key.fd
                         name, pid, buf = children[fd]
-                        chunk = os.read(fd, 1 << 20)
-                        if chunk:
+                        if (chunk := os.read(fd, 1 << 20)):
                             buf += chunk
                             continue
-                        selector.unregister(fd)
-                        os.close(fd)
-                        del children[fd]
+                        selector.unregister(fd); os.close(fd); del children[fd]
                         ScanCache.defer_child_reap(pid)
-                        if buf:
-                            _apply_worker_result(name, bytes(buf))
-                            if name == "pop_lr_es_mf": populated_from_worker = True
+                        if not buf: continue
+                        ok, val = pickle.loads(bytes(buf))
+                        if not ok: continue
+                        if name == "ro_rb":
+                            ro_val, rb_val, imp_from_val = val  # type: ignore[misc]
+                            if ro_val is not None: _base_restated_override_slot()[0] = (projs, class_index, ro_val)
+                            if rb_val is not None: _base_restated_base_slot()[0] = (projs, class_index, rb_val)
+                            if imp_from_val is not None: scan.source_snapshot.__dict__["_import_from_names_by_target_module"] = imp_from_val
+                        elif name == "pop_lr_es_mf":
+                            populated_from_worker = True
+                            lr_val, es_val, mf_val, pop_indices = val  # type: ignore[misc]
+                            if lr_val is not None:
+                                cands_by_root, root_auth_names, all_lr_cands = lr_val
+                                _base_latent_roster_slots()[min_descendants] = _LatentRosterBaseline(by_path=projs_by_path, class_index=class_index, candidates_by_root=cands_by_root, root_authority_names=root_auth_names, all_candidates=all_lr_cands)
+                            if es_val is not None:
+                                pair_counts, kinds_by_name, held, repositories, test_paths_by_repo = es_val
+                                empty_projs_p = tuple(item for module in scan.modules for item in module.family_batch(EmptySubclassSiteFamily).items)
+                                _base_empty_subclass_slot()[0] = _EmptySubclassBaseline(by_path={m.file_path: m for m in empty_projs_p}, pair_counts=pair_counts, kinds_by_name=kinds_by_name, held=held, repositories=repositories, test_paths_by_repo=test_paths_by_repo)
+                            if mf_val is not None:
+                                class_symbols_by_base, plans_by_base, all_plans = mf_val
+                                _base_method_family_plan_slot()[0] = _MethodFamilyPlanBaseline(by_path=projs_by_path, methods_by_class=methods_by_class, class_symbols_by_base=class_symbols_by_base, plans_by_base=plans_by_base, all_plans=all_plans)  # type: ignore[arg-type]
+                            if pop_indices is not None:
+                                all_findings = scan.findings
+                                for concept, idxs in pop_indices.items(): scan._findings_by_concept[concept] = tuple(all_findings[i] for i in idxs)  # type: ignore[attr-defined]
         finally:
             for fd, (_name, pid, _buf) in children.items():
                 os.close(fd)

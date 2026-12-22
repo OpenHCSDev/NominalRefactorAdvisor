@@ -19,7 +19,10 @@ from nominal_refactor_advisor.refactors.rebase_class import ReorderShadowedBases
 from nominal_refactor_advisor.refactors.restated_fact_recipes import AttributeAliasMethodFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.semantic_overlap_method import SemanticOverlapMethodFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.sibling_overrides import LiftSiblingOverrideOperation
-from nominal_refactor_advisor.refactors.sibling_predicate import ExtractSiblingPredicateHelperOperation, _ClassNodeLocator
+from nominal_refactor_advisor.refactors.sibling_predicate import (
+    ExtractSiblingPredicateHelperOperation,
+    find,
+)
 from typing import ClassVar
 _INERT_BASES: frozenset[str] = frozenset({'builtins.object', 'object', 'abc.ABC', 'ABC', 'typing.Generic', 'Generic', 'typing.Protocol', 'Protocol'})
 
@@ -114,7 +117,7 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
         method_dumps: set[str] = set()
         promote_ops: list[RefactorRecipeOperation] = []
         for sym in resolved_syms:
-            if (sib_node := _ClassNodeLocator.find(snapshot.parsed_module_for_source_path((sib_cls := family_index.classes_by_symbol[sym]).file_path).module, sib_cls.qualname)) is None or (method_node := _direct_method_finder(sib_node, shared_method)) is None:
+            if (sib_node := find(snapshot.parsed_module_for_source_path((sib_cls := family_index.classes_by_symbol[sym]).file_path).module, sib_cls.qualname)) is None or (method_node := _direct_method_finder(sib_node, shared_method)) is None:
                 return promoted
             method_dumps.add(ast.dump(method_node, include_attributes=False))
             promote_ops.append(PromoteClassMembersToAncestorOperation(target=SourceRewriteTarget.for_symbol(sib_cls.file_path, sib_cls.qualname), destination=ancestor_target, member_names=(shared_method,), rationale=f'Promote identical sibling method `{shared_method}` from `{sib_cls.qualname}` onto `{ancestor_cls.qualname}`.'))

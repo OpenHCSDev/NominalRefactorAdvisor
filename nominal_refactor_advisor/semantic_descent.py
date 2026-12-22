@@ -1597,136 +1597,134 @@ class CompactSemanticDescentRepository:
 def build_compact_semantic_descent_graph(semantic_projections: Sequence[CompactSemanticModuleProjection], class_projections: Sequence[CompactModuleClassProjection], *, class_index: CompactClassFamilyIndex | None=None) -> SemanticDescentGraph:
     return CompactSemanticDescentRepository.from_projections(semantic_projections, class_projections, class_index=class_index).graph()
 
-class MappingReadProjectionCollector:
-    @classmethod
-    def _constructions_for_ancestors(cls, parents: Sequence[ast.AST], key: str) -> set[MappingReadArgument]:
-        constructions: set[MappingReadArgument] = set()
-        for index in range(len(parents) - 1):
-            if not isinstance((ancestor := parents[index]), ast.Call) or not (parts := ExpressionReference.decoded(ancestor.func).attribute_chain): continue
-            if isinstance((child := parents[index + 1]), ast.keyword): constructions.update((KeywordMappingReadArgument(parts, key, keyword.name) for keyword in CallKeywords.of((child,)).named))
-            constructions.update((PositionalMappingReadArgument(parts, key, position) for position, argument in enumerate(ancestor.args) if argument is child))
-        return constructions
-    @classmethod
-    def by_function(cls, parsed_module: ParsedModule) -> dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]]:
-        subscripts_by_function: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]] = {}
-        calls_by_function: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]] = {}
-        leaf_types = _PROJECTION_VISITOR_LEAF_TYPES
-        def record_read(target_map: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]], enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef, chain: list[ast.AST], node: ast.AST, subject: ast.AST, key_node: ast.AST) -> None:
-            if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str) or not ExpressionReference.decoded(subject).attribute_chain: return
-            target_map.setdefault(enclosing_function, {}).setdefault(ast.unparse(subject), []).append((node, key_node.value, cls._constructions_for_ancestors(chain, key_node.value)))
-        def walk_function(function: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-            chain: list[ast.AST] = []
-            for stmt in function.body: walk_in_function(stmt, function, chain)
-        def walk_in_function(node: ast.AST, enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef, chain: list[ast.AST]) -> None:
+def _constructions_for_ancestors(parents: Sequence[ast.AST], key: str) -> set[MappingReadArgument]:
+    constructions: set[MappingReadArgument] = set()
+    for index in range(len(parents) - 1):
+        if not isinstance((ancestor := parents[index]), ast.Call) or not (parts := ExpressionReference.decoded(ancestor.func).attribute_chain): continue
+        if isinstance((child := parents[index + 1]), ast.keyword): constructions.update((KeywordMappingReadArgument(parts, key, keyword.name) for keyword in CallKeywords.of((child,)).named))
+        constructions.update((PositionalMappingReadArgument(parts, key, position) for position, argument in enumerate(ancestor.args) if argument is child))
+    return constructions
+
+def by_function(parsed_module: ParsedModule) -> dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]]:
+    subscripts_by_function: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]] = {}
+    calls_by_function: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]] = {}
+    leaf_types = _PROJECTION_VISITOR_LEAF_TYPES
+    def record_read(target_map: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]], enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef, chain: list[ast.AST], node: ast.AST, subject: ast.AST, key_node: ast.AST) -> None:
+        if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str) or not ExpressionReference.decoded(subject).attribute_chain: return
+        target_map.setdefault(enclosing_function, {}).setdefault(ast.unparse(subject), []).append((node, key_node.value, _constructions_for_ancestors(chain, key_node.value)))
+    def walk_function(function: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        chain: list[ast.AST] = []
+        for stmt in function.body: walk_in_function(stmt, function, chain)
+    def walk_in_function(node: ast.AST, enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef, chain: list[ast.AST]) -> None:
+        node_type = type(node)
+        if node_type in leaf_types or node_type is ast.Lambda: return
+        if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
+            walk_function(node)  # type: ignore[arg-type]
+            return
+        if node_type is ast.ClassDef:
+            walk_outer_statements(node.body)  # type: ignore[attr-defined]
+            return
+        chain.append(node)
+        if node_type is ast.Subscript:
+            if type(node.ctx) is ast.Load: record_read(subscripts_by_function, enclosing_function, chain, node, node.value, node.slice)  # type: ignore[attr-defined]
+        elif node_type is ast.Call:
+            func = node.func  # type: ignore[attr-defined]
+            if type(func) is ast.Attribute and func.attr == 'get' and 1 <= len(node.args) <= 2 and not node.keywords:  # type: ignore[attr-defined]
+                record_read(calls_by_function, enclosing_function, chain, node, func.value, node.args[0])  # type: ignore[attr-defined]
+        for child in ast.iter_child_nodes(node):
+            if type(child) not in leaf_types: walk_in_function(child, enclosing_function, chain)
+        chain.pop()
+    def walk_outer_statements(statements: list[ast.stmt]) -> None:
+        stack: list[ast.AST] = list(reversed(statements))
+        while stack:
+            node = stack.pop()
             node_type = type(node)
-            if node_type in leaf_types or node_type is ast.Lambda: return
+            if node_type in leaf_types or node_type is ast.Lambda: continue
             if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
                 walk_function(node)  # type: ignore[arg-type]
-                return
+                continue
             if node_type is ast.ClassDef:
-                walk_outer_statements(node.body)  # type: ignore[attr-defined]
-                return
-            chain.append(node)
-            if node_type is ast.Subscript:
-                if type(node.ctx) is ast.Load: record_read(subscripts_by_function, enclosing_function, chain, node, node.value, node.slice)  # type: ignore[attr-defined]
-            elif node_type is ast.Call:
-                func = node.func  # type: ignore[attr-defined]
-                if type(func) is ast.Attribute and func.attr == 'get' and 1 <= len(node.args) <= 2 and not node.keywords:  # type: ignore[attr-defined]
-                    record_read(calls_by_function, enclosing_function, chain, node, func.value, node.args[0])  # type: ignore[attr-defined]
-            for child in ast.iter_child_nodes(node):
-                if type(child) not in leaf_types: walk_in_function(child, enclosing_function, chain)
-            chain.pop()
-        def walk_outer_statements(statements: list[ast.stmt]) -> None:
-            stack: list[ast.AST] = list(reversed(statements))
-            while stack:
-                node = stack.pop()
-                node_type = type(node)
-                if node_type in leaf_types or node_type is ast.Lambda: continue
-                if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
-                    walk_function(node)  # type: ignore[arg-type]
-                    continue
-                if node_type is ast.ClassDef:
-                    stack.extend(reversed(node.body))  # type: ignore[attr-defined]
-                    continue
-                if (children := [child for child in ast.iter_child_nodes(node) if type(child) not in leaf_types]): stack.extend(reversed(children))
-        walk_outer_statements(parsed_module.module.body)
-        reads_by_function = subscripts_by_function
-        for enclosing_function, call_reads_by_subject in calls_by_function.items():
-            target_reads = reads_by_function.setdefault(enclosing_function, {})
-            for subject_key, entries in call_reads_by_subject.items(): target_reads.setdefault(subject_key, []).extend(entries)
-        for enclosing_function, reads_by_subject in reads_by_function.items(): cls._augment_with_local_flow_and_kwargs(enclosing_function, reads_by_subject)
-        return reads_by_function
-    @classmethod
-    def _augment_with_local_flow_and_kwargs(cls, function: ast.FunctionDef | ast.AsyncFunctionDef, reads_by_subject: dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]) -> None:
-        nested_scopes = NestedScope.members
-        store_counts: dict[str, int] = {}
-        rhs_by_var: dict[str, ast.expr] = {}
-        starstar_calls: dict[str, set[tuple[str, ...]]] = {}
-        def _count_and_collect(node: ast.AST) -> None:
+                stack.extend(reversed(node.body))  # type: ignore[attr-defined]
+                continue
+            if (children := [child for child in ast.iter_child_nodes(node) if type(child) not in leaf_types]): stack.extend(reversed(children))
+    walk_outer_statements(parsed_module.module.body)
+    reads_by_function = subscripts_by_function
+    for enclosing_function, call_reads_by_subject in calls_by_function.items():
+        target_reads = reads_by_function.setdefault(enclosing_function, {})
+        for subject_key, entries in call_reads_by_subject.items(): target_reads.setdefault(subject_key, []).extend(entries)
+    for enclosing_function, reads_by_subject in reads_by_function.items(): _augment_with_local_flow_and_kwargs(enclosing_function, reads_by_subject)
+    return reads_by_function
+
+def _augment_with_local_flow_and_kwargs(function: ast.FunctionDef | ast.AsyncFunctionDef, reads_by_subject: dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]) -> None:
+    nested_scopes = NestedScope.members
+    store_counts: dict[str, int] = {}
+    rhs_by_var: dict[str, ast.expr] = {}
+    starstar_calls: dict[str, set[tuple[str, ...]]] = {}
+    def _count_and_collect(node: ast.AST) -> None:
+        if isinstance(node, nested_scopes): return
+        match node:
+            case ast.Name(id=name, ctx=ast.Store() | ast.Del()): store_counts[name] = store_counts.get(name, 0) + 1
+            case ast.Assign(targets=[ast.Name(id=name)], value=rhs): rhs_by_var[name] = rhs
+            case ast.AnnAssign(target=ast.Name(id=name), value=rhs) if rhs is not None: rhs_by_var[name] = rhs
+            case ast.Assign(targets=[ast.Tuple(elts=lhs) | ast.List(elts=lhs)], value=ast.Tuple(elts=rhs) | ast.List(elts=rhs)) if len(lhs) == len(rhs) and all((isinstance(elt, ast.Name) for elt in lhs)):
+                for target_elt, rhs_elt in zip(lhs, rhs):
+                    assert isinstance(target_elt, ast.Name)
+                    rhs_by_var[target_elt.id] = rhs_elt
+            case ast.Call(func=callee, keywords=keywords):
+                if (parts := ExpressionReference.decoded(callee).attribute_chain):
+                    for splat in CallKeywords.of(keywords).splats: starstar_calls.setdefault(ast.unparse(splat.value), set()).add(parts)
+        for child in ast.iter_child_nodes(node): _count_and_collect(child)
+    for stmt in function.body: _count_and_collect(stmt)
+    single_defs: dict[str, ast.expr] = {name: rhs for name, rhs in rhs_by_var.items() if store_counts.get(name, 0) == 1}
+    var_call_templates: dict[str, set[MappingReadArgument]] = {}
+    var_depends_on: dict[str, set[str]] = {}
+    read_node_to_vars: dict[int, set[str]] = {}
+    var_read_sources: dict[str, set[tuple[str, str]]] = {}
+    if single_defs:
+        read_id_to_source = {id(read_node): (subject, key) for subject, read_list in reads_by_subject.items() for read_node, key, _ in read_list}
+        def _scan_rhs(var_name: str, expr: ast.AST) -> None:
+            if isinstance(expr, nested_scopes): return
+            if (source := read_id_to_source.get(id(expr))) is not None:
+                read_node_to_vars.setdefault(id(expr), set()).add(var_name)
+                var_read_sources.setdefault(var_name, set()).add(source)
+            if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load) and (expr.id in single_defs): var_depends_on.setdefault(var_name, set()).add(expr.id)
+            for child in ast.iter_child_nodes(expr): _scan_rhs(var_name, child)
+        for var_name, rhs in single_defs.items(): _scan_rhs(var_name, rhs)
+        changed = True
+        while changed:
+            changed = False
+            for consumer_var, dep_vars in var_depends_on.items():
+                consumer_sources = var_read_sources.setdefault(consumer_var, set())
+                before = len(consumer_sources)
+                for dep_var in dep_vars: consumer_sources.update(var_read_sources.get(dep_var, ()))
+                if len(consumer_sources) > before: changed = True
+        scalar_vars = frozenset((var_name for var_name, sources in var_read_sources.items() if len(sources) == 1))
+        parents: list[ast.AST] = []
+        def _scan_loads(node: ast.AST) -> None:
             if isinstance(node, nested_scopes): return
-            match node:
-                case ast.Name(id=name, ctx=ast.Store() | ast.Del()): store_counts[name] = store_counts.get(name, 0) + 1
-                case ast.Assign(targets=[ast.Name(id=name)], value=rhs): rhs_by_var[name] = rhs
-                case ast.AnnAssign(target=ast.Name(id=name), value=rhs) if rhs is not None: rhs_by_var[name] = rhs
-                case ast.Assign(targets=[ast.Tuple(elts=lhs) | ast.List(elts=lhs)], value=ast.Tuple(elts=rhs) | ast.List(elts=rhs)) if len(lhs) == len(rhs) and all((isinstance(elt, ast.Name) for elt in lhs)):
-                    for target_elt, rhs_elt in zip(lhs, rhs):
-                        assert isinstance(target_elt, ast.Name)
-                        rhs_by_var[target_elt.id] = rhs_elt
-                case ast.Call(func=callee, keywords=keywords):
-                    if (parts := ExpressionReference.decoded(callee).attribute_chain):
-                        for splat in CallKeywords.of(keywords).splats: starstar_calls.setdefault(ast.unparse(splat.value), set()).add(parts)
-            for child in ast.iter_child_nodes(node): _count_and_collect(child)
-        for stmt in function.body: _count_and_collect(stmt)
-        single_defs: dict[str, ast.expr] = {name: rhs for name, rhs in rhs_by_var.items() if store_counts.get(name, 0) == 1}
-        var_call_templates: dict[str, set[MappingReadArgument]] = {}
-        var_depends_on: dict[str, set[str]] = {}
-        read_node_to_vars: dict[int, set[str]] = {}
-        var_read_sources: dict[str, set[tuple[str, str]]] = {}
-        if single_defs:
-            read_id_to_source = {id(read_node): (subject, key) for subject, read_list in reads_by_subject.items() for read_node, key, _ in read_list}
-            def _scan_rhs(var_name: str, expr: ast.AST) -> None:
-                if isinstance(expr, nested_scopes): return
-                if (source := read_id_to_source.get(id(expr))) is not None:
-                    read_node_to_vars.setdefault(id(expr), set()).add(var_name)
-                    var_read_sources.setdefault(var_name, set()).add(source)
-                if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load) and (expr.id in single_defs): var_depends_on.setdefault(var_name, set()).add(expr.id)
-                for child in ast.iter_child_nodes(expr): _scan_rhs(var_name, child)
-            for var_name, rhs in single_defs.items(): _scan_rhs(var_name, rhs)
-            changed = True
-            while changed:
-                changed = False
-                for consumer_var, dep_vars in var_depends_on.items():
-                    consumer_sources = var_read_sources.setdefault(consumer_var, set())
-                    before = len(consumer_sources)
-                    for dep_var in dep_vars: consumer_sources.update(var_read_sources.get(dep_var, ()))
-                    if len(consumer_sources) > before: changed = True
-            scalar_vars = frozenset((var_name for var_name, sources in var_read_sources.items() if len(sources) == 1))
-            parents: list[ast.AST] = []
-            def _scan_loads(node: ast.AST) -> None:
-                if isinstance(node, nested_scopes): return
-                parents.append(node)
-                try:
-                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in scalar_vars) and (args := cls._constructions_for_ancestors(parents, '')):
-                        var_call_templates.setdefault(node.id, set()).update(args)
-                    for child in ast.iter_child_nodes(node): _scan_loads(child)
-                finally: parents.pop()
-            for stmt in function.body: _scan_loads(stmt)
-            changed = True
-            while changed:
-                changed = False
-                for consumer_var, dep_vars in var_depends_on.items():
-                    if consumer_var not in scalar_vars or not (consumer_templates := var_call_templates.get(consumer_var)): continue
-                    for dep_var in dep_vars:
-                        if dep_var not in scalar_vars: continue
-                        dep_bucket = var_call_templates.setdefault(dep_var, set())
-                        before = len(dep_bucket)
-                        dep_bucket.update(consumer_templates)
-                        if len(dep_bucket) > before: changed = True
-        for subject, read_list in reads_by_subject.items():
-            kw_parts = starstar_calls.get(subject, ())
-            for read_node, key, constructions in read_list:
-                constructions.update((KeywordMappingReadArgument(parts, key, key) for parts in kw_parts))
-                for var_name in read_node_to_vars.get(id(read_node), ()): constructions.update((replace(template, key=key) for template in var_call_templates.get(var_name, ())))
+            parents.append(node)
+            try:
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in scalar_vars) and (args := _constructions_for_ancestors(parents, '')):
+                    var_call_templates.setdefault(node.id, set()).update(args)
+                for child in ast.iter_child_nodes(node): _scan_loads(child)
+            finally: parents.pop()
+        for stmt in function.body: _scan_loads(stmt)
+        changed = True
+        while changed:
+            changed = False
+            for consumer_var, dep_vars in var_depends_on.items():
+                if consumer_var not in scalar_vars or not (consumer_templates := var_call_templates.get(consumer_var)): continue
+                for dep_var in dep_vars:
+                    if dep_var not in scalar_vars: continue
+                    dep_bucket = var_call_templates.setdefault(dep_var, set())
+                    before = len(dep_bucket)
+                    dep_bucket.update(consumer_templates)
+                    if len(dep_bucket) > before: changed = True
+    for subject, read_list in reads_by_subject.items():
+        kw_parts = starstar_calls.get(subject, ())
+        for read_node, key, constructions in read_list:
+            constructions.update((KeywordMappingReadArgument(parts, key, key) for parts in kw_parts))
+            for var_name in read_node_to_vars.get(id(read_node), ()): constructions.update((replace(template, key=key) for template in var_call_templates.get(var_name, ())))
 
 ProjectionOwnerConstructionFrame = declare_record('ProjectionOwnerConstructionFrame', [('constructions', 'set[PresentationAuthorityConstruction]'), ('projection_indices', 'list[int]')], frozen=False)
 
@@ -1767,7 +1765,7 @@ class _ProjectionVisitor:
         self.class_supplement_stack: list[CompactSemanticClassSupplementFrame] = []
         self.active_class_method_frames: list[CompactSemanticClassSupplementFrame] = []
         self._class_supplements: list[SemanticClassSupplement | None] = []
-        self.mapping_reads_by_function = MappingReadProjectionCollector.by_function(parsed_module) if include_presentations else {}
+        self.mapping_reads_by_function = by_function(parsed_module) if include_presentations else {}
     @property
     def current_function_name(self) -> str | None: return self.function_stack[-1] if self.function_stack else None
     @property

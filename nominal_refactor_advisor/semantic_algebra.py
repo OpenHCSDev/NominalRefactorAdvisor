@@ -22,13 +22,6 @@ def ceil_log2_cardinality(cardinality: int) -> int:
     if cardinality < 0: raise ValueError('cardinality must be non-negative')
     return 0 if cardinality <= 1 else (cardinality - 1).bit_length()
 
-class FiniteProjectionModel(ABC, Generic[ObjectT, ValueT]):
-    @property
-    @abstractmethod
-    def semantic_objects(self) -> tuple[ObjectT, ...]: raise NotImplementedError
-    @abstractmethod
-    def project(self, value: ObjectT) -> ValueT: raise NotImplementedError
-
 def projection_groups(objects: Iterable[ObjectT], projection: Callable[[ObjectT], ValueT]) -> tuple[tuple[ValueT, tuple[ObjectT, ...]], ...]:
     buckets: dict[ValueT, list[ObjectT]] = {}
     for item in objects: buckets.setdefault(projection(item), []).append(item)
@@ -42,7 +35,7 @@ class GroupedProjectionPartition(ABC, Generic[ObjectT, ValueT, ProjectionMemberT
     @staticmethod
     @abstractmethod
     def projection_group_member(value: ValueT, members: tuple[ObjectT, ...]) -> ProjectionMemberT: raise NotImplementedError
-CallableProjectionModel = declare_record('CallableProjectionModel', [('objects', 'tuple[ObjectT, ...]'), ('projector', 'Callable[[ObjectT], ValueT]'), ('semantic_objects', 'ClassVar[AliasProperty[tuple[ObjectT, ...]]]', AliasProperty('objects'))], _bases=(FiniteProjectionModel[ObjectT, ValueT],), namespace={'project': lambda self, value: self.projector(value)})
+CallableProjectionModel = declare_record('CallableProjectionModel', [('objects', 'tuple[ObjectT, ...]'), ('projector', 'Callable[[ObjectT], ValueT]'), ('semantic_objects', 'ClassVar[AliasProperty[tuple[ObjectT, ...]]]', AliasProperty('objects'))], _bases=(Generic[ObjectT, ValueT],), namespace={'project': lambda self, value: self.projector(value)})
 RepresentationFiber = declare_record('RepresentationFiber', [('representation_value', 'ValueT'), ('members', 'tuple[ObjectT, ...]')], _bases=(Generic[ObjectT, ValueT],), namespace={'size': property(lambda self: len(self.members)), 'auxiliary_bits': property(lambda self: ceil_log2_cardinality(self.size)), 'is_ambiguous': property(lambda self: self.size > 1)})
 RepresentationFibers: TypeAlias = tuple[RepresentationFiber[ObjectT, ValueT], ...]
 FiberGeometry = declare_record('FiberGeometry', [('fibers', 'RepresentationFibers[ObjectT, ValueT]')], _bases=(GroupedProjectionPartition[ObjectT, ValueT, RepresentationFiber[ObjectT, ValueT]],), namespace={'projection_group_member': staticmethod(lambda value, members: RepresentationFiber(value, members)), 'ambiguous_fibers': property(lambda self: tuple((fiber for fiber in self.fibers if fiber.is_ambiguous))), 'max_fiber_size': property(lambda self: max((fiber.size for fiber in self.fibers), default=0)), 'worst_case_auxiliary_bits': property(lambda self: ceil_log2_cardinality(self.max_fiber_size)), 'adaptive_auxiliary_bits': property(lambda self: tuple(((fiber.representation_value, fiber.auxiliary_bits) for fiber in self.fibers))), 'is_injective': property(lambda self: not self.ambiguous_fibers), 'collision_excess': property(lambda self: sum((max(fiber.size - 1, 0) for fiber in self.fibers)))})

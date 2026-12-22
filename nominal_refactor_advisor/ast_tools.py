@@ -603,38 +603,36 @@ Lazy = declare_member('Lazy', (ModuleAnnotationEvaluationMode,), value='lazy', n
 Stringized = declare_member('Stringized', (ModuleAnnotationEvaluationMode,), value='stringized', native_features=(NativeLanguageFeature(__future__.annotations),), stores_variable_annotations_at_definition=True, annotations_execute_at_declaration=False, dataclass_field_annotation=classmethod(lambda cls, annotation: ast.Constant(value=ast.unparse(annotation))), visit_variable_annotation=classmethod(lambda cls, visitor, node: (visitor.visit_stringized_variable_annotation(node), None)[1]))
 EagerFunctionAnnotationVisitor = declare_member('EagerFunctionAnnotationVisitor', (FunctionAnnotationVisitor,), visit_function_annotations=lambda self, node: (NativeCreationBackend.current().annotation_order().visit_in(self, node), None)[1])
 
-class EagerNameLoadCollector:
-    @classmethod
-    def collect(cls, module: ast.Module, name: str, statements: Iterable[ast.stmt] | None=None) -> tuple[ast.Name, ...]:
-        eager_ann = ModuleAnnotationEvaluationMode.from_module(module).annotations_execute_at_declaration
-        loads: list[ast.Name] = []
-        def walk(node: ast.AST) -> None:
-            if isinstance(node, ast.Name):
-                if node.id == name and isinstance(node.ctx, ast.Load): loads.append(node)
-                return
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for dec in node.decorator_list: walk(dec)
-                for default in (*node.args.defaults, *node.args.kw_defaults):
-                    if default is not None: walk(default)
-                if eager_ann:
-                    for expr in (*[a.annotation for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, node.args.vararg, node.args.kwarg) if a is not None and a.annotation is not None], *declared_annotations(node)):
-                        walk(expr)
-                handled = (node.args, *node.decorator_list, *node.body, *declared_annotations(node))
-                for child in ast.iter_child_nodes(node):
-                    if not any((child is h for h in handled)): walk(child)
-                return
-            if isinstance(node, ast.AnnAssign):
-                walk(node.target)
-                if eager_ann: walk(node.annotation)
-                if node.value is not None: walk(node.value)
-                return
-            if isinstance(node, ast.Lambda):
-                for default in (*node.args.defaults, *node.args.kw_defaults):
-                    if default is not None: walk(default)
-                return
-            for child in ast.iter_child_nodes(node): walk(child)
-        for stmt in (module.body if statements is None else statements): walk(stmt)
-        return tuple(loads)
+def eager_name_load_collector_collect(module: ast.Module, name: str, statements: Iterable[ast.stmt] | None=None) -> tuple[ast.Name, ...]:
+    eager_ann = ModuleAnnotationEvaluationMode.from_module(module).annotations_execute_at_declaration
+    loads: list[ast.Name] = []
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, ast.Name):
+            if node.id == name and isinstance(node.ctx, ast.Load): loads.append(node)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list: walk(dec)
+            for default in (*node.args.defaults, *node.args.kw_defaults):
+                if default is not None: walk(default)
+            if eager_ann:
+                for expr in (*[a.annotation for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, node.args.vararg, node.args.kwarg) if a is not None and a.annotation is not None], *declared_annotations(node)):
+                    walk(expr)
+            handled = (node.args, *node.decorator_list, *node.body, *declared_annotations(node))
+            for child in ast.iter_child_nodes(node):
+                if not any((child is h for h in handled)): walk(child)
+            return
+        if isinstance(node, ast.AnnAssign):
+            walk(node.target)
+            if eager_ann: walk(node.annotation)
+            if node.value is not None: walk(node.value)
+            return
+        if isinstance(node, ast.Lambda):
+            for default in (*node.args.defaults, *node.args.kw_defaults):
+                if default is not None: walk(default)
+            return
+        for child in ast.iter_child_nodes(node): walk(child)
+    for stmt in (module.body if statements is None else statements): walk(stmt)
+    return tuple(loads)
 
 _BuilderCallContext = declare_record('_BuilderCallContext', [('call', 'ast.Call'), ('callee_name', 'str'), ('field_pairs', 'tuple[tuple[str, ast.AST], ...]')])
 AstScopedNode: TypeAlias = ast.AST
@@ -976,7 +974,7 @@ class _FamilySqliteStore[ValueT]:
     def record_many(cls, cache_dir: Path, pairs: Sequence[tuple[str, ValueT]]) -> None:
         if (pending := cls._pending.pop(cls._store_key(cache_dir), None)):
             merged: dict[str, ValueT] = cast(dict[str, ValueT], pending)
-            merged.update({token: value for token, value in pairs})
+            merged.update(dict(pairs))
             cls._write_pairs(cache_dir, list(merged.items()))
             return
         cls._write_pairs(cache_dir, pairs)
@@ -1326,7 +1324,7 @@ class _StableCacheWalk:
         if isinstance(value, (ast.AST, ParsedModule)):
             self.retains_syntax = True
             return ('repr', value_type.__module__, value_type.__qualname__, repr(value))
-        return ('dataclass', value_type.__module__, value_type.__qualname__, tuple(((name, self.normal_form(getattr(value, name))) for name in names))) if (names := (None if isinstance(value, type) else dataclass_field_names(value_type))) is not None else ('dict', tuple(sorted(tuple(((self.normal_form(key), self.normal_form(item)) for key, item in value.items())), key=repr))) if isinstance(value, dict) else (value_type.__name__, tuple(sorted(tuple((self.normal_form(item) for item in value)), key=repr))) if isinstance(value, (set, frozenset)) else ('tuple', tuple((self.normal_form(item) for item in value))) if isinstance(value, tuple) else ('list', tuple((self.normal_form(item) for item in value))) if isinstance(value, list) else ('path', self.text(str(value))) if isinstance(value, Path) else ('enum', value_type.__module__, value_type.__qualname__, value.value) if isinstance(value, Enum) else ('str', value_type.__module__, value_type.__qualname__, self.text(value)) if isinstance(value, str) else value if isinstance(value, (bytes, int, float, bool)) else ('repr', value_type.__module__, value_type.__qualname__, repr(value))
+        return ('dataclass', value_type.__module__, value_type.__qualname__, tuple(((name, self.normal_form(getattr(value, name))) for name in names))) if (names := (None if isinstance(value, type) else dataclass_field_names(value_type))) is not None else ('dict', tuple(sorted(((self.normal_form(key), self.normal_form(item)) for key, item in value.items()), key=repr))) if isinstance(value, dict) else (value_type.__name__, tuple(sorted((self.normal_form(item) for item in value), key=repr))) if isinstance(value, (set, frozenset)) else ('tuple', tuple((self.normal_form(item) for item in value))) if isinstance(value, tuple) else ('list', tuple((self.normal_form(item) for item in value))) if isinstance(value, list) else ('path', self.text(str(value))) if isinstance(value, Path) else ('enum', value_type.__module__, value_type.__qualname__, value.value) if isinstance(value, Enum) else ('str', value_type.__module__, value_type.__qualname__, self.text(value)) if isinstance(value, str) else value if isinstance(value, (bytes, int, float, bool)) else ('repr', value_type.__module__, value_type.__qualname__, repr(value))
 
 def _replace_atomically(path: Path, data: bytes) -> None:
     temp_path = path.with_name(f'.{path.name}.{os.getpid()}.{id(data):x}.tmp')

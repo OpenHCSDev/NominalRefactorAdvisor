@@ -43,7 +43,7 @@ def sibling_uses_repo(sibling: RepositoryQueryIndex) -> str: return sibling.root
 def sibling_uses_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> tuple[SiblingUse, ...]:
     return tuple(sorted(set([*_sibling_uses_subclass_rows(sibling, targets), *_sibling_uses_reference_rows(sibling, targets), *_sibling_uses_typed_receiver_rows(sibling, targets), *_sibling_uses_super_call_rows(sibling, targets), *_sibling_uses_keyword_rows(sibling, targets)]), key=lambda row: (row.target, row.location, row.kind)))
 
-def sibling_uses_untyped_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> tuple[SiblingUse, ...]: return tuple(sorted(set(list(_sibling_uses_untyped_receiver_rows(sibling, targets))), key=lambda row: (row.target, row.location, row.kind)))
+def sibling_uses_untyped_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> tuple[SiblingUse, ...]: return tuple(sorted(set(_sibling_uses_untyped_receiver_rows(sibling, targets)), key=lambda row: (row.target, row.location, row.kind)))
 
 def _sibling_uses_row(sibling: RepositoryQueryIndex, *, location: str, target: ForeignTarget, kind: str, scope: str, expr: str) -> SiblingUse: return SiblingUse(location=location, repo=sibling_uses_repo(sibling), target=target.label, kind=kind, scope=scope, expr=expr)
 

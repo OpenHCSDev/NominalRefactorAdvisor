@@ -44,8 +44,7 @@ def _type_checking_guards(parsed: ParsedModule, references: tuple[TypeCheckingGu
 
 def _branch_always_exits(stmts: Sequence[ast.stmt]) -> bool:
     if not stmts: return False
-    if isinstance(stmts[-1], (ast.Return, ast.Raise, ast.Break, ast.Continue)): return True
-    return False
+    return bool(isinstance(stmts[-1], (ast.Return, ast.Raise, ast.Break, ast.Continue)))
 
 def _scope_qualname(parents: AstParentIndex, node: ast.AST) -> str:
     parts: list[str] = []

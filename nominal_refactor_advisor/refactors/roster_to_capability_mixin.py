@@ -228,7 +228,7 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         tree = module.module
         roster_name = roster.name
         roster_stmt = roster.statement
-        parent_by_id: dict[int, ast.AST] = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         qualname_set_defs: dict[str, tuple[ast.stmt, str, ast.expr]] = {}
         name_uses_by_id: dict[str, list[ast.Name]] = defaultdict(list)
         for _node in ast.walk(tree):

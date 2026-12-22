@@ -11,9 +11,9 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     SingleEvidenceSiteFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.semantic_descent import (
-    MappingReadProjectionCollector,
     SemanticDescentGraphCacheIdentity,
     build_semantic_descent_graph,
+    by_function,
 )
 
 
@@ -71,7 +71,7 @@ def test_mapping_read_by_function_avoids_syntax_index_and_matches_reads(tmp_path
         encoding="utf-8",
     )
     parsed = parse_python_module_roots((tmp_path,))[0]
-    reads = MappingReadProjectionCollector.by_function(parsed)
+    reads = by_function(parsed)
     assert "syntax_index" not in vars(parsed)
 
     keys_by_fn_name = {

@@ -2177,7 +2177,7 @@ class NativePythonCompilation(SourceLineSegmentAuthority):
         namespace = function.__globals__
         backend = NativeCreationBackend.current()
         for key in namespace: backend.require_dictionary_key(key)
-        if (module_file := (namespace['__file__'] if '__file__' in namespace else None)) is not None and type(module_file) is not str: raise ValueError('Python source path requires an exact native string')
+        if (module_file := (namespace.get('__file__', None))) is not None and type(module_file) is not str: raise ValueError('Python source path requires an exact native string')
         filename = function.__code__.co_filename
         paths = dict.fromkeys((filename,) if module_file is None else (filename, module_file))
         matches = []

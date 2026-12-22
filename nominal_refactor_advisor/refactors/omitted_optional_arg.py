@@ -177,8 +177,7 @@ def _none_narrowed_binding(test: ast.expr, *, on_true: bool) -> tuple[str | None
 
 def _block_always_exits(body: Sequence[ast.stmt]) -> bool:
     if not body: return False
-    if isinstance(body[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break)): return True
-    return False
+    return bool(isinstance(body[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break)))
 
 def _header_calls(stmt: ast.stmt) -> list[ast.Call]:
     match stmt:

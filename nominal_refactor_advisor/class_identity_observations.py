@@ -293,7 +293,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     def _class_origins(cls, node: ast.ClassDef, names: QualifiedNames) -> tuple[str, ...]: return tuple((names.qualified(origin) for origin in (*node.bases, *(keyword.value for keyword in node.keywords if keyword.arg == 'metaclass'))))
     @classmethod
     def declared_class(cls, node: ast.ClassDef, names: QualifiedNames, top_level: bool, *, check_writes_name: bool=True, writes_name_override: bool | None=None) -> DeclaredClass:
-        methods = [statement for statement in FunctionDefinition.within(node.body)]
+        methods = list(FunctionDefinition.within(node.body))
         return DeclaredClass(name=node.name, line=node.lineno, base_names=tuple((name for base in node.bases if (name := cls.base_name(base)))), keywords=cls._class_keywords(node), consumed_keywords=tuple((argument.arg for method in methods if method.name == cls.SUBCLASS_HOOK for argument in (*method.args.posonlyargs[1:], *method.args.args[1:], *method.args.kwonlyargs))), slots=tuple((statement.target.id for statement, _bare in StatementValues.keyed(((statement, statement) for statement in node.body if isinstance(statement, ast.AnnAssign))).bare if isinstance(statement.target, ast.Name) and ClassVar.__name__ in ast.unparse(statement.annotation))), constants=tuple(cls.constants(node)), instance_attributes=tuple(sorted(set(cls.instance_attributes(node, methods)))), lookups=tuple((method.name for method in methods if cls.is_lookup(method, node.name))), enumerators=tuple((method.name for method in methods if cls.is_enumerator(method, node.name))), unnamed_keywords=tuple((keyword.name for keyword in CallKeywords.of(node.keywords).named if isinstance(keyword.value, ast.Constant) and keyword.value.value is None)), defines=cls._class_defines(node, methods), top_level=top_level, decorators=tuple((names.qualified(decorator) for decorator in node.decorator_list)), origins=cls._class_origins(node, names), writes_name=writes_name_override if writes_name_override is not None else cls.writes_name(node) if check_writes_name else False, class_constants=tuple(cls.class_constants(node)), stored_keywords=tuple(cls.stored_keywords(methods)))
     @classmethod
     def base_name(cls, base: ast.expr) -> str:
@@ -359,7 +359,7 @@ class InstalledDeclaredIdentityFamily(DeclaredIdentityFamily):
         declared: list[DeclaredClass] = []
         for _node in parsed_module.module.body:
             if isinstance(_node, ast.ClassDef):
-                methods = [member for member in FunctionDefinition.within(_node.body)]
+                methods = list(FunctionDefinition.within(_node.body))
                 declared.append(DeclaredClass(name=_node.name, line=_node.lineno, base_names=(), keywords=DeclaredIdentityFamily._class_keywords(_node), consumed_keywords=(), slots=(), constants=tuple(DeclaredIdentityFamily.constants(_node)), instance_attributes=(), lookups=(), defines=DeclaredIdentityFamily._class_defines(_node, methods), top_level=True, decorators=tuple((_names.qualified(decorator) for decorator in _node.decorator_list)), origins=DeclaredIdentityFamily._class_origins(_node, _names), writes_name=DeclaredIdentityFamily.writes_name(_node) if _has_name_attr else False))
         classes = declared
         renamed: tuple[str, ...] = ()
