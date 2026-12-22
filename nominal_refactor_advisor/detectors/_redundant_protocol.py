@@ -12,7 +12,7 @@ from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.collapse_mixin import _base_simple_name, _declares_open_extension_attr
-from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AnyReferenceFinder, _ContractBodyInspector, _ThinModuleStatementProbe, _StructuralSatisfierIndex, _TopLevelClassCollector, _is_protocol_class, _minimal_inheritance_roots, _mro_member_sets_for_class, _structural_satisfiers, evaluate_collapse_protocol_finding, CollapseProtocolOperation
+from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AnyReferenceFinder, _ContractBodyInspector, _StructuralSatisfierIndex, _is_protocol_class, _is_thin_module_boilerplate, _minimal_inheritance_roots, _mro_member_sets_for_class, _structural_satisfiers, evaluate_collapse_protocol_finding, CollapseProtocolOperation
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -24,14 +24,13 @@ ProtocolDeclRecord = declare_record('ProtocolDeclRecord', [('qualname', 'str'), 
 RedundantProtocolModuleProjection = declare_record('RedundantProtocolModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test', 'bool'), ('imported_modules', 'frozenset[str]'), ('imported_names_by_module', 'tuple[tuple[str, frozenset[str]], ...]'), ('bare_imported_modules', 'frozenset[str]'), ('referenced_names', 'frozenset[str]'), ('protocols', 'tuple[ProtocolDeclRecord, ...]')], _bases=(FastSlottedState,), slots=True)
 
 def _module_name_and_import_collector(_root, module_name: str):
-    _module_name = module_name
     (imported_modules): set[str] = set()
     (bare_imported_modules): set[str] = set()
     (imported_names): dict[str, set[str]] = {}
     (referenced_names): set[str] = set()
     def _resolve_relative(node: ast.ImportFrom) -> str:
         if node.level == 0: return node.module or ''
-        parts = _module_name.split('.')
+        parts = module_name.split('.')
         prefix = parts[:-node.level] if node.level <= len(parts) else []
         return '.'.join([*prefix, node.module]) if node.module else '.'.join(prefix)
     def _visit(_node):
@@ -57,16 +56,15 @@ def _module_name_and_import_collector(_root, module_name: str):
 
 def _subscript_base_name_probe(_node: ast.AST):
     value = ''
-    match _node:
-        case ast.Subscript(): value = _base_simple_name(_node.value)
+    if isinstance(_node, ast.Subscript): value = _base_simple_name(_node.value)
     return value
 
 def _class_is_direct_protocol(node: ast.ClassDef) -> bool: return any((_base_simple_name(base) == _PROTOCOL_BASE_NAME for base in node.bases))
 
 def _module_only_declares_protocols(tree_mod: ast.Module, file_path: str) -> bool:
-    if Path(file_path).name in _PROTECTED_FILENAMES or not (top_classes := _TopLevelClassCollector.in_module(tree_mod)) or (not all((_class_is_direct_protocol(c) for c in top_classes))): return False
+    if Path(file_path).name in _PROTECTED_FILENAMES or not (top_classes := [s for s in tree_mod.body if isinstance(s, ast.ClassDef)]) or (not all((_class_is_direct_protocol(c) for c in top_classes))): return False
     class_ids = frozenset((id(c) for c in top_classes))
-    return all((not not _ThinModuleStatementProbe.is_boilerplate(stmt) for stmt in tree_mod.body if not id(stmt) in class_ids))
+    return all((_is_thin_module_boilerplate(stmt) for stmt in tree_mod.body if id(stmt) not in class_ids))
 
 class RedundantProtocolModuleFamily(AstFreeCollectedFamily[RedundantProtocolModuleProjection]):
     item_type = RedundantProtocolModuleProjection
@@ -77,7 +75,7 @@ class RedundantProtocolModuleFamily(AstFreeCollectedFamily[RedundantProtocolModu
         all_excluded = _AllExportFinder.in_module(tree_mod).excluded_ids()
         thin_module = _module_only_declares_protocols(tree_mod, parsed_module.file_path)
         protocols: list[ProtocolDeclRecord] = []
-        for cls_node in _TopLevelClassCollector.in_module(tree_mod):
+        for cls_node in (s for s in tree_mod.body if isinstance(s, ast.ClassDef)):
             if not _class_is_direct_protocol(cls_node): continue
             inspector = _ContractBodyInspector.inspect(cls_node)
             ref_finder = _AnyReferenceFinder(cls_node.name, all_excluded | {id(cls_node)})

@@ -7,8 +7,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, ScanCache
 from nominal_refactor_advisor.carrier_collapse import ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
-from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassHeader, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.refactors.carrier_collapse import CarrierCollapseOperationABC, CollapseClosedParameterConveyorOperation, CollapseDeclaredCarrierExpansionOperation
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.models import ParameterThreadMetrics, RefactorFinding
@@ -27,12 +26,6 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.refactor_concepts import SemanticCarrierConcept
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
-
-@ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
-def _focused_carrier_class_indexes(all_modules: ParsedModuleSet) -> tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex, CompactClassReferenceResolver, CompactRepositoryPublicExposureIndex, dict[str, CompactModuleClassHeader]]:
-    headers = CompactModuleClassHeader.from_modules(all_modules.modules)
-    class_index = CompactClassFamilyIndex.from_modules(all_modules.modules)
-    return (headers, class_index, CompactClassReferenceResolver.from_index(headers, class_index), CompactRepositoryPublicExposureIndex(headers), UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(headers, lambda projection: projection.module_name))
 
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
 def _cached_focused_product_flow_modules(modules: ParsedModuleSet, target_names: frozenset[str], include_return_factories: bool) -> tuple[ParsedModule, ...]:

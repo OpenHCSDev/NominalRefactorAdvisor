@@ -59,15 +59,7 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
     @json_report_property()
     def moved_symbol_names(self) -> tuple[str, ...]: return self.selection.symbol_qualnames
     @json_report_property()
-    def derived_symbol_names(self) -> tuple[str, ...]:
-        requested_names = frozenset(self.requested_symbol_names)
-        return tuple((name for name in self.moved_symbol_names if name not in requested_names))
-    @json_report_property()
-    def requested_symbol_count(self) -> int: return len(self.requested_symbol_names)
-    @json_report_property()
     def moved_symbol_count(self) -> int: return len(self.moved_symbol_names)
-    @json_report_property()
-    def derived_symbol_count(self) -> int: return len(self.derived_symbol_names)
     @json_report_property()
     def closure_within_budget(self) -> bool: return self.maximum_moved_symbol_count is None or self.moved_symbol_count <= self.maximum_moved_symbol_count
     @property
@@ -78,15 +70,8 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
     def imported_dependency_names(self) -> tuple[str, ...]: return (*(dependency.name for dependency in self.destination_import_dependencies), *(dependency.name for dependency in self.source_local_dependencies))
     @json_report_property()
     def import_sources(self) -> tuple[str, ...]: return tuple(dict.fromkeys((*(dependency.source for dependency in self.destination_import_dependencies), *(dependency.destination_import_source for dependency in self.source_local_dependencies))))
-    @property
-    def has_destination_imports(self) -> bool: return bool(self.destination_import_dependencies or self.source_local_dependencies)
-    @json_report_property()
-    def source_import_removal_names(self) -> tuple[str, ...]: return tuple((dependency.name for dependency in self.source_removal_dependencies))
     @json_report_property()
     def is_clean(self) -> bool: return self.closure_within_budget and (not any((obstacle.is_present for obstacle in self.obstacles)))
-    def obstacle_details(self, kind: ModuleMoveObstacleKind) -> tuple[str, ...]: return tuple((detail for obstacle in self.obstacles if obstacle.kind is kind for detail in obstacle.details))
-    @json_report_property()
-    def annotation_evaluation_is_preserved(self) -> bool: return not self.obstacle_details(ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE)
     @property
     def needs(self) -> tuple[NeededInput, ...]:
         if self.is_clean: return ()
@@ -102,5 +87,3 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
         parts.extend((obstacle.message for obstacle in self.obstacles if obstacle.is_present))
         if not self.closure_within_budget: parts.append(f'closure budget exceeded={self.moved_symbol_count}>{self.maximum_moved_symbol_count}')
         return '; '.join(parts)
-    @json_report_property(flattened=True)
-    def obstacle_details_by_kind(self) -> dict[ModuleMoveObstacleKind, tuple[str, ...]]: return {kind: self.obstacle_details(kind) for kind in ModuleMoveObstacleKind}

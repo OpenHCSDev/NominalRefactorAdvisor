@@ -70,21 +70,19 @@ class _LazyParsedModuleAstMap(Mapping[str, ast.Module]):
     def __len__(self) -> int: return len(self._by_path)
 
 def _runtime_statement_edges_visitor(_roots: Iterable[ast.AST], graph: SourceModuleImportGraph, source_file: SourceFileDigest):
-    _graph = graph
-    _source_file = source_file
     _importer = source_file.module_name
     _ancestors = _strict_ancestor_packages(_importer)
     edges: set[str] = set()
     for _node in _roots:
         match _node:
             case ast.Import():
-                for alias in _node.names: edges.update(_graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=alias.name))
+                for alias in _node.names: edges.update(graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=alias.name))
             case ast.ImportFrom():
-                if (resolved_module := _source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)) is None: continue
-                known = _graph.known_module_names
+                if (resolved_module := source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)) is None: continue
+                known = graph.known_module_names
                 for alias in _node.names:
                     submodule_target = f'{resolved_module}.{alias.name}' if alias.name != '*' else ''
-                    edges.update(_graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=submodule_target if submodule_target and submodule_target in known else resolved_module))
+                    edges.update(graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=submodule_target if submodule_target and submodule_target in known else resolved_module))
     return edges
 IntroducedImportCycle = declare_record('IntroducedImportCycle', [('importer', 'str'), ('file_path', 'str'), ('lineno', 'int'), ('cycle', 'tuple[str, ...]')], namespace={'summary': lambda self: f"{self.file_path}:{self.lineno}: {' -> '.join(self.cycle)}"})
 

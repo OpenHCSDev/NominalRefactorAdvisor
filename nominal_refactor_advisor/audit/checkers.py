@@ -25,37 +25,7 @@ class CheckerSite(Site):
     message: str
     def text(self) -> str: return f'{super().text()} ({self.message})'
 
-class SideCounts(Compared[P]):
-    @classmethod
-    def measured(cls, found: dict[type[Side], Counter[str]], changed: set[str]) -> list[str]: return sorted(changed)
-    @classmethod
-    def taken(cls, results: list) -> dict[type[Side], list[CheckerSite]]:
-        found: dict[type[Side], list[CheckerSite]] = {side: [] for side in Side.sides()}
-        for side, sites in results: found[side].extend(sites)
-        return found
-    @classmethod
-    def combine(cls, results: list, repo: P, base: str, head: str, changed: set[str], root: str) -> tuple[Counts, Counts]:
-        found = {side: Counter((site.path for site in sites)) for side, sites in cls.taken(results).items()}
-        subjects = cls.measured(found, changed)
-        def counts(side: type[Side]) -> Counts: return {cls.at(subject): found[side][subject] for subject in subjects}
-        return (counts(BaseSide), counts(HeadSide))
-    @classmethod
-    def grown_sites(cls, results: list, delta: Counts, changed: ChangedPaths) -> dict[MeasureCount, list[Site]]:
-        taken = cls.taken(results)
-        grown: dict[MeasureCount, list[Site]] = {}
-        for key, change in delta.items():
-            if change > 0 and cls.owns(key):
-                subject = typing.cast(FileCount, key).path
-                left = Counter((site.message for site in taken[BaseSide] if changed.at_head(site.path) == subject))
-                added: list[Site] = []
-                for site in taken[HeadSide]:
-                    if site.path == subject:
-                        if left[site.message]: left[site.message] -= 1
-                        else: added.append(site)
-                grown[key] = added
-        return grown
-
-class CheckedRevision(SideCounts):
+class CheckedRevision(Compared[P]):
     # One output line per finding, with its path, and its line and message where it reports them.
     finding: typing.ClassVar[re.Pattern[str]]
     @staticmethod
@@ -98,6 +68,34 @@ class CheckedRevision(SideCounts):
     def site(cls, path: str, match: re.Match[str]) -> CheckerSite: return CheckerSite(path, int(match["line"]), match["message"])
     @classmethod
     def parts(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Callable[[], object], ...]: return tuple((partial(cls.findings, repo, ref, head, root, batch, side) for side in Side.sides() for ref in (side.ref(base, head),) for batch in cls.batches(sorted(changed & repo.python_paths(ref, root))) if batch))
+    @classmethod
+    def measured(cls, found: dict[type[Side], Counter[str]], changed: set[str]) -> list[str]: return sorted(changed)
+    @classmethod
+    def taken(cls, results: list) -> dict[type[Side], list[CheckerSite]]:
+        found: dict[type[Side], list[CheckerSite]] = {side: [] for side in Side.sides()}
+        for side, sites in results: found[side].extend(sites)
+        return found
+    @classmethod
+    def combine(cls, results: list, repo: P, base: str, head: str, changed: set[str], root: str) -> tuple[Counts, Counts]:
+        found = {side: Counter((site.path for site in sites)) for side, sites in cls.taken(results).items()}
+        subjects = cls.measured(found, changed)
+        def counts(side: type[Side]) -> Counts: return {cls.at(subject): found[side][subject] for subject in subjects}
+        return (counts(BaseSide), counts(HeadSide))
+    @classmethod
+    def grown_sites(cls, results: list, delta: Counts, changed: ChangedPaths) -> dict[MeasureCount, list[Site]]:
+        taken = cls.taken(results)
+        grown: dict[MeasureCount, list[Site]] = {}
+        for key, change in delta.items():
+            if change > 0 and cls.owns(key):
+                subject = typing.cast(FileCount, key).path
+                left = Counter((site.message for site in taken[BaseSide] if changed.at_head(site.path) == subject))
+                added: list[Site] = []
+                for site in taken[HeadSide]:
+                    if site.path == subject:
+                        if left[site.message]: left[site.message] -= 1
+                        else: added.append(site)
+                grown[key] = added
+        return grown
 
 class Unformatted(Advisory, CheckedRevision):
     finding = re.compile(r"^would reformat (?P<path>.+)$", re.MULTILINE)

@@ -29,19 +29,11 @@ class SemanticRoleIdentityToken(StrEnum):
     @classmethod
     def identity_axis_values(cls) -> frozenset[str]: return frozenset((token.value for token in (cls.FAMILY_TOKEN, cls.KIND_TOKEN, cls.KEY_TOKEN, cls.MODE_TOKEN, cls.NAME_TOKEN, cls.ROLE_TOKEN, cls.TYPE_TOKEN)))
     @classmethod
-    def bridge_axis_source_values(cls) -> frozenset[str]: return frozenset((token.value for token in (cls.FORMAT_TOKEN, cls.KIND_TOKEN, cls.MODE_TOKEN, cls.TYPE_TOKEN)))
-    @classmethod
     def string_identifier_values(cls) -> frozenset[str]: return frozenset((token.value for token in (cls.ID_TOKEN, cls.KEY_TOKEN, cls.NAME_TOKEN)))
     @classmethod
     def pluralized_string_identifier_values(cls) -> frozenset[str]:
         values = cls.string_identifier_values()
         return frozenset((*values, *(f'{value}s' for value in values)))
-    @classmethod
-    def relation_comparison_axis_values(cls) -> frozenset[str]: return frozenset((token.value for token in (cls.FAMILY_TOKEN, cls.KEY_TOKEN, cls.TYPE_TOKEN)))
-    @classmethod
-    def semantic_suffix_only_values(cls) -> frozenset[str]: return frozenset((token.value for token in (cls.FAMILY_TOKEN, cls.ID_TOKEN, cls.ROLE_TOKEN)))
-    @classmethod
-    def semantic_extra_keyword_values(cls) -> frozenset[str]: return frozenset((token.value for token in (cls.MODE_TOKEN, cls.NAME_TOKEN, cls.TYPE_TOKEN)))
 
 def is_identity_name(name: str) -> bool: return (normalized := name.lower()) in SemanticRoleIdentityToken.inheritance_identity_attr_names() or any((normalized.endswith(f'_{suffix}') for suffix in SemanticRoleIdentityToken.inheritance_identity_attr_suffixes()))
 

@@ -64,5 +64,3 @@ class MemberReaderIndex:
         if len(cleaned) > 3: names_preview += f' (+{len(cleaned) - 3} more)'
         return f'All {len(external_mods)} external caller module(s) of {names_preview} live in {pkgs_preview} (outside `{owner_pkg or owner_module}`) — relocate the field/method there rather than {local_fix_label}.'
 
-def format_member_relocation_hint(member_names: Sequence[str], owner_module: str, modules: Sequence[ParsedModule], *, local_fix_label: str) -> str:
-    return MemberReaderIndex.from_modules_for_names(modules, frozenset((name for name in member_names if name and (not name.startswith('_'))))).relocation_hint_for_members(member_names, owner_module, local_fix_label=local_fix_label)

@@ -1,26 +1,19 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
-import dis
 import hashlib
-import json
-import sys
-import threading
-import types
-from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import ClassVar, Generic, TypeVar
+from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference, FunctionDefVisitorMixin
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.cache_checkout import checkout_relative_path, checkout_relative_paths, inferred_checkout_roots
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
-
-def _digest_json(payload: object, *, hex_chars: int=16) -> str: return hashlib.blake2s(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode(), digest_size=hex_chars // 2).hexdigest()
 
 def _terminal_name(expr: ast.expr) -> str | None: return ExpressionReference.decoded(expr).terminal_name
 
@@ -36,26 +29,16 @@ _TrackedUsageUnit = declare_member('_TrackedUsageUnit', collect_used_key=classme
 class DeclarationUnit(Case):
     @classmethod
     def key(cls, qualified: str) -> str: return f'{cls.value}:{qualified}'
-    @classmethod
-    def of_key(cls, key: str) -> type[DeclarationUnit]:
-        kind, _sep, _rest = key.partition(':')
-        return cls.of(kind)
     @staticmethod
     def qualified(key: str) -> str:
         _kind, _sep, rest = key.partition(':')
         return rest
-    @classmethod
-    def collect_used_key(cls, key: str, target: list[str]) -> None: del key, target
-    @classmethod
-    def signature_multiplicity(cls, raw_count: int) -> int: return 1
     @classmethod
     def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
         acc.has_non_function_change = True
         if qualified:
             acc.interface_names.add(qualified.split('.', 1)[0])
             acc.interface_names.add(qualified.rsplit('.', 1)[-1])
-    @classmethod
-    def is_selected_by_reads(cls, key: str, qualified: str, path: str, reads: BuildReads) -> bool: return False
 
 class FunctionUnit(_TrackedUsageUnit, DeclarationUnit):
     value = 'function'
@@ -74,8 +57,6 @@ class BindingUnit(DeclarationUnit):
     def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
         super().classify_delta(qualified, acc, unannotated_pool)
         acc.top_level.add(qualified.split('.', 1)[0])
-    @classmethod
-    def is_selected_by_reads(cls, key: str, qualified: str, path: str, reads: BuildReads) -> bool: return qualified in reads.names
 
 class ClassHeaderUnit(_TrackedUsageUnit, DeclarationUnit):
     value = 'class_header'
@@ -84,32 +65,24 @@ class ClassHeaderUnit(_TrackedUsageUnit, DeclarationUnit):
         super().classify_delta(qualified, acc, unannotated_pool)
         acc.classes.add(qualified)
         acc.top_level.add(qualified.split('.', 1)[0])
-    @classmethod
-    def is_selected_by_reads(cls, key: str, qualified: str, path: str, reads: BuildReads) -> bool: return key in reads.used or qualified.rsplit('.', 1)[-1] in reads.names
 
 class _ClassMemberDeclarationUnit(_TrackedUsageUnit, DeclarationUnit):
-    @staticmethod
-    def _owner_is_used(qualified: str, reads: BuildReads) -> bool: return ClassHeaderUnit.key((owner := qualified.rpartition('.')[0])) in reads.used or owner in reads.names
     @classmethod
     def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
         super().classify_delta(qualified, acc, unannotated_pool)
         if '.' in qualified: acc.classes.add(qualified.rsplit('.', 1)[0])
         acc.members.add(qualified.rsplit('.', 1)[-1])
-MemberUnit = declare_member('MemberUnit', (_ClassMemberDeclarationUnit,), value='member', is_selected_by_reads=classmethod(lambda cls, key, qualified, path, reads: cls._owner_is_used(qualified, reads) and qualified.rsplit('.', 1)[-1] in reads.names))
-FieldUnit = declare_member('FieldUnit', (_ClassMemberDeclarationUnit,), value='field', is_selected_by_reads=classmethod(lambda cls, key, qualified, path, reads: cls._owner_is_used(qualified, reads)))
+MemberUnit = declare_member('MemberUnit', (_ClassMemberDeclarationUnit,), value='member')
+FieldUnit = declare_member('FieldUnit', (_ClassMemberDeclarationUnit,), value='field')
 FamilyUnit = declare_member('FamilyUnit', (_TrackedUsageUnit, DeclarationUnit), value='family')
 
 class SideEffectUnit(DeclarationUnit):
     value = 'side_effect'
     @classmethod
-    def signature_multiplicity(cls, raw_count: int) -> int: return raw_count
-    @classmethod
     def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
         super().classify_delta(qualified, acc, unannotated_pool)
         acc.has_side_effect = True
-    @classmethod
-    def is_selected_by_reads(cls, key: str, qualified: str, path: str, reads: BuildReads) -> bool: return path in reads.imported
-WholeModuleUnit = declare_member('WholeModuleUnit', (DeclarationUnit,), value='whole_module', is_selected_by_reads=classmethod(lambda cls, key, qualified, path, reads: reads.dynamic))
+WholeModuleUnit = declare_member('WholeModuleUnit', (DeclarationUnit,), value='whole_module')
 
 @dataclass(frozen=True)
 class ModuleDeclarationUnits:
@@ -134,7 +107,6 @@ class ModuleDeclarationUnits:
     def from_parsed_module(cls, module: ParsedModule) -> ModuleDeclarationUnits: return cls.from_ast(module.module_name, module.module)
     @classmethod
     def from_source(cls, module_name: str, source: str) -> ModuleDeclarationUnits: return cls.from_ast(module_name, ast.parse(source))
-    def unit_digest(self, key: str) -> str | None: return self.units.get(key)
     def resolved_internal_imports(self, known_modules: frozenset[str]) -> frozenset[str]:
         targets: set[str] = set()
         for imported in self.imported:
@@ -209,7 +181,7 @@ def _class_body_unit_collector(module_collector: _ModuleUnitCollector, qualified
             return
         for name in names: module_collector.bind_node(unit_kind.key(f'{qualified}.{name}'), node)
     def _generic_visit(node: ast.AST) -> None: module_collector.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-    def _visit(_node):
+    for _node in body:
         match _node:
             case ast.FunctionDef() as node: module_collector._record_function(node, f'{qualified}.')
             case ast.ClassDef() as node:
@@ -222,86 +194,6 @@ def _class_body_unit_collector(module_collector: _ModuleUnitCollector, qualified
                 if node is not docstring_stmt: module_collector.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
             case ast.AsyncFunctionDef() as node: module_collector._record_function(node, f'{qualified}.')
             case _: _generic_visit(_node)
-    for stmt in body: _visit(stmt)
-
-@dataclass(frozen=True)
-class ModuleUnitDelta:
-    module_name: str
-    added_units: frozenset[str]
-    removed_units: frozenset[str]
-    changed_units: frozenset[str]
-    changed_unannotated_functions: frozenset[str]
-    changed_classes: frozenset[str]
-    changed_member_names: frozenset[str]
-    changed_top_level_names: frozenset[str]
-    interface_changed_names: frozenset[str]
-    has_side_effect_change: bool
-    has_non_function_change: bool
-    @classmethod
-    def between(cls, module_name: str, base: ModuleDeclarationUnits, head: ModuleDeclarationUnits) -> ModuleUnitDelta:
-        base_units = base.units
-        head_units = head.units
-        base_keys = frozenset(base_units)
-        head_keys = frozenset(head_units)
-        added = head_keys - base_keys
-        removed = base_keys - head_keys
-        changed = frozenset((key for key in base_keys & head_keys if base_units[key] != head_units[key]))
-        unannotated_pool = base.unannotated_functions | head.unannotated_functions
-        acc = _ModuleDeltaAccumulator()
-        for key in added | removed | changed: DeclarationUnit.of_key(key).classify_delta(DeclarationUnit.qualified(key), acc, unannotated_pool)
-        return cls(module_name=module_name, added_units=added, removed_units=removed, changed_units=changed, changed_unannotated_functions=frozenset(acc.changed_unannotated), changed_classes=frozenset(acc.classes), changed_member_names=frozenset(acc.members), changed_top_level_names=frozenset(acc.top_level), interface_changed_names=frozenset(acc.interface_names), has_side_effect_change=acc.has_side_effect, has_non_function_change=acc.has_non_function_change)
-    @property
-    def all_touched_units(self) -> frozenset[str]: return self.added_units | self.removed_units | self.changed_units
-    @property
-    def is_annotated_body_only(self) -> bool: return bool(self.all_touched_units and (not self.changed_unannotated_functions) and (not self.has_non_function_change))
-
-@dataclass(frozen=True)
-class RepositoryUnitDelta:
-    changed_modules: frozenset[str]
-    added_modules: frozenset[str]
-    removed_modules: frozenset[str]
-    module_deltas: Mapping[str, ModuleUnitDelta]
-    compiler_interface_changed: frozenset[str] | None = None
-    @classmethod
-    def from_module_sets(cls, base_modules: ParsedModuleSet, head_modules: ParsedModuleSet, *, changed_module_names: Iterable[str] | None=None, compiler_interface_changed: Iterable[str] | None=None) -> RepositoryUnitDelta:
-        base_by_name = {module.module_name: module for module in base_modules}
-        head_by_name = {module.module_name: module for module in head_modules}
-        candidates = frozenset(base_by_name) ^ frozenset(head_by_name) | frozenset((name for name in frozenset(base_by_name) & frozenset(head_by_name) if base_by_name[name].source_signature != head_by_name[name].source_signature)) if changed_module_names is None else frozenset(changed_module_names)
-        added = frozenset((name for name in candidates if name in head_by_name and name not in base_by_name))
-        removed = frozenset((name for name in candidates if name in base_by_name and name not in head_by_name))
-        deltas: dict[str, ModuleUnitDelta] = {}
-        for name in sorted(candidates):
-            base_mod = base_by_name.get(name)
-            head_mod = head_by_name.get(name)
-            deltas[name] = ModuleUnitDelta.between(name, ModuleDeclarationUnits.empty(name) if base_mod is None else ModuleDeclarationUnits.from_parsed_module(base_mod), ModuleDeclarationUnits.empty(name) if head_mod is None else ModuleDeclarationUnits.from_parsed_module(head_mod))
-        return cls(changed_modules=candidates, added_modules=added, removed_modules=removed, module_deltas=deltas, compiler_interface_changed=None if compiler_interface_changed is None else frozenset(compiler_interface_changed))
-    @property
-    def interface_changed_modules(self) -> frozenset[str]:
-        ast_changed = frozenset((name for name, delta in self.module_deltas.items() if name in self.added_modules or name in self.removed_modules or (not delta.is_annotated_body_only)))
-        return ast_changed if self.compiler_interface_changed is None else ast_changed | self.compiler_interface_changed
-    @property
-    def changed_classes(self) -> frozenset[str]: return frozenset((cls_name for delta in self.module_deltas.values() for cls_name in delta.changed_classes))
-    @property
-    def changed_member_names(self) -> frozenset[str]: return frozenset((member for delta in self.module_deltas.values() for member in delta.changed_member_names))
-    @property
-    def interface_changed_names(self) -> frozenset[str]: return frozenset((symbol for delta in self.module_deltas.values() for symbol in delta.interface_changed_names))
-
-@dataclass(frozen=True)
-class DependencyInvalidationPlan:
-    changed_modules: frozenset[str]
-    direct_importers: frozenset[str]
-    transitive_importers: frozenset[str]
-    family_modules: frozenset[str]
-    symbol_referencers: frozenset[str]
-    interface_changed_modules: frozenset[str]
-    interface_affected_modules: frozenset[str]
-    @property
-    def provider_consumer_affected(self) -> frozenset[str]: return self.changed_modules | self.direct_importers | self.family_modules | self.symbol_referencers
-    @property
-    def full_affected(self) -> frozenset[str]: return self.provider_consumer_affected | self.transitive_importers
-    def filter_modules(self, modules: ParsedModuleSet, *, include_transitive_importers: bool=False) -> ParsedModuleSet:
-        selected = self.full_affected if include_transitive_importers else self.provider_consumer_affected
-        return ParsedModuleSet.of((module for module in modules if module.module_name in selected))
 
 @dataclass(frozen=True)
 class SourceDependencyGraph:
@@ -364,49 +256,6 @@ class SourceDependencyGraph:
         return cls(module_names=module_names, import_graph=DirectedGraph(import_neighbors), class_hierarchy_graph=DirectedGraph(class_neighbors), classes_by_module={mod: frozenset(fqns) for mod, fqns in classes_by_module.items()}, module_by_class_fqn=module_by_class_fqn)
     @cached_property
     def reverse_import_graph(self) -> DirectedGraph[str]: return self.import_graph.reversed
-    @cached_property
-    def reverse_class_hierarchy_graph(self) -> DirectedGraph[str]: return self.class_hierarchy_graph.reversed
-    def class_family_modules_for(self, module_names: Iterable[str], *, class_names: frozenset[str] | None=None) -> frozenset[str]:
-        seed_classes: set[str] = set()
-        for mod_name in module_names:
-            mod_classes = self.classes_by_module.get(mod_name, frozenset())
-            if class_names is None: seed_classes.update(mod_classes)
-            else: seed_classes.update((fqn for fqn in mod_classes if fqn.removeprefix(f'{mod_name}.') in class_names or fqn in class_names))
-        return frozenset() if not seed_classes else frozenset((self.module_by_class_fqn[fqn] for fqn in self.class_hierarchy_graph.closure_from(seed_classes) | self.reverse_class_hierarchy_graph.closure_from(seed_classes) | {child for parent in {parent for cls_fqn in seed_classes for parent in self.class_hierarchy_graph.neighbors.get(cls_fqn, ())} for child in self.reverse_class_hierarchy_graph.neighbors.get(parent, ())} if fqn in self.module_by_class_fqn))
-    def symbol_referencing_modules(self, changed_modules: frozenset[str], *, symbol_names: frozenset[str], member_names: frozenset[str]) -> frozenset[str]:
-        if (index := self.query_index) is None or (not symbol_names and (not member_names)): return frozenset()
-        referencers: set[str] = set()
-        path_to_module = {mod.source_path: mod.import_name for mod in index.modules}
-        for symbol in symbol_names:
-            for mod_name in changed_modules:
-                referencers.update((owner for ref_path, _line, _scope, _kind, _expr in index.references_to(f'{mod_name}.{symbol}', short_name=symbol) if (owner := path_to_module.get(ref_path)) is not None))
-        for member in member_names: referencers.update((owner for site in index.field_accesses_by_name.get(member, ()) if (owner := path_to_module.get(site[0])) is not None))
-        return frozenset(referencers)
-    def invalidation_plan(self, changed_modules: Iterable[str], *, unit_delta: RepositoryUnitDelta | None=None, base_graph: SourceDependencyGraph | None=None) -> DependencyInvalidationPlan:
-        changed = frozenset(changed_modules)
-        direct_importers: set[str] = set()
-        for mod in changed:
-            direct_importers.update(self.reverse_import_graph.neighbors.get(mod, ()))
-            if base_graph is not None: direct_importers.update(base_graph.reverse_import_graph.neighbors.get(mod, ()))
-        transitive = set(self.reverse_import_graph.closure_from(changed))
-        if base_graph is not None: transitive.update(base_graph.reverse_import_graph.closure_from(changed))
-        if unit_delta is None:
-            family = set(self.class_family_modules_for(changed, class_names=None))
-            if base_graph is not None: family.update(base_graph.class_family_modules_for(changed, class_names=None))
-        elif unit_delta.changed_classes:
-            family = set(self.class_family_modules_for(changed, class_names=unit_delta.changed_classes))
-            if base_graph is not None: family.update(base_graph.class_family_modules_for(changed, class_names=unit_delta.changed_classes))
-        else: family = set()
-        symbol_names = unit_delta.interface_changed_names if unit_delta is not None else frozenset()
-        member_names = unit_delta.changed_member_names if unit_delta is not None else frozenset()
-        referencers = set(self.symbol_referencing_modules(changed, symbol_names=symbol_names, member_names=member_names))
-        if base_graph is not None: referencers.update(base_graph.symbol_referencing_modules(changed, symbol_names=symbol_names, member_names=member_names))
-        interface_changed = unit_delta.interface_changed_modules if unit_delta is not None else changed
-        interface_importers: set[str] = set()
-        for mod in interface_changed:
-            interface_importers.update(self.reverse_import_graph.neighbors.get(mod, ()))
-            if base_graph is not None: interface_importers.update(base_graph.reverse_import_graph.neighbors.get(mod, ()))
-        return DependencyInvalidationPlan(changed_modules=changed, direct_importers=frozenset(direct_importers), transitive_importers=frozenset(transitive), family_modules=frozenset(family), symbol_referencers=frozenset(referencers), interface_changed_modules=interface_changed, interface_affected_modules=frozenset(changed | interface_importers | family | referencers))
 
 def single_family_projection_digest(modules: ParsedModuleSet, family: type[CollectedFamily[object]], effective_roots: tuple[Path | str, ...], *, compute_missing_max: int=0, module_prefixes: tuple[str, ...] | None=None) -> str | None:
     if (loaded := CollectedFamilyCacheContext.load_content_signatures_batch(modules, family, compute_missing_max=compute_missing_max)) is None: return None
@@ -514,365 +363,3 @@ class FamilyProjectionSignatureCache:
             parts.append((family.__module__, family.__qualname__, fam_digest))
         return self.context_signature(families, allow_compute_all=allow_compute_all) if not has_report_local else hashlib.blake2s(repr(('family-projection-focused-context-v1', tuple(parts))).encode(), digest_size=16).hexdigest()
 
-def family_projection_context_signature(modules: ParsedModuleSet, families: Sequence[type[CollectedFamily[object]]], presentation_roots: tuple[Path | str, ...]=(), *, compute_missing: bool=False, compute_missing_max: int=0) -> str | None:
-    return FamilyProjectionSignatureCache(modules, presentation_roots, compute_missing_max=len(modules) if compute_missing else compute_missing_max).context_signature(families, allow_compute_all=compute_missing)
-
-@dataclass(frozen=True)
-class FamilyProjectionDelta:
-    changed_families: frozenset[type[CollectedFamily[object]]]
-    unchanged_families: frozenset[type[CollectedFamily[object]]]
-    unknown_families: frozenset[type[CollectedFamily[object]]]
-    @classmethod
-    def between(cls, base_modules: ParsedModuleSet, head_modules: ParsedModuleSet, *, changed_module_names: Iterable[str], families: Sequence[type[CollectedFamily[object]]]) -> FamilyProjectionDelta:
-        base_by_name = {module.module_name: module for module in base_modules}
-        head_by_name = {module.module_name: module for module in head_modules}
-        changed = tuple(sorted(set(changed_module_names)))
-        changed_fams: set[type[CollectedFamily[object]]] = set()
-        unchanged_fams: set[type[CollectedFamily[object]]] = set()
-        unknown_fams: set[type[CollectedFamily[object]]] = set()
-        for family in families:
-            saw_change = False
-            saw_unknown = False
-            for mod_name in changed:
-                base_mod = base_by_name.get(mod_name)
-                head_mod = head_by_name.get(mod_name)
-                if base_mod is None or head_mod is None:
-                    present_mod = head_mod if head_mod is not None else base_mod
-                    assert present_mod is not None
-                    if present_mod.family_batch(family).items:
-                        saw_change = True
-                        break
-                    continue
-                base_sig = base_mod.family_batch(family).content_signature
-                head_sig = head_mod.family_batch(family).content_signature
-                if base_sig is None or head_sig is None:
-                    saw_unknown = True
-                    break
-                if base_sig != head_sig:
-                    saw_change = True
-                    break
-            if saw_change: changed_fams.add(family)
-            elif saw_unknown: unknown_fams.add(family)
-            else: unchanged_fams.add(family)
-        return cls(changed_families=frozenset(changed_fams), unchanged_families=frozenset(unchanged_fams), unknown_families=frozenset(unknown_fams))
-    def affects_any(self, families: Sequence[type[CollectedFamily[object]]]) -> bool: return True if not families else any((family not in self.unchanged_families for family in families))
-DetectorInvalidationScope = declare_member('DetectorInvalidationScope', (Case,), affected_modules_for=classmethod(lambda cls, plan, all_modules: plan.filter_modules(all_modules, include_transitive_importers=False)))
-ModuleLocalInvalidation = declare_member('ModuleLocalInvalidation', (DetectorInvalidationScope,), value='module_local', affected_modules_for=classmethod(lambda cls, plan, all_modules: ParsedModuleSet.of((module for module in all_modules if module.module_name in plan.changed_modules))))
-FamilyProjectionInvalidation = declare_member('FamilyProjectionInvalidation', (DetectorInvalidationScope,), value='family_projection')
-DependencyClosureInvalidation = declare_member('DependencyClosureInvalidation', (DetectorInvalidationScope,), value='dependency_closure')
-WholeRepositoryProjectionInvalidation = declare_member('WholeRepositoryProjectionInvalidation', (DetectorInvalidationScope,), value='whole_repository_projection', affected_modules_for=classmethod(lambda cls, plan, all_modules: all_modules))
-
-@dataclass(frozen=True)
-class SerializedArtifactBundle:
-    format_tag: str
-    entries: tuple[tuple[str, bytes], ...]
-    namespace_identity: Hashable = ()
-    mtime_generation: int = 0
-    @cached_property
-    def digest(self) -> str:
-        hasher = hashlib.blake2s(digest_size=16)
-        hasher.update(repr((self.format_tag, self.namespace_identity, self.mtime_generation)).encode('utf-8'))
-        hasher.update(b'\n')
-        for rel_path, payload in self.entries:
-            hasher.update(rel_path.encode())
-            hasher.update(b'\x00')
-            hasher.update(hashlib.blake2s(payload, digest_size=16).digest())
-        return hasher.hexdigest()
-    def with_next_generation(self, entries: tuple[tuple[str, bytes], ...] | None=None) -> SerializedArtifactBundle: return SerializedArtifactBundle(format_tag=self.format_tag, entries=self.entries if entries is None else entries, namespace_identity=self.namespace_identity, mtime_generation=self.mtime_generation + 1)
-    def materialize_into(self, target_dir: Path) -> None:
-        root = target_dir.resolve()
-        for rel_path, payload in self.entries:
-            if not (destination := (root / rel_path).resolve()).is_relative_to(root): raise ValueError(f'artifact path escapes target directory: {rel_path!r}')
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(payload)
-    @classmethod
-    def capture_directory(cls, source_dir: Path, *, format_tag: str, namespace_identity: Hashable=(), mtime_generation: int=1) -> SerializedArtifactBundle:
-        root = source_dir.resolve()
-        return cls(format_tag=format_tag, entries=tuple(((child.relative_to(root).as_posix(), child.read_bytes()) for child in sorted(root.rglob('*')) if child.is_file())), namespace_identity=namespace_identity, mtime_generation=mtime_generation)
-ForkPointArtifactKey = declare_record('ForkPointArtifactKey', [('lineage', 'CommitCodeIdentity'), ('slot_name', 'str'), ('provenance', 'Hashable')])
-ArtifactT = TypeVar('ArtifactT')
-
-@dataclass(frozen=True)
-class BaselineArtifactSlot(Generic[ArtifactT]):
-    key: ForkPointArtifactKey
-    artifact: ArtifactT
-    dependency_graph: DirectedGraph[str] | None = None
-    module_units: Mapping[str, ModuleDeclarationUnits] = field(default_factory=dict)
-    code_manifest: CodeManifest | None = None
-    def invalidated_modules_for(self, changed_modules: Iterable[str], *, compiler_interface_changed: Iterable[str] | None=None) -> frozenset[str]:
-        changed = frozenset(changed_modules)
-        return changed if self.dependency_graph is None else self.dependency_graph.reversed.closure_from(changed if compiler_interface_changed is None else changed | frozenset(compiler_interface_changed))
-
-class ForkPointArtifactRegistry:
-    def __init__(self, capacity: int=8) -> None:
-        if capacity < 1: raise ValueError(f'capacity must be positive, got {capacity}')
-        self._capacity = capacity
-        self._lock = threading.Lock()
-        self._slots: OrderedDict[ForkPointArtifactKey, BaselineArtifactSlot[object]] = OrderedDict()
-    def get(self, key: ForkPointArtifactKey) -> BaselineArtifactSlot[object] | None:
-        with self._lock:
-            if (slot := self._slots.get(key)) is not None: self._slots.move_to_end(key)
-            return slot
-    def put(self, slot: BaselineArtifactSlot[object]) -> None:
-        with self._lock:
-            self._slots[slot.key] = slot
-            self._slots.move_to_end(slot.key)
-            while len(self._slots) > self._capacity:
-                self._slots.popitem(last=False)
-    def snapshot_entries(self) -> tuple[BaselineArtifactSlot[object], ...]:
-        with self._lock: return tuple(self._slots.values())
-    def absorb(self, slots: Sequence[BaselineArtifactSlot[object]]) -> None:
-        with self._lock:
-            for slot in slots:
-                self._slots[slot.key] = slot
-                self._slots.move_to_end(slot.key)
-            while len(self._slots) > self._capacity:
-                self._slots.popitem(last=False)
-    def __len__(self) -> int:
-        with self._lock: return len(self._slots)
-SHARED_FORK_POINT_ARTIFACTS = ForkPointArtifactRegistry(capacity=8)
-FuncT = TypeVar('FuncT', bound=Callable[..., object])
-_LOAD_OPNAMES: frozenset[str] = frozenset({'LOAD_NAME', 'LOAD_GLOBAL', 'LOAD_ATTR', 'LOAD_METHOD', 'LOAD_SUPER_ATTR'})
-_REFLECTION_NAMES: frozenset[str] = frozenset({'getattr', 'setattr', 'delattr', 'hasattr', 'vars', 'dir', 'globals', 'locals', 'import_module', '__import__', 'eval', 'exec'})
-_DYNAMIC_TOOL_IDS: tuple[int, ...] = (5, 4, 3, 2, 1)
-
-def _callable_code(func: object) -> types.CodeType | None: return code if isinstance((code := getattr(func, '__code__', None)), types.CodeType) else None
-
-def _as_type(obj: object) -> type[object]: return obj if isinstance(obj, type) else type(obj)
-CodeUnit = declare_record('CodeUnit', [('path', 'str'), ('name', 'str')])
-_ObservedReadSurface = declare_record('_ObservedReadSurface', [('names', 'frozenset[str]'), ('imported', 'frozenset[str]'), ('families', 'frozenset[str]')])
-ExecutedUnits = declare_record('ExecutedUnits', [('units', 'frozenset[CodeUnit]'), ('classes', 'frozenset[str]'), ('loaded', 'frozenset[str]'), ('dynamic', 'frozenset[str]')], _bases=(_ObservedReadSurface,), namespace={'empty': classmethod(lambda cls: cls(names=frozenset(), imported=frozenset(), families=frozenset(), units=frozenset(), classes=frozenset(), loaded=frozenset(), dynamic=frozenset()))})
-
-def _code_loaded_names(code: types.CodeType) -> frozenset[str]: return frozenset({str(instr.argval) for instr in dis.get_instructions(code) if instr.opname in _LOAD_OPNAMES and instr.argval is not None})
-
-class ExecutionWindow:
-    def __init__(self, tracker: ExecutedCodeTracker) -> None:
-        self._tracker = tracker
-        self._closed = False
-        self.units: set[CodeUnit] = set()
-        self.names: set[str] = set()
-        self.classes: set[str] = set()
-        self.families: set[str] = set()
-        self.loaded: set[str] = set()
-        self.imported: set[str] = set()
-        self.dynamic: set[str] = set()
-    def close(self) -> ExecutedUnits:
-        if not self._closed:
-            self._closed = True
-            self._tracker._close_window(self)
-        return ExecutedUnits(names=frozenset(self.names), imported=frozenset(self.imported), families=frozenset(self.families), units=frozenset(self.units), classes=frozenset(self.classes), loaded=frozenset(self.loaded), dynamic=frozenset(self.dynamic))
-    def __enter__(self) -> ExecutionWindow: return self
-    def __exit__(self, *_exc: object) -> None: self.close()
-
-class ExecutedCodeTracker:
-    _BOUNDED_ATTR: ClassVar[str] = '_nra_bounded_reflection'
-    _MEMBERSHIP_ATTR: ClassVar[str] = '_nra_reads_membership'
-    _GLOBAL_BOUNDED_CODES: ClassVar[set[types.CodeType]] = set()
-    _GLOBAL_MEMBERSHIP_CODES: ClassVar[dict[types.CodeType, tuple[str, ...]]] = {}
-    def __init__(self, repo_root: Path) -> None:
-        self.repo_root = repo_root.resolve()
-        self._lock = threading.RLock()
-        self._active = False
-        self._windows: list[ExecutionWindow] = []
-        self._tool_id: int | None = None
-        self._code_names_cache: dict[types.CodeType, frozenset[str]] = {}
-        self._code_reflection_cache: dict[types.CodeType, bool] = {}
-    @classmethod
-    def bounded_reflection(cls, reason: str) -> Callable[[FuncT], FuncT]:
-        def decorate(func: FuncT) -> FuncT:
-            setattr(func, cls._BOUNDED_ATTR, reason)
-            if (code := _callable_code(func)) is not None: cls._GLOBAL_BOUNDED_CODES.add(code)
-            return func
-        return decorate
-    @classmethod
-    def reads_membership(cls, *family_qualnames: str) -> Callable[[FuncT], FuncT]:
-        def decorate(func: FuncT) -> FuncT:
-            names = tuple(family_qualnames)
-            setattr(func, cls._MEMBERSHIP_ATTR, names)
-            if (code := _callable_code(func)) is not None: cls._GLOBAL_MEMBERSHIP_CODES[code] = names
-            return func
-        return decorate
-    def owns(self, path: Path) -> bool:
-        try: resolved = path.resolve()
-        except OSError: return False
-        return resolved.is_relative_to(self.repo_root)
-    def relative_posix(self, filename: str) -> str | None: return None if not filename or filename.startswith('<') else None if not self.owns((path := Path(filename))) else path.resolve().relative_to(self.repo_root).as_posix()
-    def open(self) -> ExecutionWindow:
-        window = ExecutionWindow(self)
-        with self._lock:
-            was_empty = not self._windows
-            self._windows.append(window)
-            if was_empty: self._install_monitoring()
-            else: sys.monitoring.restart_events()
-        return window
-    def record_class_mro(self, klass: type[object]) -> None:
-        with self._lock:
-            if not self._windows: return
-            for base in klass.__mro__:
-                if not (not (raw_file := (None if (mod := sys.modules.get(base.__module__)) is None else vars(mod).get('__file__'))) or (rel := self.relative_posix(str(raw_file))) is None):
-                    for window in self._windows:
-                        window.classes.add(base.__qualname__)
-                        window.loaded.add(rel)
-    def record_family_membership(self, family: type[object]) -> None:
-        self.record_class_mro(family)
-        with self._lock:
-            for window in self._windows: window.families.add(family.__qualname__)
-    def _close_window(self, window: ExecutionWindow) -> None:
-        with self._lock:
-            if window in self._windows: self._windows.remove(window)
-            if not self._windows: self._uninstall_monitoring()
-    def _install_monitoring(self) -> None:
-        if self._tool_id is not None: return
-        for candidate in _DYNAMIC_TOOL_IDS:
-            if sys.monitoring.get_tool(candidate) is None:
-                sys.monitoring.use_tool_id(candidate, 'nra-code-manifest')
-                self._tool_id = candidate
-                break
-        if self._tool_id is None: raise RuntimeError('no free sys.monitoring tool id available for ExecutedCodeTracker')
-        events = sys.monitoring.events
-        sys.monitoring.register_callback(self._tool_id, events.PY_START, self._on_py_start)
-        sys.monitoring.register_callback(self._tool_id, events.PY_RESUME, self._on_py_start)
-        sys.monitoring.register_callback(self._tool_id, events.CALL, self._on_call)
-        self._active = True
-        sys.monitoring.set_events(self._tool_id, events.PY_START | events.PY_RESUME | events.CALL)
-    def _uninstall_monitoring(self) -> None:
-        self._active = False
-        if (tool_id := self._tool_id) is None: return
-        self._tool_id = None
-        events = sys.monitoring.events
-        sys.monitoring.set_events(tool_id, 0)
-        sys.monitoring.register_callback(tool_id, events.PY_START, None)
-        sys.monitoring.register_callback(tool_id, events.PY_RESUME, None)
-        sys.monitoring.register_callback(tool_id, events.CALL, None)
-        sys.monitoring.free_tool_id(tool_id)
-    def _on_py_start(self, code: types.CodeType, _offset: int) -> object:
-        if not self._active or (rel := self.relative_posix(code.co_filename)) is None: return sys.monitoring.DISABLE
-        if (loaded_names := self._code_names_cache.get(code)) is None:
-            loaded_names = _code_loaded_names(code)
-            self._code_names_cache[code] = loaded_names
-        if (is_dynamic := self._code_reflection_cache.get(code)) is None:
-            is_dynamic = code not in self._GLOBAL_BOUNDED_CODES and bool(_code_loaded_names(code) & _REFLECTION_NAMES)
-            self._code_reflection_cache[code] = is_dynamic
-        unit = CodeUnit(rel, code.co_qualname)
-        is_module_body = code.co_name == '<module>'
-        memberships = self._GLOBAL_MEMBERSHIP_CODES.get(code, ())
-        with self._lock:
-            for window in self._windows:
-                window.loaded.add(rel)
-                window.names.update(loaded_names)
-                if is_module_body: window.imported.add(rel)
-                else: window.units.add(unit)
-                if is_dynamic: window.dynamic.add(f'{rel}:{code.co_qualname}')
-                window.families.update(memberships)
-        return sys.monitoring.DISABLE
-    def _on_call(self, code: types.CodeType, _offset: int, callable_obj: object, arg0: object) -> object:
-        if not self._active or self.relative_posix(code.co_filename) is None: return sys.monitoring.DISABLE
-        if callable_obj is type.__subclasses__:
-            self.record_family_membership(_as_type(arg0))
-            return None
-        if (bound_self := getattr(callable_obj, '__self__', None)) is not None and (not isinstance(bound_self, types.ModuleType)): self.record_class_mro(_as_type(bound_self))
-        return None
-
-@dataclass(frozen=True)
-class BuildReads(_ObservedReadSurface):
-    used: frozenset[str]
-    modules: Mapping[str, ModuleDeclarationUnits]
-    dynamic: bool
-    subclasses: Mapping[str, tuple[tuple[str, str], ...]]
-    repo_root: Path
-    RESOLVE_DEPTH: ClassVar[int] = 8
-    @classmethod
-    def of(cls, repo_root: Path, modules: Mapping[str, ModuleDeclarationUnits], *, names: frozenset[str], used: frozenset[str], imported: frozenset[str], families: frozenset[str], dynamic: bool) -> BuildReads:
-        subclasses: dict[str, list[tuple[str, str]]] = {}
-        for path, mod in modules.items():
-            for qualified, bases in mod.bases.items():
-                for base in bases: subclasses.setdefault(base, []).append((path, qualified))
-        return cls(names=cls._close_names(modules, names), imported=imported, families=families, used=used, modules=modules, dynamic=dynamic, subclasses={base: tuple(found) for base, found in subclasses.items()}, repo_root=repo_root.resolve())
-    @staticmethod
-    def _close_names(modules: Mapping[str, ModuleDeclarationUnits], names: frozenset[str]) -> frozenset[str]:
-        loads_by_name: dict[str, set[str]] = {}
-        for mod in modules.values():
-            for key, loaded in mod.loads.items():
-                target = DeclarationUnit.qualified(key).rsplit('.', 1)[-1]
-                loads_by_name.setdefault(target, set()).update(loaded)
-        closed = set(names)
-        pending = list(names)
-        while pending:
-            for target in loads_by_name.get(pending.pop(), ()):
-                if target not in closed:
-                    closed.add(target)
-                    pending.append(target)
-        return frozenset(closed)
-    def _resolve_family_members(self, base_name: str) -> tuple[tuple[str, str], ...]:
-        seen: set[tuple[str, str]] = set()
-        queue = [base_name]
-        while queue:
-            current = queue.pop()
-            for path, qualified in self.subclasses.get(current, ()):
-                if (entry := (path, qualified)) in seen: continue
-                seen.add(entry)
-                queue.append(qualified.rsplit('.', 1)[-1])
-        return tuple(sorted(seen))
-    def selected_units(self, path: str, mod: ModuleDeclarationUnits) -> dict[str, str]:
-        selected: dict[str, str] = {key: digest for key, digest in mod.units.items() if (kind := DeclarationUnit.of_key(key)).is_selected_by_reads(key, (qualified := DeclarationUnit.qualified(key)), path, self)}
-        for family in self.families:
-            if (members := self._resolve_family_members(family)):
-                family_key = FamilyUnit.key(family)
-                if any((member_path == path for member_path, _q in members)):
-                    selected[family_key] = _digest_json([(member_path, qualified, self.modules[member_path].units.get(ClassHeaderUnit.key(qualified), '')) for member_path, qualified in members if member_path in self.modules])
-        return selected
-
-def _load_closure_units(repo_root: Path, initial_paths: Iterable[str]) -> dict[str, ModuleDeclarationUnits]:
-    root = repo_root.resolve()
-    modules: dict[str, ModuleDeclarationUnits] = {}
-    pending = list(dict.fromkeys(initial_paths))
-    while pending:
-        if (rel := pending.pop()) in modules or not (file_path := (root / rel)).is_file(): continue
-        try:
-            source = file_path.read_text(encoding='utf-8')
-            if (mod_name := (rel[:-3].replace('/', '.') if rel.endswith('.py') else rel)).endswith('.__init__'): mod_name = mod_name[:-len('.__init__')]
-            units = ModuleDeclarationUnits.from_source(mod_name, source)
-        except (OSError, SyntaxError): continue
-        modules[rel] = units
-        for imported in units.imported:
-            base = imported.replace('.', '/')
-            pending.extend((candidate for candidate in (f'{base}.py', f'{base}/__init__.py') if candidate not in modules and (root / candidate).is_file()))
-    return modules
-
-@dataclass(frozen=True)
-class CodeManifest:
-    units: Mapping[str, Mapping[str, str]]
-    names: tuple[str, ...]
-    loaded: tuple[str, ...]
-    dynamic: tuple[str, ...]
-    imported: tuple[str, ...]
-    families: tuple[str, ...] = ()
-    @classmethod
-    def from_executed(cls, repo_root: Path, executed: ExecutedUnits, *, prior: CodeManifest | None=None) -> CodeManifest:
-        names = frozenset((*executed.names, *(prior.names if prior else ())))
-        dynamic = frozenset((*executed.dynamic, *(prior.dynamic if prior else ())))
-        imported = frozenset((*executed.imported, *(prior.imported if prior else ())))
-        families = frozenset((*executed.families, *(prior.families if prior else ())))
-        modules = _load_closure_units(repo_root, frozenset((*executed.loaded, *(prior.loaded if prior else ()))))
-        reads = BuildReads.of(repo_root, modules, names=names, used=frozenset((*(FunctionUnit.key(unit.name) for unit in executed.units), *(ClassHeaderUnit.key(qualname) for qualname in executed.classes), *(FamilyUnit.key(qualname) for qualname in families), *(prior.used_keys() if prior else ()))), imported=imported, families=families, dynamic=bool(dynamic))
-        return cls(units={path: dict(sorted(reads.selected_units(path, mod).items())) for path, mod in sorted(modules.items())}, names=tuple(sorted(names)), loaded=tuple(sorted(modules)), dynamic=tuple(sorted(dynamic)), imported=tuple(sorted(imported)), families=tuple(sorted(families)))
-    def used_keys(self) -> Iterator[str]:
-        collected: list[str] = []
-        for selected in self.units.values():
-            for key in selected: DeclarationUnit.of_key(key).collect_used_key(key, collected)
-        return iter(collected)
-    @staticmethod
-    def content_signature_counter(units: Mapping[str, Mapping[str, str]]) -> Counter[tuple[str, str]]: return Counter({unit: DeclarationUnit.of_key(unit[0]).signature_multiplicity(count) for unit, count in Counter(((key, digest) for selected in units.values() for key, digest in selected.items())).items()})
-    @property
-    def digest(self) -> str: return _digest_json(sorted(self.content_signature_counter(self.units).items()))
-    def changed_units(self, repo_root: Path) -> tuple[str, ...]:
-        modules = _load_closure_units(repo_root, self.loaded)
-        reads = BuildReads.of(repo_root, modules, names=frozenset(self.names), used=frozenset(self.used_keys()), imported=frozenset(self.imported), families=frozenset(self.families), dynamic=bool(self.dynamic))
-        current = {path: reads.selected_units(path, mod) for path, mod in modules.items()}
-        before = self.content_signature_counter(self.units)
-        after = self.content_signature_counter(current)
-        where: dict[tuple[str, str], set[str]] = {}
-        for mapping in (self.units, current):
-            for path, selected in mapping.items():
-                for unit in self.content_signature_counter({path: selected}): where.setdefault(unit, set()).add(path)
-        return tuple(sorted({f"{','.join(sorted(where[unit]))}:{unit[0]}" for unit in before - after + (after - before)}))

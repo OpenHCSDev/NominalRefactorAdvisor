@@ -328,8 +328,7 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
             restating = tuple((verdicts.class_index.class_for(symbol) for symbol in metrics.restating_symbols))
             if owner is None or None in restating: return self.rejected_evaluation("the overlap's classes left the source", (NeededInput.PROOF,))
             composers = tuple((indexed_class for indexed_class in restating if indexed_class is not None))
-            try: home_module = self.owner_home(snapshot, owner, composers)
-            except NeedsInput as missing: return self.stopped_evaluation(missing)
+            home_module = self.owner_home(snapshot, owner, composers)
             operations: tuple[RepositorySourceReprovedOperation, ...] = tuple((ComposeExistingClassOperation(target=source_rewrite_target(indexed_class), owner=source_rewrite_target(owner)) for indexed_class in composers)) if home_module is None else (ComposeMovedOwnerOperation(target=source_rewrite_target(composers[0]), owner=source_rewrite_target(owner), home_module=home_module, composers=tuple((source_rewrite_target(item) for item in composers[1:]))),)
         elif metrics.move is PromoteToSharedBase:
             first, second = (verdicts.class_index.class_for(symbol) for symbol in (metrics.owner_symbol, *metrics.restating_symbols))
@@ -338,8 +337,7 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
             operations = (FoldSharedDeclarationsIntoBaseOperation(target=source_rewrite_target(base), member_names=metrics.shared_declaration_names),)
         elif metrics.move is ExtractMixin:
             if (pick := metrics.owner_pick) is not None and pick.finding != finding.stable_id: return self.covered_evaluation(f'the owner pick on {pick.finding}', covering_finding_id=pick.finding)
-            try: operations = self.picked_operations(finding, metrics, snapshot)
-            except NeedsInput as missing: return self.stopped_evaluation(missing)
+            operations = self.picked_operations(finding, metrics, snapshot)
         else: return self.rejected_evaluation(f'`{metrics.move.value}` changes a class identity; it stays a finding', (NeededInput.SOURCE_CHANGE,))
         return self.proved_evaluation(finding, operations, context)
     def proved_evaluation(self, finding: RefactorFinding, operations: Sequence[RepositorySourceReprovedOperation], context: CodemodSelectorContext) -> FindingRecipeEvaluation:

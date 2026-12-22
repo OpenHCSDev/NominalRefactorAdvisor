@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, iter_ast_preorder, CallKeywords, ExpressionReference, LoadContextProbe, StatementValues, single_name_targets
+from nominal_refactor_advisor.ast_projection import visit_children, iter_ast_preorder, CallKeywords, ExpressionReference, StatementValues, single_name_targets
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
@@ -281,16 +281,14 @@ def _record_scope_boundary_facts(root_node: ast.AST, file_path: str, initial_typ
         elif len((chain := (func_ref.attribute_chain or ()))) == 2: resolved = _visitor_local_types.get(chain[0], '')
         replace_kwarg_writes.append((resolved.rpartition('.')[2] if resolved else '', kw_names))
     _roots, local_types, out = (_visitor_branch_tests, _visitor_local_types, branched_attr_sites)
-    _file_path = file_path
     _local_types = local_types
-    _class_attr_types = class_attr_types
     _out = out
     def _visit(_node):
         match _node:
             case ast.Attribute() as node:
-                if not (node.attr.startswith('__') and node.attr.endswith('__')) and LoadContextProbe.is_load_context(node.ctx):
-                    recv_type = _resolve_expr_type(node.value, _local_types, _class_attr_types)
-                    _out.append((node.attr, recv_type, SourceLocation(_file_path, node.lineno, node.attr)))
+                if not (node.attr.startswith('__') and node.attr.endswith('__')) and isinstance(node.ctx, ast.Load):
+                    recv_type = _resolve_expr_type(node.value, _local_types, class_attr_types)
+                    _out.append((node.attr, recv_type, SourceLocation(file_path, node.lineno, node.attr)))
                 visit_children(node, _visit)
             case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)

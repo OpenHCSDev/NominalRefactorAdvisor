@@ -24,14 +24,10 @@ class CertificationLevel(StrEnum):
     STRONG_HEURISTIC = 'strong_heuristic'
     SPECULATIVE = 'speculative'
     def leverage_rank(self) -> int: return tuple(type(self)).index(self)
-    @classmethod
-    def actionable_certification_levels(cls) -> frozenset[str]: return frozenset((cls.CERTIFIED.value, cls.STRONG_HEURISTIC.value))
 
 class ConfidenceLevel(StrEnum):
     HIGH = 'high'
     MEDIUM = 'medium'
-    @classmethod
-    def actionable_confidence_levels(cls) -> frozenset[str]: return frozenset((cls.HIGH.value, cls.MEDIUM.value))
 
 class LabeledStrEnum(AttributedStrEnum):
     label: str

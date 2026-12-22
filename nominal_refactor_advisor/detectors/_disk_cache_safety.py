@@ -2,9 +2,8 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
@@ -174,7 +173,6 @@ class _DiskCacheSafetyDetectorBase(CompactClassIndexMultiProjectionDetector, Iss
             root_probe_mods.add(indexed.module_name)
             if declared_methods and len(subs) >= _MIN_ORPHAN_ROOT_SUBCLASSES: root_probe_mods.update((classes[sub].module_name for sub in subs))
         return {} if (req_mods := cls._focused_disk_cache_modules(scope_context, target_sites, tuple(candidate_roots_list), tuple(orphan_candidate_roots_list), frozenset(root_probe_mods), concrete_subs)) is None else {DiskCacheSafetyProjectionFamily: req_mods}
-    def _needs_repo_wide_orphan_leaf_facts(self, hierarchy: _RepoDiskCacheHierarchy, includes_path: Callable[[Path], bool]) -> bool: return False
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         return [self.build_finding(summary, evidence, FindingBuildContext(metrics=HierarchyCandidateMetrics(duplicate_group_count=1, class_count=class_count))) for summary, evidence, class_count in self._finding_specs_from_cache_hierarchy(_RepoDiskCacheHierarchy.from_groups(projections_by_family, context))]
     def _finding_specs_from_cache_hierarchy(self, hierarchy: _RepoDiskCacheHierarchy) -> Iterator[tuple[str, tuple[SourceLocation, ...], int]]: raise NotImplementedError
@@ -208,7 +206,6 @@ class OrphanDiskCacheDetector(_DiskCacheSafetyDetectorBase):
             req_mods.update((indexed.module_name for symbol, indexed in classes.items() if not indexed.is_abstract and (not is_test_module_path(indexed.file_path)) and _has_cache_class_suffix(indexed.simple_name) and (not concrete_subs.get(symbol))))
             return frozenset(req_mods)
         return None if not any((site.disk_io_ops and _has_cache_class_suffix(site.simple_name) for site in target_sites)) else frozenset(scope_context.target_module_names | root_probe_mods)
-    def _needs_repo_wide_orphan_leaf_facts(self, hierarchy: _RepoDiskCacheHierarchy, includes_path: Callable[[Path], bool]) -> bool: return False if not (roots := hierarchy.maximal_roots(_MIN_ORPHAN_ROOT_SUBCLASSES)) else includes_path(Path(hierarchy.class_index.classes_by_symbol[roots[0]].file_path))
     finding_spec = finding_spec_template(PatternId.ORPHAN_DISK_CACHE, "Orphan disk cache bypasses the repository's shared disk-cache ABC root", "This concrete cache class performs disk persistence directly without inheriting the repository's shared disk-cache ABC root, duplicating atomic writes, format versioning, and eviction policy outside the family (Paper1 Thm 4.6; IMPL-4 / MEMB-1). Template: `class <Name>(<DiskCacheRoot>[Payload]): ...` and delete the bespoke disk I/O.", "every disk-persisting cache inherits the repository's shared disk-cache ABC root", "concrete `*Cache`/`*CachePolicy`/`*CacheStore` class with disk persistence I/O that does not inherit the repo's shared disk-cache root", (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW, ObservationTag.METHOD_ROLE))
     def _finding_specs_from_cache_hierarchy(self, hierarchy: _RepoDiskCacheHierarchy) -> Iterator[tuple[str, tuple[SourceLocation, ...], int]]:
         if not (roots := hierarchy.maximal_roots(_MIN_ORPHAN_ROOT_SUBCLASSES)): return

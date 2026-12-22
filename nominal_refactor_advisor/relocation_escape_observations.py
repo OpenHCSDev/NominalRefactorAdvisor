@@ -221,16 +221,10 @@ def _sole_constant_assignment_name(node: ast.ClassDef) -> str: return '' if any(
 def _instance_field_count_probe(_roots: Iterable[ast.AST]):
     count = 0
     for _node in _roots:
-        match _node:
-            case ast.AnnAssign():
-                if not ExpressionReference.decoded(_node.target).identifier: continue
-                if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar': count += 1
+        if isinstance(_node, ast.AnnAssign):
+            if not ExpressionReference.decoded(_node.target).identifier: continue
+            if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar': count += 1
     return count
-
-def is_load_context(ctx: ast.expr_context) -> bool:
-    match ctx:
-        case ast.Load(): return True
-    return False
 
 def _is_dunder(name: str) -> bool: return name.startswith('__') and name.endswith('__')
 
@@ -247,8 +241,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
                 case ast.ImportFrom() as _node: named.update((alias.name for alias in _node.names))
                 case ast.Attribute() as _node:
                     named.add(_node.attr)
-                    match _node.ctx:
-                        case ast.Load(): attr_counts[_node.attr] += 1
+                    if isinstance(_node.ctx, ast.Load): attr_counts[_node.attr] += 1
         _collector_named, _collector_attr_counts = (named, attr_counts)
         index = parsed_module.syntax_index
         classes = frozenset((node.name for node in ClassDefinition.within(parsed_module.module.body)))
@@ -317,10 +310,9 @@ MethodDeclarationsModule = declare_record('MethodDeclarationsModule', _bases=(Sc
 def _non_str_attribute_collector(_roots: Iterable[ast.AST]):
     names: set[str] = set()
     for _node in _roots:
-        match _node:
-            case ast.AnnAssign():
-                if not (attr_name := ExpressionReference.decoded(_node.target).identifier): continue
-                if ast.unparse(_node.annotation).strip() not in {'str', 'builtins.str', "'str'", '"str"'}: names.add(attr_name)
+        if isinstance(_node, ast.AnnAssign):
+            if not (attr_name := ExpressionReference.decoded(_node.target).identifier): continue
+            if ast.unparse(_node.annotation).strip() not in {'str', 'builtins.str', "'str'", '"str"'}: names.add(attr_name)
     return names
 
 def _iter_class_defs(body: list[ast.stmt]) -> Iterator[ast.ClassDef]:

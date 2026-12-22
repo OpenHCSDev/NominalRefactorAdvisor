@@ -44,8 +44,6 @@ class CodemodPlanPreflightReport(DataclassJsonReport):
     def is_clean(self) -> bool: return all((report.status.is_passed for report in self.reports))
     @json_report_property()
     def preflight_failed(self) -> bool: return not self.is_clean
-    @json_report_property()
-    def report_count(self) -> int: return len(self.reports)
     @property
     def failed_reports(self) -> tuple[CodemodOperationPreflightReport, ...]: return tuple((report for report in self.reports if report.status.is_failed))
     def require_clean(self) -> None:

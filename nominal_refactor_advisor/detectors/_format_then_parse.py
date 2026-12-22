@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjectionFamily
-from nominal_refactor_advisor.detectors._base import CallAttributeProbe, CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
@@ -41,22 +41,15 @@ def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
                     return _in_result
                 case _: return ''
         case ast.Call():
-            _result = ''
-            attr_probe = CallAttributeProbe()
-            attr_probe.visit(node.func)
-            if not (receiver := attr_probe.receiver) or not (assembly_label := _CALL_ASSEMBLY_LABELS.get(attr_probe.attr)): return _result
-            if _is_string_literal_probe(receiver): return assembly_label
-            if attr_probe.attr == 'join' and _string_assembly_probe(receiver, assembled_locals): _result = assembly_label
-            return _result
+            if not isinstance(node.func, ast.Attribute) or not (assembly_label := _CALL_ASSEMBLY_LABELS.get(node.func.attr)): return ''
+            if _is_string_literal_probe(node.func.value): return assembly_label
+            return assembly_label if node.func.attr == 'join' and _string_assembly_probe(node.func.value, assembled_locals) else ''
         case _: return ''
 _CALL_ASSEMBLY_LABELS: dict[str, str] = {'join': 'str.join', 'format': 'str.format'}
 
 def _function_body_scanner(_roots, *, parsed_module: ParsedModule, scope_symbol: str, enclosing_class_symbol: str, out: list[FormatThenParseSite]):
     _module = parsed_module
-    _scope_symbol = scope_symbol
-    _enclosing_class_symbol = enclosing_class_symbol
     (_assembled_locals): set[str] = set()
-    _out = out
     def _track_binding(target: ast.expr, value: ast.expr) -> None:
         if not (ident := ExpressionReference.decoded(target).identifier): return
         if _string_assembly_probe(value, frozenset(_assembled_locals)): _assembled_locals.add(ident)
@@ -72,10 +65,8 @@ def _function_body_scanner(_roots, *, parsed_module: ParsedModule, scope_symbol:
                     _visit(node.value)
                     _track_binding(node.target, node.value)
             case ast.Call() as node:
-                attr_probe = CallAttributeProbe()
-                attr_probe.visit(node.func)
-                if attr_probe.attr in _PARSE_METHOD_NAMES and attr_probe.receiver and (parts := ExpressionReference.decoded(attr_probe.receiver).attribute_chain) and (arg_expr := _first_parse_argument(node)) and (asm := _string_assembly_probe(arg_expr, frozenset(_assembled_locals))):
-                    _out.append(FormatThenParseSite(file_path=_module.file_path, lineno=node.lineno, symbol=_scope_symbol, group='.'.join((*parts, attr_probe.attr)), detail=(asm, attr_probe.attr), module_name=_module.module_name, enclosing_class_symbol=_enclosing_class_symbol, receiver_parts=parts, parse_method=attr_probe.attr, assembly_kind=asm))
+                if isinstance(node.func, ast.Attribute) and node.func.attr in _PARSE_METHOD_NAMES and (parts := ExpressionReference.decoded(node.func.value).attribute_chain) and (arg_expr := _first_parse_argument(node)) and (asm := _string_assembly_probe(arg_expr, frozenset(_assembled_locals))):
+                    out.append(FormatThenParseSite(file_path=_module.file_path, lineno=node.lineno, symbol=scope_symbol, group='.'.join((*parts, node.func.attr)), detail=(asm, node.func.attr), module_name=_module.module_name, enclosing_class_symbol=enclosing_class_symbol, receiver_parts=parts, parse_method=node.func.attr, assembly_kind=asm))
                 visit_children(node, _visit)
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
             case _: visit_children(_node, _visit)

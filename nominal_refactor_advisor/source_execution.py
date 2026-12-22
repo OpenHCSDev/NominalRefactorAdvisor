@@ -203,8 +203,6 @@ class SourceCreatedFunctionCapture(SourceDefinitionEntry[ast.FunctionDef | ast.A
         if self.declaration.execution is not (native := self.execution.module.native_compilation.execution_for(SourceByteSpan.require_node(self.node))):
             raise ValueError('Function creation remains unproved: different compiler receipt')
         return native
-    @cached_property
-    def original_class_cell_attachment(self) -> SourceClassCellAttachment: return SourceClassCellAttachment(self)
     def call_authority(self, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> CallAuthority: return SourceFunctionCall.for_call(environment, context, call)
     def definition_application_activation(self, application: SourceDefinitionDecoratorApplicationABC) -> SourceFunctionActivationABC: return SourceDefinitionFunctionActivation(application, self)
     def require_definition_application_argument(self) -> None: self.require_descriptor_argument()
@@ -337,7 +335,6 @@ class SourceDefinitionDecoratorApplicationABC(
         context = self.creation.parent_context
         self.execution.source_operation(context, self.decorator_use)
         return SourceNativeOperandJoin(self, CompactFlowValue(context, self.decorator_use)).require_join(native_value.callee)
-    def function_activation(self) -> SourceFunctionActivationABC: return self.callee.definition_application_activation(self)
     def native_definition_application_authority(self, callee: CapturedNativeObject) -> NativeDefinitionApplicationAuthorityABC: raise ValueError('Native definition application semantics remain unproved')
     def require_native_installation(self, prefix: AdmittedExecutionPrefixABC) -> NativeBindingTransfer:
         self.require_available_in(prefix)
@@ -496,17 +493,36 @@ class SourceCreatedClassCapture(
         self.require_native_installation(prefix)
         self.require_complete_source_cut(prefix)
         return self.production.require_return()
-    def require_inert_instance_hooks(self, hooks: tuple[NativeDeclaration, ...], resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> None:
-        self.require_available_at(resolver, context, position)
-        self.entry.require_absent_native_hooks(hooks)
-    def call_authority(self, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> CallAuthority: return SourceObjectConstruction.for_call(environment, context, call)
+    def call_authority(self, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> CallAuthority: return SourceInitializerSignatureCall.for_call(environment, context, call)
     def require_closed(self) -> None: self.entry.execution.require_class_creation(self.entry.node)
     def require_plain_class_base(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> type:
         self.require_available_at(resolver, context, position)
         _ = self.entry.plain_subclass_protocol
         return self.entry.mro_type
 
-class SourceObjectConstruction(DefaultObjectConstruction):
+class SourceInitializerSignatureCall(SignatureCallAuthorityABC, DefaultObjectConstruction):
+    @property
+    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]: return (self.initializer.declaration,)
+    def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
+        self.callee.require_available_for(self)
+        self.callee.entry.require_absent_native_hooks(hooks)
+    @cached_property
+    def callee(self) -> SourceCreatedClassCapture:
+        if not isinstance((value := super().callee), SourceCreatedClassCapture): raise ValueError('Initializer signature needs its original source class')
+        return value
+    @cached_property
+    def initializer(self) -> SourceCreatedFunctionCapture:
+        if (value := self.source_initializer) is None: raise ValueError('Class call has no source initializer declaration')
+        return value
+    @property
+    def receiver_parameter(self) -> CompactFunctionParameter:
+        if not (parameters := self.initializer.declaration.signature.parameters): raise ValueError('Initializer entry requires one ordinary positional receiver')
+        if not (receiver := parameters[0]).kind.accepts_positional or receiver.kind.variadic: raise ValueError('Initializer entry requires one ordinary positional receiver')
+        return receiver
+    @property
+    def signature(self) -> CompactFunctionSignature:
+        if (signature := self.initializer.declaration.signature_for_access(CompactDescriptorAccess.INSTANCE)) is None: raise ValueError('Initializer descriptor does not prove argument binding')
+        return signature
     initializer_name: ClassVar[str] = DefaultObjectConstruction.native_constructor.declaration.__init__.__name__
     @cached_property
     def source_initializer(self) -> SourceCreatedFunctionCapture | None:
@@ -533,35 +549,10 @@ class SourceObjectConstruction(DefaultObjectConstruction):
         return self if self.source_initializer is None else self.initializer_activation.receiver
     @cached_property
     def initializer_activation(self) -> SourceInitializerActivation: return SourceInitializerActivation(self)
-    def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None: self.constructor.require_inert_instance_hooks(hooks, self.environment.kernel, self.context, self.call.position)
     @cached_property
     def constructor(self) -> InstanceProtocolEvidenceABC:
         if not isinstance(self.callee, InstanceProtocolEvidenceABC): raise ValueError('Callee has no instance protocol evidence')
         return self.callee
-
-class SourceInitializerSignatureCall(SignatureCallAuthorityABC, SourceObjectConstruction):
-    @property
-    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]: return (self.initializer.declaration,)
-    def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
-        self.callee.require_available_for(self)
-        self.callee.entry.require_absent_native_hooks(hooks)
-    @cached_property
-    def callee(self) -> SourceCreatedClassCapture:
-        if not isinstance((value := super().callee), SourceCreatedClassCapture): raise ValueError('Initializer signature needs its original source class')
-        return value
-    @cached_property
-    def initializer(self) -> SourceCreatedFunctionCapture:
-        if (value := self.source_initializer) is None: raise ValueError('Class call has no source initializer declaration')
-        return value
-    @property
-    def receiver_parameter(self) -> CompactFunctionParameter:
-        if not (parameters := self.initializer.declaration.signature.parameters): raise ValueError('Initializer entry requires one ordinary positional receiver')
-        if not (receiver := parameters[0]).kind.accepts_positional or receiver.kind.variadic: raise ValueError('Initializer entry requires one ordinary positional receiver')
-        return receiver
-    @property
-    def signature(self) -> CompactFunctionSignature:
-        if (signature := self.initializer.declaration.signature_for_access(CompactDescriptorAccess.INSTANCE)) is None: raise ValueError('Initializer descriptor does not prove argument binding')
-        return signature
 
 @dataclass(frozen=True, eq=False)
 class SourceAllocatedInstance(OpaqueCapturedObjectOperations):
@@ -580,7 +571,7 @@ class SourceAllocatedInstance(OpaqueCapturedObjectOperations):
 
 @dataclass(frozen=True, eq=False)
 class SourceInitializerActivation(SourceFunctionActivationABC):
-    construction: SourceObjectConstruction
+    construction: SourceInitializerSignatureCall
     environment = AliasProperty[NativeReferenceEnvironment]("construction.environment")
     @cached_property
     def signature_call(self) -> SourceInitializerSignatureCall: return SourceInitializerSignatureCall.for_call(self.environment, (construction := self.construction).context, construction.call)
@@ -737,14 +728,6 @@ class SourceClassCellResultCheck:
     raw_class: SourceCreatedClassCapture
     cell: CapturedReferenceResolution
     def require_closed(self) -> None: self.raw_class.entry.require_class_cell_result_check(self)
-    @property
-    def checked_contents(self) -> SourceCreatedClassCapture:
-        self.require_closed()
-        return self.raw_class
-    @property
-    def native_cell(self) -> NativeProducedValue:
-        self.require_closed()
-        return self.raw_class.entry.native_tail.receipt.value
 
 @dataclass(frozen=True, eq=False)
 class SourceClassCellAttachment:
@@ -1019,14 +1002,6 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
         self.require_native_importer()
         self.require_original_request(self.production)
         self.execution.entry.require_protocol_behavior(self, SourceImportEffects)
-    @property
-    def declared_result_namespace(self) -> NamespaceEvidenceABC:
-        store = self.production
-        request = self.require_original_request(store)
-        return self.execution.entry.require_import_namespace(self, request, NativeCaptureSite(store.frame, request.instruction_offset))
-    def registered_namespace(self, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
-        self.require_native_importer()
-        return self.execution.entry.require_import_registration(self, cut)
     def require_native_installation(self, prefix: AdmittedExecutionPrefixABC) -> NativeBindingTransfer:
         self.require_event_available_in(prefix, self.binding)
         self.execution.require_import_operation(self.operation)
@@ -1049,10 +1024,6 @@ class SourceMemberImportStore(SourceImportStoreABC, SourceMemberImportAuthorityA
     def require_original_member(self, store: NativeValueStore) -> NativeImportMemberValue:
         if not isinstance((value := store.value), NativeImportMemberValue) or value.name != self.origin.alias.name: raise ValueError('Member import differs from its original source alias')
         return value
-    @property
-    def declared_member_value(self) -> CapturedReferenceResolution:
-        self.require_native_importer()
-        return self.execution.entry.require_import_member(self)
     def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
         module, = self.require_original_member(store).inputs
         store.require_value(module)
@@ -1484,8 +1455,6 @@ class SourceClassBodyEntryABC(
         prefix = self.created_result.require_available_at(resolver, context, position)
         self.created_result.require_native_installation(prefix)
         return prefix
-    def default_instance_field_at(self, name: str, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition | None) -> None: raise ValueError('Selected metaclass instance field protocol remains unproved')
-    def stored_descriptor_at(self, method: ast.FunctionDef | ast.AsyncFunctionDef, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition | None) -> SourceDefinitionResultABC: raise ValueError('Selected metaclass descriptor storage remains unproved')
     @classmethod
     def for_definition(cls, execution: SourceExecutionABC, node: ast.ClassDef) -> SourceClassBodyEntryABC:
         execution.definition_operation(node)
@@ -1651,25 +1620,6 @@ class SourceClassEntry(SourceClassBodyEntryABC[SourceCreatedClassCapture]):
         if bindings[0].value is not tail.receipt.value: raise ValueError('Construction cell differs from original body return')
         NativeCreationBackend.current().require_class_cell_result_check(self.capture.body.compilation)
     def require_native_preparation(self) -> None: _ = self.mro_type
-    def stored_descriptor_at(self, method: ast.FunctionDef | ast.AsyncFunctionDef, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition | None) -> SourceDefinitionResultABC:
-        definition = SourceCreatedFunctionCapture(self.execution, method)
-        definition.require_original_operation()
-        if definition.parent_context.flow.owner is not self.context.flow.owner or method.name != definition.definition.target.bound_name: raise ValueError('Descriptor definition differs from its original class binding')
-        self.require_class_installation_at(resolver, context, position)
-        result = definition.creation_results[-1]
-        constructor = result.native_descriptor_constructor()
-        if not result.proves_same_object(self.completion_member(method.name)): raise ValueError('Completed class member differs from its original descriptor')
-        NativeCreationBackend.current().require_type_descriptor_storage(method.name, constructor)
-        return result
-    def default_instance_field_at(self, name: str, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition | None) -> None:
-        NativeCreationBackend.current().require_plain_instance_field(name)
-        self.require_class_installation_at(resolver, context, position)
-        self.require_absent_native_hooks(DefaultObjectConstruction.construction_hooks)
-        self.require_absent_native_hooks((NativeDeclaration(object.__getattribute__), NativeDeclaration(object.__setattr__)))
-        for ancestor in self.mro_type.declarations:
-            names = NamespaceMemberInventory(self.execution.kernel, ancestor, ancestor.completion_prefix).names
-            if CPythonClassConstructionField.SLOTS.value in names: raise ValueError('Source instance slot layout remains unproved')
-            if name in names: raise ValueError('Source instance field already has a class member')
     def _created_result(self) -> SourceCreatedClassCapture: return SourceCreatedClassCapture(self)
     def require_absent_native_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
         names = frozenset((hook.declaration.__name__ for hook in hooks))
@@ -2039,11 +1989,6 @@ class SourceFunctionEntry(
     source = AliasProperty[SourceProductFlowProjection]("activation.callee.execution.source")
     initial = AliasProperty[InitialNativeIsland]('activation.environment.kernel.initial')
     context = AliasProperty[CompactFlowContext]("activation.callee.context")
-    @property
-    def creator_frame(self) -> InitialNativeFrame:
-        prefix = self.activation.callee.native_frame_prefix
-        prefix.require_admitted(self.initial)
-        return prefix.endpoint.frame
     globals = AliasProperty[NamespaceEvidenceABC | OpenCapturedReference]('creator_frame.globals')
     builtins = AliasProperty[NamespaceEvidenceABC | OpenCapturedReference]('creator_frame.builtins')
     @cached_property
@@ -2114,12 +2059,6 @@ class SourceFunctionExecution(SourceExecutionABC, CompactBranchPredicateResolver
         try: self.entry.initial_entries[binding.parameter.name].require_constant_contents(expected)
         except ValueError: return False
         return True
-    def require_returned_parameter_identity(self, parameter_name: str) -> CapturedReferenceResolution:
-        self.entry.require_admitted(self.initial)
-        self.entry.activation.callee.native_execution.mode.require_immediate_activation()
-        if parameter_name not in self.entry.initial_entries: raise ValueError('Returned parameter is absent from this activation')
-        if self.entry.context.flow.require_returned_parameter_binding(parameter_name, self).parameter.name != parameter_name: raise ValueError('Returned parameter differs from this activation')
-        return self.entry.initial_entries[parameter_name]
     def require_closed(self) -> None:
         _ = self.entry.frame
         _ = self.entry.activation.entry_continuation

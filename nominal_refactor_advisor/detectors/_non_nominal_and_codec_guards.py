@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, AstNodeVisitor, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children, AstNodeVisitor, ExpressionReference, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from collections import defaultdict, deque
@@ -90,21 +90,10 @@ def _name_load_probe(_root, target: str):
         nonlocal _s_found
         match _node:
             case ast.Name() as node:
-                if node.id == target and LoadContextProbe.is_load_context(node.ctx): _s_found = True
+                if node.id == target and isinstance(node.ctx, ast.Load): _s_found = True
             case _: visit_children(_node, _visit)
     for _item in _root: _visit(_item)
     return _s_found
-
-class _KwargsUnpackExprProbe(ShallowAstNodeProbe):
-    def __init__(self, local_var_types: dict[str, str], func_return_types: dict[str, str], out: set[str]) -> None:
-        self._local_var_types = local_var_types
-        self._func_return_types = func_return_types
-        self._out = out
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._local_var_types: self._out.add(self._local_var_types[node.id])
-    def visit_Call(self, node: ast.Call) -> None:
-        if (callee := _leaf_name(node.func)) in self._func_return_types: self._out.add(self._func_return_types[callee])
-        elif callee and callee[0].isupper(): self._out.add(callee)
 
 def _codec_value_arg_probe(node: ast.AST, local_var_types: dict[str, str]):
     match node:
@@ -151,7 +140,6 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
     def collect(self, module: ast.Module) -> None:
         _roots, collector = (module.body, self)
         _collector = collector
-        def _inspect_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: _collector.inspect_top_level_function(node)
         for _node in _roots:
             match _node:
                 case ast.ClassDef() as node: _collector.inspect_top_level_class(node)
@@ -164,10 +152,9 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         if not (is_dc or is_td or is_nt): return
         fields: list[tuple[str, int, ast.expr]] = []
         for _node in node.body:
-            match _node:
-                case ast.AnnAssign():
-                    if _is_classvar_annotation(_node.annotation): continue
-                    if (_field_name := ExpressionReference.decoded(_node.target).identifier): fields.append((_field_name, _node.lineno, _node.annotation))
+            if isinstance(_node, ast.AnnAssign):
+                if _is_classvar_annotation(_node.annotation): continue
+                if (_field_name := ExpressionReference.decoded(_node.target).identifier): fields.append((_field_name, _node.lineno, _node.annotation))
         body_fields = fields
         if is_dc:
             for field_name, field_line, ann in body_fields:
@@ -206,9 +193,12 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
             if (ann := arg.annotation) and (ann_name := _leaf_name(ann)): self._local_var_types[arg.arg] = ann_name
         self.generic_visit(node)
     def visit_Call(self, node: ast.Call) -> None:
-        unpack_probe = _KwargsUnpackExprProbe(self._local_var_types, self._func_return_types, self.kwargs_unpacked_types)
         for kw in node.keywords:
-            if not kw.arg: unpack_probe.visit(kw.value)
+            if not kw.arg:
+                if isinstance(kw.value, ast.Name) and kw.value.id in self._local_var_types: self.kwargs_unpacked_types.add(self._local_var_types[kw.value.id])
+                elif isinstance(kw.value, ast.Call):
+                    if (callee := _leaf_name(kw.value.func)) in self._func_return_types: self.kwargs_unpacked_types.add(self._func_return_types[callee])
+                    elif callee and callee[0].isupper(): self.kwargs_unpacked_types.add(callee)
         self._record_codec_call(node)
         self.generic_visit(node)
     def _record_codec_call(self, node: ast.Call) -> None:

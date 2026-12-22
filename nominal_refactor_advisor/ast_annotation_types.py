@@ -19,7 +19,6 @@ _PROTOCOL_BASES: frozenset[str] = frozenset({'typing.Protocol', 'typing_extensio
 _CLASS_CAPABLE_SYMBOLS: frozenset[str] = _METACLASS_BASES | _PROTOCOL_BASES | frozenset({'builtins.object', 'typing.Any', 'typing.Callable', 'collections.abc.Callable'})
 _ANY_SPELLING_RE = re.compile('\\b(?:Any|Unknown)\\b')
 _DYNAMIC_NAMES: frozenset[str] = frozenset({'Any', 'Unknown', 'object', 'Protocol'})
-_WRAPPER_UNIONS: frozenset[str] = frozenset({'Union', 'Optional'})
 _TYPE_WRAPPERS: frozenset[str] = frozenset({'type', 'Type'})
 _TUPLE_NAMES: frozenset[str] = frozenset({'tuple', 'Tuple'})
 _TRANSPARENT_QUALIFIERS: frozenset[str] = frozenset({'InitVar', 'ClassVar', 'Final', 'Required', 'NotRequired', 'ReadOnly'})

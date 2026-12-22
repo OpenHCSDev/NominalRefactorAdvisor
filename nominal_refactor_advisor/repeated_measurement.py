@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import ClassVar
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe, visit_children
+from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
@@ -152,7 +152,7 @@ def _function_collector(_root: ast.AST, file: str, module_name: str):
         if not _current: return
         facts = _current[-1]
         for target in targets:
-            for event in _WrittenThrough.of(target, line, tuple(_path)):
+            for event in _written_through(target, line, tuple(_path)):
                 facts.events.append(event)
                 facts.mutates |= event.state_write
     def _visit(_node: ast.AST) -> None:
@@ -219,22 +219,12 @@ def _returns_value_probe(node: ast.AST):
         case _: _result = True
     return _result
 
-class _WrittenThrough(ShallowAstNodeProbe):
-    def __init__(self, line: int, path: tuple[tuple[int, str], ...]) -> None:
-        self.line = line
-        self.path = path
-        self.written: tuple[WriteEvent, ...] = ()
-    def visit_Name(self, node: ast.Name) -> None: self.written = (BindingEvent(self.line, node.id, self.path),)
-    def visit_Attribute(self, node: ast.Attribute) -> None: self.written = (WriteEvent(self.line, ast.unparse(node), self.path),)
-    def visit_Subscript(self, node: ast.Subscript) -> None: self.written = (WriteEvent(self.line, ast.unparse(node.value), self.path),)
-    def visit_Tuple(self, node: ast.Tuple) -> None: self.written = tuple((event for element in node.elts for event in self.of(element, self.line, self.path)))
-    def visit_List(self, node: ast.List) -> None: self.written = tuple((event for element in node.elts for event in self.of(element, self.line, self.path)))
-    def visit_Starred(self, node: ast.Starred) -> None: self.written = self.of(node.value, self.line, self.path)
-    @classmethod
-    def of(cls, target: ast.expr, line: int, path: tuple[tuple[int, str], ...]) -> tuple[WriteEvent, ...]:
-        probe = cls(line, path)
-        probe.visit(target)
-        return probe.written
+def _written_through(target: ast.expr, line: int, path: tuple[tuple[int, str], ...]) -> tuple[WriteEvent, ...]:
+    if isinstance(target, ast.Name): return (BindingEvent(line, target.id, path),)
+    if isinstance(target, ast.Attribute): return (WriteEvent(line, ast.unparse(target), path),)
+    if isinstance(target, ast.Subscript): return (WriteEvent(line, ast.unparse(target.value), path),)
+    if isinstance(target, (ast.Tuple, ast.List)): return tuple((event for element in target.elts for event in _written_through(element, line, path)))
+    return _written_through(target.value, line, path) if isinstance(target, ast.Starred) else ()
 
 class MeasurementGraph:
     def __init__(self, functions: Iterable[FunctionFacts]) -> None:

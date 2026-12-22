@@ -46,21 +46,11 @@ EFFECTFUL_EXPRESSION_NODES: Final = (ast.NamedExpr, ast.Yield, ast.YieldFrom, as
 LOOP_STATEMENT_NODES: Final = (ast.For, ast.AsyncFor, ast.While)
 LOOP_CONTROL_NODES: Final = (ast.Break, ast.Continue)
 LOOP_CONTROL_BOUNDARY_NODES: Final = (ast.For, ast.AsyncFor, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-_LocatedAstType = ast.stmt | ast.expr | ast.excepthandler | ast.arg | ast.keyword | ast.alias | ast.type_param
+_LOCATED_AST_TYPES = (ast.stmt, ast.expr, ast.excepthandler, ast.arg, ast.keyword, ast.alias, ast.type_param)
 
-class LocatedAstNode(ForeignAdapter):
-    __registry_key__ = 'adapts'
-    @property
-    def line_span(self) -> tuple[int, int]: return ((node := cast(_LocatedAstType, self.node)).lineno, node.end_lineno or node.lineno)
-LocatedStmtNode = declare_member('LocatedStmtNode', (LocatedAstNode,), adapts=ast.stmt)
-LocatedExprNode = declare_member('LocatedExprNode', (LocatedAstNode,), adapts=ast.expr)
-LocatedExceptHandlerNode = declare_member('LocatedExceptHandlerNode', (LocatedAstNode,), adapts=ast.excepthandler)
-LocatedArgNode = declare_member('LocatedArgNode', (LocatedAstNode,), adapts=ast.arg)
-LocatedKeywordNode = declare_member('LocatedKeywordNode', (LocatedAstNode,), adapts=ast.keyword)
-LocatedAliasNode = declare_member('LocatedAliasNode', (LocatedAstNode,), adapts=ast.alias)
-LocatedTypeParamNode = declare_member('LocatedTypeParamNode', (LocatedAstNode,), adapts=ast.type_param)
-
-def ast_line_span(node: ast.AST) -> tuple[int, int] | None: return None if (adapted := LocatedAstNode.decoded(node)) is None else adapted.line_span
+def ast_line_span(node: ast.AST) -> tuple[int, int] | None:
+    if isinstance(node, _LOCATED_AST_TYPES): return (node.lineno, node.end_lineno or node.lineno)
+    return None
 
 def ast_node_covers_line(node: ast.AST, line: int) -> bool: return (span := ast_line_span(node)) is not None and span[0] <= line <= span[1]
 
@@ -84,26 +74,10 @@ class CallNodeCollector(ast.NodeVisitor):
         self.calls.append(node)
         self.generic_visit(node)
 
-class LoadContextProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.is_load = False
-    def visit_Load(self, node: ast.Load) -> None: self.is_load = True
-    @classmethod
-    def is_load_context(cls, ctx: ast.expr_context) -> bool:
-        probe = cls()
-        probe.visit(ctx)
-        return probe.is_load
+_BODY_AST_TYPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.For, ast.AsyncFor, ast.While, ast.If, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.ExceptHandler, ast.match_case)
 
-def statement_body_probe(node: ast.AST) -> tuple[ast.stmt, ...]:
-    statements: tuple[ast.stmt, ...] = ()
-    def _record_body(node: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.For | ast.AsyncFor | ast.While | ast.If | ast.With | ast.AsyncWith | ast.Try | ast.TryStar | ast.ExceptHandler | ast.match_case) -> None:
-        nonlocal statements
-        statements = tuple(node.body)
-    match node:
-        case ast.Module() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.For() | ast.AsyncFor() | ast.While() | ast.If() | ast.With() | ast.AsyncWith() | ast.Try() | ast.TryStar() | ast.ExceptHandler() | ast.match_case():
-            _record_body(node)
-    return statements
-
-def ast_body_statements(node: ast.AST) -> tuple[ast.stmt, ...]: return statement_body_probe(node)
+def ast_body_statements(node: ast.AST) -> tuple[ast.stmt, ...]: return tuple(node.body) if isinstance(node, _BODY_AST_TYPES) else ()
+statement_body_probe = ast_body_statements
 
 class ExpressionReference(ForeignAdapter):
     __registry_key__ = 'adapts'
@@ -184,7 +158,6 @@ class CallKeywords:
     names = CollectionAttributeProjection('named', 'name')
     @property
     def by_name(self) -> Mapping[str, ast.expr]: return {keyword.name: keyword.value for keyword in self.named}
-    def sets_true(self, name: str) -> bool: return name in self.by_name and ast.unparse(self.by_name[name]) == 'True'
 ValuedStatement = ast.Assign | ast.AnnAssign | ast.Return
 
 def single_name_targets(statement: ast.Assign | ast.AnnAssign) -> tuple[ast.Name, ...]:

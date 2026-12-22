@@ -64,8 +64,7 @@ def _format_default_replacement(geometry: SourceTextGeometry, default_expr: ast.
             segment = geometry.segment_for_node(default_expr)
             text = segment if segment is not None else ast.unparse(default_expr)
         case _: return ast.unparse(default_expr)
-    match default_expr:
-        case ast.Name() | ast.Attribute() | ast.Call() | ast.Subscript() | ast.Constant(): return text
+    if isinstance(default_expr, (ast.Name, ast.Attribute, ast.Call, ast.Subscript, ast.Constant)): return text
     return f'({text})'
 
 @dataclass(frozen=True)

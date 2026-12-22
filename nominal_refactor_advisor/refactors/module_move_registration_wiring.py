@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, CallNodeCollector, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe, StatementValues, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, CallNodeCollector, ExpressionReference, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from ..module_node_index import ModuleNodeIndex
 import ast
@@ -54,8 +54,7 @@ def _empty_sequence_or_none_probe(node: ast.AST) -> bool:
 
 def _starred_expr_probe(_root):
     _s_is_starred = False
-    match _root:
-        case ast.Starred() as node: _s_is_starred = True
+    if isinstance(_root, ast.Starred): _s_is_starred = True
     return _s_is_starred
 
 def _self_owned_registry_config_probe(node: ast.AST) -> bool:
@@ -84,28 +83,20 @@ _RegistryAttrRule = declare_member('_RegistryAttrRule', (_SelfOwnedRegistryAttrR
 _SecondaryRegistriesAttrRule = declare_member('_SecondaryRegistriesAttrRule', (_SelfOwnedRegistryAttrRule,), _kwds={'name': '__secondary_registries__'}, allows_value=classmethod(lambda cls, node: _empty_sequence_or_none_probe(node)))
 _RegistryConfigAttrRule = declare_member('_RegistryConfigAttrRule', (_SelfOwnedRegistryAttrRule,), _kwds={'name': '__registry_config__'}, allows_value=classmethod(lambda cls, node: _self_owned_registry_config_probe(node)))
 
-class _ExternalRegistryAttrProbe(ShallowAstNodeProbe):
-    handled: bool = False
-    declares_external: bool = False
-    def _check_attr_value(self, attr_name: str, value: ast.expr) -> None:
-        if (rule := _SelfOwnedRegistryAttrRule.for_attr(attr_name)) is not None and (not rule.allows_value(value)): self.declares_external = True
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self.handled = True
-        for target in node.targets:
-            if (name := ExpressionReference.decoded(target).identifier) is not None: self._check_attr_value(name, node.value)
-            elif LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,)) & _SelfOwnedRegistryAttrRule.attr_names(): self.declares_external = True
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.handled = True
-        if (name := ExpressionReference.decoded(node.target).identifier) is not None:
-            for value in StatementValues.of((node,)).values: self._check_attr_value(name, value)
-        elif LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,)) & _SelfOwnedRegistryAttrRule.attr_names(): self.declares_external = True
-    @classmethod
-    def body_declares_external(cls, body: Iterable[ast.stmt]) -> bool:
-        for stmt in body:
-            probe = cls()
-            probe.visit(stmt)
-            if probe.declares_external or (not probe.handled and LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt,)) & _SelfOwnedRegistryAttrRule.attr_names()): return True
-        return False
+def _body_declares_external_registry_attr(body: Iterable[ast.stmt]) -> bool:
+    rule_names = _SelfOwnedRegistryAttrRule.attr_names()
+    for stmt in body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if (name := ExpressionReference.decoded(target).identifier) is not None:
+                    if (rule := _SelfOwnedRegistryAttrRule.for_attr(name)) is not None and not rule.allows_value(stmt.value): return True
+                elif LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt,)) & rule_names: return True
+        elif isinstance(stmt, ast.AnnAssign):
+            if (name := ExpressionReference.decoded(stmt.target).identifier) is not None:
+                if stmt.value is not None and (rule := _SelfOwnedRegistryAttrRule.for_attr(name)) is not None and not rule.allows_value(stmt.value): return True
+            elif LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt,)) & rule_names: return True
+        elif LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt,)) & rule_names: return True
+    return False
 
 def _decorator_is_inert_for_move(context: CodemodSelectorContext, source_module: ParsedModule, decorator: ast.expr) -> bool:
     return (True if witness.qualified_name in _INERT_MOVE_DECORATORS else (short_name := witness.qualified_name.rpartition('.')[2]) == 'njit' or (short_name in _INERT_JIT_DECORATOR_NAMES and 'numba' in witness.qualified_name.lower())) if (witness := context.execution_snapshot().module_binding_proof.reference_or_builtin_witness_at(source_module, (callee := (decorator.func if isinstance(decorator, ast.Call) else decorator)), line=decorator.lineno)) is not None else callee.id in _INERT_MOVE_DECORATOR_SHORT_NAMES if isinstance(callee, ast.Name) else callee.attr in _INERT_MOVE_DECORATOR_SHORT_NAMES if isinstance(callee, ast.Attribute) else False
@@ -114,7 +105,7 @@ def _class_declares_external_registry_target(class_node: ast.ClassDef) -> bool:
     if (meta_name := next((ast.unparse(kw.value).rpartition('.')[2] for kw in class_node.keywords if kw.arg == 'metaclass'), None)) is not None and meta_name not in _SELF_OWNED_METACLASS_NAMES: return True
     for kw in CallKeywords.of(class_node.keywords).named:
         if kw.name == 'registry_config' and (not _self_owned_registry_config_probe(kw.value)): return True
-    return _ExternalRegistryAttrProbe.body_declares_external(class_node.body)
+    return _body_declares_external_registry_attr(class_node.body)
 
 def _name_is_registering(name: str) -> bool: return name.rpartition('.')[2] in _REGISTERING_METACLASS_OR_BASE_NAMES
 
@@ -149,8 +140,7 @@ def _class_node_for(context: CodemodSelectorContext, indexed: CompactIndexedClas
     body: list[ast.stmt] = [] if module is None else module.body
     found: ast.ClassDef | None = None
     for part in indexed.qualname.split('.'):
-        if not (matches := _NamedStatementProbe.of(body, class_names=frozenset((part,))).classes): return None
-        found = matches[0]
+        if (found := next((s for s in body if isinstance(s, ast.ClassDef) and s.name == part), None)) is None: return None
         body = found.body
     return found
 
@@ -171,50 +161,32 @@ def _linearized_or_direct_bases(context: CodemodSelectorContext, symbol: str) ->
         return (tuple(ordered), False)
 _CLASS_LOCAL_BUILTIN_CALLS = frozenset(('setattr', 'getattr', 'hasattr', 'delattr', 'isinstance', 'issubclass', 'type', 'vars', 'dir', 'super', 'len', 'any', 'all', 'tuple', 'list', 'dict', 'set', 'frozenset', 'sorted', 'reversed', 'iter', 'next', 'callable', 'repr', 'str', 'id', 'enumerate', 'zip', 'map', 'filter', '_abc_init'))
 _FRESH_CONTAINER_CONSTRUCTORS = frozenset(('dict', 'list', 'set'))
-_FRESH_CONTAINERS = (ast.Dict, ast.List, ast.Set, ast.Tuple, ast.DictComp, ast.ListComp, ast.SetComp)
 _MUTATING_METHOD_NAMES = frozenset(('append', 'extend', 'add', 'update', 'setdefault', 'insert', 'register', 'pop', 'popitem', 'remove', 'discard', 'clear', '__setitem__'))
 
 def _attribute_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]: return () if (node := as_ast(node, ast.Attribute)) is None else (node.value,)
 
 def _call_arguments_probe_fn(node: ast.expr) -> tuple[ast.expr, ...]:
     arguments: tuple[ast.expr, ...] = (node,)
-    match node:
-        case ast.Call() as node: arguments = (*node.args, *(keyword.value for keyword in node.keywords))
+    if isinstance(node, ast.Call): arguments = (*node.args, *(keyword.value for keyword in node.keywords))
     return arguments
 
-class _FreshValueProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.fresh = False
-    def _mark(self, node: ast.expr) -> None: self.fresh = True
-    visit_Dict = visit_List = visit_Set = visit_Tuple = _mark
-    visit_DictComp = visit_ListComp = visit_SetComp = _mark
-    def visit_Call(self, node: ast.Call) -> None:
-        if ExpressionReference.decoded(node.func).identifier in _FRESH_CONTAINER_CONSTRUCTORS:
-            self.fresh = True
-            return
-        self.fresh = any((_is_super_call(receiver) for receiver in _attribute_receiver_probe(node.func)))
-    @classmethod
-    def matches(cls, node: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.fresh
+_FRESH_EXPR_TYPES = (ast.Dict, ast.List, ast.Set, ast.Tuple, ast.DictComp, ast.ListComp, ast.SetComp)
 
-class _HookTargetWrite(ShallowAstNodeProbe):
-    def __init__(self, probe: _InitSubclassEscapeProbe, value_owned: bool) -> None:
-        self.probe = probe
-        self.value_owned = value_owned
-    def visit_Name(self, node: ast.Name) -> None:
-        if self.value_owned: self.probe.owned.add(node.id)
-        else: self.probe.owned.discard(node.id)
-    def _each(self, node: ast.Tuple | ast.List) -> None:
-        element_write = _HookTargetWrite(self.probe, value_owned=False)
-        for element in node.elts: element_write.visit(element)
-    visit_Tuple = visit_List = _each
-    def visit_Starred(self, node: ast.Starred) -> None: _HookTargetWrite(self.probe, value_owned=False).visit(node.value)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self.probe.binds_on_owned(node): self.probe.owned.add(self.probe.path(node))
-        elif not self.probe.is_owned(node.value): self.probe.escape_through(node)
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if not self.probe.is_owned(node.value): self.probe.escape_through(node.value)
+def _is_fresh_value(node: ast.expr) -> bool:
+    if isinstance(node, _FRESH_EXPR_TYPES): return True
+    return isinstance(node, ast.Call) and (ExpressionReference.decoded(node.func).identifier in _FRESH_CONTAINER_CONSTRUCTORS or (isinstance(node.func, ast.Attribute) and _is_super_call(node.func.value)))
+
+def _record_hook_target_write(probe: _InitSubclassEscapeProbe, target: ast.expr, *, value_owned: bool) -> None:
+    if isinstance(target, ast.Name):
+        if value_owned: probe.owned.add(target.id)
+        else: probe.owned.discard(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for element in target.elts: _record_hook_target_write(probe, element, value_owned=False)
+    elif isinstance(target, ast.Starred): _record_hook_target_write(probe, target.value, value_owned=False)
+    elif isinstance(target, ast.Attribute):
+        if probe.binds_on_owned(target): probe.owned.add(probe.path(target))
+        elif not probe.is_owned(target.value): probe.escape_through(target)
+    elif isinstance(target, ast.Subscript) and not probe.is_owned(target.value): probe.escape_through(target.value)
 _SkipsNestedScopes = declare_member('_SkipsNestedScopes', (FunctionDefVisitorMixin, ast.NodeVisitor), visit_FunctionDef=lambda self, node: None, visit_Lambda=lambda self, node: None)
 
 class _InitSubclassEscapeProbe(_SkipsNestedScopes):
@@ -237,11 +209,11 @@ class _InitSubclassEscapeProbe(_SkipsNestedScopes):
         self.escapes_opaquely = True
     @staticmethod
     def path(node: ast.expr) -> str: return ExpressionReference.decoded(node).qualified_name or ''
-    def is_owned(self, node: ast.expr) -> bool: return _FreshValueProbe.matches(node) or self.path(node) in self.owned
+    def is_owned(self, node: ast.expr) -> bool: return _is_fresh_value(node) or self.path(node) in self.owned
     def hands_owned(self, node: ast.expr) -> bool: return self.path(node) in self.owned
     def binds_on_owned(self, target: ast.expr) -> bool: return len((chain := (ExpressionReference.decoded(target).attribute_chain or ()))) == 2 and chain[0] in self.owned
-    def _write(self, target: ast.expr, value: ast.expr) -> None: _HookTargetWrite(self, value_owned=self.is_owned(value)).visit(target)
-    def _write_unowned(self, target: ast.expr) -> None: _HookTargetWrite(self, value_owned=False).visit(target)
+    def _write(self, target: ast.expr, value: ast.expr) -> None: _record_hook_target_write(self, target, value_owned=self.is_owned(value))
+    def _write_unowned(self, target: ast.expr) -> None: _record_hook_target_write(self, target, value_owned=False)
     def visit_Assign(self, node: ast.Assign) -> None:
         if all((self.binds_on_owned(target) for target in node.targets)): self._visit_kept_construction(node.value)
         else: self.visit(node.value)
@@ -256,7 +228,7 @@ class _InitSubclassEscapeProbe(_SkipsNestedScopes):
         self._write(node.target, node.value)
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         self.visit(node.value)
-        _HookTargetWrite(self, value_owned=self.is_owned(node.target)).visit(node.target)
+        _record_hook_target_write(self, node.target, value_owned=self.is_owned(node.target))
     def visit_Delete(self, node: ast.Delete) -> None:
         for target in node.targets: self._write_unowned(target)
     def visit_Global(self, node: ast.Global) -> None: self.escape_opaquely()
@@ -278,7 +250,7 @@ class _InitSubclassEscapeProbe(_SkipsNestedScopes):
         if any((self.hands_owned(argument) for argument in (*node.args, *(keyword.value for keyword in node.keywords)))): self.escape_opaquely()
     @classmethod
     def _hook_probes(cls, class_node: ast.ClassDef, hook_names: frozenset[str]) -> Iterator[_InitSubclassEscapeProbe]:
-        for hook in _NamedStatementProbe.of(class_node.body, function_names=hook_names).functions:
+        for hook in (s for s in class_node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name in hook_names):
             probe = cls(hook)
             if hook.name == '__new__': probe.owned.discard(probe.cls_name)
             for statement in hook.body: probe.visit(statement)
@@ -301,22 +273,6 @@ def _is_super_call(node: ast.expr) -> bool:
         case ast.Call() as _node: _s_is_super = ExpressionReference.decoded(_node.func).identifier == 'super'
     return _s_is_super
 
-class _NamedStatementProbe(ShallowAstNodeProbe):
-    def __init__(self, class_names: frozenset[str], function_names: frozenset[str]) -> None:
-        self.class_names = class_names
-        self.function_names = function_names
-        self.classes: list[ast.ClassDef] = []
-        self.functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node.name in self.class_names: self.classes.append(node)
-    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if node.name in self.function_names: self.functions.append(node)
-    visit_FunctionDef = visit_AsyncFunctionDef = _function
-    @classmethod
-    def of(cls, body: Iterable[ast.stmt], *, class_names: frozenset[str]=frozenset(), function_names: frozenset[str]=frozenset()) -> _NamedStatementProbe:
-        probe = cls(class_names, function_names)
-        for statement in body: probe.visit(statement)
-        return probe
 
 def _init_subclass_escapes_class(context: CodemodSelectorContext, indexed: CompactIndexedClass) -> bool: return (class_node := _class_node_for(context, indexed)) is None or _InitSubclassEscapeProbe.of(class_node)
 
@@ -374,21 +330,8 @@ def _registry_dict_assign_probe(_root, target_qualified_name: str):
     _visit(_root)
     return allocates_registry
 
-class _InitSubclassRegistryProbe(ShallowAstNodeProbe):
-    def __init__(self, root_keywords: frozenset[str]) -> None:
-        self.root_keywords = root_keywords
-        self.allocates = False
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node.name != '__init_subclass__' or not {arg.arg for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)} & self.root_keywords: return
-        if (_assign_probe_allocates_registry := _registry_dict_assign_probe(node, f"{(node.args.args[0].arg if node.args.args else 'cls')}.__registry__")): self.allocates = True
-
 def _init_subclass_allocates_own_registry_for_keywords(anc_node: ast.ClassDef, root_keywords: frozenset[str]) -> bool:
-    if not root_keywords: return False
-    probe = _InitSubclassRegistryProbe(root_keywords)
-    for stmt in anc_node.body:
-        probe.visit(stmt)
-        if probe.allocates: return True
-    return False
+    return bool(root_keywords) and any(isinstance(stmt, ast.FunctionDef) and stmt.name == '__init_subclass__' and ({arg.arg for arg in (*stmt.args.posonlyargs, *stmt.args.args, *stmt.args.kwonlyargs)} & root_keywords) and _registry_dict_assign_probe(stmt, f"{(stmt.args.args[0].arg if stmt.args.args else 'cls')}.__registry__") for stmt in anc_node.body)
 
 def _symbol_discovered_via_subclasses(context: CodemodSelectorContext, ancestor_symbol: str) -> bool:
     if not (short_name := ancestor_symbol.rpartition('.')[2]): return False
@@ -518,7 +461,7 @@ class _RegistryReadProbe(ast.NodeVisitor):
         self.scope.pop()
     visit_FunctionDef = visit_AsyncFunctionDef = _function
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in self.family.registry_attributes and LoadContextProbe.is_load_context(node.ctx) and ((witness := self.binding_proof.reference_witness_at(self.module, node.value, line=node.lineno)) is not None) and (witness.qualified_name in self.family.module_by_symbol):
+        if node.attr in self.family.registry_attributes and isinstance(node.ctx, ast.Load) and ((witness := self.binding_proof.reference_witness_at(self.module, node.value, line=node.lineno)) is not None) and (witness.qualified_name in self.family.module_by_symbol):
             self.reads.append(_RegistryRead(file_path=self.file_path, line=node.lineno, module_name=self.module.module_name, reference=ast.unparse(node), family_module_name=self.family.module_by_symbol[witness.qualified_name], scope=self.functions[-1] if self.functions else self.module.module, scope_name='.'.join(self.scope) or self.module.module_name))
         self.generic_visit(node)
 

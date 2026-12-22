@@ -37,28 +37,6 @@ class CompoundNameIndex:
         if len(candidates) == 1: return self._class_index.class_for(candidates[0])
         same_module = [sym for sym in candidates if (rec := self._class_index.class_for(sym)) is not None and rec.module_name == preferred_module]
         return self._class_index.class_for(same_module[0]) if len(same_module) == 1 else None
-    def decompose(self, symbol: str) -> CompoundNameDecomposition | None:
-        if (record := self._class_index.class_for(symbol)) is None or not (tokens := self._tokens_by_symbol.get(symbol)): return None
-        matched: list[str] = []
-        latent: list[str] = []
-        excluded = frozenset((symbol,))
-        idx = 0
-        n = len(tokens)
-        while idx < n:
-            found_span = 0
-            found_provider: CompactIndexedClass | None = None
-            for span_len in range(min(n - idx, n - 1) if idx == 0 else n - idx, 0, -1):
-                if (prov := self.resolve_provider(tokens[idx:idx + span_len], preferred_module=record.module_name, excluded_symbols=excluded)) is not None:
-                    found_span = span_len
-                    found_provider = prov
-                    break
-            if found_provider is not None and found_span > 0:
-                matched.append(found_provider.symbol)
-                idx += found_span
-            else:
-                latent.append(tokens[idx])
-                idx += 1
-        return CompoundNameDecomposition(symbol=symbol, simple_name=record.simple_name, tokens=tokens, matched_provider_symbols=tuple(matched), latent_tokens=tuple(latent))
     def cartesian_modifier_axes(self) -> dict[str, tuple[str, ...]]:
         stems_by_modifier: dict[str, set[str]] = defaultdict(set)
         symbols_by_modifier: dict[str, list[str]] = defaultdict(list)

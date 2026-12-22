@@ -13,7 +13,7 @@ from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from abc import ABC, abstractmethod
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
-from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.product_flow import CompactCallArguments
@@ -133,7 +133,6 @@ class AnsweredMethod:
     def admits(self, binding: ReceiverBinding, where: str) -> None: """Raise for a call whose receiver would change what the method means: it needs input."""
     def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse: return site.answer(self, binding)
     def answering_calls(self, *, prevalidate_use: Callable[[AnsweredUse], object] | None=None) -> tuple[AnsweredUse, ...]: return self.answered_uses(self.reaching(self.references(), prevalidate_use=prevalidate_use))
-    def answering_calls_by_keyword(self, keyword: str) -> tuple[AnsweredUse, ...]: return self.answered_uses(self.reaching([receiver for receiver in self.references() if receiver.may_pass_keyword(keyword)]))
     def answered_uses(self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]], *, additional: Sequence[AnsweredUse]=()) -> tuple[AnsweredUse, ...]:
         answering = (*(self.answer(receiver.site, binding) for receiver, binding in reached if receiver.site), *additional)
         identities_by_node: dict[ast.AST, set[int]] = {}
@@ -525,7 +524,7 @@ class AnsweredMethod:
         scope = ScopeBindingCollector()
         for statement in fn.body: scope.visit(statement)
         for bound_node in scope.binding_nodes.get(name, ()):
-            if (ann_assign := next(AnnotatedAssignment.within((parents.get(bound_node),)), None)) is not None and ann_assign.target is bound_node and ((rhs := _SoundnessAstProbe.ann_assign_value(ann_assign)) is not None) and ((reason := self._value_outside_family_reason(parsed, rhs, parents, unchecked=_is_unchecked_by_mypy(parsed, rhs, node_index))) is not None):
+            if (ann_assign := next(AnnotatedAssignment.within((parents.get(bound_node),)), None)) is not None and ann_assign.target is bound_node and ((rhs := ann_assign.value) is not None) and ((reason := self._value_outside_family_reason(parsed, rhs, parents, unchecked=_is_unchecked_by_mypy(parsed, rhs, node_index))) is not None):
                 return reason
         return None
     def _value_outside_family_reason(self, parsed: ParsedModule, expression: ast.expr, parents: Mapping[ast.AST, ast.AST], *, unchecked: bool) -> str | None:
@@ -587,7 +586,7 @@ class AnsweredMethod:
                             if any((sym in holder_family for sym in owner_syms)) and (reason := self._value_outside_family_reason(parsed, assign.value, parents, unchecked=_is_unchecked_by_mypy(parsed, assign, node_index))) is not None:
                                 return reason
                 for _idx, ann_assign in parsed.syntax_index.indexed_nodes_of_type(ast.AnnAssign):
-                    if (rhs := _SoundnessAstProbe.ann_assign_value(ann_assign)) is not None and (access := next(AttributeAccess.within((ann_assign.target,)), None)) is not None and (access.attr == field_name):
+                    if (rhs := ann_assign.value) is not None and (access := next(AttributeAccess.within((ann_assign.target,)), None)) is not None and (access.attr == field_name):
                         owner_syms = ProbeOwnerResolver.of(parsed).owner(access.value).resolved(typing).class_symbols()
                         if any((sym in holder_family for sym in owner_syms)) and (reason := self._value_outside_family_reason(parsed, rhs, parents, unchecked=_is_unchecked_by_mypy(parsed, ann_assign, node_index))) is not None:
                             return reason
@@ -1384,45 +1383,12 @@ def _parameter_defaults_for_name(arguments: ast.arguments, name: str) -> tuple[a
     found.extend((kw_default for param, kw_default in zip(arguments.kwonlyargs, arguments.kw_defaults) if param.arg == name and kw_default is not None))
     return tuple(found)
 
-class _SoundnessAstProbe(ShallowAstNodeProbe):
-    ann_value: ast.expr | None = None
-    tuple_first: ast.expr | None = None
-    tuple_has_metadata: bool = False
-    sub_value: ast.expr | None = None
-    sub_slice: ast.expr | None = None
-    sub_lineno: int = 0
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None: self.ann_value = node.value
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        if len(node.elts) >= 2:
-            self.tuple_first = node.elts[0]
-            self.tuple_has_metadata = True
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.sub_value = node.value
-        self.sub_slice = node.slice
-        self.sub_lineno = node.lineno
-    @classmethod
-    def ann_assign_value(cls, node: object) -> ast.expr | None:
-        probe = cls()
-        probe.visit(cast(ast.AST, node))
-        return probe.ann_value
-    @classmethod
-    def is_metadata_slot(cls, container: ast.AST, child: ast.AST) -> bool:
-        probe = cls()
-        probe.visit(container)
-        return probe.tuple_has_metadata and child is not probe.tuple_first
-    @classmethod
-    def subscript_header_for_slice(cls, node: ast.AST, expected_slice: ast.AST) -> tuple[ast.expr, int] | None:
-        probe = cls()
-        probe.visit(node)
-        return (probe.sub_value, probe.sub_lineno) if probe.sub_value is not None and probe.sub_slice is expected_slice else None
-
 def _is_in_annotated_metadata(parsed: ParsedModule, node: ast.AST, parents: Mapping[ast.AST, ast.AST], proof: RepositoryModuleBindingProof) -> bool:
     prev: ast.AST = node
     current = parents.get(node)
     while current is not None:
-        if _SoundnessAstProbe.is_metadata_slot(current, prev) and (header := (None if (outer := parents.get(current)) is None else _SoundnessAstProbe.subscript_header_for_slice(outer, current))) is not None:
-            outer_value, outer_lineno = header
-            if (witness := proof.reference_or_builtin_witness_at(parsed, ExpressionReference.decoded(outer_value).referenced, line=outer_lineno)) is not None and witness.qualified_name in _ANNOTATED_QUALIFIED:
+        if isinstance(current, ast.Tuple) and len(current.elts) >= 2 and prev is not current.elts[0] and isinstance((outer := parents.get(current)), ast.Subscript) and outer.slice is current:
+            if (witness := proof.reference_or_builtin_witness_at(parsed, ExpressionReference.decoded(outer.value).referenced, line=outer.lineno)) is not None and witness.qualified_name in _ANNOTATED_QUALIFIED:
                 return True
         prev = current
         current = parents.get(current)

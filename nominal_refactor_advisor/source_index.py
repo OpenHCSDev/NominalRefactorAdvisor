@@ -210,8 +210,6 @@ class AstTargetNodeIndex:
         return cls({target_id: current_nodes_by_target_id[target_id] for target_id in source_index.target_by_id.keys() & current_nodes_by_target_id.keys()})
     @classmethod
     def from_source_mapping(cls, source_index: SourceIndex, sources_by_file_path: Mapping[str, str]) -> AstTargetNodeIndex: return cls.from_modules(source_index, (source_index.module_path_authority.source_module(Path(file_path), source).parse() for file_path, source in sorted(sources_by_file_path.items())))
-    @property
-    def function_nodes_by_target_id(self) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]: return {target_id: node for target_id, node in self.nodes_by_target_id.items() if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 AstTargetBuildArtifacts = declare_record('AstTargetBuildArtifacts', [('targets', 'tuple[AstTargetDigest, ...]'), ('node_index', 'AstTargetNodeIndex')])
 
 @dataclass(frozen=True)
@@ -408,7 +406,5 @@ class SourceIndexBuildAuthority:
 def _source_index_build_authority(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildAuthority: return SourceIndexBuildAuthority(modules=tuple(modules), findings=tuple(findings))
 
 def build_source_index(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndex: return _source_index_build_authority(modules, findings).build()
-
-def build_source_index_artifacts(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildArtifacts: return _source_index_build_authority(modules, findings).build_artifacts()
 
 def build_lazy_source_index_artifacts(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildArtifacts: return _source_index_build_authority(modules, findings).build_lazy_artifacts()

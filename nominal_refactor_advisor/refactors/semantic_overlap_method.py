@@ -265,10 +265,8 @@ class SemanticOverlapMethodFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
             sibling_symbols.append(matches[0].symbol)
         if (base_symbol := _common_lowest_base_symbol(snapshot, tuple(sibling_symbols))) is None: return self.rejected_evaluation('overlapping siblings have no unique lowest scanned base class', (NeededInput.PROOF,))
         base_target = source_rewrite_target(classes[base_symbol])
-        try:
-            proof = SemanticOverlapMethodProof.proved(snapshot, base_target, method_name, tuple(sibling_targets))
-            operation = FactorSemanticOverlapMethodOperation(target=base_target, method_name=method_name, sibling_targets=tuple(sibling_targets), classvar_names=proof.classvar_names)
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error: return self.stopped_evaluation(error)
+        proof = SemanticOverlapMethodProof.proved(snapshot, base_target, method_name, tuple(sibling_targets))
+        operation = FactorSemanticOverlapMethodOperation(target=base_target, method_name=method_name, sibling_targets=tuple(sibling_targets), classvar_names=proof.classvar_names)
+        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
         return self.executable_evaluation(recipe)
 __all__ = ('FactorSemanticOverlapMethodOperation', 'SemanticOverlapMethodFindingRecipeSynthesizer', 'SemanticOverlapMethodProof')

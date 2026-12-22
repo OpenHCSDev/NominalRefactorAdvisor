@@ -43,8 +43,6 @@ class DataclassRuntimeDeclaration(StrEnum):
     @classmethod
     def for_qualified_name(cls, qualified_name: str | None) -> Self | None: return next((member for member in cls if member.matches(qualified_name)), None)
     @classmethod
-    def for_reference_name(cls, reference_name: str | None) -> Self | None: return next((member for member in cls if member.matches_reference_name(reference_name)), None)
-    @classmethod
     def dataclass_decorator_for_name(cls, reference_name: str | None) -> Self | None: return next((member for member in cls if member.is_dataclass_decorator and member.matches_reference_name(reference_name)), None)
 if TYPE_CHECKING:
     from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution

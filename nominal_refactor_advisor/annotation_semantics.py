@@ -43,8 +43,6 @@ class NominalAnnotationSourceAuthority:
             try: return ast.parse(annotation.value, mode='eval').body
             except SyntaxError: return None
         return annotation
-    @classmethod
-    def subscript_or_none(cls, annotation: ast.AST) -> ast.Subscript | None: return expression if isinstance((expression := cls.expression_or_none(annotation)), ast.Subscript) else None
     def reference_parts_or_none(self, annotation: ast.AST) -> tuple[str, ...] | None: return None if (reference := self.reference_or_none(annotation)) is None or self.terminal_name(reference) in self.erased_type_names else self.reference_parts(reference)
     def reference_parts_from_source(self, annotation_source: str) -> tuple[str, ...] | None:
         try: annotation = ast.parse(annotation_source, mode='eval').body

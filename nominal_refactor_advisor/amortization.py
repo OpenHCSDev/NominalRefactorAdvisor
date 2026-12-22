@@ -8,7 +8,7 @@ import pickle
 import sys
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import chain
@@ -110,7 +110,6 @@ class _ModuleMethodCallsFact(ParsedModuleFact):
         return cls(tuple(calls))
 MethodCall = declare_record('MethodCall', [('span', 'ReceiverSpan'), ('method', 'str'), ('consumer', 'str')], namespace={'in_module': classmethod(lambda cls, module: iter(module.fact(_ModuleMethodCallsFact).calls)), 'in_modules': classmethod(lambda cls, modules: tuple(chain.from_iterable((module.fact(_ModuleMethodCallsFact).calls for module in modules))))})
 
-def inheritance_amortization(modules: Iterable[ParsedModule], index: CompactClassFamilyIndex, session: TypeCheckerSession) -> InheritanceAmortization: return inheritance_amortization_for_calls((resolved_modules := tuple(modules)), MethodCall.in_modules(resolved_modules), index, session)
 
 @ScanCache.cached
 def _amortization_file_cache() -> dict[tuple[int, str], tuple[int, int, int, int, tuple[tuple[ReceiverType, str, int, frozenset[str]], ...]]]: return {}
@@ -423,8 +422,7 @@ class IntrospectionSource(ABC):
     def amortization(self) -> IntrospectionAmortization: raise NotImplementedError
     @staticmethod
     def from_argument(path: Path | None) -> IntrospectionSource:
-        match path:
-            case Path(): return RecordedTrace(path)
+        if isinstance(path, Path): return RecordedTrace(path)
         return NoTrace()
 NoTrace = declare_record('NoTrace', _bases=(IntrospectionSource,), namespace={'amortization': lambda self: IntrospectionAmortization(trace='not measured: record a run with `pytest -p nra_introspection_trace` and pass --introspection-trace', consumers=0, classes=0, generic=())})
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 import ast
 from dataclasses import dataclass
-from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
@@ -67,7 +67,7 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         if (bound_name := ExpressionReference.decoded((old_node := ExpressionReference.decoded(target_class.node.bases[positions[0]]).referenced)).identifier) == (new_name := self.new_base.rpartition('.')[2]):
             if len((imports := _single_name_import_probe(snapshot.module_nodes_by_file_path[target_class.file_path], (name := new_name)))) != 1:
                 raise NeedsInput(f'Rebasing {target_class.qualname!r} needs {name!r} bound by exactly one single-name `from ... import {name}` in {target_class.file_path!r}', NeededInput.SOURCE_CHANGE)
-            if (readers := tuple((node for node in snapshot.parsed_module_for_source_path(target_class.file_path).fact(ModuleNodeIndex).names(name) if node is not old_node and LoadContextProbe.is_load_context(node.ctx)))):
+            if (readers := tuple((node for node in snapshot.parsed_module_for_source_path(target_class.file_path).fact(ModuleNodeIndex).names(name) if node is not old_node and isinstance(node.ctx, ast.Load)))):
                 raise NeedsInput(f'Rebasing {target_class.qualname!r} would retarget every read of {name!r} in {target_class.file_path!r}; line {readers[0].lineno} reads it too', NeededInput.SOURCE_CHANGE)
             _statement = imports[0]
             span = SourceTextGeometry(snapshot.sources_by_file_path[target_class.file_path]).node_line_span(SourceNodeSpan(_statement, Include))
@@ -142,9 +142,8 @@ class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
 def _single_name_import_probe(module: ast.Module, name: str) -> tuple[ast.ImportFrom, ...]:
     _s_name = name
     (found): list[ast.ImportFrom] = []
-    def _visit(_node):
+    for _node in module.body:
         match _node:
             case ast.ImportFrom() as node:
                 if [alias.asname or alias.name for alias in node.names] == [_s_name] and (not node.level): found.append(node)
-    for statement in module.body: _visit(statement)
     return tuple(found)

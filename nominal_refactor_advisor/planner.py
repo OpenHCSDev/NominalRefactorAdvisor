@@ -49,21 +49,11 @@ class FindingProjection:
             names.extend(finding.metrics.plan_class_names)
             names.extend((head for item in finding.evidence if '.' in item.symbol if (head := item.symbol.split('.', 1)[0]) and (not head.startswith('<'))))
         return tuple(self.dedupe_preserve_order(names))
-    def class_list(self, findings: tuple[RefactorFinding, ...]) -> str: return 'the family' if not (class_names := self.class_names(findings)) else self.human_join(list(class_names))
-    def registry_hook_examples(self, findings: tuple[RefactorFinding, ...]) -> str:
-        for finding in findings:
-            if (pairs := finding.metrics.plan_class_key_pairs): return self.human_join(list(pairs))
-        return self.human_join(list(class_names)) if (class_names := self.class_names(findings)) else 'the participating classes'
-    def field_execution_level(self, findings: tuple[RefactorFinding, ...]) -> str:
-        levels = {level for finding in findings if (level := finding.metrics.plan_field_execution_level) is not None}
-        return 'unknown_level' if not levels else next(iter(levels)) if len(levels) == 1 else 'mixed_levels'
     def first_metric_value(self, findings: tuple[RefactorFinding, ...], extractor: Callable[[object], _MetricValueT | None], default: _MetricValueT) -> _MetricValueT:
         for finding in findings:
             if (value := extractor(finding.metrics)): return value
         return default
-    def registry_name(self, findings: tuple[RefactorFinding, ...]) -> str: return _safe_identifier(self.first_metric_value(findings, lambda metrics: metrics.plan_registry_name, 'Registry'))
-    def dispatch_symbol(self, findings: tuple[RefactorFinding, ...]) -> str:
-        return f'dispatch_{identifier}' if (dispatch_axis := self.dispatch_axis(findings)) != 'the dispatch axis' and (identifier := _safe_identifier(dispatch_axis)) else f'dispatch_{identifier}' if (symbols := self.evidence_symbols(findings)) and (identifier := _safe_identifier(symbols[0].split(':', 1)[0].split('.', 1)[0])) else 'dispatch_by_kind'
+    def registry_name(self, findings: tuple[RefactorFinding, ...]) -> str: return ''.join((ch if ch.isalnum() else '_' for ch in self.first_metric_value(findings, lambda metrics: metrics.plan_registry_name, 'Registry'))).strip('_') or 'value'
     def dispatch_axis(self, findings: tuple[RefactorFinding, ...]) -> str:
         axes = {axis for finding in findings if (axis := finding.metrics.plan_dispatch_axis) is not None}
         return 'the dispatch axis' if not axes else next(iter(axes)) if len(axes) == 1 else 'the shared dispatch axes'
@@ -228,10 +218,6 @@ class ExecutionPartitionPlanner(SemanticRecord):
         grouped: dict[ExecutionPartitionAxis, list[RefactorFinding]] = defaultdict(list)
         for finding in findings: grouped[self.axis_for(finding)].append(finding)
         return sorted((self.cluster_for_axis(axis, group_findings) for axis, group_findings in grouped.items()), key=lambda cluster: (cluster.subsystem, len(cluster.findings)))
-    def partition_cluster(self, cluster: _FindingCluster) -> tuple[_FindingCluster, ...]:
-        grouped: dict[ExecutionPartitionAxis, list[RefactorFinding]] = defaultdict(list)
-        for finding in cluster.findings: grouped[self.axis_for(finding)].append(finding)
-        return (cluster,) if len(grouped) <= 1 else tuple((self.cluster_for_axis(axis, group_findings) for axis, group_findings in sorted(grouped.items(), key=lambda item: item[0].sort_key)))
     @staticmethod
     def cluster_for_axis(axis: ExecutionPartitionAxis, findings: Sequence[RefactorFinding]) -> _FindingCluster:
         return _FindingCluster(subsystem=axis.subsystem_label, findings=(finding_tuple := sorted_tuple(findings, key=lambda finding: (finding.pattern_id, finding.title, finding.stable_id))), evidence=_FINDING_PROJECTION.combined_evidence(finding_tuple))
@@ -257,8 +243,6 @@ def _aggregate_certification(findings: tuple[RefactorFinding, ...]) -> Certifica
 
 def _current_partial_view(findings: tuple[RefactorFinding, ...]) -> str:
     return 'The subsystem is currently described by mixed structural observations.' if not (observations := _render_tag_values(sorted({tag for finding in findings for tag in finding.observation_tags}), attrgetter('label'))) else f'The subsystem is currently observed through {_FINDING_PROJECTION.human_join(observations)}, which leaves semantic distinctions to later recovery.'
-
-def _safe_identifier(value: str) -> str: return ''.join((ch if ch.isalnum() else '_' for ch in value)).strip('_') or 'value'
 
 def _render_tag_values(items, projector) -> tuple[str, ...]: return tuple(_FINDING_PROJECTION.dedupe_preserve_order((projector(item) for item in items)))
 

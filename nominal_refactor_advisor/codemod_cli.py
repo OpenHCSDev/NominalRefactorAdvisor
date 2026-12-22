@@ -653,8 +653,6 @@ def hoist_shared_base(target_path: str | Path, target_class: str, hoisted_base_p
 
 def drop_restated_bases_operation(target_path: str | Path, target_class: str, *, rationale: str='') -> DropRestatedBasesOperation: return DropRestatedBasesOperation(target=_qualified_rewrite_target(target_path, target_class), rationale=rationale)
 
-def drop_restated_bases(target_path: str | Path, target_class: str, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult: return run_codemod(drop_restated_bases_operation(target_path, target_class), **run_kwargs)
-
 def delete_unused_declaration_operation(target_path: str | Path, target_symbol: str, *, rationale: str='') -> DeleteUnusedDeclarationOperation: return DeleteUnusedDeclarationOperation(target=_qualified_rewrite_target(target_path, target_symbol), rationale=rationale)
 
 def delete_unused_declaration(target_path: str | Path, target_symbol: str, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult: return run_codemod(delete_unused_declaration_operation(target_path, target_symbol), **run_kwargs)
@@ -792,7 +790,6 @@ def _base_root_name(base: ast.expr) -> str | None:
         case _: return None
 
 def _class_base_touch_visitor(_root, added_names: frozenset[str]):
-    _added_names = added_names
     touched = False
     def _visit(_node):
         nonlocal touched
@@ -800,7 +797,7 @@ def _class_base_touch_visitor(_root, added_names: frozenset[str]):
             case ast.ClassDef() as node:
                 if touched: return
                 for base in node.bases:
-                    if (root_name := _base_root_name(base)) is None or root_name in _added_names:
+                    if (root_name := _base_root_name(base)) is None or root_name in added_names:
                         touched = True
                         return
                 visit_children(node, _visit)

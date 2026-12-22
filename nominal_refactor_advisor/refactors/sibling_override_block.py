@@ -58,8 +58,7 @@ def _rhs_expr(stmt: ast.stmt) -> ast.expr | None:
 
 def _expr_has_nontrivial_computation(expr: ast.expr) -> bool:
     for sub in ast.walk(expr):
-        match sub:
-            case ast.Call() | ast.IfExp() | ast.BoolOp() | ast.BinOp(): return True
+        if isinstance(sub, (ast.Call, ast.IfExp, ast.BoolOp, ast.BinOp)): return True
     return False
 
 def _stmt_has_disallowed_control_or_super(stmt: ast.stmt) -> bool:
@@ -115,8 +114,7 @@ def _collect_classes_and_methods(modules: Sequence[ParsedModule], class_index: C
                         if (sym := class_index.symbol_for(file_path=module.file_path, qualname='.'.join((*prefix, cls_name)))) is not None:
                             cls_methods: dict[str, FunctionNode] = {}
                             for item in body:
-                                match item:
-                                    case ast.FunctionDef() | ast.AsyncFunctionDef(): cls_methods[item.name] = item
+                                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)): cls_methods[item.name] = item
                             methods_by_symbol[sym] = cls_methods
                         _walk(body, (*prefix, cls_name))
         _walk(module.module.body, ())

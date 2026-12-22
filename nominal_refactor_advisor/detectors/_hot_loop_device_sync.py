@@ -51,7 +51,6 @@ def _sync_sibling_collector(root: ast.AST) -> set[tuple[str, str]]:
     return _result
 
 def _unconditional_call_collector(_roots, has_backward: bool):
-    _has_backward = has_backward
     (direct_syncs): list[tuple[ast.Call, str]] = []
     (discarded_calls): list[tuple[ast.Call, str]] = []
     def _visit(_node):
@@ -61,12 +60,12 @@ def _unconditional_call_collector(_roots, has_backward: bool):
             case ast.AsyncFor(): pass
             case ast.While(): pass
             case ast.Expr() as node:
-                if _has_backward: discarded_calls.extend(_attribute_call_probe(node.value))
+                if has_backward: discarded_calls.extend(_attribute_call_probe(node.value))
                 _visit(node.value)
             case ast.Call() as node:
                 _probe_attr, _probe_receiver_terminal = _attr_receiver_probe(node.func)
                 if _probe_attr == 'synchronize' and _probe_receiver_terminal == 'cuda': direct_syncs.append((node, 'cuda.synchronize'))
-                elif _has_backward and _probe_attr in _DIRECT_SYNC_ATTRS: direct_syncs.append((node, _probe_attr))
+                elif has_backward and _probe_attr in _DIRECT_SYNC_ATTRS: direct_syncs.append((node, _probe_attr))
                 visit_children(node, _visit)
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
             case _: visit_children(_node, _visit)
@@ -74,7 +73,6 @@ def _unconditional_call_collector(_roots, has_backward: bool):
     return (discarded_calls, direct_syncs)
 
 def _loop_visitor(_root: ast.AST, parsed_module: ParsedModule):
-    _parsed_module = parsed_module
     _seen_direct: set[tuple[int, str]] = set()
     _seen_discarded: set[tuple[int, str]] = set()
     sites: list[RestatingSite] = []
@@ -87,11 +85,11 @@ def _loop_visitor(_root: ast.AST, parsed_module: ParsedModule):
         for call_node, attr in _collector_discarded_calls:
             if (key := (call_node.lineno, attr)) not in _seen_discarded:
                 _seen_discarded.add(key)
-                sites.append(HotLoopDeviceSyncSiteFamily.site(_parsed_module, call_node, attr, attr, (ast.unparse(call_node),)))
+                sites.append(HotLoopDeviceSyncSiteFamily.site(parsed_module, call_node, attr, attr, (ast.unparse(call_node),)))
         for call_node, attr in _collector_direct_syncs:
             if (key := (call_node.lineno, attr)) not in _seen_direct:
                 _seen_direct.add(key)
-                sites.append(HotLoopDeviceSyncSiteFamily.site(_parsed_module, call_node, attr, '', (ast.unparse(call_node),)))
+                sites.append(HotLoopDeviceSyncSiteFamily.site(parsed_module, call_node, attr, '', (ast.unparse(call_node),)))
         visit_children(loop, _visit)
     def _visit(_node: ast.AST) -> None:
         match _node:

@@ -29,8 +29,6 @@ def _default_repo_name(root: Path) -> str:
             return candidate.name
     return resolved.name
 
-def _format_utc(ts: float) -> str: return 'never' if ts <= 0.0 else datetime.fromtimestamp(ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-
 @dataclass(frozen=True, slots=True)
 class _GhostPathRow(ABC):
     path_id: str
@@ -51,7 +49,7 @@ class _GhostPathRow(ABC):
     @abstractmethod
     def _telemetry_json(self) -> dict[str, object]: ...
 _NeverHitGhostRow = declare_record('_NeverHitGhostRow', [('status_label', 'ClassVar[str]', 'NEVER_HIT'), ('sort_rank', 'ClassVar[int]', 1)], _bases=(_GhostPathRow,), slots=True, namespace={'age_text': lambda self: '0 hits', '_telemetry_json': lambda self: {'hit_count': 0, 'last_hit_ts': 0.0, 'days_since_hit': None}})
-_ObservedGhostRow = declare_record('_ObservedGhostRow', [('hit', 'GhostHitRecord'), ('days_since_hit', 'float')], _bases=(_GhostPathRow,), slots=True, namespace={'sort_key': lambda self: (self.sort_rank, -self.days_since_hit, self.path_id), 'age_text': lambda self: f'{self.days_since_hit:.1f}d ago ({_format_utc(self.hit.last_hit_ts)}, hits={self.hit.hit_count})', '_telemetry_json': lambda self: {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}})
+_ObservedGhostRow = declare_record('_ObservedGhostRow', [('hit', 'GhostHitRecord'), ('days_since_hit', 'float')], _bases=(_GhostPathRow,), slots=True, namespace={'sort_key': lambda self: (self.sort_rank, -self.days_since_hit, self.path_id), 'age_text': lambda self: f'{self.days_since_hit:.1f}d ago ({('never' if self.hit.last_hit_ts <= 0.0 else datetime.fromtimestamp(self.hit.last_hit_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC'))}, hits={self.hit.hit_count})', '_telemetry_json': lambda self: {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}})
 _StaleGhostRow = declare_record('_StaleGhostRow', [('status_label', 'ClassVar[str]', 'STALE'), ('sort_rank', 'ClassVar[int]', 0)], _bases=(_ObservedGhostRow,), slots=True)
 _ActiveGhostRow = declare_record('_ActiveGhostRow', [('status_label', 'ClassVar[str]', 'ACTIVE'), ('sort_rank', 'ClassVar[int]', 2)], _bases=(_ObservedGhostRow,), slots=True, namespace={'included': lambda self, *, include_hit: include_hit})
 

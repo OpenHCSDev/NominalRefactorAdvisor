@@ -115,7 +115,6 @@ class _BoundMethod:
     def original_receiver_name(self) -> str: return (*self.method.args.posonlyargs, *self.method.args.args)[0].arg
     receiver_name = AliasProperty[str]('original_receiver_name')
     def owns_receiver(self, expression: ast.expr) -> bool: return ast.unparse(expression) in {self.original_receiver_name, 'super()'}
-    def edit_receiver_uses(self, edits: _FileEdits, geometry: SourceTextGeometry, instance_nodes: frozenset[ast.Name]) -> None: pass
     @property
     def bound_value(self) -> str: return f'{self.receiver_name}.{self.parameter.arg}'
     @classmethod
@@ -184,25 +183,7 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
         NeedsInput.fail_if((application := descriptor.native_method_descriptor()).creation.node is not method, 'Descriptor belongs to another original method', NeededInput.SOURCE_CHANGE)
         variant = NeedsInput.require_some(cls.__registry__.get(application.native_descriptor_constructor()), 'Native descriptor method binding remains unproved', NeededInput.SOURCE_CHANGE)
         return None if len((positional := (*method.args.posonlyargs, *method.args.args))) <= (parameter_index := variant.binding_kind.implicit_parameter_count) else None if (parameter := positional[parameter_index]).arg != name else variant.from_parameter(file_path, method, parameter)
-    def edit_constructor(self, edits: _FileEdits, geometry: SourceTextGeometry, class_node: ast.ClassDef) -> None:
-        NeedsInput.fail_if(self.method not in class_node.body, 'Constructor parameter belongs to another class', NeededInput.SOURCE_CHANGE)
-        self.require_free_receiver()
-        start, end = geometry.required_node_offsets(self.parameter)
-        slot = _BinderSlot.of(edits.source, class_node)
-        edits.add(slot.offset, slot.offset, slot.placed(f'{slot.indent}def __init__({self.receiver_name}, {edits.source[start:end]}):\n{slot.indent}    {self.bound_value} = {self.parameter.arg}\n\n'))
-    def edit_native(self, edits: _FileEdits, geometry: SourceTextGeometry, descriptor: SourceDefinitionResultABC, instance_nodes: frozenset[ast.Name]) -> None:
-        NeedsInput.fail_if((application := descriptor.native_method_descriptor()).creation.node is not self.method or application.native_descriptor_constructor() != self.native_constructor, 'Descriptor differs from the selected method binding', NeededInput.SOURCE_CHANGE)
-        start, end = geometry.required_node_offsets(application.creation.decorator_nodes[-1 - application.index])
-        line_start = edits.source.rfind('\n', 0, start) + 1
-        line_end = edits.source.find('\n', end)
-        edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, '')
-        self.edit(edits, geometry)
-        self.edit_receiver_uses(edits, geometry, instance_nodes)
     receiver_name = ConstantProperty[str]('self')
-    def require_free_receiver(self) -> None:
-        for parameters in _Parameters.within(ast.walk(self.method)):
-            NeedsInput.fail_if(self.receiver_name in _Parameters.parameter_names(parameters), f'{self.where} already declares `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
-        NeedsInput.fail_if(any((node.id == self.receiver_name for node in _names(ast.walk(self.method)))), f'{self.where} already uses `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
 
 @dataclass(frozen=True)
 class _AboveTheBase:

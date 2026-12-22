@@ -274,8 +274,7 @@ class _TestModuleFakeFlow:
         return None
     def class_symbol(self, reference: ast.expr) -> str | None: return symbol if (symbol := self.references.symbol_for_node(reference)) in self.scope.index.classes_by_symbol else None
     def local_class(self, reference: ast.expr) -> ast.ClassDef | None:
-        match reference:
-            case ast.Name(): return None if (key := self.binding_key(reference)) is None else self.local_classes.get(key)
+        if isinstance(reference, ast.Name): return None if (key := self.binding_key(reference)) is None else self.local_classes.get(key)
         return None
     def class_is_fake(self, reference: ast.expr) -> bool: return not self.scope.typed(symbol) if (symbol := self.class_symbol(reference)) is not None else (declaration := self.local_class(reference)) is not None and (not any((self.production_typed(base) for base in declaration.bases)))
     def production_typed(self, reference: ast.expr) -> bool: return self.scope.typed(symbol) if (symbol := self.class_symbol(reference)) is not None else (declaration := self.local_class(reference)) is not None and any((self.production_typed(base) for base in declaration.bases))

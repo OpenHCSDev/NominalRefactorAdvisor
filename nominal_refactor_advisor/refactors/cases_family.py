@@ -942,15 +942,13 @@ class SourceLines:
     def offsets(self, node: ast.AST) -> tuple[int, int]: return (self.starts[node.lineno - 1] + len(self.source[self.starts[node.lineno - 1]:].encode()[:node.col_offset].decode()), self.starts[node.end_lineno - 1] + len(self.source[self.starts[node.end_lineno - 1]:].encode()[:node.end_col_offset].decode()))
 
 def _member_ref_collector(_root, class_names: dict[str, str], prefixes: frozenset[str]):
-    _class_names = class_names
-    _prefixes = prefixes
     (result): frozenset[str] | None = None
     def _collect_elements(elements: list[ast.expr]) -> None:
         nonlocal result
         if not elements: return
         names: list[str] = []
         for element in elements:
-            if not (member_name := _member_attr_name_visitor_fn(element, _class_names, _prefixes)): return
+            if not (member_name := _member_attr_name_visitor_fn(element, class_names, prefixes)): return
             names.append(member_name)
         result = frozenset(names)
     def _visit(_node):
@@ -965,16 +963,14 @@ def _member_ref_collector(_root, class_names: dict[str, str], prefixes: frozense
 
 def _member_attr_name_visitor_fn(node: ast.AST, class_names: dict[str, str], prefixes: frozenset[str]) -> str:
     _member_name: str = ''
-    match node:
-        case ast.Attribute() as node:
-            if is_name(node.value, prefixes) and node.attr in class_names: _member_name = node.attr
+    if isinstance(node, ast.Attribute):
+        if is_name(node.value, prefixes) and node.attr in class_names: _member_name = node.attr
     return _member_name
 
 def _held_field_name_visitor_fn(node: ast.AST, receiver: str, held: frozenset[str]) -> str:
     _field_name: str = ''
-    match node:
-        case ast.Attribute() as node:
-            if is_name(node.value, [receiver]) and node.attr in held: _field_name = node.attr
+    if isinstance(node, ast.Attribute):
+        if is_name(node.value, [receiver]) and node.attr in held: _field_name = node.attr
     return _field_name
 
 def _compare_op_kind_visitor(_root):
@@ -1020,14 +1016,11 @@ def _match_held_member_compare(node: ast.AST, receiver: str, held: set[str] | fr
     return match
 
 def _field_attribute_renames_collector(_roots: Iterable[ast.AST], site: Site, model: CaseModel):
-    _site = site
-    _model = model
     renames: dict[int, str] = {}
     for _root in _roots:
         for _node in iter_ast_preorder(_root):
-            match _node:
-                case ast.Attribute():
-                    if _site.field_read(_node.value): renames[id(_node)] = f'cls.{_model.attribute_name(_node.attr)}'
+            if isinstance(_node, ast.Attribute):
+                if site.field_read(_node.value): renames[id(_node)] = f'cls.{model.attribute_name(_node.attr)}'
     return renames
 
 _InstalledSitePlan = declare_record('_InstalledSitePlan', [('raw_return_type', 'str'), ('build_header_params', 'Callable[[Callable[[str], str], str], list[str]]'), ('fold_renames', 'dict[int, str]'), ('fold_booleans', 'frozenset[str]'), ('fold_member', 'Callable[[Folding], list[str]]'), ('generic', 'list[str]'), ('call_returns', 'bool'), ('call_arguments', 'list[str]'), ('call_col_offset', 'int'), ('replace_span', 'Callable[[str], None]'), ('handled_statements', 'list[ast.stmt]')])
@@ -1086,10 +1079,6 @@ class Site:
     def family_call(self, returns: bool, arguments: list[str], col_offset: int) -> str:
         prefix = ('return ' if returns else '') + f'{self.receiver}.{self.field_name}.{self.method}('
         return call + '\n' if col_offset + len((call := f"{prefix}{', '.join(arguments)})")) <= 88 else '\n'.join([prefix, *(f'    {argument},' for argument in arguments), ')\n'])
-    def replace_statements(self, rewrite: Rewrite, statements: list[ast.stmt], source: str, handled: set[int]) -> None:
-        geometry = rewrite.geometry(self.module)
-        rewrite.span(self.module, geometry.line_offsets[statements[0].lineno - 1], geometry.required_node_offsets(statements[-1])[1], textwrap.indent(source, ' ' * statements[0].col_offset).rstrip('\n'))
-        handled.update((id(node) for statement in statements for node in ast.walk(statement)))
 
 @dataclass
 class Block(Site):

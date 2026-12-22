@@ -6,9 +6,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import Field, astuple, dataclass, fields
 from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta, RegistryConfig
-from nominal_refactor_advisor.ast_projection import CallKeywords, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex
-from nominal_refactor_advisor.semantic_match import as_ast, is_ast
+from nominal_refactor_advisor.semantic_match import as_ast
 FIELDS_READER: str = f'{fields.__module__}.{fields.__name__}'
 READERS: frozenset[str] = frozenset((f'{reader.__module__}.{reader.__name__}' for reader in (fields, astuple)))
 "The calls that read a dataclass's fields in their declared order."
@@ -30,17 +30,10 @@ def _unordered_comp_parent_probe(node: ast.AST, parents: Mapping[ast.AST, ast.AS
             return _result if len(node.generators) != 1 else _result if (parent := parents.get(node)) is None else _unordered_factory_call_probe(parent, node, UNORDERED_COLLECTION_FACTORIES)
         case _: return False
 
-class _UnorderedKeysUsageProbe(ShallowAstNodeProbe):
-    def __init__(self, target: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> None:
-        self.target = target
-        self.parents = parents
-        self.order_independent = False
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) == 1 and len(node.comparators) == 1 and (node.comparators[0] is self.target): self.order_independent = is_ast(node.ops[0], (ast.In, ast.NotIn))
-    def visit_Call(self, node: ast.Call) -> None: self.order_independent = _unordered_factory_call_probe(node, self.target, UNORDERED_TABLE_BUILTINS)
-    def visit_comprehension(self, node: ast.comprehension) -> None:
-        if node.iter is not self.target or (comp_parent := self.parents.get(node)) is None: return
-        self.order_independent = _unordered_comp_parent_probe(comp_parent, self.parents)
+def _is_unordered_keys_usage(parent: ast.AST, target: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
+    if isinstance(parent, ast.Compare): return len(parent.ops) == 1 and len(parent.comparators) == 1 and parent.comparators[0] is target and isinstance(parent.ops[0], (ast.In, ast.NotIn))
+    if isinstance(parent, ast.Call): return _unordered_factory_call_probe(parent, target, UNORDERED_TABLE_BUILTINS)
+    return isinstance(parent, ast.comprehension) and parent.iter is target and (comp_parent := parents.get(parent)) is not None and _unordered_comp_parent_probe(comp_parent, parents)
 
 class _TableMethodRule(ABC, metaclass=AutoRegisterMeta):
     __registry_config__ = RegistryConfig(registry_dict={}, key_attribute='method_name', key_extractor=lambda name, _cls: name.removesuffix('TableMethodRule').lower(), skip_if_no_key=True, registry_name='dataclass fields table method rule')
@@ -54,10 +47,7 @@ ValuesTableMethodRule = declare_member('ValuesTableMethodRule', (_TableMethodRul
 class KeysTableMethodRule(_TableMethodRule):
     @classmethod
     def allows_call(cls, node: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool:
-        if node.args or node.keywords or (parent := parents.get(node)) is None: return False
-        usage_probe = _UnorderedKeysUsageProbe(node, parents)
-        usage_probe.visit(parent)
-        return usage_probe.order_independent
+        return not node.args and not node.keywords and (parent := parents.get(node)) is not None and _is_unordered_keys_usage(parent, node, parents)
 
 def _table_method_call_probe(node: ast.AST, func_attr: ast.Attribute, parents: Mapping[ast.AST, ast.AST]):
     if (node := as_ast(node, ast.Call)) is None: return False
@@ -66,18 +56,11 @@ def _table_method_call_probe(node: ast.AST, func_attr: ast.Attribute, parents: M
     if (rule := _TableMethodRule.__registry__.get(func_attr.attr)) is not None: _result = rule.allows_call(node, parents)
     return _result
 
-class _TableParentProbe(_UnorderedKeysUsageProbe):
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if node.value is self.target: self.order_independent = LoadContextProbe.is_load_context(node.ctx)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.value is not self.target or (grandparent := self.parents.get(node)) is None: return
-        self.order_independent = _table_method_call_probe(grandparent, node, self.parents)
-
 def _is_order_independent_table_read(attr: ast.Attribute, parents: Mapping[ast.AST, ast.AST]) -> bool:
     if (parent := parents.get(attr)) is None: return False
-    probe = _TableParentProbe(attr, parents)
-    probe.visit(parent)
-    return probe.order_independent
+    if isinstance(parent, ast.Subscript): return parent.value is attr and isinstance(parent.ctx, ast.Load)
+    if isinstance(parent, ast.Attribute): return parent.value is attr and (grandparent := parents.get(parent)) is not None and _table_method_call_probe(grandparent, parent, parents)
+    return _is_unordered_keys_usage(parent, attr, parents)
 
 def _only_reads_field_metadata(root: ast.AST, variable: str, parents: Mapping[ast.AST, ast.AST]) -> bool:
     for node in ast.walk(root):

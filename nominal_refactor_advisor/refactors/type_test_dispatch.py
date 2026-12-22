@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Generic, TypeVar, cast
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, kwarg_parameters, match_guards, match_patterns, optional_values, vararg_parameters, variadic_parameters
-from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, LOOP_CONTROL_BOUNDARY_NODES, LOOP_CONTROL_NODES, RECEIVER_EXPRESSION_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES, ast_node_covers_line, ExpressionReference, ShallowAstNodeProbe, iter_ast_preorder
+from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, LOOP_CONTROL_BOUNDARY_NODES, LOOP_CONTROL_NODES, RECEIVER_EXPRESSION_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES, ast_node_covers_line, ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, LiteralSequence, NameExpression, NestedScope, ReturnStatement
@@ -2199,6 +2199,38 @@ class DispatchMethodTarget(ProofMethodTargetABC['TypeTestDispatchProof']):
         return proof.site.render_call_replacement(call, line_indent)
     @abstractmethod
     def member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]: raise NotImplementedError
+    def _append_method(self, target_cls: ResolvedClassTarget, method_src: str, geometry: object, rationale: str) -> tuple[NominalSourceEdit, ...]:
+        return _class_append_edits(target_cls.file_path, geometry(target_cls.file_path), target_cls.node, method_src, member_names=(self.method_name,), rationale=rationale)  # type: ignore[operator]
+    def _emit_member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, rationale: str, *, all_destinations: tuple[ResolvedClassTarget, ...], outer_aliases: tuple[tuple[str, ast.AST], ...], captured_args: tuple[CapturedArgument, ...], body_targets: Sequence[tuple[tuple[ResolvedClassTarget, ...], tuple[ast.stmt, ...], str | None]], render_body: Callable[[tuple[ast.stmt, ...], str | None, Mapping[str, str], str | None], str], render_po_stmt: Callable[[PrecedenceOverridePlan], ast.stmt], local_exclusions: frozenset[str], default_expr_stmts: tuple[ast.stmt, ...]=()) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
+        parsed_source = snapshot.parsed_module_for_source_path(proof.source_path)
+        method_annotations = ResolvedMethodAnnotations.for_push(snapshot, parsed_source, proof.test_line, proof.enclosure, proof.function, outer_aliases, captured_args, all_destinations, propagates_function_return_type=proof.site.propagates_function_return_type, is_void_method=proof.site.is_void_method, constant_bool_return=proof.site.returns_constant_bool, rationale=rationale)
+        param_annotations, ret_ann = (method_annotations.param_map, method_annotations.return_annotation)
+        member_edits: list[NominalSourceEdit] = []
+        for targets, body, doc in body_targets:
+            if not targets: continue
+            rendered = render_body(body, doc, param_annotations, ret_ann)
+            for target_cls in targets: member_edits.extend(self._append_method(target_cls, rendered, geometry, rationale))
+        for reorder in proof.mro_plan.base_reorders:
+            header = ClassHeaderSpanSourceAuthority(node=reorder.target.node, source=snapshot.sources_by_file_path[reorder.target.file_path])
+            member_edits.extend(header.source_edits(header.with_base_items(tuple((header.base_items[i] for i in reorder.new_base_order))), file_path=reorder.target.file_path, rationale=rationale))
+        precedence_imports: list[NominalSourceEdit] = []
+        for po in proof.mro_plan.precedence_overrides:
+            po_method = render_body((render_po_stmt(po),), None, param_annotations, ret_ann)
+            member_edits.extend(self._append_method(po.target, po_method, geometry, rationale))
+            precedence_imports.extend(po.import_mutations(rationale))
+        extra_edits: list[NominalSourceEdit] = [*member_edits, *precedence_imports, *method_annotations.import_edits]
+        for targets, body, _doc in body_targets:
+            import_body = (*body, *default_expr_stmts) if default_expr_stmts else body
+            for target_cls in targets: extra_edits.extend(_cross_module_imports_for_body(snapshot, parsed_source, proof.test_line, target_cls, import_body, local_exclusions, rationale))
+        if default_expr_stmts:
+            for po in proof.mro_plan.precedence_overrides: extra_edits.extend(_cross_module_imports_for_body(snapshot, parsed_source, proof.test_line, po.target, default_expr_stmts, local_exclusions, rationale))
+        retained_in_source: set[str] = set()
+        if any((dest.file_path == proof.source_path for dest in all_destinations)): retained_in_source.update(names_loaded_in(method_annotations.annotation_nodes()))
+        for po in proof.mro_plan.precedence_overrides:
+            if po.target.file_path == proof.source_path: retained_in_source.add(po.winner_target.qualname)
+        for targets, body, _doc in body_targets:
+            if any((target_cls.file_path == proof.source_path for target_cls in targets)): retained_in_source.update(names_loaded_in(body))
+        return (tuple(extra_edits), frozenset(retained_in_source))
 
 ExistingDispatchMethod = declare_record('ExistingDispatchMethod', _bases=(DispatchMethodTarget,), namespace={'member_and_import_edits': lambda self, proof, snapshot, geometry, param_names, rationale: ((), frozenset()), 'rationale': lambda self, proof: f'Reuses existing `{proof.base.qualname}.{self.method_name}` for the type test in `{proof.function.name}`.'})
 
@@ -2206,218 +2238,12 @@ ExistingDispatchMethod = declare_record('ExistingDispatchMethod', _bases=(Dispat
 class NewDispatchMethod(DispatchMethodTarget):
     _docstring: str | None = None
     docstring = AliasProperty[str | None]('_docstring')
-    def member_and_import_edits(
-        self,
-        proof: TypeTestDispatchProof,
-        snapshot: CodemodSourceSnapshot,
-        geometry: object,
-        param_names: tuple[str, ...],
-        rationale: str,
-    ) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
-        parsed_source = snapshot.parsed_module_for_source_path(proof.source_path)
-        all_destinations = (
-            proof.base,
-            *(
-                target_cls
-                for arm_idx, arm in enumerate(proof.arms)
-                for target_cls in proof.mro_plan.arm_override_targets(
-                    arm_idx, arm, proof.base
-                )
-            ),
-            *proof.mro_plan.default_override_targets,
-            *(po.target for po in proof.mro_plan.precedence_overrides),
-        )
-        method_annotations = ResolvedMethodAnnotations.for_push(
-            snapshot,
-            parsed_source,
-            proof.test_line,
-            proof.enclosure,
-            proof.function,
-            proof.outer_receiver_aliases,
-            proof.captured_args,
-            all_destinations,
-            propagates_function_return_type=proof.site.propagates_function_return_type,
-            is_void_method=proof.site.is_void_method,
-            constant_bool_return=proof.site.returns_constant_bool,
-            rationale=rationale,
-        )
-        param_annotations = method_annotations.param_map
+    def member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
         base_body = proof.mro_plan.base_body_for(proof.arms, proof.default_body)
-        base_method = _render_method(
-            proof.site.kind,
-            self.method_name,
-            param_names,
-            base_body,
-            is_async=proof.is_async,
-            docstring=self._docstring,
-            param_annotations=param_annotations,
-            return_annotation=method_annotations.return_annotation,
-        )
-        member_edits: list[NominalSourceEdit] = [
-            *_class_append_edits(
-                proof.base.file_path,
-                geometry(proof.base.file_path),  # type: ignore[operator]
-                proof.base.node,
-                base_method,
-                member_names=(self.method_name,),
-                rationale=rationale,
-            )
-        ]
-        for arm_idx, resolved_arm in enumerate(proof.arms):
-            arm_targets = proof.mro_plan.arm_override_targets(
-                arm_idx, resolved_arm, proof.base
-            )
-            if not arm_targets: continue
-            arm_method = _render_method(
-                proof.site.kind,
-                self.method_name,
-                param_names,
-                resolved_arm.body,
-                is_async=proof.is_async,
-                param_annotations=param_annotations,
-                return_annotation=method_annotations.return_annotation,
-            )
-            for target_cls in arm_targets:
-                member_edits.extend(
-                    _class_append_edits(
-                        target_cls.file_path,
-                        geometry(target_cls.file_path),  # type: ignore[operator]
-                        target_cls.node,
-                        arm_method,
-                        member_names=(self.method_name,),
-                        rationale=rationale,
-                    )
-                )
-        if proof.mro_plan.default_override_targets:
-            default_override_method = _render_method(
-                proof.site.kind,
-                self.method_name,
-                param_names,
-                proof.default_body,
-                is_async=proof.is_async,
-                param_annotations=param_annotations,
-                return_annotation=method_annotations.return_annotation,
-            )
-            for target_cls in proof.mro_plan.default_override_targets:
-                member_edits.extend(
-                    _class_append_edits(
-                        target_cls.file_path,
-                        geometry(target_cls.file_path),  # type: ignore[operator]
-                        target_cls.node,
-                        default_override_method,
-                        member_names=(self.method_name,),
-                        rationale=rationale,
-                    )
-                )
-        for reorder in proof.mro_plan.base_reorders:
-            header = ClassHeaderSpanSourceAuthority(
-                node=reorder.target.node,
-                source=snapshot.sources_by_file_path[reorder.target.file_path],
-            )
-            reordered_items = tuple(
-                header.base_items[i] for i in reorder.new_base_order
-            )
-            member_edits.extend(
-                header.source_edits(
-                    header.with_base_items(reordered_items),
-                    file_path=reorder.target.file_path,
-                    rationale=rationale,
-                )
-            )
-        precedence_imports: list[NominalSourceEdit] = []
-        for po in proof.mro_plan.precedence_overrides:
-            po_stmt = _super_precedence_statement(
-                po.winner_target.qualname,
-                proof.site.kind.receiver,
-                self.method_name,
-                param_names,
-                is_async=proof.is_async,
-                is_void=proof.site.is_void_method,
-            )
-            po_method = _render_method(
-                proof.site.kind,
-                self.method_name,
-                param_names,
-                (po_stmt,),
-                is_async=proof.is_async,
-                param_annotations=param_annotations,
-                return_annotation=method_annotations.return_annotation,
-            )
-            member_edits.extend(
-                _class_append_edits(
-                    po.target.file_path,
-                    geometry(po.target.file_path),  # type: ignore[operator]
-                    po.target.node,
-                    po_method,
-                    member_names=(self.method_name,),
-                    rationale=rationale,
-                )
-            )
-            precedence_imports.extend(po.import_mutations(rationale))
-        local_exclusions = frozenset((proof.site.kind.receiver, *param_names))
-        extra_edits: list[NominalSourceEdit] = [
-            *member_edits,
-            *precedence_imports,
-            *method_annotations.import_edits,
-            *_cross_module_imports_for_body(
-                snapshot,
-                parsed_source,
-                proof.test_line,
-                proof.base,
-                base_body,
-                local_exclusions,
-                rationale,
-            ),
-        ]
-        for arm_idx, resolved_arm in enumerate(proof.arms):
-            for target_cls in proof.mro_plan.arm_override_targets(
-                arm_idx, resolved_arm, proof.base
-            ):
-                extra_edits.extend(
-                    _cross_module_imports_for_body(
-                        snapshot,
-                        parsed_source,
-                        proof.test_line,
-                        target_cls,
-                        resolved_arm.body,
-                        local_exclusions,
-                        rationale,
-                    )
-                )
-        for target_cls in proof.mro_plan.default_override_targets:
-            extra_edits.extend(
-                _cross_module_imports_for_body(
-                    snapshot,
-                    parsed_source,
-                    proof.test_line,
-                    target_cls,
-                    proof.default_body,
-                    local_exclusions,
-                    rationale,
-                )
-            )
-        retained_in_source: set[str] = set()
-        if any(dest.file_path == proof.source_path for dest in all_destinations):
-            retained_in_source.update(
-                names_loaded_in(method_annotations.annotation_nodes())
-            )
-        for po in proof.mro_plan.precedence_overrides:
-            if po.target.file_path == proof.source_path: retained_in_source.add(po.winner_target.qualname)
-        if proof.base.file_path == proof.source_path: retained_in_source.update(names_loaded_in(base_body))
-        for arm_idx, resolved_arm in enumerate(proof.arms):
-            if any(
-                target_cls.file_path == proof.source_path
-                for target_cls in proof.mro_plan.arm_override_targets(
-                    arm_idx, resolved_arm, proof.base
-                )
-            ):
-                retained_in_source.update(names_loaded_in(resolved_arm.body))
-        if any(
-            target_cls.file_path == proof.source_path
-            for target_cls in proof.mro_plan.default_override_targets
-        ):
-            retained_in_source.update(names_loaded_in(proof.default_body))
-        return tuple(extra_edits), frozenset(retained_in_source)
+        arm_target_pairs = [(proof.mro_plan.arm_override_targets(arm_idx, arm, proof.base), arm.body, None) for arm_idx, arm in enumerate(proof.arms)]
+        body_targets: list[tuple[tuple[ResolvedClassTarget, ...], tuple[ast.stmt, ...], str | None]] = [((proof.base,), base_body, self._docstring), *arm_target_pairs, (proof.mro_plan.default_override_targets, proof.default_body, None)]
+        all_destinations = (proof.base, *(t for targets, _b, _d in arm_target_pairs for t in targets), *proof.mro_plan.default_override_targets, *(po.target for po in proof.mro_plan.precedence_overrides))
+        return self._emit_member_and_import_edits(proof, snapshot, geometry, rationale, all_destinations=all_destinations, outer_aliases=proof.outer_receiver_aliases, captured_args=proof.captured_args, body_targets=body_targets, render_body=lambda body, doc, p_ann, r_ann: _render_method(proof.site.kind, self.method_name, param_names, body, is_async=proof.is_async, docstring=doc, param_annotations=p_ann, return_annotation=r_ann), render_po_stmt=lambda po: _super_precedence_statement(po.winner_target.qualname, proof.site.kind.receiver, self.method_name, param_names, is_async=proof.is_async, is_void=proof.site.is_void_method), local_exclusions=frozenset((proof.site.kind.receiver, *param_names)))
     def rationale(self, proof: TypeTestDispatchProof) -> str:
         targets = ', '.join((f'`{cls.qualname}`' for cls in (*(cls for arm_idx, arm in enumerate(proof.arms) for cls in proof.mro_plan.arm_override_targets(arm_idx, arm, proof.base)), *proof.mro_plan.default_override_targets)))
         return f'Pushes the type test in `{proof.function.name}` onto `{proof.base.qualname}.{self.method_name}`.' if not targets else f'Pushes the type test in `{proof.function.name}` onto `{proof.base.qualname}.{self.method_name}` with overrides on {targets}.'
@@ -2429,174 +2255,16 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
         rendered = proof.site.render_in_place_default(proof.default_body, line_indent)
         assert rendered is not None
         return rendered
-    def member_and_import_edits(
-        self,
-        proof: TypeTestDispatchProof,
-        snapshot: CodemodSourceSnapshot,
-        geometry: object,
-        param_names: tuple[str, ...],
-        rationale: str,
-    ) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
+    def member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
         del param_names
-        parsed_source = snapshot.parsed_module_for_source_path(proof.source_path)
-        override_destinations = (
-            *(target_cls for arm in proof.arms for target_cls in arm.targets),
-            *(po.target for po in proof.mro_plan.precedence_overrides),
-        )
+        override_destinations = (*(t for arm in proof.arms for t in arm.targets), *(po.target for po in proof.mro_plan.precedence_overrides))
         all_sig_params = _function_signature_param_names(proof.function.args)
-        sig_captured = tuple(
-            CapturedArgument.passthrough(name)
-            for name in all_sig_params
-        )
-        method_annotations = ResolvedMethodAnnotations.for_push(
-            snapshot,
-            parsed_source,
-            proof.test_line,
-            proof.enclosure,
-            proof.function,
-            (),
-            sig_captured,
-            override_destinations,
-            propagates_function_return_type=proof.site.propagates_function_return_type,
-            is_void_method=proof.site.is_void_method,
-            constant_bool_return=proof.site.returns_constant_bool,
-            rationale=rationale,
-        )
-        param_annotations = method_annotations.param_map
-        member_edits: list[NominalSourceEdit] = []
-        for resolved_arm in proof.arms:
-            arm_method = _render_method_with_signature(
-                self.override_decorators,
-                proof.site.kind.receiver,
-                self.method_name,
-                proof.function.args,
-                resolved_arm.body,
-                is_async=proof.is_async,
-                param_annotations=param_annotations,
-                return_annotation=method_annotations.return_annotation,
-            )
-            for target_cls in resolved_arm.targets:
-                member_edits.extend(
-                    _class_append_edits(
-                        target_cls.file_path,
-                        geometry(target_cls.file_path),  # type: ignore[operator]
-                        target_cls.node,
-                        arm_method,
-                        member_names=(self.method_name,),
-                        rationale=rationale,
-                    )
-                )
-        for reorder in proof.mro_plan.base_reorders:
-            header = ClassHeaderSpanSourceAuthority(
-                node=reorder.target.node,
-                source=snapshot.sources_by_file_path[reorder.target.file_path],
-            )
-            reordered_items = tuple(
-                header.base_items[i] for i in reorder.new_base_order
-            )
-            member_edits.extend(
-                header.source_edits(
-                    header.with_base_items(reordered_items),
-                    file_path=reorder.target.file_path,
-                    rationale=rationale,
-                )
-            )
-        precedence_imports: list[NominalSourceEdit] = []
         fwd_args, fwd_keywords = _forward_call_arguments(proof.function.args)
-        for po in proof.mro_plan.precedence_overrides:
-            po_call: ast.expr = ast.Call(
-                func=ast.Attribute(
-                    value=ast.Call(
-                        func=ast.Name(id="super", ctx=ast.Load()),
-                        args=[
-                            ast.Name(id=po.winner_target.qualname, ctx=ast.Load()),
-                            ast.Name(id=proof.site.kind.receiver, ctx=ast.Load()),
-                        ],
-                        keywords=[],
-                    ),
-                    attr=self.method_name,
-                    ctx=ast.Load(),
-                ),
-                args=copy.deepcopy(fwd_args),
-                keywords=copy.deepcopy(fwd_keywords),
-            )
+        def _po_stmt(po: PrecedenceOverridePlan) -> ast.stmt:
+            po_call: ast.expr = ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super', ctx=ast.Load()), args=[ast.Name(id=po.winner_target.qualname, ctx=ast.Load()), ast.Name(id=proof.site.kind.receiver, ctx=ast.Load())], keywords=[]), attr=self.method_name, ctx=ast.Load()), args=copy.deepcopy(fwd_args), keywords=copy.deepcopy(fwd_keywords))
             if proof.is_async: po_call = ast.Await(value=po_call)
-            po_stmt: ast.stmt = (
-                ast.Expr(value=po_call)
-                if proof.site.is_void_method
-                else ast.Return(value=po_call)
-            )
-            po_method = _render_method_with_signature(
-                self.override_decorators,
-                proof.site.kind.receiver,
-                self.method_name,
-                proof.function.args,
-                (po_stmt,),
-                is_async=proof.is_async,
-                param_annotations=param_annotations,
-                return_annotation=method_annotations.return_annotation,
-            )
-            member_edits.extend(
-                _class_append_edits(
-                    po.target.file_path,
-                    geometry(po.target.file_path),  # type: ignore[operator]
-                    po.target.node,
-                    po_method,
-                    member_names=(self.method_name,),
-                    rationale=rationale,
-                )
-            )
-            precedence_imports.extend(po.import_mutations(rationale))
-        local_exclusions = frozenset((proof.site.kind.receiver, *all_sig_params))
-        default_expr_stmts = tuple(
-            ast.Expr(value=expr)
-            for expr in _function_signature_default_exprs(proof.function.args)
-        )
-        extra_edits: list[NominalSourceEdit] = [
-            *member_edits,
-            *precedence_imports,
-            *method_annotations.import_edits,
-        ]
-        for resolved_arm in proof.arms:
-            for target_cls in resolved_arm.targets:
-                extra_edits.extend(
-                    _cross_module_imports_for_body(
-                        snapshot,
-                        parsed_source,
-                        proof.test_line,
-                        target_cls,
-                        (*resolved_arm.body, *default_expr_stmts),
-                        local_exclusions,
-                        rationale,
-                    )
-                )
-        for po in proof.mro_plan.precedence_overrides:
-            if default_expr_stmts:
-                extra_edits.extend(
-                    _cross_module_imports_for_body(
-                        snapshot,
-                        parsed_source,
-                        proof.test_line,
-                        po.target,
-                        default_expr_stmts,
-                        local_exclusions,
-                        rationale,
-                    )
-                )
-        retained_in_source: set[str] = set()
-        if any(dest.file_path == proof.source_path for dest in override_destinations):
-            retained_in_source.update(
-                names_loaded_in(method_annotations.annotation_nodes())
-            )
-        for po in proof.mro_plan.precedence_overrides:
-            if po.target.file_path == proof.source_path: retained_in_source.add(po.winner_target.qualname)
-        for resolved_arm in proof.arms:
-            if any(
-                target_cls.file_path == proof.source_path
-                for target_cls in resolved_arm.targets
-            ):
-                retained_in_source.update(names_loaded_in(resolved_arm.body))
-        return tuple(extra_edits), frozenset(retained_in_source)
+            return ast.Expr(value=po_call) if proof.site.is_void_method else ast.Return(value=po_call)
+        return self._emit_member_and_import_edits(proof, snapshot, geometry, rationale, all_destinations=override_destinations, outer_aliases=(), captured_args=tuple((CapturedArgument.passthrough(n) for n in all_sig_params)), body_targets=[(arm.targets, arm.body, None) for arm in proof.arms], render_body=lambda body, _doc, p_ann, r_ann: _render_method_with_signature(self.override_decorators, proof.site.kind.receiver, self.method_name, proof.function.args, body, is_async=proof.is_async, param_annotations=p_ann, return_annotation=r_ann), render_po_stmt=_po_stmt, local_exclusions=frozenset((proof.site.kind.receiver, *all_sig_params)), default_expr_stmts=tuple((ast.Expr(value=expr) for expr in _function_signature_default_exprs(proof.function.args))))
     def rationale(self, proof: TypeTestDispatchProof) -> str: return f"Splits `{proof.base.qualname}.{self.method_name}` in place with overrides on {', '.join((f'`{cls.qualname}`' for arm in proof.arms for cls in arm.targets))}."
 
 def _rewrite_body_for_assigning_targets(body: tuple[ast.stmt, ...], target_names: tuple[str, ...], *, allow_target_store: bool, allow_bare_return_rewrite: bool=False) -> tuple[ast.stmt, ...] | None:
@@ -2636,48 +2304,27 @@ def _church_none_probe(node: ast.AST): return False if (node := as_ast(node, ast
 def _expr_call(node: ast.AST) -> ast.Call | None: return as_ast(node, ast.Call)
 def _is_none_const_expr(node: ast.AST) -> bool: return _church_none_probe(node)
 
-class _SynthesizedChurchStmtProbe(ShallowAstNodeProbe):
-    def __init__(self, param_names: frozenset[str], allowed_call_args: frozenset[str]) -> None:
-        self._param_names = param_names
-        self._allowed_call_args = allowed_call_args
-        self.role: type[ChurchDispatchRole] | None = None
-        self.parameter = ''
-    def visit_Pass(self, node: ast.Pass) -> None: self.role = NoOpChurchRole
-    def visit_Return(self, node: ast.Return) -> None:
-        if not (returned := optional_values(node)):
-            self.role = NoOpChurchRole
-            return
-        if _church_none_probe(returned[0]):
-            self.role = NoOpChurchRole
-            return
-        if (selected := _expr_name_id(returned[0])) is not None and selected in self._param_names:
-            self.role = ParametricReturnChurchRole
-            self.parameter = selected
-            return
-        self._check_param_call(returned[0])
-    def visit_Expr(self, node: ast.Expr) -> None: self._check_param_call(node.value)
-    def _check_param_call(self, expr: ast.expr) -> None:
-        if (call := as_ast(expr, ast.Call)) is None: return
-        if (called := _expr_name_id(call.func)) is not None and called in self._param_names and all(((arg_name := _expr_name_id(arg)) is not None and arg_name in self._allowed_call_args for arg in (*call.args, *(kw.value for kw in call.keywords)))):
-            self.role = CallParamChurchRole
-            self.parameter = called
-    def classified(self) -> tuple[type[ChurchDispatchRole], str] | None: return None if self.role is None else (self.role, self.parameter)
-
 def _church_body_role(statements: tuple[ast.stmt, ...], param_names: frozenset[str], receiver: str) -> tuple[type[ChurchDispatchRole], str] | None:
     if not (effective := effective_method_statements(list(statements), param_names)): return (NoOpChurchRole, '')
     if len(effective) != 1: return None
-    probe = _SynthesizedChurchStmtProbe(param_names, param_names | {receiver})
-    probe.visit(effective[0])
-    return probe.classified()
+    stmt, allowed = (effective[0], param_names | {receiver})
+    if isinstance(stmt, ast.Pass): return (NoOpChurchRole, '')
+    if isinstance(stmt, ast.Return):
+        if stmt.value is None or _church_none_probe(stmt.value): return (NoOpChurchRole, '')
+        if (selected := _expr_name_id(stmt.value)) is not None and selected in param_names: return (ParametricReturnChurchRole, selected)
+        expr = stmt.value
+    elif isinstance(stmt, ast.Expr): expr = stmt.value
+    else: return None
+    if isinstance(expr, ast.Call) and (called := _expr_name_id(expr.func)) is not None and called in param_names and all(((arg_name := _expr_name_id(arg)) is not None and arg_name in allowed for arg in (*expr.args, *(kw.value for kw in expr.keywords)))):
+        return (CallParamChurchRole, called)
+    return None
 
 def _called_captured_param_collector(_roots: Iterable[ast.AST], param_names: frozenset[str]):
-    _param_names = param_names
     called: set[str] = set()
     for _root in _roots:
         for _node in iter_ast_preorder(_root):
-            match _node:
-                case ast.Call():
-                    if (callee := ExpressionReference.decoded(_node.func).identifier) in _param_names: called.add(callee)
+            if isinstance(_node, ast.Call):
+                if (callee := ExpressionReference.decoded(_node.func).identifier) in param_names: called.add(callee)
     return called
 
 def _selective_callback_trampoline_reason(base_qualname: str, arm_bodies: tuple[tuple[ast.stmt, ...], ...], param_names: frozenset[str]) -> str | None:

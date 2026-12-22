@@ -68,50 +68,49 @@ def _normalize_template_clauses(raw_template: str) -> tuple[str, ...]:
     return tuple(clauses)
 
 def _unparse_line_bound_counter(stmts: Sequence[ast.stmt], limit: int) -> bool:
-    _limit = limit
     count = 0
     def _visit_stmts(stmts: Sequence[ast.stmt]) -> None:
         for stmt in stmts:
-            if count >= _limit: return
+            if count >= limit: return
             _visit(stmt)
     def _visit_loop_or_if(body: Sequence[ast.stmt], orelse: Sequence[ast.stmt]) -> None:
         nonlocal count
         count += 1 + (1 if orelse else 0)
-        if count < _limit: _visit_stmts(body)
-        if orelse and count < _limit: _visit_stmts(orelse)
+        if count < limit: _visit_stmts(body)
+        if orelse and count < limit: _visit_stmts(orelse)
     def _visit_try(node: ast.Try | ast.TryStar) -> None:
         nonlocal count
         count += 1 + len(node.handlers) + (1 if node.orelse else 0) + (1 if node.finalbody else 0)
-        if count < _limit: _visit_stmts(node.body)
+        if count < limit: _visit_stmts(node.body)
         for handler in node.handlers:
-            if count >= _limit: return
+            if count >= limit: return
             _visit_stmts(handler.body)
-        if node.orelse and count < _limit: _visit_stmts(node.orelse)
-        if node.finalbody and count < _limit: _visit_stmts(node.finalbody)
+        if node.orelse and count < limit: _visit_stmts(node.orelse)
+        if node.finalbody and count < limit: _visit_stmts(node.finalbody)
     def _generic_visit(node: ast.AST) -> None:
         nonlocal count
         count += 1
     def _visit(_node):
         nonlocal count
         match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef(): count = _limit
-            case ast.ClassDef(): count = _limit
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): count = limit
+            case ast.ClassDef(): count = limit
             case ast.If() as node: _visit_loop_or_if(node.body, node.orelse)
             case ast.For() as node: _visit_loop_or_if(node.body, node.orelse)
             case ast.AsyncFor() as node: _visit_loop_or_if(node.body, node.orelse)
             case ast.While() as node: _visit_loop_or_if(node.body, node.orelse)
             case ast.With() as node:
                 count += 1
-                if count < _limit: _visit_stmts(node.body)
+                if count < limit: _visit_stmts(node.body)
             case ast.AsyncWith() as node:
                 count += 1
-                if count < _limit: _visit_stmts(node.body)
+                if count < limit: _visit_stmts(node.body)
             case ast.Try() as node: _visit_try(node)
             case ast.TryStar() as node: _visit_try(node)
             case ast.Match() as node:
                 count += 1 + len(node.cases)
                 for case in node.cases:
-                    if count >= _limit: return
+                    if count >= limit: return
                     _visit_stmts(case.body)
             case _: _generic_visit(_node)
     _visit_stmts(stmts)

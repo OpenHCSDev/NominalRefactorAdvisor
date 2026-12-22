@@ -28,8 +28,6 @@ class FiniteProjectionModel(ABC, Generic[ObjectT, ValueT]):
     def semantic_objects(self) -> tuple[ObjectT, ...]: raise NotImplementedError
     @abstractmethod
     def project(self, value: ObjectT) -> ValueT: raise NotImplementedError
-    @property
-    def fiber_geometry(self) -> FiberGeometry[ObjectT, ValueT]: return FiberGeometry.from_projection(self.semantic_objects, self.project)
 
 def projection_groups(objects: Iterable[ObjectT], projection: Callable[[ObjectT], ValueT]) -> tuple[tuple[ValueT, tuple[ObjectT, ...]], ...]:
     buckets: dict[ValueT, list[ObjectT]] = {}
@@ -103,8 +101,6 @@ class DirectedGraph(Generic[ValueT]):
                     parents[neighbor] = current
                     pending.append(neighbor)
         return parents
-    def closure_order_from(self, seeds: Iterable[ValueT]) -> tuple[ValueT, ...]: return tuple(self.closure_parents_from(seeds))
-    def closure_from(self, seeds: Iterable[ValueT]) -> frozenset[ValueT]: return frozenset(self.closure_parents_from(seeds))
 
 @dataclass(frozen=True)
 class UndirectedGraph(Generic[ObjectT]):
@@ -112,8 +108,6 @@ class UndirectedGraph(Generic[ObjectT]):
     edges: tuple[VertexIndexEdge, ...]
     @property
     def edge_count(self) -> int: return len(self.edges)
-    @property
-    def edge_objects(self) -> ObjectEdgePairs[ObjectT]: return tuple(((self.vertices[edge.left], self.vertices[edge.right]) for edge in self.edges))
     def adjacent(self, left: int, right: int) -> bool: return (edge := VertexIndexEdge.from_distinct_indices(left, right)) is not None and edge in self.edges
     def _connected_component_indices(self) -> tuple[tuple[int, ...], ...]:
         adjacency: dict[int, set[int]] = {index: set() for index in range(len(self.vertices))}
@@ -161,9 +155,6 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
         source_axis_set = frozenset(source_axes)
         return all((not self.axis_equal(left, right, source_axis_set) or left.value_for(target_axis) == right.value_for(target_axis) for left, right in combinations(self.points, 2)))
     def closure(self, source_axes: Iterable[AxisT]) -> frozenset[AxisT]: return frozenset((axis for axis in self.axes if self.determines(source_axes, axis)))
-    def gain_witnesses(self, source_axes: Iterable[AxisT], target_axis: AxisT) -> ObjectEdgePairs[ObjectT]:
-        source_axis_set = frozenset(source_axes)
-        return tuple(((left.semantic_object, right.semantic_object) for left, right in combinations(self.points, 2) if self.axis_equal(left, right, source_axis_set) and left.value_for(target_axis) != right.value_for(target_axis)))
     def minimal_determining_sets(self, target_axes: Iterable[AxisT], *, available_axes: Iterable[AxisT] | None=None) -> tuple[frozenset[AxisT], ...]:
         target_axis_set = frozenset(target_axes)
         available_axis_tuple = self.axes if available_axes is None else sorted_tuple(frozenset(available_axes), key=repr)
@@ -174,41 +165,6 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
                 if any((basis <= candidate_set for basis in bases)): continue
                 if target_axis_set <= self.closure(candidate_set): bases.append(candidate_set)
         return sorted_tuple(bases, key=lambda item: (len(item), tuple(map(repr, item))))
-    def coordinate_rank(self, target_axes: Iterable[AxisT], *, available_axes: Iterable[AxisT] | None=None) -> int | None: return None if not (bases := self.minimal_determining_sets(target_axes, available_axes=available_axes)) else len(bases[0])
-    def fiber_geometry_for_axes(self, axes: Iterable[AxisT]) -> FiberGeometry[ObjectT, tuple[Hashable, ...]]:
-        axis_tuple = tuple(axes)
-        buckets: dict[tuple[Hashable, ...], list[ObjectT]] = {}
-        for point in self.points: buckets.setdefault(tuple((point.value_for(axis) for axis in axis_tuple)), []).append(point.semantic_object)
-        return FiberGeometry(sorted_tuple((RepresentationFiber(fiber_key, tuple(members)) for fiber_key, members in buckets.items()), key=lambda item: repr(item.representation_value)))
-    def confusability_graph(self, view_axes: Iterable[Iterable[AxisT]]) -> ConfusabilityGraph[ObjectT]:
-        view_axis_sets = tuple((frozenset(view) for view in view_axes))
-        edges: list[VertexIndexEdge] = []
-        for left_index, right_index in combinations(range(len(self.points)), 2):
-            left = self.points[left_index]
-            right = self.points[right_index]
-            if any((self.axis_equal(left, right, view) for view in view_axis_sets)): edges.append(VertexIndexEdge.from_indices(left_index, right_index))
-        return ConfusabilityGraph(self.semantic_objects, tuple(edges))
-    def confusability_components(self, view_axes: Iterable[Iterable[AxisT]]) -> tuple[tuple[ObjectT, ...], ...]:
-        if len(self.points) < 2: return tuple(((point.semantic_object,) for point in self.points))
-        view_axis_tuples = tuple((tuple(view) for view in view_axes))
-        parents = list(range(len(self.points)))
-        ranks = [0] * len(self.points)
-        def find(index: int) -> int:
-            while parents[index] != index:
-                parents[index] = parents[parents[index]]
-                index = parents[index]
-            return index
-        def union(left: int, right: int) -> None:
-            if (left_root := find(left)) == (right_root := find(right)): return
-            if ranks[left_root] < ranks[right_root]: left_root, right_root = (right_root, left_root)
-            parents[right_root] = left_root
-            if ranks[left_root] == ranks[right_root]: ranks[left_root] += 1
-        for view in view_axis_tuples:
-            first_index_by_values: dict[tuple[Hashable, ...], int] = {}
-            for index, point in enumerate(self.points): union(first_index_by_values.setdefault(tuple((point.value_for(axis) for axis in view)), index), index)
-        indices_by_root: dict[int, list[int]] = {}
-        for index in range(len(self.points)): indices_by_root.setdefault(find(index), []).append(index)
-        return tuple((tuple((self.points[index].semantic_object for index in component_indices)) for component_indices in sorted(indices_by_root.values(), key=lambda indices: indices[0])))
 
 @dataclass(frozen=True)
 class ObjectFamilyShape:
@@ -220,4 +176,3 @@ class ObjectFamilyShape:
     def replacement_object_count(self, *, axis_count: int=0, independent_source_count: int=1) -> int:
         if axis_count < 0 or independent_source_count < 0: raise ValueError('object counts must be non-negative')
         return sum((len(self.shared_objects), len(self.per_axis_objects) * axis_count, len(self.per_source_objects) * independent_source_count))
-AlgebraicRentProfile = declare_record('AlgebraicRentProfile', [('manual_object_count', 'int'), ('replacement_shape', 'ObjectFamilyShape'), ('axis_count', 'int'), ('independent_source_count', 'int', 1), ('max_collision_fiber_size', 'int', 1)], namespace={'from_axes': classmethod(lambda cls, *, manual_object_count, replacement_shape, axes, independent_source_count=1, max_collision_fiber_size=1: cls(manual_object_count=manual_object_count, replacement_shape=replacement_shape, axis_count=len(frozenset((structural_key(axis) for axis in axes))), independent_source_count=independent_source_count, max_collision_fiber_size=max_collision_fiber_size)), 'replacement_object_count': property(lambda self: self.replacement_shape.replacement_object_count(axis_count=self.axis_count, independent_source_count=self.independent_source_count)), 'net_object_savings': property(lambda self: self.manual_object_count - self.replacement_object_count), 'side_information_bits': property(lambda self: ceil_log2_cardinality(self.max_collision_fiber_size)), 'independent_rate_debt': property(lambda self: max(self.independent_source_count - 1, 0)), 'semantic_margin_floor': property(lambda self: max(self.axis_count, self.side_information_bits, self.independent_rate_debt)), 'pays_rent': property(lambda self: self.net_object_savings > self.semantic_margin_floor)})

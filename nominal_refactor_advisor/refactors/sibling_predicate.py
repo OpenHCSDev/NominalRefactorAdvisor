@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, ShallowAstNodeProbe, FunctionDefVisitorMixin, iter_ast_non_nested
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, FunctionDefVisitorMixin, iter_ast_non_nested
 import ast
 import builtins
 import keyword
@@ -30,113 +30,28 @@ def _is_dunder(name: str) -> bool: return name.startswith('__') and name.endswit
 
 def _terminal_name(expr: ast.expr) -> str: return ExpressionReference.decoded(expr).terminal_name or ''
 
-class _AstMatchProbe(ShallowAstNodeProbe):
-    matched: bool = False
-    @classmethod
-    def matches_ast(cls, node: ast.AST) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.matched
-
-class _NameOnlyProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.name = ''
-    def visit_Name(self, node: ast.Name) -> None: self.name = node.id
-    @classmethod
-    def extract(cls, node: ast.AST) -> str:
-        probe = cls()
-        probe.visit(node)
-        return probe.name
-
-class _LiteralKindProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_bool = False
-        self.is_none = False
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_bool = node.value is True or node.value is False
-        self.is_none = node.value is None
-    @classmethod
-    def is_bool_literal(cls, node: ast.AST) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.is_bool
-    @classmethod
-    def is_none_literal(cls, node: ast.AST) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.is_none
-
-class _DecoratorTargetProbe(ShallowAstNodeProbe):
-    def __init__(self, expr: ast.expr) -> None: self.target = expr
-    def visit_Call(self, node: ast.Call) -> None: self.target = node.func
-    @classmethod
-    def decorator_name(cls, decorator: ast.expr) -> str:
-        probe = cls(decorator)
-        probe.visit(decorator)
-        return _terminal_name(probe.target)
-
-class _IdentityOpProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_op = False
-        self.is_identity = False
-    def visit_Is(self, node: ast.Is) -> None:
-        self.is_op = True
-        self.is_identity = True
-    def visit_IsNot(self, node: ast.IsNot) -> None: self.is_identity = True
-    @classmethod
-    def is_any_identity(cls, op: ast.cmpop) -> bool:
-        probe = cls()
-        probe.visit(op)
-        return probe.is_identity
-    @classmethod
-    def is_exact_is(cls, op: ast.cmpop) -> bool:
-        probe = cls()
-        probe.visit(op)
-        return probe.is_op
-
-def _has_skipped_decorator(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((_DecoratorTargetProbe.decorator_name(decorator) in _SKIP_DECORATOR_NAMES for decorator in node.decorator_list))
-
-class _ExprNodeCounter(ast.NodeVisitor):
-    def __init__(self) -> None: self.count = 0
-    def visit_Load(self, node: ast.Load) -> None: del node
-    def visit_Store(self, node: ast.Store) -> None: del node
-    def visit_Del(self, node: ast.Del) -> None: del node
-    def generic_visit(self, node: ast.AST) -> None:
-        self.count += 1
-        super().generic_visit(node)
-
-def _expr_node_count(expr: ast.expr) -> int:
-    counter = _ExprNodeCounter()
-    counter.visit(expr)
-    return counter.count
-
-def _contains_none_identity_compare(expr: ast.Compare) -> bool: return any((_IdentityOpProbe.is_any_identity(op) and _LiteralKindProbe.is_none_literal(comp) for op, comp in zip(expr.ops, expr.comparators, strict=True)))
-
-class _NotOpProbe(_AstMatchProbe):
-    def visit_Not(self, node: ast.Not) -> None: self.matched = True
-
-class _TrivialGuardTermProbe(_AstMatchProbe):
-    def visit_Name(self, node: ast.Name) -> None: self.matched = True
-    def visit_Attribute(self, node: ast.Attribute) -> None: self.matched = True
-    def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
-        if _NotOpProbe.matches_ast(node.op): self.matched = self.matches_ast(node.operand)
-    def visit_Compare(self, node: ast.Compare) -> None: self.matched = _contains_none_identity_compare(node)
-    def visit_Call(self, node: ast.Call) -> None: self.matched = _NameOnlyProbe.extract(node.func) == 'isinstance'
-
-class _OuterNotStripper(ShallowAstNodeProbe):
-    def __init__(self, expr: ast.expr) -> None: self.result = expr
-    def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
-        if _NotOpProbe.matches_ast(node.op): self.result = self.strip(node.operand)
-    @classmethod
-    def strip(cls, expr: ast.expr) -> ast.expr:
-        probe = cls(expr)
-        probe.visit(expr)
-        return probe.result
+def _name_only(node: ast.AST) -> str: return node.id if isinstance(node, ast.Name) else ''
+def _is_bool_literal(node: ast.AST) -> bool: return isinstance(node, ast.Constant) and (node.value is True or node.value is False)
+def _is_none_literal(node: ast.AST) -> bool: return isinstance(node, ast.Constant) and node.value is None
+def _has_skipped_decorator(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((_terminal_name(decorator.func if isinstance(decorator, ast.Call) else decorator) in _SKIP_DECORATOR_NAMES for decorator in node.decorator_list))
+def _expr_node_count(expr: ast.expr) -> int: return sum(not isinstance(n, ast.expr_context) for n in ast.walk(expr))
+def _contains_none_identity_compare(expr: ast.Compare) -> bool: return any((isinstance(op, (ast.Is, ast.IsNot)) and _is_none_literal(comp) for op, comp in zip(expr.ops, expr.comparators, strict=True)))
+def _is_trivial_guard_term(node: ast.AST) -> bool:
+    match node:
+        case ast.Name() | ast.Attribute(): return True
+        case ast.UnaryOp(op=ast.Not(), operand=opnd): return _is_trivial_guard_term(opnd)
+        case ast.Compare(): return _contains_none_identity_compare(node)
+        case ast.Call(func=ast.Name(id='isinstance')): return True
+    return False
+def _strip_outer_not(expr: ast.expr) -> ast.expr:
+    while isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not): expr = expr.operand
+    return expr
 
 def _nontrivial_predicate_probe(_node: ast.AST):
     matched: bool = False
     match _node:
         case ast.Call():
-            if _NameOnlyProbe.extract(_node.func) in _QUANTIFIER_BUILTINS and len(_node.args) == 1:
+            if _name_only(_node.func) in _QUANTIFIER_BUILTINS and len(_node.args) == 1:
                 matched: bool = False
                 match _node.args[0]:
                     case ast.GeneratorExp(): matched = True
@@ -145,7 +60,7 @@ def _nontrivial_predicate_probe(_node: ast.AST):
                 matched = matched
         case ast.BoolOp():
             if len(_node.values) < 2 or _expr_node_count(_node) < _MIN_BOOLOP_EXPR_NODES: return matched
-            matched = any((not _TrivialGuardTermProbe.matches_ast(value) for value in _node.values))
+            matched = any((not _is_trivial_guard_term(value) for value in _node.values))
         case ast.Compare():
             if _contains_none_identity_compare(_node): return matched
             matched = len(_node.ops) >= 2 or _expr_node_count(_node) >= _MIN_COMPARE_EXPR_NODES
@@ -201,7 +116,7 @@ def _iter_method_predicates(method: ast.FunctionDef | ast.AsyncFunctionDef) -> I
     _roots = function_nodes(method)
     hits: list[tuple[int, str, str]] = []
     def _record(lineno: int, test: ast.expr) -> None:
-        if _nontrivial_predicate_probe((candidate := _OuterNotStripper.strip(test))): hits.append((lineno, _normalize_predicate_key(candidate), ast.unparse(candidate)))
+        if _nontrivial_predicate_probe((candidate := _strip_outer_not(test))): hits.append((lineno, _normalize_predicate_key(candidate), ast.unparse(candidate)))
     for _node in _roots:
         match _node:
             case ast.If(): _record(_node.lineno, _node.test)
@@ -289,10 +204,9 @@ def _free_var_collector(expr: ast.AST) -> tuple[str, ...]:
     return tuple(free_names)
 
 def _predicate_occurrence_collector(_roots: Iterable[ast.AST], target_key: str):
-    _target_key = target_key
     matches: list[ast.expr] = []
     def _check_test(test: ast.expr) -> None:
-        if _nontrivial_predicate_probe((candidate := _OuterNotStripper.strip(test))) and _normalize_predicate_key(candidate) == _target_key: matches.append(candidate)
+        if _nontrivial_predicate_probe((candidate := _strip_outer_not(test))) and _normalize_predicate_key(candidate) == target_key: matches.append(candidate)
     for _root in _roots:
         for _node in iter_ast_non_nested(_root):
             match _node:
@@ -407,4 +321,4 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if(not span_edits, f'could not compute source spans for predicate occurrences on `{class_qualname}`', NeededInput.PROOF)
         rationale = self.rationale_text(f'Extract predicate repeated across {len(matched_by_method)} sibling methods on `{class_qualname}` into `{helper_name}`.')
         return (SourceInsertion(file_path=parsed.file_path, insertion_line=min((dec.lineno for dec in first_method.decorator_list)) if first_method.decorator_list else first_method.lineno, inserted_lines=tuple(helper_block.splitlines(keepends=True)), declared_member_names=(helper_name,), rationale=rationale), *coalesce_multiline_span_edits(parsed.file_path, parsed.source, tuple(span_edits), rationale))
-__all__ = ('ExtractSiblingPredicateHelperOperation', '_AstMatchProbe', '_ClassBodyCollector', '_ClassNodeLocator', '_DecoratorTargetProbe', '_IdentityOpProbe', '_LiteralKindProbe', '_NameOnlyProbe', '_has_skipped_decorator', '_is_dunder', '_iter_method_predicates', '_terminal_name')
+__all__ = ('ExtractSiblingPredicateHelperOperation', '_ClassBodyCollector', '_ClassNodeLocator', '_has_skipped_decorator', '_is_bool_literal', '_is_dunder', '_is_none_literal', '_iter_method_predicates', '_name_only', '_terminal_name')

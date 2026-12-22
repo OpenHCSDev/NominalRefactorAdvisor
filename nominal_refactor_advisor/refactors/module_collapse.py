@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, LoadContextProbe, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, FunctionDefVisitorMixin
 import ast
 import collections.abc
 import os
@@ -78,7 +78,7 @@ class _ModuleIdentityDependencyProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.generic_visit(node)
     def visit_Name(self, node: ast.Name) -> None:
         if self.matched or node.id not in self._sensitive_globals: return
-        if LoadContextProbe.is_load_context(node.ctx): self.matched = node.id
+        if isinstance(node.ctx, ast.Load): self.matched = node.id
 
 def class_def_module_identity_hook(cls_node: ast.ClassDef, *, include_metaclass_hooks: bool=False) -> str | None:
     probe = _ModuleIdentityDependencyProbe(hook_names=CLASS_MODULE_IDENTITY_HOOKS | _METACLASS_MODULE_IDENTITY_HOOKS if include_metaclass_hooks else CLASS_MODULE_IDENTITY_HOOKS)
@@ -158,8 +158,6 @@ def _snapshot_module_reference_facts(snapshot: CodemodSourceSnapshot) -> tuple[M
         CollectedFamilyCacheContext.preload_family_batches(modules, ModuleReferenceFamily)
         return tuple((fact for module in modules for fact in collect_family_items(module, ModuleReferenceFamily)))
     return snapshot.retained_operation_derivation(('module_reference_facts',), _build)
-
-def _snapshot_unreached_modules(snapshot: CodemodSourceSnapshot) -> UnreachedModules: return snapshot.retained_operation_derivation(('unreached_modules',), lambda: UnreachedModules.from_facts(_snapshot_module_reference_facts(snapshot)))
 
 def _type_checking_test_visitor_fn(_target: ast.AST):
     matched = False
@@ -312,14 +310,12 @@ def module_is_declaration_empty(module: ast.Module) -> bool:
 
 def _referenced_identifier_collector(_roots: Iterable[ast.AST], *, defer_function_bodies: bool=False, defer_annotations: bool=False):
     names: set[str] = set()
-    _defer_function_bodies = defer_function_bodies
-    _defer_annotations = defer_annotations
     def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not _defer_function_bodies:
+        if not defer_function_bodies:
             _visit_children(node)
             return
         skip_ids = {id(stmt) for stmt in node.body}
-        if _defer_annotations: skip_ids.add(id(node.returns))
+        if defer_annotations: skip_ids.add(id(node.returns))
         for child in ast.iter_child_nodes(node):
             if id(child) not in skip_ids: _visit(child)
     def _visit_children(_cur: ast.AST) -> None:
@@ -328,9 +324,9 @@ def _referenced_identifier_collector(_roots: Iterable[ast.AST], *, defer_functio
         match _node:
             case ast.FunctionDef() | ast.AsyncFunctionDef(): _visit_function(_node)
             case ast.arg():
-                if not _defer_annotations: _visit_children(_node)
+                if not defer_annotations: _visit_children(_node)
             case ast.Lambda():
-                if not _defer_function_bodies:
+                if not defer_function_bodies:
                     _visit_children(_node)
                     return
                 _visit(_node.args)
@@ -572,7 +568,7 @@ class DeleteDeadModuleOperation(_ModuleDeletionOperation):
         source_module = parsed.module_name
         _require_not_public_or_dynamic_entry(snapshot, parsed, verb_label='delete dead module')
         if (importers := _actual_importer_paths(snapshot, source_path, source_module)): raise ValueError(f"cannot delete {source_module!r}: imported by {len(importers)} module(s) ({', '.join(importers[:4])})")
-        if source_module not in _snapshot_unreached_modules(snapshot).module_names:
+        if source_module not in snapshot.retained_operation_derivation(('unreached_modules',), lambda: UnreachedModules.from_facts(_snapshot_module_reference_facts(snapshot))).module_names:
             raise ValueError(f'cannot delete {source_module!r}: module is reached by an enclosing repo consumer, path reference, or generic module loader')
         return ()
 

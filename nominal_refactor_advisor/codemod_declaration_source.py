@@ -239,7 +239,6 @@ class _SingleLogicalLineSource:
         stripped_body = body.lstrip()
         if '\n' in stripped_body or '\r' in stripped_body: raise ValueError(f'{role} operation requires one source line')
         return cls(indent=body[:len(body) - len(stripped_body)], body=stripped_body, newline=newline)
-    def rebuild(self, body: str) -> str: return f'{self.indent}{body}{self.newline}'
 
 @dataclass(frozen=True)
 class FunctionSourceAuthority(NamedDeclarationSourceAuthority):
@@ -364,7 +363,6 @@ FunctionProjectedRead = declare_record('FunctionProjectedRead', [('read', 'ast.e
 
 @dataclass(frozen=True)
 class FunctionBindingProjectionSourceAuthority(FunctionSourceAuthority):
-    def selected_reads(self, binding: FunctionBindingABC, attribute_path: tuple[str, ...]) -> tuple[ast.expr, ...]: return self.selected_accesses(binding.binding_name, binding.required_references(), attribute_path)
     @cached_property
     def parents(self) -> AstParentIndex: return AstParentIndex.of(self.node)
     def selected_accesses(self, binding_name: str, roots: tuple[ast.Name, ...], attribute_path: tuple[str, ...]) -> tuple[ast.expr, ...]:
@@ -376,8 +374,6 @@ class FunctionBindingProjectionSourceAuthority(FunctionSourceAuthority):
             if not isinstance(read.ctx, ast.Load): raise ValueError('Access projection cannot migrate a direct write or delete')
             if self.geometry.span_contains_comment(SourceTextSpan.from_offsets(self.geometry.required_node_offsets(read))): raise ValueError('Access projection would discard a comment')
         return reads
-    def replacements_for(self, binding: FunctionBindingABC, reference: LexicalValueReference, *, attribute_path: tuple[str, ...]=()) -> tuple[SourceTextSpanReplacement, ...]: return self.replacements_for_projections((ParameterAccessReadProjection(binding, reference.as_expression(), attribute_path),))
-    def replacements_for_expression(self, binding: FunctionBindingABC, expression: ast.expr, *, attribute_path: tuple[str, ...]=()) -> tuple[SourceTextSpanReplacement, ...]: return self.replacements_for_projections((AuthoredExpressionReadProjection(binding, expression, attribute_path),))
     def replacements_for_projections(self, projections: tuple[FunctionReadProjectionABC, ...]) -> tuple[SourceTextSpanReplacement, ...]:
         if not projections: return ()
         if (source_node := projections[0].binding.node).body is not self.node.body or any((projection.binding.node is not source_node for projection in projections)):

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from bisect import bisect_left
@@ -8,7 +8,7 @@ from collections.abc import Iterator, Sequence
 from functools import cached_property
 from typing import ClassVar, Self
 from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
-from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference
 from nominal_refactor_advisor.query_records import ForeignValueAdapter
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 _PASSTHROUGH_ITER_FUNCS: frozenset[str] = frozenset({'enumerate', 'reversed', 'sorted', 'iter', 'tuple', 'list', 'set', 'frozenset'})
@@ -23,7 +23,6 @@ class _ConstantValueAdapter(ForeignValueAdapter):
     def decode(cls, value: object) -> _ConstantValueAdapter: return cls.decode_with_fallback(value, cls.__registry__, _FallbackConstantAdapter)
     def as_str_tuple(self) -> tuple[str, ...]: return ()
     def record_true_keyword(self, arg_name: str, target: set[str]) -> None: del arg_name, target
-    def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None: del probe
     def is_revision_literal(self) -> bool: return False
 _FallbackConstantAdapter = declare_record('_FallbackConstantAdapter', _bases=(_ConstantValueAdapter,), namespace={'adapts': object})
 _IntConstantAdapter = declare_record('_IntConstantAdapter', [('value', 'int')], _bases=(_ConstantValueAdapter,), namespace={'adapts': int, 'is_revision_literal': lambda self: True})
@@ -68,126 +67,49 @@ def _dotted_name(expr: ast.expr) -> str:
         cur = _step_next_expr[0]
 
 def _compact_expr_label_probe(_root, max_len: int):
-    _max_len = max_len
     label = ''
     def _generic_visit(node: ast.AST) -> None:
         nonlocal label
         label = ' '.join(ast.unparse(node).split())
-    def _visit(_node):
-        nonlocal label
-        match _node:
-            case ast.Name() as node: label = node.id
-            case ast.Attribute() as node: label = f'{_compact_expr_label(node.value, max_len=_max_len)}.{node.attr}'
-            case ast.Call() as node: label = f'{_compact_expr_label(node.func, max_len=_max_len)}()'
-            case ast.Subscript() as node: label = f'{_compact_expr_label(node.value, max_len=_max_len)}[...]'
-            case _: _generic_visit(_node)
-    _visit(_root)
+    _node = _root
+    match _node:
+        case ast.Name() as node: label = node.id
+        case ast.Attribute() as node: label = f'{_compact_expr_label(node.value, max_len=max_len)}.{node.attr}'
+        case ast.Call() as node: label = f'{_compact_expr_label(node.func, max_len=max_len)}()'
+        case ast.Subscript() as node: label = f'{_compact_expr_label(node.value, max_len=max_len)}[...]'
+        case _: _generic_visit(_node)
     return label
 
 def _compact_expr_label(expr: ast.expr, *, max_len: int=48) -> str: return label if len((label := _compact_expr_label_probe(expr, max_len))) <= max_len else f'{label[:max_len - 3]}...'
 
-class _CallFuncUnwrapProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.funcs: list[ast.expr] = []
-    def visit_Call(self, node: ast.Call) -> None: self.funcs.append(node.func)
-
 def _is_property_decorator(decorator: ast.expr) -> bool:
-    _NAME_TARGETS: ClassVar[frozenset[str]] = frozenset({'property', 'cached_property'})
-    _ATTR_TARGETS: ClassVar[frozenset[str]] = frozenset({'property', 'cached_property', 'setter', 'deleter'})
-    is_property = False
-    match decorator:
-        case ast.Name() as node: is_property = node.id in _NAME_TARGETS
-        case ast.Attribute() as node: is_property = node.attr in _ATTR_TARGETS
-    return is_property
+    if isinstance(decorator, ast.Name): return decorator.id in {'property', 'cached_property'}
+    return isinstance(decorator, ast.Attribute) and decorator.attr in {'property', 'cached_property', 'setter', 'deleter'}
 
-class _DeclaredNameKwProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.explicit_name = ''
-        self.is_unnamed = False
-    def visit_Constant(self, node: ast.Constant) -> None: _ConstantValueAdapter.decode(node.value).record_declared_name(self)
-_TupleDescentProbe = declare_member('_TupleDescentProbe', (ShallowAstNodeProbe,), visit_Tuple=lambda self, node: (ast.NodeVisitor.generic_visit(self, node), None)[1])
+def _collect_bound_targets(target: ast.expr, bound: set[str]) -> None:
+    if isinstance(target, ast.Name): bound.add(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts: _collect_bound_targets(elt, bound)
+    elif isinstance(target, ast.Starred): _collect_bound_targets(target.value, bound)
 
-def _bound_target_collector(_root, bound: set[str]):
-    def _visit(_node):
-        match _node:
-            case ast.Name() as node: bound.add(node.id)
-            case ast.List() as node:
-                for elt in node.elts: _visit(elt)
-            case ast.Starred() as node: _visit(node.value)
-    _visit(_root)
+def _is_enumerate_call(node: ast.expr) -> bool: return isinstance(node, ast.Call) and _bare_name_id(node.func) == 'enumerate'
 
-def _collect_bound_targets(target: ast.expr, bound: set[str]) -> None: _bound_target_collector(target, bound)
-
-class _CtxModeProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_load = False
-        self.is_write = False
-    def visit_Load(self, node: ast.Load) -> None: self.is_load = True
-    def visit_Store(self, node: ast.Store) -> None: self.is_write = True
-    def visit_Del(self, node: ast.Del) -> None: self.is_write = True
-
-class _SequenceEltsProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.elts: tuple[ast.expr, ...] = ()
-        self.is_sequence = False
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.elts = tuple(node.elts)
-        self.is_sequence = True
-    def visit_List(self, node: ast.List) -> None:
-        self.elts = tuple(node.elts)
-        self.is_sequence = True
-    def visit_Set(self, node: ast.Set) -> None:
-        self.elts = tuple(node.elts)
-        self.is_sequence = True
-
-class _BitOrOpProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.is_bitor = False
-    def visit_BitOr(self, node: ast.BitOr) -> None: self.is_bitor = True
-
-class _AttrAccessProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.matches: list[tuple[ast.expr, str]] = []
-    def visit_Attribute(self, node: ast.Attribute) -> None: self.matches.append((node.value, node.attr))
-
-class _LambdaNodeProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.lambdas: list[ast.Lambda] = []
-    def visit_Lambda(self, node: ast.Lambda) -> None: self.lambdas.append(node)
-
-class _DottedOwnerProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.is_dotted_owner = False
-    def visit_Name(self, node: ast.Name) -> None: self.is_dotted_owner = True
-    def visit_Attribute(self, node: ast.Attribute) -> None: self.is_dotted_owner = True
-
-def _is_enumerate_call(node: ast.expr) -> bool: return False if (node := as_ast(node, ast.Call)) is None else _bare_name_id(node.func) == 'enumerate'
-
-def _is_items_call(node: ast.expr) -> bool: return False if (node := as_ast(node, ast.Call)) is None else not node.args and _name_or_attr_tail(node.func) == 'items' and (_bare_name_id(node.func) != 'items')
+def _is_items_call(node: ast.expr) -> bool: return isinstance(node, ast.Call) and not node.args and _name_or_attr_tail(node.func) == 'items' and (_bare_name_id(node.func) != 'items')
 
 def _leading_positional_args(call: ast.Call) -> tuple[ast.expr, ...]:
     leading: list[ast.expr] = []
     for arg in call.args:
-        if is_ast(arg, ast.Starred): break
+        if isinstance(arg, ast.Starred): break
         leading.append(arg)
     return tuple(leading)
 
-class _DocstringConstantIdProbe(ShallowAstNodeProbe):
-    def __init__(self, target_ids: set[int]) -> None: self._target_ids = target_ids
-    def visit_Expr(self, node: ast.Expr) -> None:
-        if _constant_str_values(node.value): self._target_ids.add(id(node.value))
-
-def _nested_blocks_probe(_node: ast.AST):
-    blocks: list[Sequence[ast.stmt]] = []
-    def _body_and_else(node: ast.If | ast.For | ast.AsyncFor | ast.While) -> None:
-        nonlocal blocks
-        blocks += [node.body, node.orelse]
-    def _body(node: ast.With | ast.AsyncWith) -> None: blocks.append(node.body)
-    def _try(node: ast.Try | ast.TryStar) -> None:
-        nonlocal blocks
-        blocks += [node.body, *(handler.body for handler in node.handlers)]
-        blocks += [node.orelse, node.finalbody]
+def _nested_blocks_probe(_node: ast.AST) -> list[Sequence[ast.stmt]]:
     match _node:
-        case ast.Match(): blocks += [case.body for case in _node.cases]
-        case ast.If() | ast.For() | ast.AsyncFor() | ast.While(): _body_and_else(_node)
-        case ast.With() | ast.AsyncWith(): _body(_node)
-        case ast.Try() | ast.TryStar(): _try(_node)
-    return blocks
+        case ast.Match(): return [case.body for case in _node.cases]
+        case ast.If() | ast.For() | ast.AsyncFor() | ast.While(): return [_node.body, _node.orelse]
+        case ast.With() | ast.AsyncWith(): return [_node.body]
+        case ast.Try() | ast.TryStar(): return [_node.body, *(h.body for h in _node.handlers), _node.orelse, _node.finalbody]
+    return []
 
 def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
     yield body
@@ -195,27 +117,11 @@ def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
         for block in _nested_blocks_probe(stmt): yield from _statement_blocks(block)
 
 def _method_call(node: ast.expr) -> tuple[ast.Call, ast.expr, str] | None:
-    if (call := as_ast(node, ast.Call)) is None: return None
-    probe = _AttrAccessProbe()
-    probe.visit(call.func)
-    return (call, *probe.matches[0]) if probe.matches else None
-
-class _ConstructionAssignProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.bound: tuple[ast.expr, ast.Call] | None = None
-    def visit_Assign(self, node: ast.Assign) -> None:
-        call = as_ast(node.value, ast.Call)
-        if len(node.targets) == 1 and call is not None: self.bound = (node.targets[0], call)
-    @classmethod
-    def of(cls, stmt: ast.stmt) -> tuple[ast.expr, ast.Call] | None:
-        probe = cls()
-        probe.visit(stmt)
-        return probe.bound
+    return (node, node.func.value, node.func.attr) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) else None
 
 def _statement_call_probe(node: ast.AST) -> ast.Call | None:
-    match node:
-        case ast.Call(): return node
-        case ast.Await(): return as_ast(node.value, ast.Call)
-        case _: return None
+    if isinstance(node, ast.Call): return node
+    return node.value if isinstance(node, ast.Await) and isinstance(node.value, ast.Call) else None
 
 class _ModuleSyntaxProbe(AstNodeVisitor):
     def __init__(self, tree: ast.Module) -> None:
@@ -342,32 +248,11 @@ def _answering_statement_probe(node: ast.AST, leading: str) -> tuple[str, str]:
             return _result
         case ast.Try():
             _result: tuple[str, str] = ('', '')
-            if (returned := _ReturnedValueProbe.of(node.body)) is not None and [_ReturnedValueProbe.returns(handler.body) for handler in node.handlers] == [True]:
+            if len(node.body) == 1 and isinstance(node.body[0], ast.Return) and (returned := node.body[0].value) is not None and [len(h.body) == 1 and isinstance(h.body[0], ast.Return) for h in node.handlers] == [True]:
                 _result = (_self_call(returned, leading), 'default on exception')
             return _result
         case _: return ('', '')
 
-class _ReturnedValueProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.returns_value = False
-        self.value: ast.expr | None = None
-    def visit_Return(self, node: ast.Return) -> None:
-        self.returns_value = True
-        self.value = next(iter(optional_values(node)), None)
-    @classmethod
-    def of(cls, body: Sequence[ast.stmt]) -> ast.expr | None:
-        if len(body) != 1: return None
-        probe = cls()
-        probe.visit(body[0])
-        return probe.value
-    @classmethod
-    def returns(cls, body: Sequence[ast.stmt]) -> bool:
-        if len(body) != 1: return False
-        probe = cls()
-        probe.visit(body[0])
-        return probe.returns_value
-
 def _answered_from(body: Sequence[ast.stmt], leading: str) -> tuple[str, str]:
-    docstring: set[int] = set()
-    if body: _DocstringConstantIdProbe(docstring).visit(body[0])
-    return ('', '') if len((statements := (body[1:] if bool(docstring) else body))) != 1 else _answering_statement_probe(statements[0], leading)
+    has_doc = bool(body and isinstance(body[0], ast.Expr) and _constant_str_values(body[0].value))
+    return ('', '') if len((statements := (body[1:] if has_doc else body))) != 1 else _answering_statement_probe(statements[0], leading)

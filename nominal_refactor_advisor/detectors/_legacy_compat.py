@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
-from nominal_refactor_advisor.detectors._dispatch_tables import _CaughtExceptionNamesProbe
+from nominal_refactor_advisor.detectors._dispatch_tables import _caught_exception_names
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -96,14 +96,10 @@ def _union_type_names_collector(_root):
     return (names, saw_union)
 def _or_op_probe(_root):
     _s_matched = False
-    def _visit(_node):
-        nonlocal _s_matched
+    for _node in (_root,) if isinstance(_root, ast.AST) else _root:
         match _node:
             case ast.Or() as node: _s_matched = True
             case _: pass
-    if isinstance(_root, ast.AST): _visit(_root)
-    else:
-        for _item in _root: _visit(_item)
     return _s_matched
 
 def _compare_op_kind_probe(_root):
@@ -153,7 +149,6 @@ class _ImportStmtCollector(ShallowAstNodeProbe):
         return collector
 
 def _stub_module_classifier(_roots, current_module: str):
-    _current_module = current_module
     has_non_stub_stmt = False
     (target_modules): list[str] = []
     exported_count = 0
@@ -167,11 +162,11 @@ def _stub_module_classifier(_roots, current_module: str):
                 if _string_constant(node.value) is None: has_non_stub_stmt = True
             case ast.ImportFrom() as node:
                 if node.module == '__future__': return
-                collected = _ImportStmtCollector.collect(_current_module, (node,))
+                collected = _ImportStmtCollector.collect(current_module, (node,))
                 target_modules.extend(collected.modules)
                 exported_count += len(collected.names)
             case ast.Import() as node:
-                collected = _ImportStmtCollector.collect(_current_module, (node,))
+                collected = _ImportStmtCollector.collect(current_module, (node,))
                 target_modules.extend(collected.modules)
                 exported_count += len(collected.names)
             case ast.Assign() as node:
@@ -290,7 +285,7 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
                 if not _is_test and (try_imports := _ImportStmtCollector.collect(_module.module_name, node.body)).modules:
                     for handler in node.handlers:
                         if not handler.type: continue
-                        caught = _CaughtExceptionNamesProbe.names_of(handler.type)
+                        caught = _caught_exception_names(handler.type)
                         if not any((name in _IMPORT_ERROR_NAMES for name in caught)): continue
                         if (fb_imports := _ImportStmtCollector.collect(_module.module_name, handler.body)).modules and try_imports.modules[0] != fb_imports.modules[0]:
                             import_fallbacks.append(ImportFallbackRecord(location=SourceLocation(_module.file_path, node.lineno, _current_symbol()), primary_module=try_imports.modules[0], fallback_module=fb_imports.modules[0], imported_names=tuple(dict.fromkeys(try_imports.names))))
@@ -326,7 +321,7 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
                         if len((_coll_values := _string_collection_probe(node.slice))) >= 2:
                             unique_lits = tuple(((lit, node.lineno) for lit in dict.fromkeys(_coll_values)))
                             variant_branch_groups.append(VariantBranchGroupRecord(location=SourceLocation(_module.file_path, node.lineno, _current_symbol()), subject_text='Literal[...]', literals=unique_lits))
-                    elif _func_stack and LoadContextProbe.is_load_context(node.ctx):
+                    elif _func_stack and isinstance(node.ctx, ast.Load):
                         var_name = _bare_identifier(node.value)
                         key = _extract_str_key(node.slice)
                         if var_name and key: _func_stack[-1].record_dict_read(var_name, key, node.lineno)

@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from nominal_refactor_advisor.ast_field_decoders import alias_names, optional_values, statement_start_line
-from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ParsedModuleSetFact, PythonSourcePathPolicy
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.class_body import ClassBodyDeclaration
@@ -670,23 +670,7 @@ def _unimplemented_abstract_methods(snapshot: CodemodSourceSnapshot, parent: Ove
                             implemented.add(target.id)
     return frozenset(abstract - implemented)
 
-class _ConstantNoneOrBoolProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_none = False
-        self._bool_value: bool | None = None
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if (val := node.value) is None: self.is_none = True
-        elif isinstance(val, bool): self._bool_value = val
-    @classmethod
-    def bool_value_of(cls, expr: ast.expr) -> bool | None:
-        probe = cls()
-        probe.visit(expr)
-        return probe._bool_value
-
-def _is_none_literal(expr: ast.AST) -> bool:
-    probe = _ConstantNoneOrBoolProbe()
-    probe.visit(expr)
-    return probe.is_none
+def _is_none_literal(expr: ast.AST) -> bool: return isinstance(expr, ast.Constant) and expr.value is None
 
 def _call_arg_expr(call_node: ast.Call, keywords: CallKeywords, *, name: str, position: int) -> ast.expr | None:
     for entry in keywords.named:
@@ -701,8 +685,8 @@ def _parse_registry_descriptor_call(snapshot: CodemodSourceSnapshot, ancestor: O
     key_attr = resolve_constant_str_expr(snapshot, parsed_mod, key_expr) if key_expr is not None else None
     if (skip_expr := _call_arg_expr(call_node, keywords, name='skip_if_no_key', position=skip_pos)) is None: skip_flag = default_skip
     else:
-        if (parsed_bool := _ConstantNoneOrBoolProbe.bool_value_of(skip_expr)) is None: return None
-        skip_flag = parsed_bool
+        if not isinstance(skip_expr, ast.Constant) or not isinstance(skip_expr.value, bool): return None
+        skip_flag = skip_expr.value
     has_extractor = False
     if extractor_pos >= 0:
         extractor_expr = _call_arg_expr(call_node, keywords, name='key_extractor', position=extractor_pos)

@@ -17,7 +17,7 @@ from nominal_refactor_advisor.python_module_identity import PythonImportNamespac
 from nominal_refactor_advisor.query_compilation import ModuleSummary, CompiledModuleSummary, ForeignSyntaxSkip, ModuleCompilationOutcome, PendingModuleSummary, SummaryInput
 from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
-from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _CallFuncUnwrapProbe, _collect_bound_targets, _constant_str_values, _ConstantValueAdapter, _CtxModeProbe, _DeclaredNameKwProbe, _dotted_name, _is_property_decorator, _FirstUseIndex, _ModuleSyntaxProbe, _name_or_attr_tail
+from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _collect_bound_targets, _constant_str_values, _ConstantValueAdapter, _dotted_name, _is_property_decorator, _FirstUseIndex, _ModuleSyntaxProbe, _name_or_attr_tail
 from nominal_refactor_advisor.query_collector import _ReferenceAndFieldCollector, first_docstring_line
 from nominal_refactor_advisor.query_records import _BUILTIN_NAMES, _ENUM_BASE_NAMES, _MEMBER_ROSTER_ATTR_NAMES, _STDLIB_ROOTS, AssignmentDecl, AsyncFunctionDecl, ClassDecl, ClassMemberTuple, DataclassFieldTuple, DefaultFactoryTuple, FamilyKeySpecTuple, InstanceFieldTuple, FunctionDecl, ImportEdgeTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, TypeAliasDecl
 from nominal_refactor_advisor.semantic_match import as_ast, is_classvar_annotation as _is_classvar_annotation
@@ -71,10 +71,8 @@ def _dataclass_decorator_probe_fn(_target: ast.AST):
     return (is_dataclass, is_frozen, kw_only_default, init_enabled)
 
 def _singledispatch_register_owner(decorator: ast.expr) -> str:
-    unwrap = _CallFuncUnwrapProbe()
-    unwrap.visit(decorator)
-    node = unwrap.funcs[0] if unwrap.funcs else decorator
-    return '' if (node := as_ast(node, ast.Attribute)) is None else _bare_name_id(node.value) if node.attr == 'register' else ''
+    node = decorator.func if isinstance(decorator, ast.Call) else decorator
+    return _bare_name_id(node.value) if isinstance(node, ast.Attribute) and node.attr == 'register' else ''
 
 def _is_initvar_annotation(annotation: ast.expr) -> bool:
     _target, target_name, allow_string = (annotation, 'InitVar', False)
@@ -92,66 +90,39 @@ _DEFAULT_FACTORY_KEYWORD: str = dataclasses.Field.default_factory.__name__  # ty
 """The `field(...)` keyword naming a default factory: the `dataclasses.Field` slot it fills (read
 off the class, where the slot is its member descriptor; mypy types only instance access)."""
 
-class _FieldDefaultProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.rendered = ''
-        self.field_keywords: tuple[ast.keyword, ...] = ()
-    def visit_Call(self, node: ast.Call) -> None:
-        if _name_or_attr_tail(node.func) == 'field':
-            parts = [f'{kw.arg}={ast.unparse(kw.value)}' for kw in node.keywords if kw.arg]
-            self.rendered = ', '.join(parts) if parts else 'field(...)'
-            self.field_keywords = tuple(node.keywords)
-        else: self.rendered = ast.unparse(node)
-    def generic_visit(self, node: ast.AST) -> None: self.rendered = ast.unparse(node)
-    @classmethod
-    def of(cls, value: ast.expr) -> _FieldDefaultProbe:
-        probe = cls()
-        probe.visit(value)
-        return probe
-    @property
-    def summary(self) -> str: return f'{rendered[:61]}...' if len((rendered := self.rendered)) > 64 else rendered
-    @property
-    def default_factories(self) -> tuple[ast.expr, ...]: return tuple((kw.value for kw in self.field_keywords if kw.arg == _DEFAULT_FACTORY_KEYWORD))
+def _parse_field_default(value: ast.expr) -> tuple[str, tuple[ast.expr, ...]]:
+    if isinstance(value, ast.Call) and _name_or_attr_tail(value.func) == 'field':
+        parts = [f'{kw.arg}={ast.unparse(kw.value)}' for kw in value.keywords if kw.arg]
+        rendered = ', '.join(parts) if parts else 'field(...)'
+        factories = tuple((kw.value for kw in value.keywords if kw.arg == _DEFAULT_FACTORY_KEYWORD))
+    else: rendered, factories = (ast.unparse(value), ())
+    return (f'{rendered[:61]}...' if len(rendered) > 64 else rendered, factories)
 
-def _extract_field_default(value: ast.expr) -> str: return _FieldDefaultProbe.of(value).summary
-
-def _dataclass_field_stmt_probe(_roots, items: list[DataclassFieldTuple], factories: list[DefaultFactoryTuple], init_vars: list[str], class_vars: list[str]):
-    _items = items
-    _factories = factories
-    _init_vars = init_vars
-    _class_vars = class_vars
-    def _visit(_node):
-        match _node:
-            case ast.AnnAssign() as node:
-                if not (field_name := _bare_name_id(node.target)): return
-                if _is_classvar_annotation(node.annotation):
-                    _class_vars.append(field_name)
-                    return
-                if _is_initvar_annotation(node.annotation):
-                    _init_vars.append(field_name)
-                    return
-                defaults = tuple((_FieldDefaultProbe.of(value) for value in optional_values(node)))
-                _items.append((field_name, ast.unparse(node.annotation), ''.join((default.summary for default in defaults))))
-                _factories.extend(((field_name, factory.lineno, ExpressionReference.decoded(factory).qualified_name or '') for default in defaults for factory in default.default_factories))
-    for _item in _roots: _visit(_item)
+def _extract_field_default(value: ast.expr) -> str: return _parse_field_default(value)[0]
 
 def _extract_dataclass_fields(class_node: ast.ClassDef) -> tuple[tuple[DataclassFieldTuple, ...], tuple[DefaultFactoryTuple, ...], tuple[str, ...], tuple[str, ...]]:
     items: list[DataclassFieldTuple] = []
     factories: list[DefaultFactoryTuple] = []
     init_vars: list[str] = []
     class_vars: list[str] = []
-    _dataclass_field_stmt_probe(class_node.body, items, factories, init_vars, class_vars)
+    for node in class_node.body:
+        if not isinstance(node, ast.AnnAssign) or not (field_name := _bare_name_id(node.target)): continue
+        if _is_classvar_annotation(node.annotation): class_vars.append(field_name)
+        elif _is_initvar_annotation(node.annotation): init_vars.append(field_name)
+        else:
+            summary, default_factories = _parse_field_default(node.value) if node.value is not None else ('', ())
+            items.append((field_name, ast.unparse(node.annotation), summary))
+            factories.extend(((field_name, factory.lineno, ExpressionReference.decoded(factory).qualified_name or '') for factory in default_factories))
     return (tuple(items), tuple(factories), tuple(init_vars), tuple(class_vars))
 
 def _class_member_stmt_probe(_roots, members: list[ClassMemberTuple]):
-    _members = members
     def _record_function(stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         is_prop = any((_is_property_decorator(d) for d in stmt.decorator_list))
         is_abs = any((_name_or_attr_tail(d) == 'abstractmethod' for d in stmt.decorator_list))
         is_cls = any((_decorator_label(d) == 'classmethod' for d in stmt.decorator_list))
         is_static = any((_decorator_label(d) == 'staticmethod' for d in stmt.decorator_list))
-        _members.append((stmt.name, 'property' if is_prop else 'classmethod' if is_cls else 'staticmethod' if is_static else 'method', stmt.lineno, _function_signature(stmt), is_abs, True))
-    def _record_slots(node: ast.Assign) -> None: _members.extend(((slot, 'slot', node.lineno, slot, False, False) for slot in (name for item in ast.walk(node.value) for name in _constant_str_values(item))))
+        members.append((stmt.name, 'property' if is_prop else 'classmethod' if is_cls else 'staticmethod' if is_static else 'method', stmt.lineno, _function_signature(stmt), is_abs, True))
+    def _record_slots(node: ast.Assign) -> None: members.extend(((slot, 'slot', node.lineno, slot, False, False) for slot in (name for item in ast.walk(node.value) for name in _constant_str_values(item))))
     def _visit(_node):
         match _node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _record_function(node)
@@ -161,12 +132,12 @@ def _class_member_stmt_probe(_roots, members: list[ClassMemberTuple]):
                 sig = f'{attr_name}: {ast.unparse(node.annotation)}'
                 for val in optional_values(node):
                     if (default_src := _extract_field_default(val)): sig = f'{sig} = {default_src}'
-                _members.append((attr_name, kind, node.lineno, sig, False, False))
+                members.append((attr_name, kind, node.lineno, sig, False, False))
             case ast.Assign() as node:
                 for target in node.targets:
                     if not (attr_name := _bare_name_id(target)): continue
                     val_src = _extract_field_default(node.value)
-                    _members.append((attr_name, 'attr', node.lineno, f'{attr_name} = {val_src}' if val_src else attr_name, False, False))
+                    members.append((attr_name, 'attr', node.lineno, f'{attr_name} = {val_src}' if val_src else attr_name, False, False))
                     if attr_name == '__slots__': _record_slots(node)
     for _item in _roots: _visit(_item)
 
@@ -272,8 +243,7 @@ def _class_instance_field_probe(_node: ast.AST):
             probe.visit(probe.pending[idx])
             idx += 1
         writes = probe.writes
-    match _node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef(): _visit_method(_node)
+    if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)): _visit_method(_node)
     return writes
 
 def _family_body_name_probe(node: ast.AST):
@@ -305,11 +275,9 @@ def _extract_family_key_spec(class_node: ast.ClassDef) -> FamilyKeySpecTuple:
         for raw_affix in _constant_str_values(affix_node): affix = raw_affix
     explicit_name = ''
     is_unnamed = False
-    if (decl_node := kw_map.get('declared_name')) is not None:
-        kw_probe = _DeclaredNameKwProbe()
-        kw_probe.visit(decl_node)
-        explicit_name = kw_probe.explicit_name
-        is_unnamed = kw_probe.is_unnamed
+    if (decl_node := kw_map.get('declared_name')) is not None and isinstance(decl_node, ast.Constant):
+        if isinstance(decl_node.value, str): explicit_name = decl_node.value
+        elif decl_node.value is None: is_unnamed = True
     if not explicit_name and (not is_unnamed):
         for stmt in class_node.body:
             if (body_probe := _family_body_name_probe(stmt)):
@@ -338,20 +306,16 @@ class _FreeNameCollector(AstNodeVisitor):
         self.bound: set[str] = set()
         self.loaded: set[str] = set()
     def free_names(self) -> tuple[str, ...]: return tuple(sorted(self.loaded - self.bound - _BUILTIN_NAMES))
-    def _include_declaration(self, child: _FreeNameCollector) -> None:
-        # Transfer the larger sets instead of copying a growing subtree summary
-        # at every enclosing class. Retained answers are immutable tuples.
-        if len(self.bound) < len(child.bound): self.bound, child.bound = child.bound, self.bound
-        self.bound.update(child.bound)
-        if len(self.loaded) < len(child.loaded): self.loaded, child.loaded = child.loaded, self.loaded
-        self.loaded.update(child.loaded)
     def _collect_args(self, args: ast.arguments) -> None: self.bound.update((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *variadic_parameters(args))))
     def _collect_nested(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self.bound.add(node.name)
         child = _FreeNameCollector(node, self._declarations, self._requested_functions)
         child.visit(node)
         self._declarations[node] = child.free_names()
-        self._include_declaration(child)
+        if len(self.bound) < len(child.bound): self.bound, child.bound = child.bound, self.bound
+        self.bound.update(child.bound)
+        if len(self.loaded) < len(child.loaded): self.loaded, child.loaded = child.loaded, self.loaded
+        self.loaded.update(child.loaded)
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if node is not self._root:
             if node in self._requested_functions:
@@ -381,10 +345,8 @@ class _FreeNameCollector(AstNodeVisitor):
     def visit_Import(self, node: ast.Import) -> None: self.bound.update((alias.asname or alias.name.split('.', 1)[0] for alias in node.names))
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self.bound.update((alias.asname or alias.name.split('.', 1)[0] for alias in node.names))
     def visit_Name(self, node: ast.Name) -> None:
-        ctx_probe = _CtxModeProbe()
-        ctx_probe.visit(node.ctx)
-        if ctx_probe.is_write: self.bound.add(node.id)
-        elif ctx_probe.is_load: self.loaded.add(node.id)
+        if isinstance(node.ctx, (ast.Store, ast.Del)): self.bound.add(node.id)
+        elif isinstance(node.ctx, ast.Load): self.loaded.add(node.id)
 
 class _DeclarationFreeNames:
     def __init__(self) -> None:
@@ -508,40 +470,25 @@ def _pure_declaration_stmt_probe(node: ast.AST):
 
 def _is_pure_declaration_if(stmt: ast.If) -> bool: return False if _guard_test_probe_fn(stmt.test) else bool((branch_stmts := (*stmt.body, *stmt.orelse))) and all((_pure_declaration_stmt_probe(child) for child in branch_stmts))
 
-class _TopLevelDeclarationFlattener(ShallowAstNodeProbe):
-    def __init__(self, free_names: _DeclarationFreeNames) -> None:
-        self._free_names = free_names
-        self.declarations: list[tuple[ast.stmt, tuple[str, ...]]] = []
-        self._guard_free_names: tuple[str, ...] = ()
-    def flatten(self, stmts: Sequence[ast.stmt], guard_free_names: tuple[str, ...]=()) -> None:
-        previous = self._guard_free_names
-        self._guard_free_names = guard_free_names
-        try:
-            for stmt in stmts: self.visit(stmt)
-        finally: self._guard_free_names = previous
-    def visit_If(self, node: ast.If) -> None:
-        if _is_pure_declaration_if(node):
-            next_guard = tuple(sorted({*self._guard_free_names, *self._free_names.for_node(node.test)}))
-            self.flatten(node.body, next_guard)
-            self.flatten(node.orelse, next_guard)
-            return
-        self.declarations.append((node, self._guard_free_names))
-    def generic_visit(self, node: ast.AST) -> None:
-        self.declarations.append((node, self._guard_free_names))  # type: ignore[arg-type]
+def _flatten_top_level_decls(stmts: Sequence[ast.stmt], free_names: _DeclarationFreeNames, guard_free_names: tuple[str, ...]=()) -> list[tuple[ast.stmt, tuple[str, ...]]]:
+    out: list[tuple[ast.stmt, tuple[str, ...]]] = []
+    for stmt in stmts:
+        if isinstance(stmt, ast.If) and _is_pure_declaration_if(stmt):
+            next_guard = tuple(sorted({*guard_free_names, *free_names.for_node(stmt.test)}))
+            out.extend(_flatten_top_level_decls(stmt.body, free_names, next_guard))
+            out.extend(_flatten_top_level_decls(stmt.orelse, free_names, next_guard))
+        else: out.append((stmt, guard_free_names))
+    return out
 
-class _TopLevelNameProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    def __init__(self, names: set[str]) -> None: self._names = names
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self._names.add(node.name)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._names.add(node.name)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if (ident := _bare_name_id(node.target)): self._names.add(ident)
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        if (ident := _bare_name_id(node.name)): self._names.add(ident)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        for target in node.targets:
-            if (ident := _bare_name_id(target)): self._names.add(ident)
-    def visit_Expr(self, node: ast.Expr) -> None:
-        if (synth := _synthetic_dynamic_class_def(node)) is not None: self._names.add(synth.name)
+def _collect_top_level_names(decls: Sequence[tuple[ast.stmt, tuple[str, ...]]]) -> frozenset[str]:
+    names: set[str] = set()
+    for stmt, _guard in decls:
+        if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)): names.add(stmt.name)
+        elif isinstance(stmt, ast.AnnAssign) and (ident := _bare_name_id(stmt.target)): names.add(ident)
+        elif isinstance(stmt, ast.TypeAlias) and (ident := _bare_name_id(stmt.name)): names.add(ident)
+        elif isinstance(stmt, ast.Assign): names.update((ident for t in stmt.targets if (ident := _bare_name_id(t))))
+        elif isinstance(stmt, ast.Expr) and (synth := _synthetic_dynamic_class_def(stmt)) is not None: names.add(synth.name)
+    return frozenset(names)
 
 def _collect_class_defs(stmts: Sequence[ast.stmt]) -> list[ast.ClassDef]:
     out: list[ast.ClassDef] = []
@@ -690,14 +637,8 @@ def _summarize_module(inputs: SummaryInput, tree: ast.Module, source_text: Query
             if is_top_level: _top_external.add(root_pkg)
     top_internal, all_internal, top_external, all_external = (tuple(sorted(_top_internal)), tuple(sorted(_all_internal)), tuple(sorted(_top_external)), tuple(sorted(_all_external)))
     free_name_facts = _DeclarationFreeNames()
-    _stmts, free_names = (tree.body, free_name_facts)
-    flattener = _TopLevelDeclarationFlattener(free_names)
-    flattener.flatten(_stmts)
-    top_level_decls = tuple(flattener.declarations)
-    local_top_level_names: set[str] = set()
-    name_probe = _TopLevelNameProbe(local_top_level_names)
-    for stmt, _guard_names in top_level_decls: name_probe.visit(stmt)
-    local_top_level = frozenset(local_top_level_names)
+    top_level_decls = tuple(_flatten_top_level_decls(tree.body, free_name_facts))
+    local_top_level = _collect_top_level_names(top_level_decls)
     local_class_names = frozenset((cls_node.name for cls_node in _collect_class_defs([stmt for stmt, _guard in top_level_decls])))
     runtime_bases = _ModuleSyntaxFacts.of(tree)
     collector = _ReferenceAndFieldCollector(module_name=module_name, module_bindings=ModuleNominalBindingTimeline.from_syntax(tree, inputs), top_bindings=top_bindings, local_top_level=local_top_level, local_class_names=local_class_names, first_uses=runtime_bases)

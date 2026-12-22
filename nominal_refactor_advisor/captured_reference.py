@@ -15,7 +15,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 from nominal_refactor_advisor.lexical_bindings import ImportedNameOrigin, ImportOriginResolverABC, ImportFromModuleName
 from nominal_refactor_advisor.native_compilation import CPythonClassConstructionField, ExactNativeFunctionExecution, NativeBindingTransfer, NativeCreationBackend
 from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDictionaryKey, NativeScalar, NativeScalarValueABC
-from nominal_refactor_advisor.product_flow import CallResultValue, CompactAttributeTarget, CompactBindingResolverABC, CompactBindingSource, CompactBindingVisit, CompactDefinitionFlowOwner, CompactDefinitionResolverABC, CompactDefinitionSource, CompactDefinitionTarget, CompactExactValueAlias, CompactFlowContext, CompactFlowPosition, CompactFlowValue, CompactFunctionCall, CompactFunctionDeclaration, CompactFunctionTargetResolutionViolation, CompactImportTarget, CompactItemTarget, CompactMutation, CompactMutationResolverABC, CompactVariableAnnotationTarget, CompactPositionedReference, CompactValueResolverABC, CompactValueUse, CompilerStoredValue, ForwardedResultValue, SourceFlowEvaluation, SourceFlowEvent, SourceFlowOperation, SourceProductFlowProjection
+from nominal_refactor_advisor.product_flow import CallResultValue, CompactAttributeTarget, CompactBindingResolverABC, CompactBindingSource, CompactBindingVisit, CompactDefinitionResolverABC, CompactDefinitionSource, CompactDefinitionTarget, CompactExactValueAlias, CompactFlowContext, CompactFlowPosition, CompactFlowValue, CompactFunctionCall, CompactFunctionDeclaration, CompactFunctionTargetResolutionViolation, CompactImportTarget, CompactItemTarget, CompactMutation, CompactMutationResolverABC, CompactVariableAnnotationTarget, CompactPositionedReference, CompactValueResolverABC, CompactValueUse, CompilerStoredValue, ForwardedResultValue, SourceFlowEvent, SourceFlowOperation, SourceProductFlowProjection
 from nominal_refactor_advisor.value_expression import LexicalValueReference, TargetResolutionT
 
 if TYPE_CHECKING:
@@ -79,9 +79,6 @@ class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportAB
     def resolve_definition(self, resolver: CompactDefinitionResolverABC[TargetResolutionT]) -> TargetResolutionT:
         context, binding = self.source_definition()
         return binding.kind.resolve_definition(resolver, f'{context.owner_symbol}.{binding.target.bound_name}', binding)
-    def require_definition_identity(self, owner: CompactDefinitionFlowOwner) -> None:
-        _, binding = self.source_definition()
-        if binding.target.owner is not owner: raise ValueError('Captured result belongs to another source definition')
     def require_release_in(self, frame: InitialNativeFrame) -> None: self.require_release()
     @abstractmethod
     def object_namespace(self, initial: InitialNativeIsland) -> NamespaceEvidenceABC | OpenCapturedReference: raise NotImplementedError
@@ -534,7 +531,6 @@ class SingleFlowPrefix(AdmittedExecutionPrefixABC):
         selected.require_interval_frame(self)
         return selected
     def may_overlap_positions(self, entry: CompactFlowPosition, exit: CompactFlowPosition) -> bool: return False if self.after is not None and self.after == self.position else (self.position is None or entry.may_precede_cut(self.position)) and (self.after is None or self.after.may_precede_cut(exit))
-    def may_overlap_evaluation(self, evaluation: SourceFlowEvaluation) -> bool: return self.may_overlap_positions(evaluation.entry, evaluation.exit)
     def require_definite(self, event: SourceFlowEvent) -> None:
         if not self.contains(event): raise ValueError('Event is outside the admitted execution interval')
         if self.position is None:

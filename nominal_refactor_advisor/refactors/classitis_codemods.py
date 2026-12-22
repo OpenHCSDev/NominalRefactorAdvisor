@@ -96,10 +96,6 @@ def _simple_subject_visitor(_root):
     _visit(_root)
     return is_simple
 
-class _BitOrOpProbe(ast.NodeVisitor):
-    def __init__(self) -> None: self.is_bitor: bool = False
-    def visit_BitOr(self, node: ast.BitOr) -> None: self.is_bitor = True
-
 def _union_name_probe_fn(_target: ast.AST) -> bool:
     is_union: bool = False
     match _target:
@@ -190,8 +186,7 @@ def _class_info_unpacker_fn(_target: ast.AST, leaf_names: frozenset[str]) -> tup
 
 def _starred_arg_probe_fn(_target: ast.AST) -> bool:
     is_starred: bool = False
-    match _target:
-        case ast.Starred() as node: is_starred = True
+    if isinstance(_target, ast.Starred): is_starred = True
     return is_starred
 
 class _DataclassBodyFieldVisitor(ast.NodeVisitor):
@@ -303,10 +298,7 @@ def _class_is_frozen_dataclass(cls_node: ast.ClassDef) -> bool:
 def _flatten_union_expr_nodes(expr: ast.expr) -> tuple[bool, list[ast.expr]] | None:
     result: tuple[bool, list[ast.expr]] | None = None
     match expr:
-        case ast.BinOp() as node:
-            op_probe = _BitOrOpProbe()
-            op_probe.visit(node.op)
-            if not op_probe.is_bitor: return result
+        case ast.BinOp(op=ast.BitOr()) as node:
             arms: list[ast.expr] = []
             for side in (node.left, node.right):
                 if (nested := _flatten_union_expr_nodes(side)) is not None and nested[0]: arms.extend(nested[1])
@@ -343,14 +335,7 @@ def _deduce_variant_class_name(base_name: str, bound_names: frozenset[str]) -> s
     return f'{base_name}Variant{idx}'
 
 def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulLeafSpec], all_collapsed_leaves: frozenset[str], excluded_class_ids: frozenset[int], source: str, base_name: str, kind_enum_name: str, kind_field_name: str):
-    _specs_by_leaf = specs_by_leaf
-    _all_collapsed_leaves = all_collapsed_leaves
-    _excluded_class_ids = excluded_class_ids
-    _source = source
     _source_lines = source.splitlines()
-    _base_name = base_name
-    _kind_enum_name = kind_enum_name
-    _kind_field_name = kind_field_name
     _annotation_depth = 0
     (span_edits): list[_TextSpanEdit] = []
     needs_base_import = False
@@ -373,7 +358,7 @@ def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulL
         nonlocal needs_base_import, unsafe_reason
         if _annotation_depth <= 0 or (flattened := _flatten_union_expr_nodes(node)) is None: return False
         is_pipe_union, arms = flattened
-        leaf_keys = frozenset(_specs_by_leaf)
+        leaf_keys = frozenset(specs_by_leaf)
         has_leaf = False
         rewritten_arms: list[str] = []
         seen_base = False
@@ -382,13 +367,13 @@ def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulL
                 has_leaf = True
                 rewritten_leaves.add(arm_name)
                 if not seen_base:
-                    rewritten_arms.append(_base_name)
+                    rewritten_arms.append(base_name)
                     seen_base = True
             else:
-                if not (arm_src := _source_segment_single_line(_source, arm)):
+                if not (arm_src := _source_segment_single_line(source, arm)):
                     unsafe_reason = f'multiline union annotation at line {node.lineno} cannot be safely rewritten.'
                     return True
-                if arm_src == _base_name:
+                if arm_src == base_name:
                     if not seen_base:
                         rewritten_arms.append(arm_src)
                         seen_base = True
@@ -405,7 +390,7 @@ def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulL
         nonlocal needs_base_import, needs_kind_import, unsafe_reason
         if len(node.args) != 2 or node.keywords: return False
         subject_expr, classinfo = node.args
-        _unpacker_target_names, _unpacker_other_exprs, _unpacker_matched = _class_info_unpacker_fn(classinfo, frozenset(_specs_by_leaf))
+        _unpacker_target_names, _unpacker_other_exprs, _unpacker_matched = _class_info_unpacker_fn(classinfo, frozenset(specs_by_leaf))
         if not _unpacker_matched: return False
         target_names = _unpacker_target_names
         other_exprs = _unpacker_other_exprs
@@ -416,21 +401,21 @@ def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulL
         if not _simple_subject_visitor(subject_expr):
             unsafe_reason = f'`isinstance(...)` at line {node.lineno} tests a non-trivial expression; bind it to a local variable first.'
             return True
-        subj_src = _source_segment_single_line(_source, subject_expr)
+        subj_src = _source_segment_single_line(source, subject_expr)
         _visit(subject_expr)
         for other in other_exprs: _visit(other)
         if unsafe_reason: return True
         rewritten_leaves.update(target_names)
         needs_base_import = True
-        if frozenset(target_names) >= _all_collapsed_leaves and (not other_exprs): replacement = f'isinstance({subj_src}, {_base_name})'
+        if frozenset(target_names) >= all_collapsed_leaves and (not other_exprs): replacement = f'isinstance({subj_src}, {base_name})'
         else:
             needs_kind_import = True
-            if len(target_names) == 1: kind_check = f'(isinstance({subj_src}, {_base_name}) and {subj_src}.{_kind_field_name} is {_kind_enum_name}.{_specs_by_leaf[target_names[0]].enum_member})'
+            if len(target_names) == 1: kind_check = f'(isinstance({subj_src}, {base_name}) and {subj_src}.{kind_field_name} is {kind_enum_name}.{specs_by_leaf[target_names[0]].enum_member})'
             else:
-                members_csv = ', '.join((f'{_kind_enum_name}.{_specs_by_leaf[n].enum_member}' for n in target_names))
-                kind_check = f'(isinstance({subj_src}, {_base_name}) and {subj_src}.{_kind_field_name} in ({members_csv}))'
+                members_csv = ', '.join((f'{kind_enum_name}.{specs_by_leaf[n].enum_member}' for n in target_names))
+                kind_check = f'(isinstance({subj_src}, {base_name}) and {subj_src}.{kind_field_name} in ({members_csv}))'
             if other_exprs:
-                other_segs = [_source_segment_single_line(_source, e) for e in other_exprs]
+                other_segs = [_source_segment_single_line(source, e) for e in other_exprs]
                 other_check = f'isinstance({subj_src}, {other_segs[0]})' if len(other_segs) == 1 else f"isinstance({subj_src}, ({', '.join(other_segs)}))"
                 replacement = f'({kind_check} or {other_check})'
             else: replacement = kind_check
@@ -440,7 +425,7 @@ def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulL
         nonlocal needs_base_import, needs_kind_import, unsafe_reason
         match _node:
             case ast.ClassDef() as node:
-                if id(node) in _excluded_class_ids: return
+                if id(node) in excluded_class_ids: return
                 for dec in node.decorator_list: _visit(dec)
                 for base_expr in node.bases: _visit(base_expr)
                 for kw in node.keywords: _visit(kw.value)
@@ -450,12 +435,12 @@ def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulL
                 _visit(node.target)
                 _rewrite_type_expr(node.annotation)
                 for val in optional_values(node):
-                    if _expr_is_pure_type_union_with_leaf(val, frozenset(_specs_by_leaf)): _rewrite_type_expr(val)
+                    if _expr_is_pure_type_union_with_leaf(val, frozenset(specs_by_leaf)): _rewrite_type_expr(val)
                     else: _visit(val)
             case ast.TypeAlias() as node: _rewrite_type_expr(node.value)
             case ast.Assign() as node:
                 for tgt in node.targets: _visit(tgt)
-                if _expr_is_pure_type_union_with_leaf(node.value, frozenset(_specs_by_leaf)): _rewrite_type_expr(node.value)
+                if _expr_is_pure_type_union_with_leaf(node.value, frozenset(specs_by_leaf)): _rewrite_type_expr(node.value)
                 else: _visit(node.value)
             case ast.BinOp() as node:
                 if _try_rewrite_union_annotation(node): return
@@ -466,9 +451,9 @@ def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulL
             case ast.Call() as node:
                 if (func_name := name_id(node.func)) == 'isinstance':
                     if _rewrite_isinstance_call(node): return
-                elif func_name is not None and func_name in _specs_by_leaf:
+                elif func_name is not None and func_name in specs_by_leaf:
                     ident = func_name
-                    spec = _specs_by_leaf[ident]
+                    spec = specs_by_leaf[ident]
                     for arg in node.args:
                         if _starred_arg_probe_fn(arg):
                             unsafe_reason = f'starred positional call `{ident}(*...)` at line {node.lineno} cannot be rewritten safely.'
@@ -483,23 +468,23 @@ def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulL
                     rewritten_leaves.add(ident)
                     needs_base_import = True
                     needs_kind_import = True
-                    kind_arg = f'{_kind_field_name}={_kind_enum_name}.{spec.enum_member}'
+                    kind_arg = f'{kind_field_name}={kind_enum_name}.{spec.enum_member}'
                     if not node.args and (not node.keywords):
                         if _single_line_end_col(node) is None:
                             unsafe_reason = f'multiline 0-arg call `{ident}()` at line {node.lineno} cannot be rewritten.'
                             return
-                        span_edits.append(_TextSpanEdit.for_node(node, f'{_base_name}({kind_arg})'))
+                        span_edits.append(_TextSpanEdit.for_node(node, f'{base_name}({kind_arg})'))
                         return
                     if (open_end := _find_open_paren_after_name(_source_lines, node.func.lineno, node.func.col_offset + len(ident))) is None:
                         unsafe_reason = f'call `{ident}(...)` at line {node.lineno} has unexpected call syntax.'
                         return
-                    span_edits.append(_TextSpanEdit(node.func.lineno, node.func.col_offset, open_end, f'{_base_name}({kind_arg}, '))
+                    span_edits.append(_TextSpanEdit(node.func.lineno, node.func.col_offset, open_end, f'{base_name}({kind_arg}, '))
                     span_edits.extend((_TextSpanEdit(arg.lineno, arg.col_offset, arg.col_offset, f'{pname}=') for pname, arg in zip(pos_params, node.args, strict=False)))
                     return
                 visit_children(node, _visit)
             case ast.MatchClass() as node:
-                if (cls_name := name_id(node.cls)) is not None and cls_name in _specs_by_leaf:
-                    spec = _specs_by_leaf[cls_name]
+                if (cls_name := name_id(node.cls)) is not None and cls_name in specs_by_leaf:
+                    spec = specs_by_leaf[cls_name]
                     pos_params = tuple((p.name for p in spec.constructor_params if not p.kw_only))
                     if len(node.patterns) > len(pos_params):
                         unsafe_reason = f'positional match pattern `{cls_name}(...)` at line {node.lineno} has {len(node.patterns)} pattern(s) but only {len(pos_params)} positional field(s).'
@@ -510,29 +495,29 @@ def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulL
                     rewritten_leaves.add(cls_name)
                     needs_base_import = True
                     needs_kind_import = True
-                    kind_pat = f'{_kind_field_name}={_kind_enum_name}.{spec.enum_member}'
+                    kind_pat = f'{kind_field_name}={kind_enum_name}.{spec.enum_member}'
                     if not node.patterns and (not node.kwd_patterns):
                         if (end_col := _single_line_end_col(node)) is None:
                             unsafe_reason = f'multiline empty match pattern `{cls_name}()` at line {node.lineno}.'
                             return
-                        span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, end_col, f'{_base_name}({kind_pat})'))
+                        span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, end_col, f'{base_name}({kind_pat})'))
                         return
                     if (open_end := _find_open_paren_after_name(_source_lines, node.cls.lineno, node.cls.col_offset + len(cls_name))) is None:
                         unsafe_reason = f'match pattern `{cls_name}(...)` at line {node.lineno} has unexpected syntax.'
                         return
-                    span_edits.append(_TextSpanEdit(node.cls.lineno, node.cls.col_offset, open_end, f'{_base_name}({kind_pat}, '))
+                    span_edits.append(_TextSpanEdit(node.cls.lineno, node.cls.col_offset, open_end, f'{base_name}({kind_pat}, '))
                     span_edits.extend((_TextSpanEdit(pat.lineno, pat.col_offset, pat.col_offset, f'{pname}=') for pname, pat in zip(pos_params, node.patterns, strict=False)))
                     return
                 visit_children(node, _visit)
             case ast.Name() as node:
-                if node.id not in _specs_by_leaf: return
+                if node.id not in specs_by_leaf: return
                 if not is_load_context(node.ctx):
                     unsafe_reason = f'`{node.id}` is rebound at line {node.lineno} and cannot be safely collapsed.'
                     return
                 if _annotation_depth > 0:
                     rewritten_leaves.add(node.id)
                     needs_base_import = True
-                    span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(node.id), _base_name))
+                    span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(node.id), base_name))
                     return
                 unsafe_reason = f'bare runtime class reference `{node.id}` at line {node.lineno} (outside annotation, constructor, `isinstance`, or `match`).'
             case _: visit_children(_node, _visit)

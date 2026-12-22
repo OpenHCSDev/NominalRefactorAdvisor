@@ -135,53 +135,6 @@ class AdvisorCacheRetention:
         try: self._maintenance_stamp_path.touch(exist_ok=True)
         except OSError: return
         subprocess.Popen(ChildSearchPath.this_package().isolated_argv(_SWEEP_IN_CHILD, str(self.cache_home), str(active_cache_base)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=ChildSearchPath.this_package().environment())
-    def sweep(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
-        if (lock_descriptor := self._acquire_lock()) is None: return AdvisorCacheMaintenanceReport(skipped=True)
-        try:
-            try:
-                active_absolute = Path(os.path.abspath(active_cache_base))
-                root_rows = sorted(((self._modified_time(path), path) for path in self.cache_home.iterdir() if path.is_dir() and (not path.name.startswith('.'))), reverse=True)
-                protected_rows = [row for row in root_rows if Path(os.path.abspath(row[1])) == active_absolute]
-                other_rows = [row for row in root_rows if row not in protected_rows]
-                retained_rows = [*protected_rows, *other_rows[:max(0, self.policy.max_root_count - len(protected_rows))]]
-                removed_root_count = 0
-                removed_file_count = 0
-                removed_bytes = 0
-                for _, root_path in other_rows[max(0, self.policy.max_root_count - len(protected_rows)):]:
-                    root_size, root_file_count = self._tree_usage(root_path)
-                    if self._remove_root(root_path):
-                        removed_root_count += 1
-                        removed_file_count += root_file_count
-                        removed_bytes += root_size
-                retained_usage: list[tuple[float, Path, int]] = []
-                for modified_time, root_path in retained_rows:
-                    root_size, root_file_count = self._tree_usage(root_path)
-                    if root_size > self.policy.max_root_bytes or root_file_count > self.policy.max_root_file_count:
-                        file_count, byte_count = self._prune_root_files(root_path, target_bytes=int(self.policy.max_root_bytes * self.policy.prune_target_share), current_bytes=root_size, target_files=int(self.policy.max_root_file_count * self.policy.prune_target_share), current_files=root_file_count)
-                        removed_file_count += file_count
-                        removed_bytes += byte_count
-                        root_size -= byte_count
-                    retained_usage.append((modified_time, root_path, root_size))
-                total_bytes = sum((row[2] for row in retained_usage))
-                for _, root_path, root_size in sorted(retained_usage):
-                    if total_bytes <= self.policy.max_total_bytes: break
-                    if Path(os.path.abspath(root_path)) == active_absolute: continue
-                    _, root_file_count = self._tree_usage(root_path)
-                    if self._remove_root(root_path):
-                        removed_root_count += 1
-                        removed_file_count += root_file_count
-                        removed_bytes += root_size
-                        total_bytes -= root_size
-                report = AdvisorCacheMaintenanceReport(removed_root_count=removed_root_count, removed_file_count=removed_file_count, removed_bytes=removed_bytes)
-            except OSError: report = AdvisorCacheMaintenanceReport(skipped=True)
-            try: self._maintenance_stamp_path.touch(exist_ok=True)
-            except OSError: pass
-            return report
-        finally:
-            try: os.close(lock_descriptor)
-            except OSError: pass
-            try: self._maintenance_lock_path.unlink()
-            except FileNotFoundError: pass
     @property
     def _maintenance_stamp_path(self) -> Path: return self.cache_home / self._maintenance_stamp_name
     @property
@@ -248,12 +201,7 @@ def maintain_default_cache() -> None: AdvisorCacheRetention(advisor_cache_layout
 
 def default_parse_cache_dir() -> Path: return advisor_cache_layout.parse_cache_dir()
 
-def default_analysis_cache_dir() -> Path: return advisor_cache_layout.analysis_cache_dir()
-
 def default_semantic_descent_cache_dir() -> Path: return advisor_cache_layout.semantic_descent_cache_dir()
 
 def default_query_index_cache_dir() -> Path: return advisor_cache_layout.query_index_cache_dir()
 
-def analysis_cache_sibling(parse_cache_dir: Path) -> Path: return advisor_cache_layout.analysis_sibling(parse_cache_dir)
-
-def semantic_descent_cache_sibling(parse_cache_dir: Path) -> Path: return advisor_cache_layout.semantic_descent_sibling(parse_cache_dir)

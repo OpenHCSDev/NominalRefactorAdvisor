@@ -251,8 +251,6 @@ def _formal_boundary_external_string_sites(path: Path, values: tuple[str, ...]) 
     except OSError: return ()
     return tuple(sites)
 
-def formal_boundary_external_string_registry_mirror_authority_findings(detector: IssueDetector, modules: ParsedModuleSet) -> list[RefactorFinding]: return findings_from_constants(detector, _module_formal_boundary_string_constants(modules))
-
 def findings_from_constants(detector: IssueDetector, constants: FormalBoundaryStringConstantRecords) -> list[RefactorFinding]:
     if len(constants) < _FORMAL_BOUNDARY_LITERAL_REGISTRY_MIN_FIELDS or (root := _formal_boundary_scan_root_for_paths(tuple((constant.file_path for constant in constants)))) is None or (not (external_paths := _formal_boundary_external_file_paths(root))):
         return []
@@ -311,8 +309,6 @@ def generated_boundary_semantic_constant_authority_native_assignment_may_declare
             return True
         pending.extend(node.named_children)
     return False
-
-def generated_boundary_semantic_constant_authority_findings(detector: IssueDetector, modules: ParsedModuleSet) -> list[RefactorFinding]: return findings_from_sites(detector, tuple((site for module in modules for site in collect_family_items(module, GeneratedBoundarySemanticConstantSiteFamily))))
 
 def findings_from_sites(detector: IssueDetector, sites: Sequence[GeneratedBoundarySemanticConstantSite]) -> list[RefactorFinding]: return [finding for key in tuple(sorted({site.key for site in sites})) if (finding := finding_for_key(detector, key, sites)) is not None]
 

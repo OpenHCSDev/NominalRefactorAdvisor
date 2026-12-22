@@ -104,8 +104,6 @@ def _literal_expr_type_probe(_root: ast.AST):
     return literal_type
 
 def _dispatch_call_scanner(_roots: Iterable[ast.AST], *, in_class_method: bool, self_param: str, initial_types: Mapping[str, str]):
-    _in_class_method = in_class_method
-    _self_param = self_param
     _var_types: dict[str, str] = dict(initial_types)
     calls_self_dispatch = False
     receiver_types: list[str] = []
@@ -126,7 +124,7 @@ def _dispatch_call_scanner(_roots: Iterable[ast.AST], *, in_class_method: bool, 
             case ast.Call():
                 _probe_is_dispatch_call, _probe_is_super_call, _probe_receiver_name, _probe_constructed_receiver = _dispatch_method_call_probe_fn(_node.func)
                 if _probe_is_dispatch_call:
-                    if _in_class_method and (_probe_receiver_name == _self_param or _probe_is_super_call): calls_self_dispatch = True
+                    if in_class_method and (_probe_receiver_name == self_param or _probe_is_super_call): calls_self_dispatch = True
                     elif _probe_receiver_name and _probe_receiver_name in _var_types: receiver_types.append(_var_types[_probe_receiver_name])
                     elif _probe_constructed_receiver: receiver_types.append(_probe_constructed_receiver)
                 visit_children(_node, _visit)
@@ -211,10 +209,9 @@ def _class_body_inspector(_root, module_name: str, class_name: str):
     return (_s_calls_self_dispatch, _s_external_receivers, _s_handler_nodes, _s_handlers, _s_overrides_dispatch_contract)
 
 def _nested_class_dispatch_collector(_roots, parent: _ModuleMroDispatchCollector):
-    _parent = parent
     def _visit(_node):
         match _node:
-            case ast.ClassDef() as node: _parent.visit_ClassDef(node)
+            case ast.ClassDef() as node: parent.visit_ClassDef(node)
             case ast.FunctionDef() | ast.AsyncFunctionDef(): return
             case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)

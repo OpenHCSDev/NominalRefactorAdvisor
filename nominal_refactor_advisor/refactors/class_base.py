@@ -155,15 +155,11 @@ class _MroWinnerShift:
 _PrunedDescendantTarget = declare_record('_PrunedDescendantTarget', [('symbol', 'str'), ('file_path', 'str'), ('qualname', 'str'), ('node', 'ast.ClassDef'), ('header', 'ClassHeaderSpanSourceAuthority'), ('base_symbols', 'tuple[str, ...]'), ('matching_bases', 'tuple[ast.expr, ...]')], namespace={'dropped_base_items': lambda self, hoisted_symbol: tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol != hoisted_symbol)), 'specialized_hoisted_base_items': lambda self, hoisted_symbol: tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol == hoisted_symbol and '[' in item)), 'relocated_base_items': lambda self, *, hoisted_symbol, carrying_symbols: _relocate_carrying_bases(self.header.base_items, hoisted_flags=tuple((sym == hoisted_symbol for sym in self.base_symbols)), carrying_flags=tuple((sym in carrying_symbols for sym in self.base_symbols)))})
 def _super_call_probe(_root):
     _s_call_id = 0
-    def _visit(_node):
-        nonlocal _s_call_id
+    for _node in (_root,) if isinstance(_root, ast.AST) else _root:
         match _node:
             case ast.Call() as node:
                 if ExpressionReference.decoded(node.func).identifier == 'super': _s_call_id = id(node)
             case _: pass
-    if isinstance(_root, ast.AST): _visit(_root)
-    else:
-        for _item in _root: _visit(_item)
     return _s_call_id
 
 def _super_lookup_collector(_root, root: ast.ClassDef):

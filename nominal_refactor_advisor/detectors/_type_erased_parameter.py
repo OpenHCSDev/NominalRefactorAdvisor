@@ -80,9 +80,7 @@ class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeChe
         snapshot = context.execution_snapshot()
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(file_path, param_loc.line, assert_loc.line)
         target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)
-        try:
-            proof = TightenTypeErasedParameterProof.proved(snapshot, target, param_name, assert_loc.line)
-            operation = TightenTypeErasedParameterOperation(target=target, param_name=param_name, assert_line=assert_loc.line)
-            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
-        except ValueError as error: return self.stopped_evaluation(error)
+        proof = TightenTypeErasedParameterProof.proved(snapshot, target, param_name, assert_loc.line)
+        operation = TightenTypeErasedParameterOperation(target=target, param_name=param_name, assert_line=assert_loc.line)
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
 __all__ = ('CompactTypeErasedParamModule', 'CompactTypeErasedParamSite', 'TypeErasedParameterDetector', 'TypeErasedParameterProjectionFamily')

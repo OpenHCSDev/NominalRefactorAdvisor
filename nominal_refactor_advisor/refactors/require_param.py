@@ -4,7 +4,7 @@ import ast
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import cast
-from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, LoadContextProbe
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -143,5 +143,5 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
             if (test := _none_test(node)).absent_when_true(self.parameter_name) is not None and id(node) not in tests:
                 raise NeedsInput(f'{where} line {test.line} reads whether {self.parameter_name!r} is None outside an `if`; rewrite it first', NeededInput.SOURCE_CHANGE)
         for name in parameter_body_names(cast(ast.FunctionDef, function), self.parameter_name):
-            NeedsInput.fail_if(not LoadContextProbe.is_load_context(name.ctx), f'{where} line {name.lineno} rebinds {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(not isinstance(name.ctx, ast.Load), f'{where} line {name.lineno} rebinds {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
         return tuple(guards)

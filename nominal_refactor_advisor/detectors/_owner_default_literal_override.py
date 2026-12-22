@@ -25,7 +25,6 @@ OwnerDefaultProjectionSite = declare_record('OwnerDefaultProjectionSite', [('mod
 OwnerDefaultProjectionModule = declare_record('OwnerDefaultProjectionModule', [('sites', 'tuple[OwnerDefaultProjectionSite, ...]')], _bases=(RestatingSiteModule,))
 
 def _owner_default_collector(_roots: Iterable[ast.AST], module: ParsedModule):
-    _module = module
     _class_prefix: list[str] = []
     _scope_parts: list[str] = []
     _enclosing_classes: list[str] = []
@@ -42,11 +41,11 @@ def _owner_default_collector(_roots: Iterable[ast.AST], module: ParsedModule):
             case ast.ClassDef():
                 _class_prefix.append(_node.name)
                 qualname = '.'.join(_class_prefix)
-                symbol = f'{_module.module_name}.{qualname}'
+                symbol = f'{module.module_name}.{qualname}'
                 if not _scope_parts or len(_scope_parts) == len(_class_prefix) - 1:
-                    owner_defaults.extend(_extract_class_owner_defaults(_node, owner_symbol=symbol, owner_qualname=qualname, owner_file_path=_module.file_path).values())
+                    owner_defaults.extend(_extract_class_owner_defaults(_node, owner_symbol=symbol, owner_qualname=qualname, owner_file_path=module.file_path).values())
                 _scope_parts.append(_node.name)
-                _enclosing_classes.append(f"{_module.module_name}.{'.'.join(_scope_parts)}")
+                _enclosing_classes.append(f"{module.module_name}.{'.'.join(_scope_parts)}")
                 for child in _node.body: _visit(child)
                 _enclosing_classes.pop()
                 _scope_parts.pop()
@@ -57,7 +56,7 @@ def _owner_default_collector(_roots: Iterable[ast.AST], module: ParsedModule):
                     decoded_kwargs: list[tuple[str, int | float | bool, str]] = [(kw.arg, decoded[0], decoded[1]) for kw in _node.keywords if kw.arg if (decoded := _decode_scalar_literal(kw.value))]
                     if decoded_kwargs:
                         caller_label = '.'.join(_scope_parts) or '<module>'
-                        literal_calls.append(CompactLiteralKwargCall(file_path=_module.file_path, lineno=_node.lineno, symbol=caller_label, group=caller_label, detail=parts, enclosing_classes=tuple(_enclosing_classes), col_offset=_node.col_offset, func_parts=parts, literal_kwargs=tuple(decoded_kwargs)))
+                        literal_calls.append(CompactLiteralKwargCall(file_path=module.file_path, lineno=_node.lineno, symbol=caller_label, group=caller_label, detail=parts, enclosing_classes=tuple(_enclosing_classes), col_offset=_node.col_offset, func_parts=parts, literal_kwargs=tuple(decoded_kwargs)))
                 _visit_children(_node)
             case _: _visit_children(_node)
     for _root in _roots: _visit(_root)

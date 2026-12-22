@@ -967,7 +967,7 @@ class ReceiverPathBuilder:
     def _binding_paths(self, function: FunctionNode, node: ast.AST, name: str, pending: Pending) -> Iterator[ReceiverPath]:
         match node:
             case ast.Assign(targets=targets, value=value):
-                for target in targets: yield from self._target_path(target, name, _value_thunk(self, value, pending))
+                for target in targets: yield from self._target_path(target, name, lambda: self._path(value, pending))
             case ast.AnnAssign(target=ast.Name(id=bound), annotation=annotation) if bound == name: yield self._annotated(function, annotation)
             case ast.NamedExpr(target=ast.Name(id=bound), value=value) if bound == name: yield self._path(value, pending)
             case ast.For(target=target, iter=iterable) | ast.AsyncFor(target=target, iter=iterable): yield from self._target_path(target, name, _element_thunk(self, iterable, pending))
@@ -988,7 +988,7 @@ class ReceiverPathBuilder:
                         case ast.Starred(value=starred):
                             if name in _target_names([starred]): return [unresolved(f'`{name}` is a starred target')]
                             continue
-                    if (found := self._target_path(item, name, _index_thunk(value, index))) and any((isinstance(other, ast.Starred) for other in items[:index])): return [unresolved(f'`{name}` follows a starred target')]
+                    if (found := self._target_path(item, name, lambda: value().then(IndexStep(index)))) and any((isinstance(other, ast.Starred) for other in items[:index])): return [unresolved(f'`{name}` follows a starred target')]
                     if found: return found
         return []
 
@@ -1013,9 +1013,7 @@ class MethodPlacement(FunctionPlacement):
     def unannotated_parameter(self, function: FunctionNode, index: int, name: str) -> ReceiverPath: return ReceiverPath(InheritedParameterRoot(self.class_symbol, function.name, index, name))
 
 FreeFunctionPlacement = declare_member('FreeFunctionPlacement', (FunctionPlacement,), first_parameter=lambda self, function: iter(()), annotated=lambda self, module_name, annotation: AnnotatedRoot(module_name, annotation), unannotated_parameter=lambda self, function, index, name: unresolved(f'`{name}` declares no annotation'))
-def _value_thunk(builder: ReceiverPathBuilder, value: ast.expr, pending: Pending) -> PathThunk: return lambda: builder._path(value, pending)
 def _element_thunk(builder: ReceiverPathBuilder, iterable: ast.expr, pending: Pending) -> PathThunk: return lambda: builder._path(iterable, pending).then(ElementStep())
-def _index_thunk(value: PathThunk, index: int) -> PathThunk: return lambda: value().then(IndexStep(index))
 def _parameter_names(arguments: ast.arguments) -> frozenset[str]: return frozenset((parameter.arg for parameter in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *variadic_parameters(arguments))))
 
 def _own_nodes(function: FunctionNode) -> Iterator[ast.AST]:

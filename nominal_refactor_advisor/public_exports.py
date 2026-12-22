@@ -61,8 +61,7 @@ _ShallowNodeVisitor = declare_member('_ShallowNodeVisitor', (ast.NodeVisitor,), 
 
 def _single_name_id_reader(expr: ast.expr) -> str | None:
     name_id: str | None = None
-    match expr:
-        case ast.Name(): name_id = expr.id
+    if isinstance(expr, ast.Name): name_id = expr.id
     return name_id
 
 class _PublicNamesModuleBindingCollector(FunctionDefVisitorMixin, _ShallowNodeVisitor):
@@ -106,22 +105,20 @@ class _PublicNamesModuleBindingCollector(FunctionDefVisitorMixin, _ShallowNodeVi
         return object_name_map
 
 def _public_names_callee_matcher(_node: ast.AST, collector: _PublicNamesModuleBindingCollector):
-    _collector = collector
     matched = False
     match _node:
-        case ast.Name(): matched = _node.id in _collector.direct_helper_names and _collector.binding_counts.get(_node.id) == 1
+        case ast.Name(): matched = _node.id in collector.direct_helper_names and collector.binding_counts.get(_node.id) == 1
         case ast.Attribute():
             if _node.attr != 'public_names_from_objects': return matched
             mod_name = _single_name_id_reader(_node.value)
-            matched = mod_name is not None and mod_name in _collector.module_helper_names and (_collector.binding_counts.get(mod_name) == 1)
+            matched = mod_name is not None and mod_name in collector.module_helper_names and (collector.binding_counts.get(mod_name) == 1)
     return matched
 
 def _string_constant_decoder(expr: ast.expr) -> PublicExportNameReference | None:
     reference: PublicExportNameReference | None = None
-    match expr:
-        case ast.Constant():
-            try: reference = PublicExportNameReference(expr)
-            except ValueError: reference = None
+    if isinstance(expr, ast.Constant):
+        try: reference = PublicExportNameReference(expr)
+        except ValueError: reference = None
     return reference
 
 def _string_sequence_decoder(_node: ast.AST):
@@ -170,27 +167,25 @@ def _resolve_public_names_from_objects_call(module: ast.Module, value: ast.expr)
     collector.collect(module)
     _collector = collector
     result: tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None = None
-    match value:
-        case ast.Call():
-            if not _public_names_callee_matcher(value.func, _collector): return result
-            arg_decoder = _PublicNamesArgDecoder(_collector.resolved_object_name_map())
-            for arg in value.args:
-                arg_decoder.visit(arg)
-                if not arg_decoder.valid: return result
-            for keyword in value.keywords:
-                if keyword.arg != 'extra_names': return result
-                _seq_decoder_is_tuple, _seq_decoder_references, _seq_decoder_valid = _string_sequence_decoder(keyword.value)
-                if not _seq_decoder_valid: return result
-                for ref in _seq_decoder_references:
-                    arg_decoder.exported.append(ref.name)
-                    arg_decoder.literal_refs.append(ref)
-            result = (sorted_tuple(arg_decoder.exported), tuple(arg_decoder.literal_refs))
+    if isinstance(value, ast.Call):
+        if not _public_names_callee_matcher(value.func, _collector): return result
+        arg_decoder = _PublicNamesArgDecoder(_collector.resolved_object_name_map())
+        for arg in value.args:
+            arg_decoder.visit(arg)
+            if not arg_decoder.valid: return result
+        for keyword in value.keywords:
+            if keyword.arg != 'extra_names': return result
+            _seq_decoder_is_tuple, _seq_decoder_references, _seq_decoder_valid = _string_sequence_decoder(keyword.value)
+            if not _seq_decoder_valid: return result
+            for ref in _seq_decoder_references:
+                arg_decoder.exported.append(ref.name)
+                arg_decoder.literal_refs.append(ref)
+        result = (sorted_tuple(arg_decoder.exported), tuple(arg_decoder.literal_refs))
     return result
 
 def _export_assignment_prefix_reader(statement: ast.Assign | ast.AnnAssign) -> str:
     prefix: str = f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT} = '
-    match statement:
-        case ast.AnnAssign(): prefix = f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT}: {ast.unparse(statement.annotation)} = '
+    if isinstance(statement, ast.AnnAssign): prefix = f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT}: {ast.unparse(statement.annotation)} = '
     return prefix
 
 def format_export_string_sequence(names: tuple[str, ...], *, is_tuple: bool, multiline: bool, indent: str='', double_quotes: bool=False) -> str:

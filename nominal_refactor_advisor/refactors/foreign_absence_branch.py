@@ -27,7 +27,7 @@ from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_targ
 from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
 from nominal_refactor_advisor.refactors.optional_ast_field import OptionalAstFieldDecoderFindingRecipeSynthesizer
 from nominal_refactor_advisor.local_dataflow import FunctionNode, escaping_local_stores, names_stored_in
-from nominal_refactor_advisor.relocation_observations import PURE_BUILTINS, _IdentityCompareOpProbe, effective_method_statements
+from nominal_refactor_advisor.relocation_observations import PURE_BUILTINS, effective_method_statements
 from nominal_refactor_advisor.refactors.type_test_dispatch import AnalysisDispatchSiteAdapter, AssigningCallSiteMixin, CompOffsetsMixin, ComprehensionFlatteningRenderMixin, CapturedArgument, ClassDispatchKind, DispatchKind, DispatchSite, ElifSiteMixin, FunctionEnclosure, GeneratorComprehensionRenderMixin, InlineCallReplacementMixin, InstanceDispatchKind, LocalEscapeCheckedNonPropagatingSiteMixin, MethodTargetProofABC, NestedFunctionEnclosure, ProofMethodTargetABC, OrElseGuardedRenderMixin, PrefixGuardedAndAssigningRenderMixin, PrefixGuardedAndReturningSiteMixin, PrefixGuardedAndStatementSiteMixin, PrefixGuardedAndTernaryRenderMixin, PrefixGuardedOrSiteMixin, PrefixGuardedOrTernaryRenderMixin, PrefixGuardedTernarySiteMixin, PushableCallSiteMixin, ReturningCallSiteMixin, StatementSpanSiteMixin, VoidSiteMixin, VoidStatementSiteMixin, _expr_call, _expr_name_id, _is_none_const_expr, ResolvedMethodAnnotations, TypeTestDispatchProof, _all_returns_proved_non_none, _always_terminates, _always_void_terminates, _analyze_arm_bodies, _body_without_docstring, _class_append_edits, _cross_module_imports_for_body, _definitely_assigns_in_block, _ends_with_continue_only, _expr_proved_non_none, _has_any_return, _has_break_or_continue, _has_loop_escape, _has_non_continue_loop_escape, _has_value_return, _is_definitely_bound_before, _is_dispatchable_match_subject, _is_not_none_guard_dumps, _is_pure_subject, _normalized_body_dumps, _outer_receiver_aliases, _reads_before_assign_in_block, _render_method, _rewrite_bare_returns_for_assigning_targets, _rewrite_loop_continues_to_returns, _rewrite_subject_to_receiver, _statement_list_children, require_non_trampoline_dispatch, _trivial_pure_return, NodeOffsetsMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 NON_CONCRETE_OWNER_BASES = frozenset(('typing.Protocol', 'typing_extensions.Protocol', 'typing.TypedDict', 'typing_extensions.TypedDict'))
@@ -177,8 +177,6 @@ def _fresh_comp_item_name(function: FunctionNode, comp: ast.AST) -> str:
         idx += 1
     return f'_item_{idx}'
 
-def _expr_reads_subject_attrs(nodes: Sequence[ast.expr], subject_dump: str, attrs: frozenset[str]) -> bool: return any((isinstance(sub, ast.Attribute) and sub.attr in attrs and (ast.dump(sub.value) == subject_dump) for root in nodes for sub in ast.walk(root)))
-
 def _extract_comprehension_filter_absence_site(function: FunctionNode, target_lines: frozenset[int], *, subject_source: str | None=None) -> GeneratorComprehensionAbsenceBranchSite | None:
     for node in ast.walk(function):
         match node:
@@ -206,7 +204,7 @@ def _extract_comprehension_filter_absence_site(function: FunctionNode, target_li
             if prefix_expr is not None: remaining_ifs.append(prefix_expr)
             trailing_ifs = tuple(last_gen.ifs[idx + 1:])
             probed_attrs = frozenset((probe.attr_name for probe in probes))
-            needs_yield = _expr_reads_subject_attrs((node.elt, *trailing_ifs), subject_dump, probed_attrs) or any(((parsed := _parse_absence_probe(child)) is not None and ast.dump(parsed.subject) == subject_dump for child in ast.walk(node.elt)))
+            needs_yield = any((isinstance(sub, ast.Attribute) and sub.attr in probed_attrs and (ast.dump(sub.value) == subject_dump) for root in (node.elt, *trailing_ifs) for sub in ast.walk(root))) or any(((parsed := _parse_absence_probe(child)) is not None and ast.dump(parsed.subject) == subject_dump for child in ast.walk(node.elt)))
             probe_nodes = tuple((probe.node for probe in probes))
             if needs_yield:
                 yield_test: ast.expr = copy.deepcopy(remaining_test)
@@ -731,9 +729,6 @@ def _receiver_attr_name(node: ast.AST, receiver: str) -> str | None:
 def _is_owner_constructor_call(call: ast.Call, receiver: str, class_name: str) -> bool: return True if _expr_name_id(call.func) == class_name else (inner := _expr_call(call.func)) is not None and _expr_name_id(inner.func) == 'type' and (len(inner.args) == 1) and (not inner.keywords) and (_expr_name_id(inner.args[0]) == receiver)
 
 def _absence_trampoline_body_audit(_roots, receiver: str, class_name: str, param_names: frozenset[str]):
-    _receiver = receiver
-    _class_name = class_name
-    _param_names = param_names
     (probed_attrs): set[str] = set()
     (callback_calls): list[tuple[ast.Call, str]] = []
     (wrapped_by_owner): set[int] = set()
@@ -742,21 +737,18 @@ def _absence_trampoline_body_audit(_roots, receiver: str, class_name: str, param
         nonlocal has_other_calls
         match _node:
             case ast.Compare() as node:
-                if len(node.ops) == 1 and len(node.comparators) == 1:
-                    op_probe = _IdentityCompareOpProbe()
-                    op_probe.visit(node.ops[0])
-                    if op_probe.is_identity:
-                        if _is_none_const_expr(node.comparators[0]):
-                            if (attr := _receiver_attr_name(node.left, _receiver)) is not None: probed_attrs.add(attr)
-                        elif _is_none_const_expr(node.left) and (attr := _receiver_attr_name(node.comparators[0], _receiver)) is not None: probed_attrs.add(attr)
+                if len(node.ops) == 1 and len(node.comparators) == 1 and isinstance(node.ops[0], (ast.Is, ast.IsNot)):
+                    if _is_none_const_expr(node.comparators[0]):
+                        if (attr := _receiver_attr_name(node.left, receiver)) is not None: probed_attrs.add(attr)
+                    elif _is_none_const_expr(node.left) and (attr := _receiver_attr_name(node.comparators[0], receiver)) is not None: probed_attrs.add(attr)
                 visit_children(node, _visit)
             case ast.Call() as node:
-                if (callee := _expr_name_id(node.func)) is not None and callee in _param_names:
+                if (callee := _expr_name_id(node.func)) is not None and callee in param_names:
                     callback_calls.append((node, callee))
                     visit_children(node, _visit)
                     return
                 has_other_calls = True
-                if _is_owner_constructor_call(node, _receiver, _class_name): wrapped_by_owner.update((id(arg) for arg in (*node.args, *(kw.value for kw in node.keywords)) if _expr_call(arg) is not None))
+                if _is_owner_constructor_call(node, receiver, class_name): wrapped_by_owner.update((id(arg) for arg in (*node.args, *(kw.value for kw in node.keywords)) if _expr_call(arg) is not None))
                 visit_children(node, _visit)
             case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)

@@ -133,7 +133,6 @@ class ArchitectureGuardSuite:
         return cls(tuple((ArchitectureGuardRule.from_json_value(row) for row in value)))
     @property
     def is_empty(self) -> bool: return not self.rules
-    def with_rule(self, rule: ArchitectureGuardRule) -> ArchitectureGuardSuite: return replace(self, rules=(*self.rules, rule))
     def merge(self, *suites: ArchitectureGuardSuite) -> ArchitectureGuardSuite: return replace(self, rules=tuple(dict.fromkeys((*self.rules, *(rule for suite in suites for rule in suite.rules)))))
     def evaluate(self, source_index: SourceIndex, source_by_path: Mapping[str, str], *, module_nodes_by_file_path: Mapping[str, ast.Module] | None=None) -> ArchitectureGuardReport: return evaluate_architecture_guards(source_index, source_by_path, self.rules, module_nodes_by_file_path=module_nodes_by_file_path)
     def clean_report(self) -> ArchitectureGuardReport: return ArchitectureGuardReport(self.rules, ())

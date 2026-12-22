@@ -55,15 +55,13 @@ class _DeclaredTypeParam:
         return DefaultedGenericParamBinding(location=param_loc, parameter=self.name, value=self.default, source='default', bound_at=param_loc, bound=self.bound, default=self.default) if self.default is not None else GenericParamBindingRow(location=param_loc, parameter=self.name, value=self.bound or 'Any', source='unspecified', bound_at=param_loc, bound=self.bound, default=self.default)
 
 def _class_def_finder(tree: ast.Module, short_name: str, start_line: int) -> ast.ClassDef | None:
-    _short_name = short_name
-    _start_line = start_line
     (_found): ast.ClassDef | None = None
     def _visit(_node):
         nonlocal _found
         match _node:
             case ast.ClassDef() as node:
                 if _found is not None: return
-                if node.name == _short_name and node.lineno == _start_line:
+                if node.name == short_name and node.lineno == start_line:
                     _found = node
                     return
                 visit_children(node, _visit)
@@ -87,9 +85,8 @@ def _subscript_args_extractor(node: ast.Subscript) -> tuple[str, ...]:
     return _args
 
 def _type_param_extractor(_roots, rel_file: str):
-    _rel_file = rel_file
     (params): list[_DeclaredTypeParam] = []
-    def _append_param(name: str, bound: str | None, default: str | None, line: int) -> None: params.append(_DeclaredTypeParam(name=name, bound=bound, default=default, file=_rel_file, line=line))
+    def _append_param(name: str, bound: str | None, default: str | None, line: int) -> None: params.append(_DeclaredTypeParam(name=name, bound=bound, default=default, file=rel_file, line=line))
     def _unparsed_field(values: tuple[ast.expr | None, ...], index: int) -> str | None: return None if index >= len(values) else ast.unparse(val) if (val := values[index]) is not None else None
     def _visit(_node):
         match _node:
@@ -113,11 +110,10 @@ def _declared_type_params(tree: ast.Module, cls_def: ast.ClassDef, rel_file: str
         _rel_file = rel_file
         specs: dict[str, _DeclaredTypeParam] = {}
         for _node in tree.body:
-            match _node:
-                case ast.Assign():
-                    if len(_node.targets) != 1 or (call := as_ast(_node.value, ast.Call)) is None or (not (target_name := ast.unparse(_node.targets[0])).isidentifier()) or (ast.unparse(call.func).rsplit('.', 1)[-1] not in {'TypeVar', 'ParamSpec', 'TypeVarTuple'}):
-                        continue
-                    specs[target_name] = _DeclaredTypeParam(name=target_name, bound=_keyword_unparsed(call, 'bound'), default=_keyword_unparsed(call, 'default'), file=_rel_file, line=_node.lineno)
+            if isinstance(_node, ast.Assign):
+                if len(_node.targets) != 1 or (call := as_ast(_node.value, ast.Call)) is None or (not (target_name := ast.unparse(_node.targets[0])).isidentifier()) or (ast.unparse(call.func).rsplit('.', 1)[-1] not in {'TypeVar', 'ParamSpec', 'TypeVarTuple'}):
+                    continue
+                specs[target_name] = _DeclaredTypeParam(name=target_name, bound=_keyword_unparsed(call, 'bound'), default=_keyword_unparsed(call, 'default'), file=_rel_file, line=_node.lineno)
         tv_specs = specs
         return tuple((tv_specs.get(arg, _DeclaredTypeParam(name=arg, bound=None, default=None, file=rel_file, line=sub_base.lineno)) for arg in _subscript_args_extractor(sub_base)))
     return ()

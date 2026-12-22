@@ -172,7 +172,6 @@ class ModuleSymbolTable:
     @cached_property
     def import_sources_by_name(self) -> dict[str, str]: return {binding.name: binding.request.one_name_source for binding in reversed(self.import_bindings) if not binding.request.scope.is_guarded}
     def import_binding_for_dependency(self, name: str, *, import_graph: SourceModuleImportGraph, permits_guarded_import: bool) -> tuple[ModuleImportBinding, ModuleImportBindingIdentity] | None: return self.import_dependency_resolution(name, import_graph=import_graph, permits_guarded_import=permits_guarded_import).binding_and_identity
-    def import_dependency_is_ambiguous(self, name: str, *, import_graph: SourceModuleImportGraph, permits_guarded_import: bool) -> bool: return self.import_dependency_resolution(name, import_graph=import_graph, permits_guarded_import=permits_guarded_import).is_ambiguous
     def import_dependency_resolution(self, name: str, *, import_graph: SourceModuleImportGraph, permits_guarded_import: bool=True) -> _ModuleImportDependencyResolution:
         return _ModuleImportDependencyResolution.combine((_ModuleImportDependencyResolution.from_candidates(self.resolved_import_bindings(name, import_graph=import_graph, permits_guarded_import=permits_guarded_import)), *(star_import.dependency_resolution(name, source_file_path=self.file_path, import_graph=import_graph) for star_import in self.star_import_projections if permits_guarded_import or not star_import.scope.is_guarded)))
     @cached_property
@@ -520,9 +519,6 @@ class _OptionalImportHandlerTypeVisitor(_OptionalImportErrorNameVisitor):
 def _optional_import_branch_stmt_visitor(_root):
     permitted = False
     is_import = False
-    def _permit(node: ast.stmt) -> None:
-        nonlocal permitted
-        permitted = True
     def _visit(_node):
         nonlocal is_import, permitted
         match _node:
@@ -742,8 +738,6 @@ class MovedTopLevelDeclarationSource(SourceTextGeometry):
     name = AliasProperty[str]('declaration.name')
     @property
     def source_start_line(self) -> int: return self._start_line_for_span(self.declaration.source_spans[0])
-    @property
-    def source_end_line(self) -> int: return self.declaration.source_spans[-1].end_line
     def deletion_replacements(self, *, rationale: str) -> tuple[SourceSpanDeletion, ...]:
         source_lines = self.lines
         deletions: list[SourceSpanDeletion] = []

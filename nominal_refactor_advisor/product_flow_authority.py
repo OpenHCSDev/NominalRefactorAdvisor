@@ -7,7 +7,7 @@ import hashlib
 import tomllib
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace, field
 from enum import StrEnum
 from functools import cache, cached_property
@@ -15,20 +15,19 @@ from pathlib import Path
 import re
 from typing import ClassVar, Self, cast
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.binding_proofs import FunctionNominalParameterBindingAuthority, RepositoryModuleBindingProof
+from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.public_exports import CompactPublicNameExposure
 from nominal_refactor_advisor.value_expression import CompactValueExpression, LexicalValueReference
-from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY, TypeWrapper
+from nominal_refactor_advisor.annotation_semantics import TypeWrapper
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSourceProjection, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.call_binding import CallValueT, CompactCallBinding, CompactFunctionSignature
 from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, CapturedReferenceViolation, OpenCapturedReference
-from nominal_refactor_advisor.class_index import ClassMemberAnswersABC, CompactAnnotatedFunctionReturn, CompactAnnotatedMethod, CompactAnnotatedProperty, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactModuleStarImportOrigin, CompactProductAuthority, CompactUnannotatedCallable, CompactRepositoryPublicExposureIndex, ModuleNominalBindingAuthority, build_compact_class_family_index
+from nominal_refactor_advisor.class_index import ClassMemberAnswersABC, CompactAnnotatedFunctionReturn, CompactAnnotatedMethod, CompactAnnotatedProperty, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactModuleStarImportOrigin, CompactProductAuthority, CompactUnannotatedCallable, CompactRepositoryPublicExposureIndex, build_compact_class_family_index
 from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplicityProjection, UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.native_compilation import NativeFunctionExecutionMode, NativePythonCompilation
@@ -430,15 +429,6 @@ class ProductFlowRepository(
     COMPUTED_FETCH_CALLS: ClassVar[frozenset[str]] = frozenset(('getmembers', 'getmembers_static', 'attrgetter', 'methodcaller'))
     NAMESPACE_ATTRIBUTE: ClassVar[str] = "__dict__"
     @cached_property
-    def function_attribute_owners(self) -> dict[str, str]:
-        owners: dict[str, str] = {}
-        for symbol, declaration in self.function_declarations_by_symbol.items():
-            module = declaration.identity.module_name
-            owner_qualname, _dot, _name = declaration.identity.qualname.rpartition('.')
-            if not owner_qualname: owners[symbol] = module
-            elif declaration.owner_class.is_class(owner_qualname): owners[symbol] = f'{module}.{owner_qualname}'
-        return owners
-    @cached_property
     def callable_namespace_owners(self) -> dict[str, str]: return {symbol: symbol.rpartition('.')[0] for symbol in self.function_declarations_by_symbol.keys() | self.class_index.classes_by_symbol.keys()}
     @cached_property
     def dynamic_fetches(self) -> tuple[CompactDynamicFetch, ...]:
@@ -554,7 +544,6 @@ class ProductFlowRepository(
             if (scope_context := self.flow_context_for_symbol(f'{context.module_name}.{scope_qualname}' if scope_qualname else context.module_name)) is None: continue
             if self._scope_binding_resolution(scope_context, reference, position if scope_context.owner_symbol == context.owner_symbol else None) is not None: return True
         return False
-    def resolve_product_construction(self, context: CompactFlowContext, call: CompactFunctionCall) -> CompactResolvedProductConstruction | None: return call.target_use.resolve(self, context).resolve_construction(self, context, call)
     @cached_property
     def incoming_calls_by_symbol(self) -> dict[str, tuple[CompactResolvedFunctionCall, ...]]:
         grouped: dict[str, list[CompactResolvedFunctionCall]] = {}
@@ -566,9 +555,6 @@ class ProductFlowRepository(
         if (call := context.flow.bound_call_result_for(reference, use_position)) is None: return None
         return None if (resolved_call := self.resolve_function_call(context, call).resolved_call) is None else self.declared_return_class_symbol_for(resolved_call)
     def dynamically_fetched_symbols_within(self, symbols: frozenset[str]) -> frozenset[str]: return frozenset((symbol for fetch in self.dynamic_fetches for symbol in fetch.reaches(symbols, self.callable_namespace_owners)))
-    def callable_escapes_for(self, function_symbol: str) -> tuple[CompactCallableEscape, ...]:
-        symbols = frozenset((function_symbol,))
-        return tuple((escape for escape in self.callable_escapes if escape.target_resolution.candidate_symbols_within(symbols)))
     def callable_boundary_exposure(self, declaration: CompactFunctionDeclaration) -> CompactPublicNameExposure: return declaration.owner_class.boundary_exposure_in(self, declaration)
     def free_function_boundary_exposure(self, declaration: CompactFunctionDeclaration) -> CompactPublicNameExposure: return CompactPublicNameExposure.PRIVATE if '.' in (qualname := declaration.identity.qualname) else self.public_exposure_index.exposure_for(declaration.identity.module_name, qualname)
     def callable_component_authority_proof(self, parameter_names_by_participant: Mapping[str, frozenset[str]], component_call_identities: frozenset[CompactFunctionCallIdentity], *, signature_authority: CallableSignatureAuthority=PLAIN_CALLABLE_SIGNATURE_AUTHORITY) -> CompactCallableComponentAuthorityProof:
@@ -878,8 +864,6 @@ class CompactProductFlowRepository(ProductFlowRepository):
         return cls.focused_module_names(class_index=class_index, bindings_by_mod=bindings_by_mod, sources_by_mod=sources_by_mod, target_names=target_names, include_return_factories=include_return_factories, returns_by_mod=returns_by_mod)
     @classmethod
     def from_projection_groups(cls, projections_by_family: dict[type[CollectedFamily], Sequence[object]]) -> Self: return cls(product_projections=CompactProductFlowModuleProjectionFamily.modules_in(projections_by_family), class_projections=CompactModuleClassProjectionFamily.modules_in(projections_by_family))
-    @classmethod
-    def from_source_projections(cls, sources: tuple[SourceProductFlowProjection, ...]) -> Self: return cls(tuple((source.compact for source in sources)), CompactModuleClassProjectionFamily.collect_modules(tuple((source.module for source in sources))))
 
 _LAZY_COMPACT_STREAM_CHUNK_SIZES: tuple[int | None, ...] = (1, 4, 16, None)
 
@@ -938,92 +922,6 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
     def iter_cross_scope_binding_contexts(self) -> Iterator[CompactFlowContext]:
         for module in self.modules:
             if (syntax := module.syntax_index).node_indices_by_type.get(ast.Global) or syntax.node_indices_by_type.get(ast.Nonlocal): yield from self.source_projection(module).compact.flow_contexts
-    def _class_source(self, symbol: str) -> tuple[ParsedModule, ast.ClassDef] | None:
-        if (declaration := self.class_index.class_for(symbol)) is None or not self.contains_module(declaration.module_name): return None
-        module = next((module for module in self.modules if module.module_name == declaration.module_name))
-        return (module, classes[0]) if len((classes := [node for _, node in module.syntax_index.indexed_nodes_of_type(ast.ClassDef) if node.lineno == declaration.line])) == 1 else None
-    def _class_sources_for_lookup(self, symbol: str) -> Iterator[tuple[CompactIndexedClass, ParsedModule, ast.ClassDef]]:
-        for declaration in self.class_index.mro_authority.lookup_prefix(symbol):
-            if (source := self._class_source(declaration.symbol)) is None: return
-            yield (declaration, *source)
-    def _boolean_annotation(self, module: ParsedModule, annotation: ast.AST | None, *, line: int, class_names: frozenset[str]) -> bool | None:
-        return None if annotation is None or (reference := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_or_none(annotation)) is None else None if (witness := self.reference_or_builtin_witness_at(module, reference, line=line, preceding_class_bound_names=class_names)) is None else witness.qualified_name == 'builtins.bool'
-    def _parameter_bindings(self, symbol: str, reference: ast.Name) -> tuple[CompactFlowContext, FunctionNominalParameterBindingAuthority] | None:
-        if (context := self.flow_context_for_symbol(symbol)) is None or not self.contains_module(context.module_name) or (declaration := context.declaration) is None or ((module := next((module for module in self.modules if module.module_name == context.module_name), None)) is None):
-            return None
-        syntax = module.syntax_index
-        current: ast.AST = reference
-        while True:
-            if (parent := syntax.parent_by_node.get(current)) is None: return None
-            if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                function = parent
-                break
-            if isinstance(parent, (ast.Lambda, ast.ClassDef)): return None
-            current = parent
-        return None if current not in function.body or SourceByteSpan.require_node(function) != declaration.source_span else (context, FunctionNominalParameterBindingAuthority(ModuleNominalBindingAuthority(module), function))
-    def function_parameter_type_name(self, symbol: str, reference: ast.Name) -> str | None:
-        if (admitted := self._parameter_bindings(symbol, reference)) is None: return None
-        context, bindings = admitted
-        declaration = context.declaration
-        assert declaration is not None
-        function = bindings.function
-        name = reference.id
-        if bindings.comprehension_owner_for_reference(reference) is not None: return None
-        return declared_type if (declared_type := bindings.type_name_for_reference(name)) is not None else None if name != declaration.nominal_receiver_name or name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(function.body) else f'{context.module_name}.{declaration.owner_class.require_qualname()}'
-    def function_class_parameter_type_name(self, symbol: str, reference: ast.Name) -> str | None:
-        if (admitted := self._parameter_bindings(symbol, reference)) is None: return None
-        context, bindings = admitted
-        if bindings.comprehension_owner_for_reference(reference) is not None:
-            if isinstance((expression := bindings.comprehension_iterable_for_reference(reference)), ast.Call):
-                if not isinstance((call := expression).func, ast.Attribute) or call.func.attr != 'fromkeys' or (not isinstance(call.func.value, ast.Name)) or (len(call.args) not in (1, 2)) or call.keywords or any((isinstance(argument, ast.Starred) for argument in call.args)):
-                    return None
-                receiver = call.func.value
-                if (witness := self.reference_or_builtin_witness_at(bindings.module_bindings.parsed_module, receiver, line=receiver.lineno, preceding_class_bound_names=bindings.runtime_bound_names_for_reference(receiver))) is None or witness.qualified_name != 'builtins.dict':
-                    return None
-                expression = call.args[0]
-            return (None if bindings.comprehension_owner_for_reference(expression) is not None else None if (annotation := bindings.stable_parameter_annotations.get(expression.id)) is None else bindings.module_bindings.iterated_class_annotation_name_at(annotation, line=bindings.function.lineno, class_bound_names=bindings.class_bound_names)) if isinstance(expression, ast.Name) else self._project_receiver_field(receiver_type, expression.attr, ModuleNominalBindingAuthority.iterated_class_annotation_name_at) if isinstance(expression, ast.Attribute) and isinstance(expression.value, ast.Name) and ((receiver_type := self.function_parameter_type_name(symbol, expression.value)) is not None) else None
-        if (declared_type := bindings.class_type_name_for_reference(reference.id)) is not None: return declared_type
-        declaration = context.declaration
-        assert declaration is not None
-        return None if declaration.binding_kind.receiver_access is not CompactDescriptorAccess.CLASS or reference.id != declaration.nominal_receiver_name else self.function_parameter_type_name(symbol, reference)
-    def declared_boolean_inversion(self, symbol: str, attribute: ast.Attribute) -> bool | None:
-        if isinstance((receiver := attribute.value), ast.Name):
-            return self.public_boolean_class_member(class_type, attribute.attr) if (class_type := self.function_class_parameter_type_name(symbol, receiver)) else self.public_boolean_property(instance_type, attribute.attr) if (instance_type := self.function_parameter_type_name(symbol, receiver)) else None
-        if isinstance(receiver, ast.Attribute) and isinstance(receiver.value, ast.Name):
-            if self.function_class_parameter_type_name(symbol, receiver.value): return None
-            instance_type = self.function_parameter_type_name(symbol, receiver.value)
-            return self.public_boolean_property(field_type, attribute.attr) if (field_type := (self.receiver_field_type_name(instance_type, receiver.attr) if instance_type else None)) else None
-        return None
-    def public_boolean_class_member(self, symbol: str, name: str) -> bool | None:
-        if name.startswith('_'): return False
-        for owner, module, node in self._class_sources_for_lookup(symbol):
-            if (member := next((member for member in owner.direct_member_declarations if member.name == name), None)) is None:
-                if name in owner.method_names: return False
-                continue
-            return member.for_member_public_boolean_class_member(node, module, self)
-        return None
-    def receiver_field_type_name(self, symbol: str, field_name: str) -> str | None: return self._project_receiver_field(symbol, field_name, ModuleNominalBindingAuthority.nominal_annotation_name_at)
-    def _project_receiver_field(self, symbol: str, field_name: str, project: Callable[..., str | None]) -> str | None:
-        for owner, module, node in self._class_sources_for_lookup(symbol):
-            bindings = ModuleNominalBindingAuthority(module)
-            for member in owner.direct_member_declarations:
-                if member.name == field_name:
-                    annotation = next((statement.annotation for statement in node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.target.id == field_name)), None)
-                    return None if annotation is None else project(bindings, annotation, line=member.line, class_bound_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body))
-            if field_name in owner.method_names or len((constructors := [method for method in node.body if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name == '__init__'])) > 1: return None
-            if constructors and field_name in (fields := (parameters := FunctionNominalParameterBindingAuthority(bindings, constructors[0])).receiver_field_annotations):
-                return None if (annotation := fields[field_name]) is None else project(bindings, annotation, line=constructors[0].lineno, class_bound_names=parameters.class_bound_names)
-        return None
-    def public_boolean_property(self, symbol: str, name: str) -> bool | None:
-        if name.startswith('_'): return False
-        for owner, module, node in self._class_sources_for_lookup(symbol):
-            if name in owner.direct_declared_member_names: return False
-            if not (methods := [method for method in node.body if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name == name]): continue
-            if len(methods) != 1: return None
-            if len((method := methods[0]).decorator_list) != 1: return False
-            class_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-            return None if (descriptor := self.reference_or_builtin_witness_at(module, method.decorator_list[0], line=method.lineno, preceding_class_bound_names=class_names)) is None else False if descriptor.qualified_name != 'builtins.property' else self._boolean_annotation(module, method.returns, line=method.lineno, class_names=class_names)
-        return None
     def require_native_source_dependency(self, declaration: NativeDeclaration) -> None:
         if (compilation := NativePythonCompilation.from_native_declaration(declaration)) is None or not (candidates := tuple((module for module in self.modules if source_path_text(module.file_path) == source_path_text(compilation.file_path)))):
             return

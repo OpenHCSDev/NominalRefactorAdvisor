@@ -20,8 +20,7 @@ _DrainSite = tuple[str, SourceLocation]
 _ProducerSite = tuple[str, str, SourceLocation]
 
 def _str_literal_value(node: ast.AST) -> str | None:
-    match node:
-        case ast.Constant(): return _extract_str_value(node.value)
+    if isinstance(node, ast.Constant): return _extract_str_value(node.value)
     return None
 
 @singledispatch
@@ -33,37 +32,32 @@ def _extract_str_value_str(value: str) -> str | None: return value
 def _name_id(_node: ast.AST) -> str | None: return name_id(_node)
 
 def _self_attr_name(node: ast.AST) -> str | None:
-    match node:
-        case ast.Attribute(): return node.attr if _name_id(node.value) == 'self' else None
+    if isinstance(node, ast.Attribute): return node.attr if _name_id(node.value) == 'self' else None
     return None
 
 def _attr_name(_node: ast.AST) -> str | None: return attribute_name(_node)
 
 def _subscript_parts(node: ast.AST) -> tuple[str, str] | None:
-    match node:
-        case ast.Subscript():
-            dict_attr = _self_attr_name(node.value)
-            key_name = _name_id(node.slice)
-            return None if dict_attr is None or key_name is None else (dict_attr, key_name)
+    if isinstance(node, ast.Subscript):
+        dict_attr = _self_attr_name(node.value)
+        key_name = _name_id(node.slice)
+        return None if dict_attr is None or key_name is None else (dict_attr, key_name)
     return None
 
 def _collect_store_assign(node: ast.AST, param_indices: dict[str, int], out: list[tuple[str, str, str]]) -> None:
-    match node:
-        case ast.Assign():
-            if (cb_name := _name_id(node.value)) is None or cb_name not in param_indices: return
-            for target in node.targets:
-                if (parts := _subscript_parts(target)) is None: continue
-                dict_attr, key_name = parts
-                if key_name in param_indices and key_name != cb_name: out.append((dict_attr, key_name, cb_name))
+    if isinstance(node, ast.Assign):
+        if (cb_name := _name_id(node.value)) is None or cb_name not in param_indices: return
+        for target in node.targets:
+            if (parts := _subscript_parts(target)) is None: continue
+            dict_attr, key_name = parts
+            if key_name in param_indices and key_name != cb_name: out.append((dict_attr, key_name, cb_name))
 
 def _nested_self_attr(node: ast.AST) -> str | None:
-    match node:
-        case ast.Attribute(): return _self_attr_name(node.value)
+    if isinstance(node, ast.Attribute): return _self_attr_name(node.value)
     return None
 
 def _dict_values_attr_and_line(node: ast.AST) -> tuple[str, int] | None:
-    match node:
-        case ast.Call(): return None if _attr_name(node.func) not in ('values', 'items') else None if (attr := _nested_self_attr(node.func)) is None else (attr, node.lineno)
+    if isinstance(node, ast.Call): return None if _attr_name(node.func) not in ('values', 'items') else None if (attr := _nested_self_attr(node.func)) is None else (attr, node.lineno)
     return None
 
 def _collect_loop_target_names(node: ast.AST, out: set[str]) -> None:
@@ -73,18 +67,17 @@ def _collect_loop_target_names(node: ast.AST, out: set[str]) -> None:
             for elt in node.elts: _collect_loop_target_names(elt, out)
 
 def _for_loop_invokes_target(node: ast.AST) -> bool:
-    match node:
-        case ast.For():
-            targets: set[str] = set()
-            _collect_loop_target_names(node.target, targets)
-            if not targets: return False
-            called: set[str] = set()
-            for stmt in node.body:
-                for child in ast.walk(stmt):
-                    match child:
-                        case ast.Call():
-                            if (ident := _name_id(child.func)) is not None: called.add(ident)
-            return bool(targets & called)
+    if isinstance(node, ast.For):
+        targets: set[str] = set()
+        _collect_loop_target_names(node.target, targets)
+        if not targets: return False
+        called: set[str] = set()
+        for stmt in node.body:
+            for child in ast.walk(stmt):
+                match child:
+                    case ast.Call():
+                        if (ident := _name_id(child.func)) is not None: called.add(ident)
+        return bool(targets & called)
     return False
 
 def _method_drains_dict_attr(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[str, int]]:
@@ -98,12 +91,11 @@ def _method_drains_dict_attr(func: ast.FunctionDef | ast.AsyncFunctionDef) -> li
 def _method_param_indices(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, int]: return {} if not (all_args := [*func.args.posonlyargs, *func.args.args]) or all_args[0].arg != 'self' else {arg.arg: idx for idx, arg in enumerate(all_args[1:])}
 
 def _collect_class_method_stores(stmt: ast.AST, stores: list[_StoreSpec]) -> None:
-    match stmt:
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            if not (param_indices := _method_param_indices(stmt)): return
-            found_assigns: list[tuple[str, str, str]] = []
-            for child in ast.walk(stmt): _collect_store_assign(child, param_indices, found_assigns)
-            stores.extend(((stmt.name, dict_attr, param_indices[key_name], key_name, param_indices[cb_name], cb_name) for dict_attr, key_name, cb_name in found_assigns))
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if not (param_indices := _method_param_indices(stmt)): return
+        found_assigns: list[tuple[str, str, str]] = []
+        for child in ast.walk(stmt): _collect_store_assign(child, param_indices, found_assigns)
+        stores.extend(((stmt.name, dict_attr, param_indices[key_name], key_name, param_indices[cb_name], cb_name) for dict_attr, key_name, cb_name in found_assigns))
 
 @singledispatch
 def _collect_class_defs_from_stmt(_node: ast.AST, _out: list[ast.ClassDef]) -> None: return
@@ -145,13 +137,12 @@ def _iter_class_defs_in_stmts(stmts: list[ast.stmt]) -> list[ast.ClassDef]:
 def _arg_for_param(call: ast.Call, arg_idx: int, param_name: str) -> ast.expr | None: return call.args[arg_idx] if arg_idx < len(call.args) else next((kw.value for kw in call.keywords if kw.arg == param_name), None)
 
 def _collect_producer_calls(node: ast.AST, enclosing: str, file_path: str, stores_by_method: dict[str, tuple[_StoreSpec, ...]], out: list[_ProducerSite]) -> None:
-    match node:
-        case ast.Call():
-            if (method_name := _attr_name(node.func)) is None or method_name not in stores_by_method: return
-            _, _, key_idx, key_name, cb_idx, cb_name = stores_by_method[method_name][0]
-            key_expr = _arg_for_param(node, key_idx, key_name)
-            if key_expr is None or _arg_for_param(node, cb_idx, cb_name) is None or (key_literal := _str_literal_value(key_expr)) is None: return
-            out.append((method_name, key_literal, SourceLocation(file_path=file_path, line=node.lineno, symbol=enclosing or method_name)))
+    if isinstance(node, ast.Call):
+        if (method_name := _attr_name(node.func)) is None or method_name not in stores_by_method: return
+        _, _, key_idx, key_name, cb_idx, cb_name = stores_by_method[method_name][0]
+        key_expr = _arg_for_param(node, key_idx, key_name)
+        if key_expr is None or _arg_for_param(node, cb_idx, cb_name) is None or (key_literal := _str_literal_value(key_expr)) is None: return
+        out.append((method_name, key_literal, SourceLocation(file_path=file_path, line=node.lineno, symbol=enclosing or method_name)))
 
 def _walk_producers_in_block(stmts: Sequence[ast.stmt], enclosing: str, file_path: str, stores_by_method: dict[str, tuple[_StoreSpec, ...]], out: list[_ProducerSite]) -> None:
     for stmt in stmts:
@@ -184,9 +175,7 @@ class DeferredCallbackKeyCollisionModuleFamily(CollectedFamily[DeferredCallbackM
             for stmt in cls_node.body:
                 if has_drain:
                     class_name = cls_node.name
-                    match stmt:
-                        case ast.FunctionDef() | ast.AsyncFunctionDef():
-                            drains.extend(((dict_attr, SourceLocation(file_path=file_path, line=drain_line, symbol=f'{class_name}.{stmt.name}')) for dict_attr, drain_line in _method_drains_dict_attr(stmt)))
+                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)): drains.extend(((dict_attr, SourceLocation(file_path=file_path, line=drain_line, symbol=f'{class_name}.{stmt.name}')) for dict_attr, drain_line in _method_drains_dict_attr(stmt)))
                 if has_store: _collect_class_method_stores(stmt, stores)
         if not 'module' in parsed_module.__dict__: parsed_module.release_transient_ast_caches()
         return [] if not drains and (not stores) else [DeferredCallbackModuleSummary(drains=tuple(((attr, loc.line, loc.symbol) for attr, loc in drains)), stores=tuple(stores))]

@@ -380,9 +380,8 @@ class AnnotatedRenamePayloadMixin:
 def _ann_assign_field_probe(_roots: Iterable[ast.AST], member_name: str):
     matches: list[ast.AnnAssign] = []
     for _node in _roots:
-        match _node:
-            case ast.AnnAssign():
-                if ExpressionReference.decoded(_node.target).identifier == member_name: matches.append(_node)
+        if isinstance(_node, ast.AnnAssign):
+            if ExpressionReference.decoded(_node.target).identifier == member_name: matches.append(_node)
     return matches
 
 def _find_annotated_member_in_body(body: ast.ClassDef, member_name: str) -> ast.AnnAssign | None: return next(iter(_ann_assign_field_probe(body.body, member_name)), None)

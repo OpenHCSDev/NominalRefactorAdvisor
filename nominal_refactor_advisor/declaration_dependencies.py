@@ -145,8 +145,6 @@ class DeclarationDependencyProjection:
     def annotation_names(self) -> frozenset[str]: return self.evaluated_annotation_names | self.deferred_annotation_names
     @property
     def names(self) -> frozenset[str]: return self.execution_names | self.annotation_names
-    @property
-    def annotation_only_names(self) -> frozenset[str]: return self.annotation_names - self.execution_names
 
 @dataclass(frozen=True)
 class ModuleLexicalDependencyProjection:
@@ -355,7 +353,6 @@ class ModuleLexicalDependencyProjection:
     @property
     def direct_annotation_name_surfaces(self) -> tuple[ModuleNameReferenceSurface, ...]: return tuple((surface for surface in self.direct_name_surfaces if surface.use.is_direct_annotation))
     def external_surfaces_named(self, name: str) -> tuple[ModuleNameReferenceSurface, ...]: return tuple((surface for surface in self.direct_name_surfaces if surface.reference.id == name))
-    def external_references_named(self, name: str) -> tuple[ast.Name, ...]: return tuple((surface.required_reference for surface in self.external_surfaces_named(name)))
     def referenced_names_among(self, names: Iterable[str]) -> frozenset[str]:
         candidates = frozenset(names)
         return frozenset((surface.reference.id for surface in self.direct_name_surfaces if surface.reference.id in candidates)) | frozenset((name for name in candidates if any((surface.reference_count(name) and surface.resolves_module_name(name, None) for surface in self.stringized_annotations))))

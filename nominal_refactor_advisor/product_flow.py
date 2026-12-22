@@ -1447,8 +1447,6 @@ class _ProductFlowCollection(Generic[FlowCollectorT]):
     @cached_property
     def projection(self) -> CompactProductFlowModuleProjection: return CompactProductFlowModuleProjection(module_name=self.parsed_module.module_name, file_path=self.parsed_module.file_path, flows=tuple((collector.collect(body) for collector, body in self.collectors)))
 
-def compact_product_flow_projection(parsed_module: ParsedModule) -> CompactProductFlowModuleProjection: return _ProductFlowCollection(parsed_module, _CompactFlowCollector).projection
-
 def compact_function_flow_projection(parsed_module: ParsedModule, source_span: SourceByteSpan) -> CompactFunctionFlow: return _ProductFlowCollection(parsed_module, _CompactFlowCollector).function_flow(source_span)
 
 def source_product_flow_projection(parsed_module: ParsedModule) -> SourceProductFlowProjection:

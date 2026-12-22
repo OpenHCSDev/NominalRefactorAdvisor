@@ -34,11 +34,10 @@ def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
 def _caught_classes(_roots):
     (classes): list[ast.AST] = []
     def _generic_visit(node: ast.AST) -> None: classes.append(node)
-    def _visit(_node):
+    for _node in _roots:
         match _node:
             case ast.Tuple() as node: classes.extend(node.elts)
             case _: _generic_visit(_node)
-    for _item in _roots: _visit(_item)
     return classes
 
 @dataclass(frozen=True)

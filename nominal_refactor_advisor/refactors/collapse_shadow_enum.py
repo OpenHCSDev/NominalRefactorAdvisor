@@ -47,8 +47,7 @@ def _is_single_op_compare(cmp_node: ast.Compare) -> bool: return len(cmp_node.op
 
 def _subtree_name_collector_fn(node: ast.AST) -> tuple[ast.Name, ...]:
     names: list[ast.Name] = []
-    match node:
-        case ast.Name() as node: names.append(node)
+    if isinstance(node, ast.Name): names.append(node)
     return tuple(names)
 
 class _ClassDefCollector(ast.NodeVisitor):

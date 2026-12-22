@@ -53,8 +53,7 @@ def _private_name_reference_probe(_root):
                 visit_children(node, _visit)
             case ast.Name() as node:
                 if node.id.startswith('_'):
-                    match node.ctx:
-                        case ast.Load(): names.add(node.id)
+                    if isinstance(node.ctx, ast.Load): names.add(node.id)
             case ast.Attribute() as node:
                 if node.attr.startswith('_'): names.add(node.attr)
                 visit_children(node, _visit)
@@ -197,7 +196,6 @@ class DeadPrivateMethodDetector(ScanJoinedEscapeDetector[RestatingSite, PrivateN
             if len((target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(file_path,), qualnames=(class_qualname,)).target_ids(context))) != 1:
                 return self.rejected_evaluation(f'`{class_qualname}` is not one class in {file_path}', (NeededInput.PROOF,))
             operation = DeleteClassMemberOperation(target=SourceRewriteTarget(target_id=target_ids[0], file_path=file_path, qualname=class_qualname), member_name=method_name, rationale=f'Delete unreferenced private method `{class_qualname}.{method_name}`.')
-            try: recipe = recipe.with_proved_operation(operation, context)
-            except ValueError as error: return self.stopped_evaluation(error)
+            recipe = recipe.with_proved_operation(operation, context)
         return self.executable_evaluation(recipe)
 __all__ = ('DeadPrivateFunctionDetector', 'DeadPrivateFunctionSiteFamily', 'DeadPrivateMethodDetector', 'DeadPrivateMethodSiteFamily', 'PrivateNameReads')

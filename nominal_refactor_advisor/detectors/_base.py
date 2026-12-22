@@ -29,7 +29,7 @@ from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyInde
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ClassAliasProperty, ConstantProperty
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
-from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin, DEFAULT_REGISTRY_KEY_ATTRIBUTE
+from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin
 from nominal_refactor_advisor.semantic_descent import SemanticDescentGraph
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
@@ -391,9 +391,6 @@ class FocusedCompactScopeContext:
     roots: tuple[Path, ...]
     @cached_property
     def mod_name_by_file_path(self) -> Mapping[str, str]: return {file_path: mod_name for mod_name, file_path in self.file_path_by_mod.items()}
-    def module_names_for_file_paths(self, file_paths: Iterable[str]) -> frozenset[str]:
-        by_path = self.mod_name_by_file_path
-        return frozenset((mod_name for file_path in file_paths if (mod_name := by_path.get(file_path)) is not None))
     def module_names_for_symbols(self, symbols: Iterable[str]) -> frozenset[str]:
         classes = self.class_index.classes_by_symbol
         return frozenset((indexed.module_name for sym in symbols if (indexed := classes.get(sym)) is not None))
@@ -901,11 +898,10 @@ def declare_candidate_rule_detector(candidate_type: type[CandidateItemT], findin
         del frame, helper_frame
 
 class StaticModulePatternDetector(PerModuleIssueDetector):
-    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]: return [] if len((evidence := self._module_evidence(module, config))) < 1 else [self._build_finding(module, evidence, config)]
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]: return [] if len((evidence := self._module_evidence(module, config))) < 1 else [self.build_finding(self._summary(module, evidence), evidence[:6])]
     @abstractmethod
     def _module_evidence(self, module: ParsedModule, config: DetectorConfig) -> tuple[SourceLocation, ...]: raise NotImplementedError
     finding_spec: FindingSpec
-    def _build_finding(self, module: ParsedModule, evidence: tuple[SourceLocation, ...], config: DetectorConfig) -> RefactorFinding: return self.build_finding(self._summary(module, evidence), evidence[:6])
     @abstractmethod
     def _summary(self, module: ParsedModule, evidence: tuple[SourceLocation, ...]) -> str: raise NotImplementedError
 ShapeT = TypeVar('ShapeT')
@@ -1059,29 +1055,11 @@ CANDIDATE_COLLECTION_AUTHORITY = CandidateCollectionAuthority()
 witness_carrier_class_candidates = CANDIDATE_COLLECTION_AUTHORITY.witness_carrier_class_candidates
 
 class SyntaxProjectionAuthority:
-    def non_nested_subnodes(self, statements: Sequence[ast.stmt]) -> tuple[ast.AST, ...]:
-        nodes: list[ast.AST] = []
-        class Visitor(ast.NodeVisitor):
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> None: return
-            visit_AsyncFunctionDef = visit_FunctionDef
-            def generic_visit(self, node: ast.AST) -> None:
-                nodes.append(node)
-                super().generic_visit(node)
-        visitor = Visitor()
-        for statement in statements: visitor.visit(statement)
-        return tuple(nodes)
     def class_annassign_target_names(self, node: ast.ClassDef) -> tuple[str, ...]: return tuple([statement.target.id for statement in node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)])
-    def concrete_indexed_descendant_classes(self, class_index: ClassFamilyIndex, indexed_class: IndexedClass) -> tuple[IndexedClass, ...]: return tuple((descendant for descendant in CLASS_INDEX_PROJECTION.descendant_classes(class_index, indexed_class.symbol) if not CLASS_NODE_AUTHORITY.is_abstract(descendant.node)))
     def attribute_names_for_roots(self, node: ast.AST, *, root_names: set[str]) -> tuple[str, ...]: return sorted_tuple({subnode.attr for subnode in _walk_nodes(node) if isinstance(subnode, ast.Attribute) and isinstance(subnode.value, ast.Name) and (subnode.value.id in root_names)})
     def assigned_self_attr_from_param(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, str]:
         param_names = {item.arg for item in tuple(node.args.posonlyargs) + tuple(node.args.args)}
         return {attr_name: value_name for subnode in _walk_nodes(node) if (assignment := as_ast(subnode, ast.Assign)) is not None if (attr_name := _self_attr_name(single_assign_target(assignment))) is not None if (value_name := name_id(assignment.value)) in param_names}
-    def enum_member_refs_for_known_key_types(self, node: ast.AST, *, key_type_names: frozenset[str]) -> dict[str, tuple[str, ...]]:
-        refs: dict[str, set[str]] = defaultdict(set)
-        for subnode in _walk_nodes(node):
-            if not ((parts := ExpressionReference.decoded(subnode).attribute_chain) is None or len(parts) < 2 or (key_type_name := parts[-2]) not in key_type_names):
-                refs[key_type_name].add(f'{key_type_name}.{parts[-1]}')
-        return {key_type_name: sorted_tuple(case_names) for key_type_name, case_names in refs.items()}
     def indexed_class_for_simple_name(self, module: ParsedModule, class_index: ClassFamilyIndex, class_name: str) -> IndexedClass | None:
         return indexed_class if (indexed_class := class_index.class_for(f'{module.module_name}.{class_name}')) is not None else None if len((symbols := class_index.symbols_by_simple_name.get(class_name, ()))) != 1 else class_index.class_for(symbols[0])
     def method_names(self, node: ast.ClassDef) -> frozenset[str]: return frozenset((item.name for item in FunctionDefinition.within(node.body)))
@@ -1103,10 +1081,6 @@ class DispatchAlgebraAuthority:
             stripped_suffix = suffix or None
             if tuple(explicit_key_values) == tuple((_normalized_registry_key_from_class_name(class_name, stripped_suffix=stripped_suffix) for class_name in normalized_names)): return stripped_suffix
         return None
-    def derived_registry_key_block(self, class_names: Sequence[str], *, registry_key_attr_name: str=DEFAULT_REGISTRY_KEY_ATTRIBUTE) -> str:
-        stripped_suffix = self.derivable_registry_key_suffix(class_names)
-        return '\n'.join((f'    __registry_key__ = "{registry_key_attr_name}"', '    __skip_if_no_key__ = True', '', '    @staticmethod', '    def _registry_key(name: str, cls):', '        del cls', f'''        tokens = re.findall(r"{_CLASS_NAME_TOKEN_PATTERN}", {(f'name.removesuffix("{stripped_suffix}")' if stripped_suffix else _NAME_LITERAL)})''', '        return "_".join(token.lower() for token in tokens)', '', '    __key_extractor__ = _registry_key'))
-    def declared_registry_key_block(self, key_attr_name: str, *, key_type_name: str | None=None) -> str: return '\n'.join((f'    __registry_key__ = "{key_attr_name}"', '    __skip_if_no_key__ = True', f"    {key_attr_name}{(f': ClassVar[{key_type_name} | None]' if key_type_name else '')} = None"))
     def axis_dispatch_metrics(self, literal_cases: tuple[str, ...], dispatch_axis: str, dispatch_site_count: int | None=None) -> DispatchCountMetrics:
         if dispatch_site_count is None: dispatch_site_count = len(literal_cases)
         return DispatchCountMetrics(dispatch_site_count=dispatch_site_count, dispatch_axis=dispatch_axis, literal_cases=literal_cases)
@@ -1670,7 +1644,6 @@ class SupportProjectionAuthority:
         return tuple(reversed(reversed_suffix))
     def shared_record_base_names(self, node: ast.ClassDef) -> tuple[str, ...]: return tuple((name for name in CLASS_NODE_AUTHORITY.declared_base_names(node) if name not in _IGNORED_ANCESTOR_NAMES))
     def simple_name_or_attr_expression(self, node: ast.AST) -> str | None: return node.id if isinstance(node, ast.Name) else (None if (parent := self.simple_name_or_attr_expression(node.value)) is None else f'{parent}.{node.attr}') if isinstance(node, ast.Attribute) else None
-    def enum_member_ref(self, node: ast.AST) -> tuple[str, str] | None: return None if not isinstance(node, ast.Attribute) else None if not (enum_expression := ast.unparse(node.value)) else None if not enum_expression.rsplit('.', 1)[-1][:1].isupper() else (enum_expression, node.attr)
     def module_named_value_bindings(self, module: ParsedModule) -> tuple[NamedValueBinding, ...]: return tuple((binding for statement in statements_without_docstring(module.module.body) if (binding := named_value_binding(statement)) is not None))
     def module_level_named_values(self, module: ParsedModule) -> dict[str, tuple[int, ast.AST]]:
         values: dict[str, tuple[int, ast.AST]] = {}
@@ -1772,7 +1745,6 @@ KeywordMethodFamilyCandidate = declare_record('KeywordMethodFamilyCandidate', [(
 PropertyHookGroup = declare_record('PropertyHookGroup', [('base_name', 'str'), ('property_name', 'str')], _bases=(ClassLineNumbersGroup,), namespace={'repeated_method_metrics': property(lambda self: RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(self.class_names), statement_count=1, class_count=len(self.class_names), method_symbols=tuple((f'{class_name}.{self.property_name}' for class_name in self.class_names))))})
 PropertyAliasHookGroup = declare_record('PropertyAliasHookGroup', [('returned_attribute', 'str')], _bases=(PropertyHookGroup,))
 GuardedWrapperSpecPair = declare_record('GuardedWrapperSpecPair', [('file_path', 'str'), ('spec_name', 'str'), ('spec_line', 'int'), ('function_name', 'str'), ('function_line', 'int'), ('constructor_name', 'str'), ('node_types', 'tuple[str, ...]')])
-BuilderKeywordSurface = declare_record('BuilderKeywordSurface', [('builder_name', 'str'), ('keyword_names', 'tuple[str, ...]')])
 RepeatedBaseBundleCandidate = declare_record('RepeatedBaseBundleCandidate', [('base_names', 'tuple[str, ...]'), ('bundle_width', 'int'), ('class_count', 'int'), ('line_count', 'int')], _bases=(ClassLineNumbersGroup,))
 ExportSurfaceCandidate = declare_record('ExportSurfaceCandidate', [('export_symbol', 'str'), ('exported_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,))
 RegisteredUnionSurfaceCandidate = declare_record('RegisteredUnionSurfaceCandidate', [('owner_name', 'str'), ('accessor_name', 'str'), ('root_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,))
@@ -1864,10 +1836,6 @@ class RegistryProjectionSurfaceCandidate(LineWitnessCandidate):
     subset_policy_hint: str | None
     injectivity_proof: InjectiveTypeRegistryProof
     @property
-    def registry_key_count(self) -> int: return len(self.injectivity_proof.key_names)
-    @property
-    def registry_type_count(self) -> int: return len(self.injectivity_proof.registered_type_names)
-    @property
     def projection_coverage_ratio(self) -> float:
         denominator, numerator = self.surface_kind.coverage_coordinates(self.injectivity_proof, self.surface_evidence)
         return numerator / denominator
@@ -1906,7 +1874,6 @@ class ManualKeyedRecordTableGroupCandidate(KeyedRecordInfrastructureCandidate):
     def finding_metrics(self) -> MappingMetrics:
         field_names = sorted_tuple({item.key_field_name for item in self.classes})
         return MappingMetrics.from_field_names(mapping_site_count=len(self.classes), mapping_name='keyed_record_table', field_names=field_names, identity_field_names=field_names)
-CalleeLineSurface = declare_record('CalleeLineSurface', [('callee_name', 'str'), ('line_count', 'int')])
 ManualStructuralRecordMechanicsClassCandidate = declare_record('ManualStructuralRecordMechanicsClassCandidate', [('base_names', 'tuple[str, ...]'), ('validation_method_name', 'str'), ('projection_method_names', 'tuple[str, ...]'), ('roundtrip_method_names', 'tuple[str, ...]'), ('transform_method_names', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,), namespace={'method_names': property(lambda self: (self.validation_method_name, *self.projection_method_names, *self.roundtrip_method_names, *self.transform_method_names))})
 ManualStructuralRecordMechanicsGroupCandidate = declare_record('ManualStructuralRecordMechanicsGroupCandidate', [('file_path', 'str'), ('base_names', 'tuple[str, ...]'), ('classes', 'tuple[ManualStructuralRecordMechanicsClassCandidate, ...]')], namespace={'shared_method_names': property(lambda self: sorted_tuple({'validate'} | set.intersection(*(set(candidate.projection_method_names) for candidate in self.classes)) | set.intersection(*(set(candidate.roundtrip_method_names) for candidate in self.classes)))), 'transform_method_names': property(lambda self: sorted_tuple({method_name for candidate in self.classes for method_name in candidate.transform_method_names}))})
 ConcreteTypeCaseFunctionCandidate = declare_record('ConcreteTypeCaseFunctionCandidate', [('subject_expression', 'str'), ('subject_role', 'str'), ('concrete_class_names', 'tuple[str, ...]'), ('abstract_class_names', 'tuple[str, ...]'), ('union_alias_names', 'tuple[str, ...]'), ('case_site_count', 'int')], _bases=(FunctionLineWitnessCandidate,))
@@ -2050,12 +2017,4 @@ class ShallowMethodVisitor(FunctionDefVisitorMixin, ShallowAstNodeProbe):
         for stmt in node.body: self.visit(stmt)
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: return
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_function(node)
-
-class CallAttributeProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.receiver: ast.expr | None = None
-        self.attr = ''
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.receiver = node.value
-        self.attr = node.attr
 __all__ = tuple((name for name in globals() if not name.startswith('__')))

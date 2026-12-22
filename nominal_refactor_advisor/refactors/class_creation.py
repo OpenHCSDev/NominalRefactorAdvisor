@@ -179,7 +179,6 @@ class _ModuleSingleBindingsFact(ParsedModuleFact):
 
 def single_assigned_module_expr(parsed: ParsedModule, attr_name: str) -> ast.expr | None: return parsed.fact(_ModuleSingleBindingsFact).assigned_exprs.get(attr_name)
 
-def single_assigned_module_constant_str(parsed: ParsedModule, attr_name: str) -> str | None: return expr.value if isinstance((expr := single_assigned_module_expr(parsed, attr_name)), ast.Constant) and isinstance(expr.value, str) else None
 
 def resolve_module_expr(snapshot: CodemodSourceSnapshot, module: ParsedModule, name: str) -> tuple[ast.expr, ParsedModule] | None:
     if (direct := (bindings_fact := module.fact(_ModuleSingleBindingsFact)).assigned_exprs.get(name)) is not None: return (direct, module)
@@ -715,9 +714,7 @@ class ClassCreationProof:
         return True
     def function_decorator(self, indexed: CompactIndexedClass, decorator: ast.expr) -> FunctionDecorator | None:
         if self.class_index.class_for(indexed.symbol) is None: return None
-        match decorator:
-            case ast.Name() | ast.Attribute():
-                return None if (qualified := self.resolved(indexed, decorator, decorator.lineno, frozenset((name for statement in self.class_node(indexed).body for name in declared_names(statement))))) is None else FUNCTION_DECORATORS.get(qualified)
+        if isinstance(decorator, (ast.Name, ast.Attribute)): return None if (qualified := self.resolved(indexed, decorator, decorator.lineno, frozenset((name for statement in self.class_node(indexed).body for name in declared_names(statement))))) is None else FUNCTION_DECORATORS.get(qualified)
         return None
     def stored_on_functions(self, attributes: frozenset[str]) -> frozenset[str]:
         stored: set[str] = set()
@@ -1743,8 +1740,7 @@ class BaseDropReads(OrderPreservingReads):
         return False
     @staticmethod
     def _is_sequence_comprehension(node: ast.AST) -> bool:
-        match node:
-            case ast.GeneratorExp() | ast.ListComp() | ast.SetComp(): return True
+        if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)): return True
         return False
     def _guard_excludes_none_getattr(self, guard: ast.expr, base_var: str, attr_name: str) -> bool:
         for conjunct in guard.values if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else [guard]:

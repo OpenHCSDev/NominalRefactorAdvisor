@@ -8,7 +8,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin, ShallowAstNodeProbe, visit_children
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin, visit_children
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.models import RefactorFinding
@@ -166,17 +166,6 @@ def _self_attr_read_probe(_root, receiver_name: str):
     for _item in _root: _visit(_item)
     return _s_reads_receiver_attr
 
-class _ForwardingBodyCheck(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_docstring = False
-        self.call_nodes: list[ast.Call] = []
-    def visit_Expr(self, node: ast.Expr) -> None:
-        _probe_call_nodes, _probe_is_constant = _expr_kind_probe((node.value,))
-        self.is_docstring = _probe_is_constant
-        self.call_nodes.extend(_probe_call_nodes)
-    def visit_Return(self, node: ast.Return) -> None:
-        _probe_call_nodes, _probe_is_constant = _expr_kind_probe(optional_values(node))
-        self.call_nodes.extend(_probe_call_nodes)
 
 def _is_owner_state_projection(node: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, *, is_method: bool) -> bool:
     if any((_is_property_decorator(dec) for dec in node.decorator_list)): return True
@@ -199,13 +188,11 @@ class _SeamCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._class_stack.pop()
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         is_method = bool(self._class_stack)
-        non_doc: list[_ForwardingBodyCheck] = []
-        for stmt in node.body:
-            chk = _ForwardingBodyCheck()
-            chk.visit(stmt)
-            if chk.is_docstring: continue
-            non_doc.append(chk)
-        calls = () if len(non_doc) != 1 else tuple(non_doc[0].call_nodes)
+        non_doc = [stmt for stmt in node.body if not (isinstance(stmt, ast.Expr) and _expr_kind_probe((stmt.value,))[1])]
+        calls: tuple[ast.Call, ...] = ()
+        if len(non_doc) == 1:
+            if isinstance((stmt := non_doc[0]), ast.Expr): calls = tuple(_expr_kind_probe((stmt.value,))[0])
+            elif isinstance(stmt, ast.Return): calls = tuple(_expr_kind_probe(optional_values(stmt))[0])
         is_passthrough = bool(calls) and (not _is_owner_state_projection(node, calls[0], is_method=is_method))
         if is_method:
             if not is_passthrough: self._non_forwarding_methods.add(node.name)

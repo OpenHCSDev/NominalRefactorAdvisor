@@ -368,11 +368,10 @@ def _halving_op_probe(node: ast.BinOp) -> bool:
 
 def _numeric_constant_probe_fn(node: ast.AST) -> int | float | None:
     number: int | float | None = None
-    match node:
-        case ast.Constant() as node:
-            if node.value is True or node.value is False: return number
-            for candidate in (2, 0.5, 1):
-                if node.value == candidate: return candidate
+    if isinstance(node, ast.Constant):
+        if node.value is True or node.value is False: return number
+        for candidate in (2, 0.5, 1):
+            if node.value == candidate: return candidate
     return number
 
 def _halving_operator_kind_probe(node: ast.AST):
@@ -388,13 +387,12 @@ def _except_type_is_oom(handler: ast.ExceptHandler) -> bool:
     return any((token in text for token in _OOM_EXCEPTION_TOKENS))
 
 def _oom_retry_handler_visitor(_roots, func_name: str):
-    _func_name = func_name
     (hits): list[tuple[ast.ExceptHandler, str]] = []
     def _visit(_node):
         match _node:
             case ast.ExceptHandler() as node:
                 type_is_oom = _except_type_is_oom(node)
-                _probe_has_oom_guard, _probe_has_backoff = _oom_handler_body_probe(node.body, _func_name)
+                _probe_has_oom_guard, _probe_has_backoff = _oom_handler_body_probe(node.body, func_name)
                 if (type_is_oom or _probe_has_oom_guard) and _probe_has_backoff:
                     label = ast.unparse(node.type) if node.type else 'Exception'
                     hits.append((node, label))
@@ -439,16 +437,15 @@ class RepeatedOomRetryLoopDetector(CompactProjectionCandidateDetector[RestatingS
 def _zero_arg_attr_call_probe_fn(node: ast.AST) -> tuple[str, str]:
     receiver_text = ''
     attr_name = ''
-    match node:
-        case ast.Call() as node:
-            if node.args or node.keywords: return (receiver_text, attr_name)
-            _receiver_text = ''
-            _attr_name = ''
-            match node.func:
-                case ast.Attribute() as _node:
-                    _receiver_text = ast.unparse(node.func.value)
-                    _attr_name = node.func.attr
-            receiver_text, attr_name = (_receiver_text, _attr_name)
+    if isinstance(node, ast.Call):
+        if node.args or node.keywords: return (receiver_text, attr_name)
+        _receiver_text = ''
+        _attr_name = ''
+        match node.func:
+            case ast.Attribute() as _node:
+                _receiver_text = ast.unparse(node.func.value)
+                _attr_name = node.func.attr
+        receiver_text, attr_name = (_receiver_text, _attr_name)
     return (receiver_text, attr_name)
 
 def _manual_nbytes_visitor(_roots):

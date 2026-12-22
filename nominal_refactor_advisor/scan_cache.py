@@ -32,11 +32,6 @@ class ScanCache:
         for pid in pids:
             try: os.waitpid(pid, 0)
             except ChildProcessError: pass
-    def memoized(self, function: Callable[P, T]) -> Callable[P, T]:
-        if (cached := self._functions.get(function)) is None:
-            cached = lru_cache(maxsize=None)(function)
-            self._functions[function] = cached
-        return cast('Callable[P, T]', cached)
     @classmethod
     def cached(cls, function: Callable[P, T]) -> Callable[P, T]:
         @wraps(function)

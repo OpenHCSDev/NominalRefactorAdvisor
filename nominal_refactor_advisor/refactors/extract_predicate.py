@@ -145,13 +145,11 @@ def _ordered_free_load_names(expr: ast.expr) -> tuple[str, ...]: return tuple(_o
 def _ast_key(node: ast.AST) -> str: return ast.dump(node, include_attributes=False)
 
 def _is_none_literal(node: ast.expr) -> bool:
-    match node:
-        case ast.Constant(): return node.value is None
+    if isinstance(node, ast.Constant): return node.value is None
     return False
 
 def _is_isinstance_name(expr: ast.expr) -> bool:
-    match expr:
-        case ast.Name(): return expr.id == 'isinstance'
+    if isinstance(expr, ast.Name): return expr.id == 'isinstance'
     return False
 
 def _record_narrowing_target(node: ast.AST, targets: dict[str, str]) -> None:
@@ -187,8 +185,7 @@ def _find_deref_hit(stmts: Sequence[ast.stmt], target_dumps: dict[str, str]) -> 
     return best
 
 def _unwrap_not(expr: ast.expr) -> ast.expr | None:
-    match expr:
-        case ast.UnaryOp(): return expr.operand if is_ast(expr.op, ast.Not) else None
+    if isinstance(expr, ast.UnaryOp): return expr.operand if is_ast(expr.op, ast.Not) else None
     return None
 
 def _test_matches_dump(test: ast.expr, target_dump: str) -> bool: return True if _ast_key(test) == target_dump else (unwrapped := _unwrap_not(test)) is not None and _ast_key(unwrapped) == target_dump
@@ -321,11 +318,10 @@ _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _DeclaredOwnerClass = declare_record('_DeclaredOwnerClass', [('owner_file_path', 'str'), ('module_name', 'str'), ('owner_qualname', 'str'), ('source_authority', 'ClassSourceAuthority')], namespace={'fqn': property(lambda self: f'{self.module_name}.{self.owner_qualname}' if self.module_name else self.owner_qualname), 'declaration_key': property(lambda self: (self.module_name, self.owner_qualname))})
 
 def _collect_classes_in_stmt(stmt: ast.stmt, prefix: tuple[str, ...], out: list[tuple[str, ast.ClassDef]]) -> None:
-    match stmt:
-        case ast.ClassDef():
-            next_prefix = (*prefix, stmt.name)
-            out.append(('.'.join(next_prefix), stmt))
-            for child in stmt.body: _collect_classes_in_stmt(child, next_prefix, out)
+    if isinstance(stmt, ast.ClassDef):
+        next_prefix = (*prefix, stmt.name)
+        out.append(('.'.join(next_prefix), stmt))
+        for child in stmt.body: _collect_classes_in_stmt(child, next_prefix, out)
 
 def _collect_consumer_funcs_in_stmt(stmt: ast.stmt, class_prefix: tuple[str, ...], out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]) -> None:
     match stmt:
@@ -341,15 +337,13 @@ def _as_str(_value: object) -> str | None: return None
 def _as_str_hit(value: str) -> str | None: return value
 
 def _load_name_id(node: ast.AST) -> str | None:
-    match node:
-        case ast.Name(): return node.id if _is_load_ctx(node.ctx) else None
+    if isinstance(node, ast.Name): return node.id if _is_load_ctx(node.ctx) else None
     return None
 
 def _is_load_ctx(_ctx: ast.expr_context) -> bool: return is_ast(_ctx, ast.Load)
 
 def _call_func(node: ast.AST) -> ast.expr | None:
-    match node:
-        case ast.Call(): return node.func
+    if isinstance(node, ast.Call): return node.func
     return None
 
 def _dotted_expr_parts(node: ast.AST) -> tuple[str, ...] | None:
@@ -372,9 +366,8 @@ def _attribute_base_name_collector(_root: ast.AST, allowed_free_names: frozenset
             _seen.add(base_name)
             names.append(base_name)
     for _node in iter_ast_preorder(_root):
-        match _node:
-            case ast.Attribute():
-                if (base_name := _load_name_id(_node.value)) is not None: _record_if_eligible(base_name)
+        if isinstance(_node, ast.Attribute):
+            if (base_name := _load_name_id(_node.value)) is not None: _record_if_eligible(base_name)
     return names
 
 _ModuleBindings = declare_record('_ModuleBindings', [('import_bindings', 'dict[str, tuple[str, str]]'), ('module_aliases', 'dict[str, str]'), ('local_classes', 'set[str]'), ('resolve_import_from', 'Callable[..., str | None] | None')], frozen=False)

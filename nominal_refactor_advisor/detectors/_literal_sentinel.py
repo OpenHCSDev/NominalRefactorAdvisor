@@ -31,9 +31,8 @@ def _is_none_constant(node: ast.AST) -> bool: return ast.dump(node) == 'Constant
 
 def _self_attr(node: ast.AST) -> str:
     attr = ''
-    match node:
-        case ast.Attribute() as node:
-            if _simple_name_extractor_fn(node.value) == 'self': attr = node.attr
+    if isinstance(node, ast.Attribute):
+        if _simple_name_extractor_fn(node.value) == 'self': attr = node.attr
     return attr
 
 def _domain_literal_extractor_fn(_target: ast.AST):
@@ -214,16 +213,12 @@ def _class_coercion_scanner(_root, module_name: str, file_path: str):
     return _s_hits
 
 def _method_coercion_scanner(_roots: Iterable[ast.AST], *, class_name: str, optional_attrs: frozenset[str], module_name: str, file_path: str):
-    _class_name = class_name
-    _optional_attrs = optional_attrs
-    _module_name = module_name
-    _file_path = file_path
     hits: list[_CoercionHit] = []
     def _inspect_fn(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if node.name in _IGNORED_DUNDERS or len(node.args.posonlyargs) + len(node.args.args) != 1 or node.args.kwonlyargs or node.args.vararg or node.args.kwarg or ((matched := _match_coercion_in_body(node.body, _optional_attrs)) is None):
+        if node.name in _IGNORED_DUNDERS or len(node.args.posonlyargs) + len(node.args.args) != 1 or node.args.kwonlyargs or node.args.vararg or node.args.kwarg or ((matched := _match_coercion_in_body(node.body, optional_attrs)) is None):
             return
         attr_name, lit_val, lineno = matched
-        hits.append((SourceLocation(_file_path, lineno, f'{_class_name}.{node.name}'), attr_name, lit_val, _module_name))
+        hits.append((SourceLocation(file_path, lineno, f'{class_name}.{node.name}'), attr_name, lit_val, module_name))
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.FunctionDef() | ast.AsyncFunctionDef(): _inspect_fn(_node)
@@ -232,15 +227,12 @@ def _method_coercion_scanner(_roots: Iterable[ast.AST], *, class_name: str, opti
     return hits
 
 def _enum_assign_collector(_roots, enum_name: str, module_name: str, sink: dict[_ScalarLiteral, list[tuple[str, str]]]):
-    _enum_name = enum_name
-    _module_name = module_name
-    _sink = sink
     def _visit(_node):
         match _node:
             case ast.Assign() as node:
                 if len(node.targets) != 1 or not (_target_name := _simple_name_extractor_fn(node.targets[0])): return
                 ok, lit = _extract_domain_literal(node.value)
-                if ok: _sink[lit].append((f'{_enum_name}.{_target_name}', _module_name))
+                if ok: sink[lit].append((f'{enum_name}.{_target_name}', module_name))
             case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)
 

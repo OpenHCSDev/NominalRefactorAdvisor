@@ -57,9 +57,6 @@ class RequiredRelation(DataclassJsonReport):
     def consumers_for(self, implementation_key: str) -> frozenset[str]:
         if implementation_key not in self.implementation_keys: raise KeyError(implementation_key)
         return frozenset((pair.consumer for pair in self.pairs if pair.implementation_key == implementation_key))
-    def implementations_for(self, consumer: str) -> frozenset[str]:
-        if consumer not in self.consumers: raise KeyError(consumer)
-        return frozenset((pair.implementation_key for pair in self.pairs if pair.consumer == consumer))
     def with_pairs(self, pairs: Iterable[RequiredRelationPair]) -> RequiredRelation: return RequiredRelation(self.implementation_keys, self.consumers, pairs)
     def difference(self, other: RequiredRelation) -> RequiredRelation:
         if self.implementation_keys != other.implementation_keys or self.consumers != other.consumers: raise ValueError('relation carriers differ')
@@ -160,9 +157,6 @@ class SingleParentArrangement(DataclassJsonReport):
         if not _is_laminar(retained): raise ValueError('single-parent arrangement requires a laminar relation')
         implementation_parents, consumer_parents = _expected_parent_maps(retained)
         return cls(implementation_parents=implementation_parents, consumer_parents=consumer_parents, tie_break=PARENT_TIE_BREAK, retained=retained)
-    def descendants_for(self, implementation_key: str) -> frozenset[str]:
-        if implementation_key not in (implementation_map := dict(self.implementation_parents)): raise KeyError(implementation_key)
-        return _descendant_consumers(implementation_key, implementation_map, dict(self.consumer_parents))
 
 def _validate_exact_count(value: int, field_name: str, *, positive: bool) -> None:
     if type(value) is not int: raise TypeError(f'{field_name} must be an exact integer')

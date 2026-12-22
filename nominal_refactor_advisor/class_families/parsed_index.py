@@ -169,8 +169,6 @@ class ClassFamilyIndexBuilder:
             return aliases
         return {module.module_name: module_import_aliases(module) for module in self.modules}
     def moved_terminal_names(self, known_symbols: frozenset[str]) -> frozenset[str]: return frozenset() if self.previous is None else frozenset((symbol.rsplit('.', 1)[-1] for symbol in known_symbols ^ self.previous.index.known_symbols))
-    def reused_record(self, record: IndexedClass, moved_terminal_names: frozenset[str]) -> IndexedClass | None:
-        return None if self.previous is None else None if (previous := self.previous.resolution_of(record, self.module_by_file_path[record.file_path])) is None or any((reference.resolved_parts[-1] in moved_terminal_names for reference in record.registry_facts.base_references)) else previous
     @cached_property
     def module_by_file_path(self) -> dict[str, ParsedModule]: return {module.file_path: module for module in self.modules}
     def module_class_records(self) -> tuple[IndexedClass, ...]: return tuple((record for parsed_module in self.modules for record in parsed_module.fact(ModuleIndexedClasses).records))

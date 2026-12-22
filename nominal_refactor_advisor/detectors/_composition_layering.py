@@ -15,7 +15,7 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, Re
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.hidden_import_cuts import HiddenImportCuts, HubCut
 from nominal_refactor_advisor.refactors.class_overlap import MovedClosure
-from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from typing import ClassVar
 LayeringViolationCandidate = declare_record('LayeringViolationCandidate', [('reads', 'tuple[LayerRead, ...]'), ('home', 'str | None')], _bases=(ModuleNameSite,), namespace={'home_layer_sentence': lambda self: f'; its home is the `{self.home}` layer.' if self.home is not None else '; no layer below every reader loads every one of them.'})
@@ -62,10 +62,8 @@ class LayeringViolationDetector(PrimaryEvidenceActionKeysMixin, SourceContextFin
         cuts = HiddenImportCuts.of(snapshot)
         closure = MovedClosure.of_roots(snapshot, evidence.file_path, (evidence.symbol,))
         users = (module, *cuts.importers(module, frozenset(closure.qualnames)))
-        try:
-            destination = cuts.destination(module, users, tuple(sorted({read.reader for read in reads})), closure)
-            operation = HubCut(module, (), (), evidence.file_path, closure.qualnames, destination).operation()
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Moving {len(closure.qualnames)} declaration(s) to `{destination}` puts `{evidence.symbol}` in the layer of the {len(reads)} read(s) of it.').with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
+        destination = cuts.destination(module, users, tuple(sorted({read.reader for read in reads})), closure)
+        operation = HubCut(module, (), (), evidence.file_path, closure.qualnames, destination).operation()
+        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Moving {len(closure.qualnames)} declaration(s) to `{destination}` puts `{evidence.symbol}` in the layer of the {len(reads)} read(s) of it.').with_proved_operation(operation, context)
         return self.executable_evaluation(recipe)
 __all__ = ('LayeringViolationCandidate', 'LayeringViolationDetector')

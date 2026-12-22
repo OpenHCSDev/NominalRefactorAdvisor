@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, ShallowAstNodeProbe, iter_ast_preorder
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 import ast
@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from typing import ClassVar, cast
+from typing import cast
 from nominal_refactor_advisor.query_stale_references import DeletedMemberRead, StaleReferences
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
@@ -185,8 +185,7 @@ type _MethodAst = ast.FunctionDef | ast.AsyncFunctionDef
 def _direct_method_node_probe(_roots: Iterable[ast.AST]):
     methods: dict[str, _MethodAst] = {}
     for _node in _roots:
-        match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef(): methods[_node.name] = _node
+        if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)): methods[_node.name] = _node
     return methods
 
 def _top_level_decl_collector(_roots):
@@ -484,24 +483,6 @@ def _project_base_modules(repo_root: Path, head_modules: ParsedModuleSet, analys
     overlay: dict[str, str] = {abs_text: base_sources[rel] for rel in git_changes.restore_from_base if not (not within_analysis_roots_text((abs_text := os.fspath((abs_path := (resolved_root / rel).resolve())))) or not source_policy.allows_file_path(abs_path))}
     return ParsedModuleSet.of(retained_head) if not overlay else ParsedModuleSet.of(ParsedModuleSourceProjection(modules=retained_head, source_overlay_by_file_path=overlay, analysis_roots=analysis_roots, persist_cache=True).projected_modules)
 
-class _AstPredicateProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.matched = False
-    def matches(self, node: ast.AST) -> bool:
-        self.matched = False
-        self.visit(node)
-        return self.matched
-
-class _IdentityOpProbe(_AstPredicateProbe):
-    def visit_Is(self, node: ast.Is) -> None: self.matched = True
-    def visit_IsNot(self, node: ast.IsNot) -> None: self.matched = True
-
-class _NoneLiteralProbe(_AstPredicateProbe):
-    def visit_Constant(self, node: ast.Constant) -> None: self.matched = node.value is None
-
-class _TypeCheckCalleeProbe(_AstPredicateProbe):
-    _NAMES: ClassVar[frozenset[str]] = frozenset({'isinstance', 'issubclass', 'type'})
-    def visit_Name(self, node: ast.Name) -> None: self.matched = node.id in self._NAMES
-
 def _cross_subpackage_edge(source_module: str, target_module: str) -> str | None:
     if not target_module or target_module.partition('.')[0] != (root_package := source_module.partition('.')[0]): return None
     source_subpackage = top_subpackage(source_module)
@@ -526,16 +507,12 @@ def _edges_absent_from_untouched_subpackages(candidate_edges: frozenset[str], mo
     return tuple(sorted(remaining))
 
 def _changed_module_structure_visitor(_root, module_name: str):
-    _module_name = module_name
-    _identity_op = _IdentityOpProbe()
-    _none_literal = _NoneLiteralProbe()
-    _type_callee = _TypeCheckCalleeProbe()
     class_defs = 0
     none_checks = 0
     type_checks = 0
     (cross_subpackage_edges): set[str] = set()
     def _record_import_target(target_module: str) -> None:
-        if (edge := _cross_subpackage_edge(_module_name, target_module)) is not None: cross_subpackage_edges.add(edge)
+        if (edge := _cross_subpackage_edge(module_name, target_module)) is not None: cross_subpackage_edges.add(edge)
     def _visit(_node):
         nonlocal class_defs, none_checks, type_checks
         match _node:
@@ -545,11 +522,11 @@ def _changed_module_structure_visitor(_root, module_name: str):
             case ast.Compare() as node:
                 left: ast.expr = node.left
                 for operator, comparator in zip(node.ops, node.comparators, strict=True):
-                    if _identity_op.matches(operator) and (_none_literal.matches(left) or _none_literal.matches(comparator)): none_checks += 1
+                    if isinstance(operator, (ast.Is, ast.IsNot)) and ((isinstance(left, ast.Constant) and left.value is None) or (isinstance(comparator, ast.Constant) and comparator.value is None)): none_checks += 1
                     left = comparator
                 visit_children(node, _visit)
             case ast.Call() as node:
-                if _type_callee.matches(node.func): type_checks += 1
+                if isinstance(node.func, ast.Name) and node.func.id in {'isinstance', 'issubclass', 'type'}: type_checks += 1
                 visit_children(node, _visit)
             case ast.Import() as node:
                 for alias in node.names: _record_import_target(alias.name)
@@ -1645,22 +1622,20 @@ class _ModuleDiffGateFacts(_StatementBlockWalker):
 
 def _module_diff_gate_context_facts(_root, parsed: ParsedModule, *, needed_refs: frozenset[str], needed_domain_names: frozenset[str]):
     _module = parsed
-    _needed_refs = needed_refs
-    _needed_domain_names = needed_domain_names
     (_class_stack): list[tuple[str, bool, list[str]]] = []
     (_scope_stack): list[str] = []
     (domain_factories): dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
     (refs_by_name): dict[str, set[str]] = defaultdict(set)
     def _current_scope() -> str: return _module.module_name if not _scope_stack else f"{_module.module_name}.{'.'.join(_scope_stack)}"
     def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not _needed_refs: return
+        if not needed_refs: return
         _scope_stack.append(node.name)
         for child in node.body: _visit(child)
         _scope_stack.pop()
     def _visit(_node):
         match _node:
             case ast.ClassDef() as node:
-                is_target_domain = node.name in _needed_domain_names and (not node.name.startswith('_')) and _is_dataclass_or_family_class(node)
+                is_target_domain = node.name in needed_domain_names and (not node.name.startswith('_')) and _is_dataclass_or_family_class(node)
                 cls_factories: list[str] = []
                 _class_stack.append((node.name, is_target_domain, cls_factories))
                 _scope_stack.append(node.name)
@@ -1669,16 +1644,16 @@ def _module_diff_gate_context_facts(_root, parsed: ParsedModule, *, needed_refs:
                 for child in node.body:
                     if is_target_domain and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_public_concrete_method(child, (dec_names := frozenset((ExpressionReference.decoded(dec).called_name for dec in child.decorator_list)))) and ('classmethod' in dec_names):
                         cls_factories.append(child.name)
-                    if _needed_refs or isinstance(child, ast.ClassDef): _visit(child)
+                    if needed_refs or isinstance(child, ast.ClassDef): _visit(child)
                 if is_target_domain and len(cls_factories) >= 2: domain_factories[cls_symbol] = (node.name, _module.file_path, node.lineno, tuple(sorted(cls_factories)))
                 _scope_stack.pop()
                 _class_stack.pop()
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _visit_function(node)
             case ast.Attribute() as node:
-                if node.attr in _needed_refs: refs_by_name[node.attr].add(_current_scope())
+                if node.attr in needed_refs: refs_by_name[node.attr].add(_current_scope())
                 visit_children(node, _visit)
             case ast.Name() as node:
-                if node.id in _needed_refs: refs_by_name[node.id].add(_current_scope())
+                if node.id in needed_refs: refs_by_name[node.id].add(_current_scope())
                 visit_children(node, _visit)
             case _: visit_children(_node, _visit)
     _visit(_root)
@@ -1775,11 +1750,10 @@ def _newly_introduced_adoption_and_factory_findings(head_modules: ParsedModuleSe
                 targets: set[str] = set()
                 for _root in fn_node.body:
                     for _node in iter_ast_preorder(_root):
-                        match _node:
-                            case ast.Call():
-                                text = ast.unparse(_node.func)
-                                targets.add(text.rsplit('.', 1)[-1])
-                                if '.' in text and len((parts := text.split('.'))) >= 2: targets.add(f'{parts[-2]}.{parts[-1]}')
+                        if isinstance(_node, ast.Call):
+                            text = ast.unparse(_node.func)
+                            targets.add(text.rsplit('.', 1)[-1])
+                            if '.' in text and len((parts := text.split('.'))) >= 2: targets.add(f'{parts[-2]}.{parts[-1]}')
                 called_targets = targets
             if not (ret_name in called_targets or any((f'{ret_name}.{pm}' in called_targets for pm in _RAW_PARSE_METHOD_NAMES))) or not (non_parse_factories := [f for f in factories if f not in _RAW_PARSE_METHOD_NAMES]):
                 continue

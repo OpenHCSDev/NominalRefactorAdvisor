@@ -153,11 +153,6 @@ class NameBindings(ParsedModuleFact):
                             if isinstance(child, ast.ImportFrom) and child.level == 0 and child.module and (child.end_lineno is not None):
                                 direct_local.extend(((index, alias.name, child.end_lineno, f'{child.module}.{alias.name}') for alias in child.names if alias.asname is None and stmt_counts.get(alias.name, 0) == 1))
         return cls(bound=tuple(((name, index, qualified) for name, (index, qualified) in sorted(found.items()) if counts[name] == 1)), named=frozenset(probe.named), starred=probe.starred, typed=frozenset(probe.typed), uniform_from_imports=tuple(sorted(uniform_map.items())), top_from_imports=tuple(((name, idx, qual) for name, (idx, qual) in sorted(top_from.items()))), bound_in_statement=tuple(bound_in_stmt), direct_local_from_imports=tuple(direct_local))
-    @staticmethod
-    def typed_annotations(node: ast.AST) -> Iterator[ast.expr | None]:
-        match node:
-            case ast.AnnAssign(annotation=annotation) | ast.arg(annotation=annotation): yield annotation
-            case ast.FunctionDef(returns=returns) | ast.AsyncFunctionDef(returns=returns): yield returns
     @cached_property
     def by_name(self) -> dict[str, tuple[int, str]]: return {name: (index, qualified) for name, index, qualified in self.bound}
     @cached_property
@@ -176,13 +171,10 @@ ModuleDeclarations = declare_record('ModuleDeclarations', [('module_name', 'str'
 def _is_ast_store(_ctx: ast.expr_context) -> bool: return is_ast(_ctx, ast.Store)
 
 def _bare_name_id(expr: ast.expr) -> str:
-    match expr:
-        case ast.Name(): return expr.id
+    if isinstance(expr, ast.Name): return expr.id
     return ''
 
 def _module_name_write_scanner(_root, names: QualifiedNames, *, check_setattr: bool):
-    _names = names
-    _check_setattr = check_setattr
     (_enclosing_classes): list[int] = []
     (renamed): set[str] = set()
     (classes_writing_name): set[int] = set()
@@ -194,15 +186,15 @@ def _module_name_write_scanner(_root, names: QualifiedNames, *, check_setattr: b
                 _enclosing_classes.pop()
             case ast.Attribute() as node:
                 if node.attr == DeclaredIdentityFamily.NAME and _is_ast_store(node.ctx):
-                    if (qualified := _names.qualified(node.value)): renamed.add(qualified)
+                    if (qualified := names.qualified(node.value)): renamed.add(qualified)
                     classes_writing_name.update(_enclosing_classes)
                 visit_children(node, _visit)
             case ast.Name() as node:
                 if not _enclosing_classes or node.id != DeclaredIdentityFamily.NAME: return
                 if _is_ast_store(node.ctx): classes_writing_name.update(_enclosing_classes)
             case ast.Call() as node:
-                if _check_setattr and (receiver := BuiltinCall.decoded(node).setattr_receiver_for_constant_name(DeclaredIdentityFamily.NAME)) is not None:
-                    if (qualified := _names.qualified(receiver)): renamed.add(qualified)
+                if check_setattr and (receiver := BuiltinCall.decoded(node).setattr_receiver_for_constant_name(DeclaredIdentityFamily.NAME)) is not None:
+                    if (qualified := names.qualified(receiver)): renamed.add(qualified)
                     classes_writing_name.update(_enclosing_classes)
                 visit_children(node, _visit)
             case _: visit_children(_node, _visit)
@@ -210,12 +202,11 @@ def _module_name_write_scanner(_root, names: QualifiedNames, *, check_setattr: b
     return (renamed, classes_writing_name)
 
 def _self_attribute_write_scanner(_roots, own: str):
-    _own = own
     (found): list[str] = []
     def _visit(_node):
         match _node:
             case ast.Attribute() as node:
-                if _is_ast_store(node.ctx) and _bare_name_id(node.value) == _own: found.append(node.attr)
+                if _is_ast_store(node.ctx) and _bare_name_id(node.value) == own: found.append(node.attr)
                 visit_children(node, _visit)
             case ast.Constant(): return
             case ast.Name(): return
@@ -398,10 +389,9 @@ class InstalledDeclaredIdentityFamily(DeclaredIdentityFamily):
         _has_name_attr = has_name_attr
         declared: list[DeclaredClass] = []
         for _node in parsed_module.module.body:
-            match _node:
-                case ast.ClassDef():
-                    methods = [member for member in FunctionDefinition.within(_node.body)]
-                    declared.append(DeclaredClass(name=_node.name, line=_node.lineno, base_names=(), keywords=DeclaredIdentityFamily._class_keywords(_node), consumed_keywords=(), slots=(), constants=tuple(DeclaredIdentityFamily.constants(_node)), instance_attributes=(), lookups=(), defines=DeclaredIdentityFamily._class_defines(_node, methods), top_level=True, decorators=tuple((_names.qualified(decorator) for decorator in _node.decorator_list)), origins=DeclaredIdentityFamily._class_origins(_node, _names), writes_name=DeclaredIdentityFamily.writes_name(_node) if _has_name_attr else False))
+            if isinstance(_node, ast.ClassDef):
+                methods = [member for member in FunctionDefinition.within(_node.body)]
+                declared.append(DeclaredClass(name=_node.name, line=_node.lineno, base_names=(), keywords=DeclaredIdentityFamily._class_keywords(_node), consumed_keywords=(), slots=(), constants=tuple(DeclaredIdentityFamily.constants(_node)), instance_attributes=(), lookups=(), defines=DeclaredIdentityFamily._class_defines(_node, methods), top_level=True, decorators=tuple((_names.qualified(decorator) for decorator in _node.decorator_list)), origins=DeclaredIdentityFamily._class_origins(_node, _names), writes_name=DeclaredIdentityFamily.writes_name(_node) if _has_name_attr else False))
         classes = declared
         renamed: tuple[str, ...] = ()
         if has_name_attr: renamed = tuple(sorted({qualified for node in ast.walk(parsed_module.module) for receiver in cls.renamed_receivers(node) if (qualified := names.qualified(receiver))}))

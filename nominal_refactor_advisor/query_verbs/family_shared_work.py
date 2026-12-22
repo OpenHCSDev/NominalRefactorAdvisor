@@ -533,8 +533,7 @@ def _record_union_base(expr: ast.AST, out: list[str]) -> None:
     if (leaf := parts[-1]) not in _IGNORED_DISPATCH_TYPES and leaf not in out: out.append(leaf)
 
 def _subscript_union_elts(node: ast.AST) -> tuple[ast.AST, ...]:
-    match node:
-        case ast.Tuple(): return tuple(node.elts)
+    if isinstance(node, ast.Tuple): return tuple(node.elts)
     return (node,)
 
 def _extract_union_types(expr: object, out: list[str]) -> None:

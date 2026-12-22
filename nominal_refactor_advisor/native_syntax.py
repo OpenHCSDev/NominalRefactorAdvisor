@@ -55,21 +55,6 @@ class NativePythonSyntaxIndex:
             if current.type in {'class_definition', 'function_definition'}: scopes.append(current)
             current = current.parent
         return tuple(reversed(scopes))
-    def enclosing_function_nodes(self, node: Node) -> tuple[Node, ...]:
-        functions: list[Node] = []
-        seen: set[Node] = set()
-        current = node.parent
-        while current is not None:
-            if current.type == 'function_definition' and current not in seen:
-                functions.append(current)
-                seen.add(current)
-            if current.type == 'decorator' and (decorated := current.parent) is not None and (decorated.type == 'decorated_definition') and ((definition := next((child for child in decorated.named_children if child.type == 'function_definition'), None)) is not None) and (definition not in seen):
-                functions.append(definition)
-                seen.add(definition)
-            current = current.parent
-        return tuple(functions)
-    def nearest_scope_name(self, node: Node, scope_type: str) -> str | None: return next((self.declared_name(scope) for scope in reversed(self.named_scope_nodes(node)) if scope.type == scope_type), None)
-    def fully_qualified_function_name(self, node: Node) -> str: return '.'.join((*(self.declared_name(scope) for scope in self.named_scope_nodes(node)), self.declared_name(node)))
     def statement_for(self, node: Node, *, elif_as_if: bool=False) -> ast.stmt:
         if (cached := self._statements_by_node.get((cache_key := (node, elif_as_if)))) is not None: return cached
         source = self.source_for(node).decode('utf-8')
@@ -103,12 +88,6 @@ class NativePythonSyntaxIndex:
         class_node.end_lineno = self._definition_end_lineno(node)
         self._class_headers_by_node[node] = class_node
         return class_node
-    def function_header_for(self, node: Node) -> ast.FunctionDef | ast.AsyncFunctionDef:
-        if (cached := self._function_headers_by_node.get(node)) is not None: return cached
-        if not isinstance((function_node := self._definition_header_for(node)), (ast.FunctionDef, ast.AsyncFunctionDef)): raise TypeError('function header did not parse as a function')
-        function_node.end_lineno = self._definition_end_lineno(node)
-        self._function_headers_by_node[node] = function_node
-        return function_node
     def _definition_header_for(self, node: Node) -> ast.stmt:
         if (body := node.child_by_field_name('body')) is None: raise ValueError(f'{node.type} has no body')
         statement_node = node.parent if node.parent is not None and node.parent.type == 'decorated_definition' else node

@@ -32,7 +32,6 @@ from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import as_ast
 _TOKEN_SPLIT_RE = re.compile('[^A-Za-z0-9]+')
 _ROSTER_CONTAINER_AST_TYPES = (ast.Tuple, ast.Set, ast.List)
-_READ_ONLY_SET_COMPARE_OPS = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn)
 
 def _canonical_literal_container(node: ast.AST) -> tuple[str, tuple[str, ...]] | None:
     if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES) or len(node.elts) < 3: return None
@@ -135,33 +134,8 @@ def _top_level_binding_counts(module_node: ast.Module) -> Mapping[str, int]:
 
 def _top_level_binding_count(module_node: ast.Module, name: str) -> int: return _top_level_binding_counts(module_node).get(name, 0)
 
-def _existing_top_level_constant_owner(module_node: ast.Module, owner_candidates: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], consumer_occurrences: Sequence[ast.AST] | None=None) -> tuple[str, ast.stmt, ast.Tuple | ast.Set | ast.List] | None:
-    occ_by_id = {id(occ): occ for occ in owner_candidates}
-    candidates: list[tuple[str, ast.stmt, ast.Tuple | ast.Set | ast.List]] = []
-    for stmt in module_node.body:
-        match stmt:
-            case ast.Assign(targets=[ast.Name(id=name)], value=val) if id(val) in occ_by_id: candidates.append((name, stmt, occ_by_id[id(val)]))
-            case ast.AnnAssign(target=ast.Name(id=name), value=val) if val is not None and id(val) in occ_by_id: candidates.append((name, stmt, occ_by_id[id(val)]))
-    if len(candidates) != 1: return None
-    name, owner_stmt, owner_node = candidates[0]
-    if _top_level_binding_count(module_node, name) != 1: return None
-    owner_stmt_index = module_node.body.index(owner_stmt)
-    for occ in owner_candidates if consumer_occurrences is None else consumer_occurrences:
-        if occ is owner_node: continue
-        if name in _enclosing_scope_bound_names(occ, parents) or (enclosing := _enclosing_top_level_stmt(occ, parents, module_node)) is None: return None
-        inside_deferred_scope = False
-        cur = parents.get(id(occ))
-        while cur is not None and cur is not module_node:
-            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                inside_deferred_scope = True
-                break
-            cur = parents.get(id(cur))
-        if not inside_deferred_scope and module_node.body.index(enclosing) <= owner_stmt_index: return None
-    return (name, owner_stmt, owner_node)
 
-def _builtin_name_is_shadowed(module_node: ast.Module, occurrences: Sequence[ast.AST], parents: dict[int, ast.AST], builtin_name: str) -> bool: return True if _top_level_binding_count(module_node, builtin_name) > 0 else any((builtin_name in _enclosing_scope_bound_names(occ, parents) for occ in occurrences))
 
-def _is_read_only_set_compare_operand(occ: ast.Set, parents: dict[int, ast.AST]) -> bool: return False if not isinstance((parent := parents.get(id(occ))), ast.Compare) or not all((isinstance(op, _READ_ONLY_SET_COMPARE_OPS) for op in parent.ops)) else parent.left is occ or any((comp is occ for comp in parent.comparators))
 
 def _base_roster_constant_name(container_kind: str, literals: tuple[str, ...]) -> tuple[str, str]:
     digest = hashlib.sha256(json.dumps([container_kind, list(literals)]).encode('utf-8')).hexdigest()[:6].upper()
@@ -340,11 +314,9 @@ class RepeatedLiteralRosterFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
             dc_matches = matching_dataclass_authorities(class_index, key_set)
             if (candidates := (df_matches if len(df_matches) == 1 else dc_matches if len(dc_matches) == 1 and (not df_matches) else ())):
                 owner_target = source_rewrite_target(candidates[0])
-                try:
-                    derive_proof = DeriveRepeatedLiteralRosterProof.proved(snapshot, site_file_path, literals, owner_target)
-                    derive_op = DeriveRepeatedLiteralRosterOperation(target=owner_target, site_file_path=site_file_path, literals_json=literals_json)
-                    recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{derive_op.operation_key()}', reason=derive_proof.rationale()).with_proved_operation(derive_op, snapshot)
-                except ValueError as error: return self.stopped_evaluation(error)
+                derive_proof = DeriveRepeatedLiteralRosterProof.proved(snapshot, site_file_path, literals, owner_target)
+                derive_op = DeriveRepeatedLiteralRosterOperation(target=owner_target, site_file_path=site_file_path, literals_json=literals_json)
+                recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{derive_op.operation_key()}', reason=derive_proof.rationale()).with_proved_operation(derive_op, snapshot)
                 return self.executable_evaluation(recipe)
         if (existing_name := _LiteralRosterContainerKind.require(container_kind).existing_constant_name(module_node, occurrences, _parent_map(module_node), literals)) is None and (covered_family := _covered_class_family_for_roster(snapshot.overlap_class_index, literals)) is not None:
             return self.rejected_evaluation(f'hoisting {literals!r} into a module constant would immediately violate `latent_implementation_roster` for `{covered_family}`; derive the roster from the class family registry instead', (NeededInput.OWNER_PICK,))

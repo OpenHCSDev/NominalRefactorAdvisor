@@ -70,6 +70,3 @@ class PendingTypeErrorsWritten:
 def start_type_errors_written(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, repo_root: Path, renamed: Mapping[str, str], fork_point: ForkPointKey, *, baseline_inputs: PythonModuleInputs | None=None, relocated_symbols: Mapping[str, str] | None=None) -> PendingTypeErrorsWritten:
     return PendingTypeErrorsWritten(ForkPointTypes.start_compared(fork_point, SourceTexts(tuple(head_modules)), SourceTexts(tuple(base_modules)), baseline_inputs=baseline_inputs), repo_root, renamed, dict(relocated_symbols or {}))
 
-def type_errors_written(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, repo_root: Path, renamed: Mapping[str, str], fork_point: ForkPointKey, *, baseline_inputs: PythonModuleInputs | None=None, relocated_symbols: Mapping[str, str] | None=None) -> tuple[TypeErrorsWritten, ...]:
-    head, built = ForkPointTypes.compared(fork_point, SourceTexts(tuple(head_modules)), SourceTexts(tuple(base_modules)), baseline_inputs=baseline_inputs)
-    return _format_introduced_type_errors(head, built, repo_root, renamed, dict(relocated_symbols or {}))

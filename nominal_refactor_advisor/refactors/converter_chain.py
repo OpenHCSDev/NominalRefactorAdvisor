@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ComprehensionVisitor, ForLoopVisitor, LoadContextProbe, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children, ComprehensionVisitor, ForLoopVisitor, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC
@@ -113,30 +113,20 @@ def _extract_call_callee(node: ast.AST) -> tuple[str, ...]: return ()
 def _extract_call_callee_node(node: ast.Call) -> tuple[str, ...]: return extract_pure_attr_chain(node.func)
 
 def _unwrap_for_iter(node: ast.AST) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    match node:
-        case ast.Call():
-            if (callee := extract_pure_attr_chain(node.func)) in (('iter',), ('reversed',)): return (extract_pure_attr_chain(node.args[0]) if len(node.args) == 1 and (not node.keywords) else (), ())
-            if callee == ('enumerate',) and node.args:
-                direct, _enum = _unwrap_for_iter(node.args[0])
-                return ((), direct)
-            return ((), ())
+    if isinstance(node, ast.Call):
+        if (callee := extract_pure_attr_chain(node.func)) in (('iter',), ('reversed',)): return (extract_pure_attr_chain(node.args[0]) if len(node.args) == 1 and (not node.keywords) else (), ())
+        if callee == ('enumerate',) and node.args:
+            direct, _enum = _unwrap_for_iter(node.args[0])
+            return ((), direct)
+        return ((), ())
     return (extract_pure_attr_chain(node), ())
 
 def _extract_for_loop_binding(target: ast.expr, iter_expr: ast.expr) -> tuple[str, tuple[str, ...]] | None:
     direct_parts, enum_parts = _unwrap_for_iter(iter_expr)
     return (target_parts[0], direct_parts) if len((target_parts := extract_pure_attr_chain(target))) == 1 and direct_parts else (elem_parts[0], enum_parts) if len((tuple_elts := _tuple_elts(target))) == 2 and enum_parts and (len((elem_parts := extract_pure_attr_chain(tuple_elts[1]))) == 1) else None
 
-def _is_load_ctx(ctx: ast.expr_context) -> bool:
-    probe = LoadContextProbe()
-    probe.visit(ctx)
-    return probe.is_load
-
-@singledispatch
-def _record_loaded_name(node: ast.AST, out: set[str]) -> None: del node, out
-
-@_record_loaded_name.register
-def _record_loaded_name_id(node: ast.Name, out: set[str]) -> None:
-    if _is_load_ctx(node.ctx): out.add(node.id)
+def _record_loaded_name(node: ast.AST, out: set[str]) -> None:
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load): out.add(node.id)
 
 def collect_loaded_names(*nodes: ast.AST) -> frozenset[str]:
     found: set[str] = set()
@@ -159,7 +149,7 @@ def _collect_walrus_targets(node: ast.AST) -> set[str]:
 def _collect_rebound_ast(node: ast.AST, out: set[str]) -> None:
     match node:
         case ast.Name():
-            if not _is_load_ctx(node.ctx): out.add(node.id)
+            if not isinstance(node.ctx, ast.Load): out.add(node.id)
         case ast.FunctionDef() | ast.AsyncFunctionDef():
             out.add(node.name)
             for child in ast.walk(node):
@@ -333,12 +323,12 @@ def _validate_pure_default_expr(node: ast.AST, free_names: list[str]) -> bool:
     match node:
         case ast.Constant(): return True
         case ast.Name():
-            if not _is_load_ctx(node.ctx): return False
+            if not isinstance(node.ctx, ast.Load): return False
             free_names.append(node.id)
             return True
-        case ast.Attribute(): return _is_load_ctx(node.ctx) and _validate_pure_default_expr(node.value, free_names)
-        case ast.Tuple(): return False if not _is_load_ctx(node.ctx) else all((_validate_pure_default_expr(elt, free_names) for elt in node.elts))
-        case ast.Subscript(): return False if not _is_load_ctx(node.ctx) else _validate_pure_default_expr(node.value, free_names) and _validate_pure_default_expr(node.slice, free_names)
+        case ast.Attribute(): return isinstance(node.ctx, ast.Load) and _validate_pure_default_expr(node.value, free_names)
+        case ast.Tuple(): return False if not isinstance(node.ctx, ast.Load) else all((_validate_pure_default_expr(elt, free_names) for elt in node.elts))
+        case ast.Subscript(): return False if not isinstance(node.ctx, ast.Load) else _validate_pure_default_expr(node.value, free_names) and _validate_pure_default_expr(node.slice, free_names)
         case ast.UAdd() | ast.USub() | ast.Not() | ast.Invert() | ast.Add() | ast.Sub() | ast.Mult() | ast.Div() | ast.FloorDiv() | ast.Mod() | ast.BitOr() | ast.BitAnd() | ast.BitXor() | ast.LShift() | ast.RShift():
             return True
         case ast.UnaryOp(): return _validate_pure_default_expr(node.op, free_names) and _validate_pure_default_expr(node.operand, free_names)
@@ -474,8 +464,6 @@ def resolve_omitted_dataclass_field_defaults(omitted_fields: Sequence[tuple[str,
     return (tuple(resolved), '')
 
 def _function_target_locator(module: ast.Module, target_qualname: str, target_line: int) -> tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str], ...]:
-    _target_qualname = target_qualname
-    _target_line = target_line
     (_class_stack): list[ast.ClassDef] = []
     (_fn_stack): list[ast.FunctionDef | ast.AsyncFunctionDef] = []
     (matches): list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
@@ -484,12 +472,12 @@ def _function_target_locator(module: ast.Module, target_qualname: str, target_li
         nonlocal matches
         cls_qn = '.'.join((c.name for c in _class_stack))
         qn = _current_qualname(node.name)
-        if _target_qualname:
-            if qn == _target_qualname:
+        if target_qualname:
+            if qn == target_qualname:
                 matches.append((node, cls_qn))
                 return
-        elif _target_line > 0:
-            if node.lineno <= _target_line <= _node_end_line(node): matches = [(node, cls_qn)]
+        elif target_line > 0:
+            if node.lineno <= target_line <= _node_end_line(node): matches = [(node, cls_qn)]
         else: matches.append((node, cls_qn))
         _fn_stack.append(node)
         visit_children(node, _visit)

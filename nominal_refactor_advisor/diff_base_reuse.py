@@ -85,8 +85,6 @@ class DiffRootBaselineKey(_DiffFindingsBaselineKey):
                 saved_covering_key, covering_findings = covering_prior
                 return (DiffRootBaselineKey(commit=saved_covering_key.commit, report_root=self.report_root), filter_normalized_findings_for_report_root(covering_findings, self.report_root))
         return None
-    def resolve_from_whole_commit(self, load_whole_commit: Callable[[], Sequence[RefactorFinding] | None]) -> tuple[RefactorFinding, ...] | None:
-        return None if self.report_root is None else None if (whole_commit_findings := load_whole_commit()) is None else filter_normalized_findings_for_report_root(whole_commit_findings, self.report_root)
 
 DiffDetectorBaselineKey = declare_record('DiffDetectorBaselineKey', [('commit', 'DiffCommitBaselineKey'), ('detector_id', 'str'), ('report_root', 'str | None', None)], _bases=(_DiffFindingsBaselineKey,))
 

@@ -78,12 +78,11 @@ def _dataclass_mro_breaks_default_order(snapshot: CodemodSourceSnapshot, mro: tu
         if class_index.class_for(symbol) is None or not (ancestor := (composer if symbol == composer.symbol else OverlapClass.for_symbol(snapshot, symbol))).dataclass_options_key: continue
         defaults_by_name: dict[str, bool] = {}
         for _node in ancestor.node.body:
-            match _node:
-                case ast.AnnAssign():
-                    if (name := ExpressionReference.decoded(_node.target).identifier) is None: continue
-                    _has_default = False
-                    for value in optional_values(_node): _has_default = _dataclass_field_default_probe(value)
-                    defaults_by_name[name] = _has_default
+            if isinstance(_node, ast.AnnAssign):
+                if (name := ExpressionReference.decoded(_node.target).identifier) is None: continue
+                _has_default = False
+                for value in optional_values(_node): _has_default = _dataclass_field_default_probe(value)
+                defaults_by_name[name] = _has_default
         defaults_probe = defaults_by_name
         for declared_field in ancestor.facts.dataclass_declaration.fields:
             if not (symbol == composer.symbol and declared_field.name in moved_set): field_specs[declared_field.name] = (declared_field.binding.allows_positional, defaults_probe.get(declared_field.name, False))

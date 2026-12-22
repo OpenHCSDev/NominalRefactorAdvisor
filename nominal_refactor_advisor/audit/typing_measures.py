@@ -221,9 +221,8 @@ class TypeCheckingImport(PerFileMeasure, LocatedSource):
         return body if cls.type_checking(test, imports) else []
     @staticmethod
     def type_checking(test: ast.expr, imports: dict[str, object]) -> bool:
-        match test:
-            case ast.Name() | ast.Attribute():
-                reference = TypingReference(imports)
-                reference.dispatch_sync(test)
-                return reference.is_type_checking
+        if isinstance(test, (ast.Name, ast.Attribute)):
+            reference = TypingReference(imports)
+            reference.dispatch_sync(test)
+            return reference.is_type_checking
         return False

@@ -8,25 +8,17 @@ from nominal_refactor_advisor.detectors._relocation_escapes import is_test_modul
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.extract_predicate import narrowing_loss_sites
-from nominal_refactor_advisor.refactors.sibling_predicate import _AstMatchProbe, _ClassBodyCollector, _IdentityOpProbe, _LiteralKindProbe, _NameOnlyProbe, _has_skipped_decorator, _is_dunder, _iter_method_predicates, _terminal_name
+from nominal_refactor_advisor.refactors.sibling_predicate import _ClassBodyCollector, _has_skipped_decorator, _is_bool_literal, _is_dunder, _is_none_literal, _iter_method_predicates, _name_only, _terminal_name
 from nominal_refactor_advisor.relocation_observations import ScopedDefinition, function_nodes, optional_annotation, scoped_definitions
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.semantic_match import as_ast
 from collections.abc import Iterable
 _MIN_OPTIONAL_PARAMS = 2
 _MIN_SIBLING_PREDICATE_METHODS = 3
 _RECEIVER_NAMES = frozenset({'self', 'cls'})
 
-class _ClassDefProbe(_AstMatchProbe):
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self.matched = True
+def _referenced_names_collector_fn(expr: ast.AST) -> frozenset[str]: return frozenset((expr.id,)) if isinstance(expr, ast.Name) else frozenset()
 
-def _referenced_names_collector_fn(expr: ast.AST) -> frozenset[str]:
-    names: set[str] = set()
-    match expr:
-        case ast.Name() as node: names.add(node.id)
-    return frozenset(names)
-
-def _has_bool_default(default_expr: ast.expr | None=None) -> bool: return False if not default_expr else _LiteralKindProbe.is_bool_literal(default_expr)
+def _has_bool_default(default_expr: ast.expr | None=None) -> bool: return False if not default_expr else _is_bool_literal(default_expr)
 
 @dataclass(frozen=True, slots=True)
 class _ModeBagSignature:
@@ -46,7 +38,7 @@ class _ModeBagSignature:
             defaults[_arg.arg] = fn.args.defaults[default_index] if default_index >= 0 else None
         defaults.update({_arg.arg: default for _arg, default in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True)})
         defaults = defaults
-        is_method = _ClassDefProbe.matches_ast(definition.owner)
+        is_method = isinstance(definition.owner, ast.ClassDef)
         bool_names: set[str] = set()
         optional_names: set[str] = set()
         for index, arg in enumerate([*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]):
@@ -59,27 +51,21 @@ class _ModeBagSignature:
         return cls(definition=definition, bool_params=frozenset(bool_names), optional_params=frozenset(optional_names))
 
 def _single_param_is_none_probe(node: ast.AST):
-    if (node := as_ast(node, ast.Compare)) is None: return ''
-    _result = ''
-    if len(node.ops) != 1 or not _IdentityOpProbe.is_exact_is(node.ops[0]): return _result
-    if _LiteralKindProbe.is_none_literal(node.comparators[0]): _result = _NameOnlyProbe.extract(node.left)
-    return _result
+    return _name_only(node.left) if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Is) and _is_none_literal(node.comparators[0]) else ''
 
-def _single_target_assign_probe(node: ast.AST): return '' if (node := as_ast(node, ast.Assign)) is None else _NameOnlyProbe.extract(node.targets[0]) if len(node.targets) == 1 else ''
+def _single_target_assign_probe(node: ast.AST): return _name_only(node.targets[0]) if isinstance(node, ast.Assign) and len(node.targets) == 1 else ''
 
 def _mode_bag_forward_call_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignature, leaf_mode_bag_names: frozenset[str]):
-    _sig = sig
     _leaf_names = leaf_mode_bag_names
     matches: list[tuple[int, str, frozenset[str], frozenset[str]]] = []
     for _node in _roots:
-        match _node:
-            case ast.Call():
-                if (callee_name := _terminal_name(_node.func)) not in _leaf_names: continue
-                forwarded: set[str] = {name for arg in _node.args if (name := _NameOnlyProbe.extract(arg))}
-                forwarded.update((name for kw in _node.keywords if (name := _NameOnlyProbe.extract(kw.value))))
-                fwd_bools = frozenset(forwarded & _sig.bool_params)
-                fwd_opts = frozenset(forwarded & _sig.optional_params)
-                if fwd_bools and len(fwd_opts) >= _MIN_OPTIONAL_PARAMS: matches.append((_node.lineno, callee_name, fwd_bools, fwd_opts))
+        if isinstance(_node, ast.Call):
+            if (callee_name := _terminal_name(_node.func)) not in _leaf_names: continue
+            forwarded: set[str] = {name for arg in _node.args if (name := _name_only(arg))}
+            forwarded.update((name for kw in _node.keywords if (name := _name_only(kw.value))))
+            fwd_bools = frozenset(forwarded & sig.bool_params)
+            fwd_opts = frozenset(forwarded & sig.optional_params)
+            if fwd_bools and len(fwd_opts) >= _MIN_OPTIONAL_PARAMS: matches.append((_node.lineno, callee_name, fwd_bools, fwd_opts))
     return matches
 
 class ModeBagParametersDetector(PerModuleIssueDetector):
@@ -111,7 +97,7 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
                     case ast.IfExp():
                         test_names = _referenced_names_collector_fn(_node.test)
                         _hit_bools = test_names & _sig.bool_params
-                        _hit_opts = {opt for opt in test_names & _sig.optional_params if not (_NameOnlyProbe.extract(_node.body) == opt or _NameOnlyProbe.extract(_node.orelse) == opt)}
+                        _hit_opts = {opt for opt in test_names & _sig.optional_params if not (_name_only(_node.body) == opt or _name_only(_node.orelse) == opt)}
                         if _hit_bools or _hit_opts:
                             branched_bools.update(_hit_bools)
                             branched_optionals.update(_hit_opts)

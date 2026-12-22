@@ -54,8 +54,7 @@ def _type_checking_guards(parsed: ParsedModule, references: tuple[TypeCheckingGu
 
 def _branch_always_exits(stmts: Sequence[ast.stmt]) -> bool:
     if not stmts: return False
-    match stmts[-1]:
-        case ast.Return() | ast.Raise() | ast.Break() | ast.Continue(): return True
+    if isinstance(stmts[-1], (ast.Return, ast.Raise, ast.Break, ast.Continue)): return True
     return False
 
 def _scope_qualname(parents: AstParentIndex, node: ast.AST) -> str:
@@ -374,4 +373,3 @@ def validate_rewritten_lexical_scopes_batch(file_pairs: Sequence[tuple[str, str,
     if not new_entries: return
     raise CodemodLexicalScopeError(f"rewritten module introduces {len(new_entries)} lexical-scope error(s): {'; '.join((f'{file_path}:{issue.line} in `{issue.scope}`: {issue.kind} `{issue.name}`' for file_path, issue in new_entries[:6]))}{(f' (+{len(new_entries) - 6} more)' if len(new_entries) > 6 else '')}", issues=tuple(new_entries))
 
-def validate_rewritten_lexical_scopes(before_source: str, after_source: str, file_path: str) -> None: validate_rewritten_lexical_scopes_batch(((file_path, before_source, after_source),))
