@@ -363,7 +363,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
         for reason in (_registered_family_refusal_reason(snapshot, base), _open_extension_ancestor_refusal_reason(snapshot, base)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
         for anc_sym in snapshot.class_overlap_verdicts.linearized(base.symbol):
             if (anc_facts := index.classes_by_symbol.get(anc_sym)) is None:
-                if anc_sym == 'builtins.object': continue
+                if anc_sym in ('builtins.object', 'abc.ABC', 'typing.Generic'): continue
                 raise NeedsInput(f'Inherited provider `{anc_sym}` needs its complete constructor and record protocol before adding a tag.', NeededInput.PROOF)
             for hook in ('__init__', '__new__', '__post_init__'):
                 NeedsInput.fail_if(hook in anc_facts.method_names, f'`{anc_facts.qualname}.{hook}` needs its complete constructor binding proof before adding a tag.', NeededInput.PROOF)

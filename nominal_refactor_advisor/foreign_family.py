@@ -10,7 +10,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 class LiteralSequence(ForeignAdapter):
     __registry_key__ = 'adapts'
     @classmethod
-    def decoded(cls, node: object) -> LiteralSequence: return cast(LiteralSequence, super().decoded(node))
+    def decoded(cls, node: object) -> LiteralSequence: return _SequenceDisplay(node) if isinstance(node, (ast.Tuple, ast.List, ast.Set)) else cls(node)
     elements = ConstantProperty[tuple[ast.expr, ...] | None](None)
     tuple_elements = ConstantProperty[tuple[ast.expr, ...] | None](None)
     def holds(self, element: object) -> bool: return False

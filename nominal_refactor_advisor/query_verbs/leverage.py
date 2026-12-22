@@ -596,7 +596,6 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         non_base = sum(1 for _, _, sc, k, _ in refs if k != 'base' and not any(sc == p or sc.startswith(f'{p}.') for p in own_prefixes))
         base_refs = sum(k == 'base' for _, _, _, k, _ in refs)
         reason = ('multiple indexed direct owners; base spelling is not consumer identity' if len(dsubs) != 1 else
-                  'external class/member references need a native rewrite proof' if non_base else
                   'additional indexed base uses; single-owner import/base coverage is unproved' if base_refs > len(dsubs) else
                   'existing indexed collapse preflight excludes this lead' if _single_consumer_preflight_incompatible(ctx, cls_rec, sole_child) else '')
         if reason:
@@ -1701,13 +1700,15 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         if wants_hoist:
             scls = [r for r in index.classes_by_fqn.values() if not norm_sub or matches_subtrees(index.relpath(index.module_source_path(r.owner_module)), norm_sub)]
             hfloor = -max(min_loc, 1)
-            for kind, min_m in ((MemberKind, 2), (MethodKind, 1)):
+            for kind, min_m in ((MemberKind, 4), (MethodKind, 1)):
                 grid = SharedDeclarations(index, kind, scls)
-                for blk, rstep in grid.chain_step_pairs([b for b in grid.blocks(min_m) if b.estimated_net_loc <= hfloor], limit=limit):
+                kfloor = min(hfloor, -16) if kind is MemberKind else hfloor
+                for blk, rstep in grid.chain_step_pairs([b for b in grid.blocks(min_m) if b.estimated_net_loc <= kfloor], limit=limit):
                     st = tuple(rstep)
                     if (fspecs := st[st.index('--from') + 1].split(',') if '--from' in st and st.index('--from') + 1 < len(st) else ()) and sum(sp not in dropped for sp in fspecs) < 2: continue
                     sv = st[0] if st else 'extract-mixin'
                     is_ad = sv == 'adopt-mixin'
+                    if not is_ad and blk.estimated_net_loc > -12: continue
                     _add(2, st, sv, blk.estimated_net_loc - (3 if is_ad else 0), 0 if is_ad else 1, 10 if is_ad else 0)
         for dm in (_find_dead_private_methods(ctx, norm_sub, dead_module_names=frozenset(d.module_name for d in dead_mods), excluded_specs=frozenset()) if 'delete-member' in allowed else ()):
             if f'{dm.file_path}:{dm.local_qualname}' not in dropped: _add(3, dm.step, 'delete-member', dm.estimated_net_loc, 0, 8)
