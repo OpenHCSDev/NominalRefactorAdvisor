@@ -1287,7 +1287,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         base_oh = (2 if not base.is_dataclass_class else 0) + new_attrs + meth_overhead + (0 if has_call_m else 1) + (4 if uses_df and not has_ex_reg else 0)
         overhead = len(cands) + base_oh + extra_body_lines
         est_net_loc = overhead - del_lines
-        max_allowed_net = 0 if len(cands) == 1 else (3 if len(cands) == 2 else min(14, 3 * len(cands)))
+        max_allowed_net = 2 if len(cands) == 1 else (5 if len(cands) == 2 else min(18, 3 * len(cands)))
         if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
@@ -1372,10 +1372,10 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
         cand_attrs = {m[0] for s in cands for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name') and m[0] not in {fn for fn, _, _ in s.dataclass_fields}}
         cand_meths = {m[0] for s in cands for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))}
         uses_state = any(bool(s.dataclass_fields) for s in cands) and not (len(cands) == len(dsubs) and len(cands) >= 2 and not base_has_fields and all(tuple(fn for fn, _, _ in s.dataclass_fields) == tuple(fn for fn, _, _ in cands[0].dataclass_fields) for s in cands))
-        base_oh = (1 if not base.is_dataclass_class else 1) + (1 if uses_state else 0) + len(cand_attrs - base_m_names) + sum(1 if mn in base_m_names else 2 for mn in cand_meths)
-        leaf_oh = sum(1 + sum(1 for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))) for s in cands)
+        base_oh = (1 if not base.is_dataclass_class else 0) + (1 if uses_state else 0) + len(cand_attrs - base_m_names) + sum(1 if mn in base_m_names else 2 for mn in cand_meths)
+        leaf_oh = len(cands)
         est_net_loc = base_oh + leaf_oh - del_lines
-        max_allowed_net = 0 if len(cands) == 1 else (3 if len(cands) == 2 else min(14, 3 * len(cands)))
+        max_allowed_net = 2 if len(cands) == 1 else (5 if len(cands) == 2 else min(18, 3 * len(cands)))
         if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
@@ -2178,24 +2178,6 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 if any(b in index.classes_by_fqn and any(b in other_ancs for j, other_ancs in enumerate(ancs_by_base) if j != i and c.resolved_bases[j] in index.classes_by_fqn) for i, b in enumerate(c.resolved_bases)):
                     seen_restated_files.add(abs_p)
                     _add(3, ('drop-restated-bases', abs_p, c.local_qualname), 'drop-restated-bases', -1, 0, 1)
-        emitted_mixin_bases: set[str] = set()
-        for sc in (_find_single_consumer_collapses(ctx, norm_sub)[0] if 'collapse-mixin' in allowed else ()):
-            if f'{sc.file_path}:{sc.local_qualname}' in dropped: continue
-            _add(1, sc.step, 'collapse-mixin', sc.estimated_net_loc, sc.net_classes, (10 if sc.extra['same_file'] else 0) + (6 if sc.extra['external_ref_count'] == 0 else 0))
-            dropped.add(f'{sc.file_path}:{sc.local_qualname}')
-            emitted_mixin_bases.add(sc.cls_fqn)
-        for ss in (_find_sole_subclass_collapses(ctx, norm_sub, already_emitted_bases=frozenset(emitted_mixin_bases)) if 'collapse-sole-subclass' in allowed else ()):
-            if f'{ss.file_path}:{ss.local_qualname}' in dropped: continue
-            _add(1, ss.step, 'collapse-sole-subclass', ss.estimated_net_loc, ss.net_classes, (10 if ss.extra['same_file'] else 0) + (4 if not ss.extra['base_called'] else 0))
-            dropped.add(f'{ss.file_path}:{ss.local_qualname}')
-        for nc in (_find_namespace_class_collapses(ctx, norm_sub) if 'collapse-namespace-class' in allowed else ()):
-            _add(1, nc.step, 'collapse-namespace-class', nc.estimated_net_loc, nc.net_classes, 12); dropped.add(f'{nc.file_path}:{nc.local_qualname}')
-        for sw in (_find_single_caller_wrapper_collapses(ctx, norm_sub) if 'collapse-single-caller-wrapper' in allowed else ()):
-            _add(1, sw.step, 'collapse-single-caller-wrapper', sw.estimated_net_loc, sw.net_classes, int(sw.extra['confidence_bonus'])); dropped.add(f'{sw.file_path}:{sw.local_qualname}')  # type: ignore[arg-type]
-        for wt in (_find_wrapper_tower_collapses(ctx, norm_sub) if 'collapse-wrapper-tower' in allowed else ()):
-            _add(1, wt.step, 'collapse-wrapper-tower', wt.estimated_net_loc, wt.net_classes, 15); dropped.update(wt.extra['deleted_class_specs'])  # type: ignore[arg-type]
-        for se in (_find_shadow_enum_strategy_collapses(index, norm_sub) if 'collapse-shadow-enum-strategy' in allowed else ()):
-            _add(1, se.step, 'collapse-shadow-enum-strategy', se.estimated_net_loc, se.net_classes, 15); dropped.update(se.extra['deleted_class_specs'])  # type: ignore[arg-type]
         for he in hollow_enums:
             if f'{he.file_path}:{he.local_qualname}' in dropped: continue
             _add(1, he.step, 'collapse-hollow-to-enum', he.estimated_net_loc, he.net_classes, 14); dropped.add(f'{he.file_path}:{he.local_qualname}'); dropped.update(he.extra['target_specs'])  # type: ignore[arg-type]
@@ -2225,6 +2207,26 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         for hc in (_find_hollow_subclass_collapses(ctx, norm_sub) if 'collapse-hollow-subclasses' in allowed else ()):
             if f'{hc.file_path}:{hc.local_qualname}' in dropped: continue
             _add(1, hc.step, 'collapse-hollow-subclasses', hc.estimated_net_loc, hc.net_classes, 12); dropped.update(hc.extra['target_specs'])  # type: ignore[arg-type]
+        emitted_mixin_bases: set[str] = set()
+        for sc in (_find_single_consumer_collapses(ctx, norm_sub)[0] if 'collapse-mixin' in allowed else ()):
+            if f'{sc.file_path}:{sc.local_qualname}' in dropped: continue
+            _add(1, sc.step, 'collapse-mixin', sc.estimated_net_loc, sc.net_classes, (10 if sc.extra['same_file'] else 0) + (6 if sc.extra['external_ref_count'] == 0 else 0))
+            dropped.add(f'{sc.file_path}:{sc.local_qualname}')
+            emitted_mixin_bases.add(sc.cls_fqn)
+        for ss in (_find_sole_subclass_collapses(ctx, norm_sub, already_emitted_bases=frozenset(emitted_mixin_bases)) if 'collapse-sole-subclass' in allowed else ()):
+            if f'{ss.file_path}:{ss.local_qualname}' in dropped: continue
+            _add(1, ss.step, 'collapse-sole-subclass', ss.estimated_net_loc, ss.net_classes, (10 if ss.extra['same_file'] else 0) + (4 if not ss.extra['base_called'] else 0))
+            dropped.add(f'{ss.file_path}:{ss.local_qualname}')
+        for nc in (_find_namespace_class_collapses(ctx, norm_sub) if 'collapse-namespace-class' in allowed else ()):
+            if f'{nc.file_path}:{nc.local_qualname}' in dropped: continue
+            _add(1, nc.step, 'collapse-namespace-class', nc.estimated_net_loc, nc.net_classes, 12); dropped.add(f'{nc.file_path}:{nc.local_qualname}')
+        for sw in (_find_single_caller_wrapper_collapses(ctx, norm_sub) if 'collapse-single-caller-wrapper' in allowed else ()):
+            if f'{sw.file_path}:{sw.local_qualname}' in dropped: continue
+            _add(1, sw.step, 'collapse-single-caller-wrapper', sw.estimated_net_loc, sw.net_classes, int(sw.extra['confidence_bonus'])); dropped.add(f'{sw.file_path}:{sw.local_qualname}')  # type: ignore[arg-type]
+        for wt in (_find_wrapper_tower_collapses(ctx, norm_sub) if 'collapse-wrapper-tower' in allowed else ()):
+            _add(1, wt.step, 'collapse-wrapper-tower', wt.estimated_net_loc, wt.net_classes, 15); dropped.update(wt.extra['deleted_class_specs'])  # type: ignore[arg-type]
+        for se in (_find_shadow_enum_strategy_collapses(index, norm_sub) if 'collapse-shadow-enum-strategy' in allowed else ()):
+            _add(1, se.step, 'collapse-shadow-enum-strategy', se.estimated_net_loc, se.net_classes, 15); dropped.update(se.extra['deleted_class_specs'])  # type: ignore[arg-type]
         for mc in (_find_method_to_classvar_collapses(ctx, norm_sub) if 'method-to-classvar' in allowed else ()):
             _add(1, mc.step, 'method-to-classvar', mc.estimated_net_loc, 0, 11)
         for esp in (_find_enum_switch_pushes(index, norm_sub) if 'push-enum-switch' in allowed else ()): _add(1, esp.step, 'push-enum-switch', esp.estimated_net_loc, 0, 10)
@@ -2261,7 +2263,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 _add(3, ('delete-member', str(index.module_source_path(cr.owner_module)), cr.local_qualname, zr.method), 'delete-member', -8, 0)
         for fw in (_find_pure_forwarders(ctx, norm_sub) if 'inline-forwarder' in allowed else ()): _add(4, fw.step, 'inline-forwarder', fw.estimated_net_loc, 0)
         cands.sort(key=lambda it: (it[2], it[3], -it[1], it[0], it[5]))
-        sel = sorted(limit.take(cands), key=lambda it: (it[0], -it[1], it[5]))
+        sel = sorted(limit.take(cands), key=lambda it: (it[0], it[3], -it[1], it[5]))
         breakdown = dict.fromkeys((*_ALL_CHAIN_VERBS, 'push-type-switch', 'collapse-converter-chain'), 0)
         steps: list[tuple[str, ...]] = []
         net_loc_tot = net_cls_tot = 0

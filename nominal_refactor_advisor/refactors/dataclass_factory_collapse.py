@@ -539,6 +539,8 @@ def _scan_and_rewrite_factory_leaf_refs(
     base_name: str,
     leaf_declared_names: Mapping[str, str] = (),  # type: ignore[assignment]
     leaf_const_attrs: Mapping[str, Mapping[str, str]] = (),  # type: ignore[assignment]
+    base_inherited_attrs: frozenset[str] = frozenset(),
+    leaf_own_attrs: Mapping[str, frozenset[str]] = (),  # type: ignore[assignment]
 ) -> tuple[dict[str, str], dict[str, list[_TextSpanEdit]], set[str]]:
     """Scan a module for references to collapsed factory leaves, tracking unsafe reasons and edits PER LEAF.
     - `Leaf(...)` constructor calls stay UNCHANGED (`Leaf = partial(Base, ...)` or `def Leaf(...): return Base(...)`).
@@ -627,6 +629,10 @@ def _scan_and_rewrite_factory_leaf_refs(
                             return
                         if leaf_const_attrs and node.attr in leaf_const_attrs.get(lname, ()):
                             spans_by_leaf[lname].append(_TextSpanEdit(node.lineno, node.col_offset, node.end_col_offset, leaf_const_attrs[lname][node.attr]))
+                            return
+                        if base_inherited_attrs and node.attr in base_inherited_attrs and node.attr not in leaf_own_attrs.get(lname, ()):
+                            base_imp_leaves.add(lname)
+                            spans_by_leaf[lname].append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(lname), base_name))
                             return
                     unsafe_by_leaf.setdefault(lname, f'Attribute read `{lname}.{node.attr}` at line {node.lineno} requires a class attribute, not a factory.')
                     return
@@ -915,7 +921,9 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             cand_ref_files.update(access_index.modules_by_mention.get(lname, ()))
         leaf_decl_names = {sp.simple_name: sp.declared_name for sp in specs if uses_df and sp.declared_name}
         leaf_lit_attrs: dict[str, dict[str, str]] = {}
+        leaf_own_attr_names: dict[str, frozenset[str]] = {}
         for sp in specs:
+            leaf_own_attr_names[sp.simple_name] = frozenset((*sp.class_attrs, *sp.trivial_methods, *sp.body_methods, *(f.name for f in sp.extra_fields)))
             lits: dict[str, str] = {}
             for ak, av in sp.class_attrs.items():
                 try:
@@ -925,6 +933,19 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 lits[ak] = av
             if lits:
                 leaf_lit_attrs[sp.simple_name] = lits
+        base_inherited_safe_attrs: set[str] = set()
+        for anc_n in mro_nodes:
+            for st in anc_n.body:
+                if isinstance(st, ast.FunctionDef):
+                    if any(_decorator_leaf_name(d) == 'staticmethod' for d in st.decorator_list):
+                        base_inherited_safe_attrs.add(st.name)
+                elif isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                    if not (isinstance(st.value, ast.Call) and _decorator_leaf_name(st.value.func) in ('classmethod', 'property')):
+                        base_inherited_safe_attrs.add(st.targets[0].id)
+                elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
+                    base_inherited_safe_attrs.add(st.target.id)
+        base_inherited_safe_attrs -= frozenset({'declared_name', '__slots__'})
+        frozen_base_safe_attrs = frozenset(base_inherited_safe_attrs)
         for fp_ref in sorted(cand_ref_files):
             parsed = parsed_by_path[fp_ref]
             tree_mod = parsed.syntax_index.module
@@ -936,7 +957,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if not active:
                 continue
             excl = frozenset(id(parsed.syntax_index.classes_by_line[sp.cls_obj.node.lineno]) for sp in active.values() if sp.cls_obj.file_path == parsed.file_path and sp.cls_obj.node.lineno in parsed.syntax_index.classes_by_line)
-            u_map, sp_by_leaf, bimp_leaves = _scan_and_rewrite_factory_leaf_refs(tree_mod, active_names=frozenset(active), excluded_class_ids=excl, base_name=base.facts.simple_name, leaf_declared_names=leaf_decl_names, leaf_const_attrs=leaf_lit_attrs)
+            u_map, sp_by_leaf, bimp_leaves = _scan_and_rewrite_factory_leaf_refs(tree_mod, active_names=frozenset(active), excluded_class_ids=excl, base_name=base.facts.simple_name, leaf_declared_names=leaf_decl_names, leaf_const_attrs=leaf_lit_attrs, base_inherited_attrs=frozen_base_safe_attrs, leaf_own_attrs=leaf_own_attr_names)
             for lname, ureason in u_map.items():
                 unsafe_leaf_reasons.setdefault(lname, f'`{parsed.file_path}`: {ureason}')
             if sp_by_leaf or bimp_leaves:
@@ -1583,7 +1604,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         # Assemble added fields on base
         added_fields: list[str] = [*hoisted_field_lines]
         if kw_added_fields:
-            if base_is_dc and not base_is_kw:
+            if base_is_dc and not _has_kw_only_sentinel(base.node) and not is_full_collapse:
                 added_fields.append(f'{body_indent}_: KW_ONLY\n')
                 needs_kw_only_imp = True
             added_fields.extend(kw_added_fields)
@@ -1608,14 +1629,14 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         base_raw_delta = sum(len(ls) - (e - s + 1) for s, e, ls in base_raw_spans) - (1 if only_stub and (added_fields or added_methods) else 0)
         base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(added_fields) + len(added_methods) + len(base_extra_imports) + extra_leaf_partial_imps + base_raw_delta
         net_est = base_added_lines_count + total_added_leaf_lines - total_deleted_leaf_lines
-        max_allowed_net = 0 if len(specs) == 1 else (3 if len(specs) == 2 else min(14, 3 * len(specs)))
+        max_allowed_net = 0 if len(specs) == 1 else (4 if len(specs) == 2 else min(16, 3 * len(specs)))
         if net_est > max_allowed_net:
             raise NeedsInput(f'collapsing {len(specs)} leaf(ves) of `{base.qualname}` to factories is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
 
         dc_dec_line = f'{base_indent}@dataclass(frozen=True, kw_only=True)\n' if target_base_frozen else f'{base_indent}@dataclass(kw_only=True)\n'
         if hoisted_field_lines or (needs_dataclass_imp and base_bare_ann_names):
             dc_dec_line = f'{base_indent}@dataclass(frozen=True)\n' if target_base_frozen else f'{base_indent}@dataclass\n'
-            if kw_added_fields and not base_is_kw and not needs_kw_only_imp:
+            if kw_added_fields and not _has_kw_only_sentinel(base.node) and not is_full_collapse and not needs_kw_only_imp:
                 added_fields.insert(len(hoisted_field_lines), f'{body_indent}_: KW_ONLY\n')
                 needs_kw_only_imp = True
                 if 'KW_ONLY' not in base_bindings.all_bound and 'from dataclasses import KW_ONLY' not in base_extra_imports:

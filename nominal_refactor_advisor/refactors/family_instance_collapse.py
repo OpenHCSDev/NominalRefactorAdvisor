@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.codemod_call_binding import _ModuleImportAndMentionFact
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -206,11 +207,10 @@ def _base_direct_classmethod_call_hit(
 
 def _fi_modules_by_mention(snapshot: CodemodSourceSnapshot) -> Mapping[str, tuple[str, ...]]:
     def _build() -> dict[str, tuple[str, ...]]:
-        ident_re = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
         by_tok: dict[str, list[str]] = defaultdict(list)
         for m in snapshot.parsed_modules:
             fp = m.file_path
-            for tok in set(ident_re.findall(m.source)):
+            for tok in m.fact(_ModuleImportAndMentionFact).mentioned_names:
                 by_tok[tok].append(fp)
         return {k: tuple(v) for k, v in by_tok.items()}
     return snapshot.retained_operation_derivation(('fi_modules_by_mention',), _build)
@@ -1277,7 +1277,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         base_raw_delta = sum(len(ls) - (e - s + 1) for s, e, ls in base_raw_spans) - (1 if only_stub and (added_fields or added_methods) else 0)
         base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(dual_class_lines) + 3 * len(anc_dual_extra_files) + len(added_fields) + len(added_methods) + len(root_added_lines) + len(base_extra_imports) + base_raw_delta
         net_est = base_added_lines_count + total_added_leaf_lines - total_deleted_leaf_lines
-        max_allowed_net = 0 if len(specs) == 1 else (3 if len(specs) == 2 else min(14, 3 * len(specs)))
+        max_allowed_net = 0 if len(specs) == 1 else (4 if len(specs) == 2 else min(16, 3 * len(specs)))
         if net_est > max_allowed_net:
             raise NeedsInput(f'collapsing {len(specs)} leaf(ves) of `{base.qualname}` to instances is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
 
