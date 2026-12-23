@@ -26,7 +26,7 @@ from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as 
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 6
 _MAX_BODY_METHOD_STMTS = 45
-_MAX_BODY_METHODS_PER_LEAF = 2
+_MAX_BODY_METHODS_PER_LEAF = 3
 _MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS = 2
 _DECLARED_FAMILY_STRIPPED_KEYWORDS: frozenset[str] = frozenset({'affix', 'declared_name', 'discovery_package'})
 _ENUM_BASES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})

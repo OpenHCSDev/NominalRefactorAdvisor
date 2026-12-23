@@ -73,8 +73,8 @@ _PARALLEL_CONCEPT_SUFFIXES = ('CliCommand', 'Command', 'Options', 'Result', 'Too
 _SUBSYSTEM_ROLLUP_KINDS = frozenset({'dto_overlap', 'converter_chain', 'motif', 'unrooted_contract', 'shared_members', 'collapse_hollow_to_enum', 'collapse_stateful_leaves_to_enum', 'collapse_family_to_instances', 'collapse_dataclass_leaves_to_factory', 'collapse_hollow_subclasses', 'collapse_mixin', 'collapse_phantom_abc', 'collapse_wrapper_tower', 'collapse_shadow_enum_strategy'})
 _DEFAULT_DEAD_MODULE_BUILD_HOOKS = frozenset({'hatch_build.py', 'setup.py', 'conftest.py'})
 _DEFAULT_DEAD_MODULE_NON_PROD_DIRS = frozenset({'docs', 'examples', 'benchmarks', 'tools'})
-_FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration', 'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-sole-subclass', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'collapse-family-to-instances', 'collapse-dataclass-leaves-to-factory', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain', 'method-to-classvar'})
-_ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset({'inline-forwarder', 'delete-member', 'adopt-mixin', 'extract-mixin'})
+_FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration', 'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-sole-subclass', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'collapse-family-to-instances', 'collapse-dataclass-leaves-to-factory', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain'})
+_ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset({'method-to-classvar', 'inline-forwarder', 'delete-member', 'adopt-mixin', 'extract-mixin'})
 _THIN_LEAF_MAX_LOC, _CLASS_DENSE_MIN_CLASSES, _CLASS_DENSE_MAX_AVG_LOC = 15, 25, 35.0
 _THIN_MODULE_MAX_LINES, _THIN_MODULE_MAX_SYMBOLS, _DEFAULT_FULL_MAX_MODULES = 120, 6, 400
 _PhaseT = TypeVar('_PhaseT')
@@ -1351,7 +1351,7 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
             # Fast O(1) skip if leaf is runtime type-tested (isinstance/issubclass/match)
             if s.fqn in type_tested_fqns: continue
             non_dunder_meths = [m[0] for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
-            if len(non_dunder_meths) > 2: continue
+            if len(non_dunder_meths) > 3: continue
             has_any_fields = bool(s.dataclass_fields) or any((ebr := index.classes_by_fqn.get(eb)) is not None and bool(ebr.dataclass_fields) for eb in s.resolved_bases if eb != base.fqn)
             if has_any_fields and not non_dunder_meths and (base_has_fields or len(dsubs) < 2): continue
             ssrc, snodes = _load_class_nodes_by_line(sp_abs, ast_cache)

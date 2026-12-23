@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_line_numbers, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, ParsedModuleSet
 from nominal_refactor_advisor.codemod_call_binding import _ModuleImportAndMentionFact
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -63,7 +63,7 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.semantic_match import base_simple_name, is_load_context, name_id
 
-_MAX_FACTORY_METHODS = 2
+_MAX_FACTORY_METHODS = 3
 _BLOCKED_BASE_NAMES: frozenset[str] = frozenset({
     'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum',
     'Exception', 'BaseException', 'Protocol', 'NamedTuple', 'TypedDict',
@@ -389,10 +389,88 @@ class _ScopedAttrRead:
     recv_ann_names: frozenset[str]
 
 
+@dataclass(frozen=True)
+class _ModuleScopedAttrFact(ParsedModuleFact):
+    reflective_literals: Mapping[str, tuple[tuple[int, str], ...]]
+    reads_by_attr: Mapping[str, tuple[_ScopedAttrRead, ...]]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleScopedAttrFact:
+        refl: dict[str, list[tuple[int, str]]] = defaultdict(list)
+        reads: dict[str, list[_ScopedAttrRead]] = defaultdict(list)
+        tree = module.syntax_index.module
+
+        def _ann_names(ann: ast.expr | None) -> frozenset[str]:
+            if ann is None:
+                return frozenset()
+            return frozenset(n.id for n in ast.walk(ann) if isinstance(n, ast.Name)) | frozenset(n.attr for n in ast.walk(ann) if isinstance(n, ast.Attribute))
+
+        def _walk(
+            node: ast.AST,
+            cls_id: int,
+            cls_decls: frozenset[str],
+            cls_bases: frozenset[str],
+            scope_mentions: frozenset[str],
+            var_anns: Mapping[str, frozenset[str]],
+        ) -> None:
+            match node:
+                case ast.ClassDef():
+                    cdecls = frozenset(
+                        (st.target.id for st in node.body if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name))
+                    ) | frozenset(
+                        (t.id for st in node.body if isinstance(st, ast.Assign) for t in st.targets if isinstance(t, ast.Name))
+                    )
+                    cbases = frozenset(base_simple_name(b) for b in node.bases)
+                    cid = id(node)
+                    for child in ast.iter_child_nodes(node):
+                        _walk(child, cid, cdecls, cbases, scope_mentions, var_anns)
+                    return
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    fn_mentions_set: set[str] = set()
+                    fn_anns: dict[str, frozenset[str]] = {}
+                    for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                        if arg.annotation is not None:
+                            fn_anns[arg.arg] = _ann_names(arg.annotation)
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.Name):
+                            fn_mentions_set.add(sub.id)
+                        elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name):
+                            fn_anns[sub.target.id] = _ann_names(sub.annotation)
+                    fn_mentions = frozenset(fn_mentions_set)
+                    for child in ast.iter_child_nodes(node):
+                        _walk(child, cls_id, cls_decls, cls_bases, fn_mentions, fn_anns)
+                    return
+                case ast.Call():
+                    fn = name_id(node.func)
+                    if fn in ('getattr', 'hasattr', 'setattr', 'delattr') and len(node.args) >= 2:
+                        if isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                            refl[node.args[1].value].append((node.lineno, fn))
+                case ast.Attribute():
+                    rname = node.value.id if isinstance(node.value, ast.Name) else (node.value.func.id if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) else '')
+                    is_self = isinstance(node.value, ast.Name) and node.value.id == 'self'
+                    reads[node.attr].append(_ScopedAttrRead(
+                        lineno=node.lineno,
+                        is_self=is_self,
+                        recv_name=rname,
+                        encl_cls_id=cls_id,
+                        encl_declares=node.attr in cls_decls,
+                        encl_bases=cls_bases,
+                        scope_mentions=scope_mentions,
+                        recv_ann_names=var_anns.get(rname, frozenset()),
+                    ))
+            for child in ast.iter_child_nodes(node):
+                _walk(child, cls_id, cls_decls, cls_bases, scope_mentions, var_anns)
+
+        top_mentions = frozenset(n.id for st in tree.body if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for n in ast.walk(st) if isinstance(n, ast.Name))
+        _walk(tree, -1, frozenset(), frozenset(), top_mentions, {})
+        return cls(
+            reflective_literals={k: tuple(v) for k, v in refl.items()},
+            reads_by_attr={k: tuple(v) for k, v in reads.items()},
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _PrivateFieldAccessIndex:
-    reflective_literals: Mapping[str, tuple[tuple[str, int, str], ...]]
-    reads_by_file_attr: Mapping[tuple[str, str], tuple[_ScopedAttrRead, ...]]
     modules_by_mention: Mapping[str, tuple[str, ...]]
 
     @classmethod
@@ -401,80 +479,12 @@ class _PrivateFieldAccessIndex:
 
     @classmethod
     def _build(cls, snapshot: CodemodSourceSnapshot) -> _PrivateFieldAccessIndex:
-        refl: dict[str, list[tuple[str, int, str]]] = defaultdict(list)
-        reads: dict[tuple[str, str], list[_ScopedAttrRead]] = defaultdict(list)
         by_mention: dict[str, list[str]] = defaultdict(list)
         for parsed in snapshot.parsed_modules:
             fp = parsed.file_path
             for nm in parsed.fact(_ModuleImportAndMentionFact).mentioned_names:
                 by_mention[nm].append(fp)
-            tree = parsed.syntax_index.module
-
-            def _ann_names(ann: ast.expr | None) -> frozenset[str]:
-                if ann is None:
-                    return frozenset()
-                return frozenset(n.id for n in ast.walk(ann) if isinstance(n, ast.Name)) | frozenset(n.attr for n in ast.walk(ann) if isinstance(n, ast.Attribute))
-
-            def _walk(
-                node: ast.AST,
-                cls_id: int,
-                cls_decls: frozenset[str],
-                cls_bases: frozenset[str],
-                scope_mentions: frozenset[str],
-                var_anns: Mapping[str, frozenset[str]],
-            ) -> None:
-                match node:
-                    case ast.ClassDef():
-                        cdecls = frozenset(
-                            (st.target.id for st in node.body if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name))
-                        ) | frozenset(
-                            (t.id for st in node.body if isinstance(st, ast.Assign) for t in st.targets if isinstance(t, ast.Name))
-                        )
-                        cbases = frozenset(base_simple_name(b) for b in node.bases)
-                        cid = id(node)
-                        for child in ast.iter_child_nodes(node):
-                            _walk(child, cid, cdecls, cbases, scope_mentions, var_anns)
-                        return
-                    case ast.FunctionDef() | ast.AsyncFunctionDef():
-                        fn_mentions = frozenset(n.id for n in ast.walk(node) if isinstance(n, ast.Name))
-                        fn_anns: dict[str, frozenset[str]] = {}
-                        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
-                            if arg.annotation is not None:
-                                fn_anns[arg.arg] = _ann_names(arg.annotation)
-                        for sub in ast.walk(node):
-                            if isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name):
-                                fn_anns[sub.target.id] = _ann_names(sub.annotation)
-                        for child in ast.iter_child_nodes(node):
-                            _walk(child, cls_id, cls_decls, cls_bases, fn_mentions, fn_anns)
-                        return
-                    case ast.Call():
-                        fn = name_id(node.func)
-                        if fn in ('getattr', 'hasattr', 'setattr', 'delattr') and len(node.args) >= 2:
-                            if isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
-                                refl[node.args[1].value].append((fp, node.lineno, fn))
-                    case ast.Attribute():
-                        rname = node.value.id if isinstance(node.value, ast.Name) else (node.value.func.id if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) else '')
-                        is_self = isinstance(node.value, ast.Name) and node.value.id == 'self'
-                        reads[(fp, node.attr)].append(_ScopedAttrRead(
-                            lineno=node.lineno,
-                            is_self=is_self,
-                            recv_name=rname,
-                            encl_cls_id=cls_id,
-                            encl_declares=node.attr in cls_decls,
-                            encl_bases=cls_bases,
-                            scope_mentions=scope_mentions,
-                            recv_ann_names=var_anns.get(rname, frozenset()),
-                        ))
-                for child in ast.iter_child_nodes(node):
-                    _walk(child, cls_id, cls_decls, cls_bases, scope_mentions, var_anns)
-
-            top_mentions = frozenset(n.id for st in tree.body if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for n in ast.walk(st) if isinstance(n, ast.Name))
-            _walk(tree, -1, frozenset(), frozenset(), top_mentions, {})
-        return cls(
-            reflective_literals={k: tuple(v) for k, v in refl.items()},
-            reads_by_file_attr={k: tuple(v) for k, v in reads.items()},
-            modules_by_mention={k: tuple(v) for k, v in by_mention.items()},
-        )
+        return cls(modules_by_mention={k: tuple(v) for k, v in by_mention.items()})
 
 
 def _private_field_external_read_reason(
@@ -487,7 +497,7 @@ def _private_field_external_read_reason(
     access_index: _PrivateFieldAccessIndex,
     parsed_by_path: Mapping[str, ParsedModule],
 ) -> str | None:
-    """Prove no external consumer reads `inst.<private_field>` outside `leaf_spec`'s own methods (O(1) via scoped snapshot index)."""
+    """Prove no external consumer reads `inst.<private_field>` outside `leaf_spec`'s own methods (lazy per-module fact)."""
     for anc_node in mro_nodes:
         for sub in ast.walk(anc_node):
             if isinstance(sub, ast.Attribute) and sub.attr in private_names and isinstance(sub.value, ast.Name) and sub.value.id in ('self', 'cls'):
@@ -500,26 +510,20 @@ def _private_field_external_read_reason(
     leaf_files = frozenset(access_index.modules_by_mention.get(leaf_name, ()))
     base_files = frozenset(access_index.modules_by_mention.get(base_simple, ()))
     relevant_files = leaf_files | base_files
-    for fname in private_names:
-        for rfp, rln, rfn in access_index.reflective_literals.get(fname, ()):
-            if rfp in relevant_files:
-                return f'`{rfp}:{rln}` accesses `{fname}` reflectively via `{rfn}`.'
     for fp in relevant_files:
+        fact = parsed_by_path[fp].fact(_ModuleScopedAttrFact)
         for fname in private_names:
-            for rd in access_index.reads_by_file_attr.get((fp, fname), ()):
+            for rln, rfn in fact.reflective_literals.get(fname, ()):
+                return f'`{fp}:{rln}` accesses `{fname}` reflectively via `{rfn}`.'
+            for rd in fact.reads_by_attr.get(fname, ()):
                 if rd.encl_cls_id == leaf_cls_id:
                     continue
-                # 1. `self.<fname>` inside another class: Base & ancestors were already checked in `mro_nodes`,
-                # and `Leaf` has 0 subclasses, so NO sibling or unrelated class can ever receive a `Leaf` as `self`!
                 if rd.is_self:
                     continue
-                # 2. Direct call `Leaf(...).<fname>`
                 if rd.recv_name == leaf_name:
                     return f'`{fp}:{rd.lineno}` reads `{leaf_name}(...).{fname}`; cannot keep private in `_state`.'
-                # 3. Receiver explicitly annotated with `Base` or `Leaf`
                 if base_simple in rd.recv_ann_names or leaf_name in rd.recv_ann_names:
                     return f'`{fp}:{rd.lineno}` reads `.{fname}` on `{base_simple}`-typed receiver `{rd.recv_name}`; cannot keep private in `_state`.'
-                # 4. Inside a function/module-top that mentions `Leaf` directly (skipping params annotated with unrelated types!)
                 if leaf_name in rd.scope_mentions:
                     if rd.recv_ann_names and base_simple not in rd.recv_ann_names and leaf_name not in rd.recv_ann_names:
                         continue
@@ -533,6 +537,8 @@ def _scan_and_rewrite_factory_leaf_refs(
     active_names: frozenset[str],
     excluded_class_ids: frozenset[int],
     base_name: str,
+    leaf_declared_names: Mapping[str, str] = (),  # type: ignore[assignment]
+    leaf_const_attrs: Mapping[str, Mapping[str, str]] = (),  # type: ignore[assignment]
 ) -> tuple[dict[str, str], dict[str, list[_TextSpanEdit]], set[str]]:
     """Scan a module for references to collapsed factory leaves, tracking unsafe reasons and edits PER LEAF.
     - `Leaf(...)` constructor calls stay UNCHANGED (`Leaf = partial(Base, ...)` or `def Leaf(...): return Base(...)`).
@@ -614,7 +620,15 @@ def _scan_and_rewrite_factory_leaf_refs(
                 visit_children(node, _visit)
             case ast.Attribute():
                 if isinstance(node.value, ast.Name) and node.value.id in active_names:
-                    unsafe_by_leaf.setdefault(node.value.id, f'Attribute read `{node.value.id}.{node.attr}` at line {node.lineno} requires a class attribute, not a factory.')
+                    lname = node.value.id
+                    if is_load_context(node.ctx) and node.end_col_offset is not None and node.lineno == node.end_lineno:
+                        if node.attr == 'declared_name' and leaf_declared_names and lname in leaf_declared_names:
+                            spans_by_leaf[lname].append(_TextSpanEdit(node.lineno, node.col_offset, node.end_col_offset, repr(leaf_declared_names[lname])))
+                            return
+                        if leaf_const_attrs and node.attr in leaf_const_attrs.get(lname, ()):
+                            spans_by_leaf[lname].append(_TextSpanEdit(node.lineno, node.col_offset, node.end_col_offset, leaf_const_attrs[lname][node.attr]))
+                            return
+                    unsafe_by_leaf.setdefault(lname, f'Attribute read `{lname}.{node.attr}` at line {node.lineno} requires a class attribute, not a factory.')
                     return
                 visit_children(node, _visit)
             case ast.Name():
@@ -899,6 +913,18 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         cand_ref_files = {base.file_path, *(sp.cls_obj.file_path for sp in specs)}
         for lname in all_leaf_names:
             cand_ref_files.update(access_index.modules_by_mention.get(lname, ()))
+        leaf_decl_names = {sp.simple_name: sp.declared_name for sp in specs if uses_df and sp.declared_name}
+        leaf_lit_attrs: dict[str, dict[str, str]] = {}
+        for sp in specs:
+            lits: dict[str, str] = {}
+            for ak, av in sp.class_attrs.items():
+                try:
+                    ast.literal_eval(av)
+                except (ValueError, SyntaxError):
+                    continue
+                lits[ak] = av
+            if lits:
+                leaf_lit_attrs[sp.simple_name] = lits
         for fp_ref in sorted(cand_ref_files):
             parsed = parsed_by_path[fp_ref]
             tree_mod = parsed.syntax_index.module
@@ -910,7 +936,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if not active:
                 continue
             excl = frozenset(id(parsed.syntax_index.classes_by_line[sp.cls_obj.node.lineno]) for sp in active.values() if sp.cls_obj.file_path == parsed.file_path and sp.cls_obj.node.lineno in parsed.syntax_index.classes_by_line)
-            u_map, sp_by_leaf, bimp_leaves = _scan_and_rewrite_factory_leaf_refs(tree_mod, active_names=frozenset(active), excluded_class_ids=excl, base_name=base.facts.simple_name)
+            u_map, sp_by_leaf, bimp_leaves = _scan_and_rewrite_factory_leaf_refs(tree_mod, active_names=frozenset(active), excluded_class_ids=excl, base_name=base.facts.simple_name, leaf_declared_names=leaf_decl_names, leaf_const_attrs=leaf_lit_attrs)
             for lname, ureason in u_map.items():
                 unsafe_leaf_reasons.setdefault(lname, f'`{parsed.file_path}`: {ureason}')
             if sp_by_leaf or bimp_leaves:
