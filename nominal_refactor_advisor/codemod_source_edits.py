@@ -616,7 +616,7 @@ class SourceNodeSpan:
     @property
     def start_line(self): return self.decorator_policy.start_line(self.node)
     @property
-    def end_line(self): return self._fn_end_line(self)
+    def end_line(self): return self._fn_end_line(self) if self._fn_end_line is not None else (self.node.end_lineno or self.node.lineno)
     @property
     def line_span(self): return SourceLineSpan(start_line=self.start_line, end_line=self.end_line)
 def ExtendedNodeSpan(node, decorator_policy=Exclude, *, through: ast.stmt) -> SourceNodeSpan: return SourceNodeSpan(node=node, decorator_policy=decorator_policy, _state=(through,), _fn_end_line=lambda self: self._state[0].end_lineno or self._state[0].lineno)

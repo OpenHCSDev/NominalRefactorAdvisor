@@ -540,7 +540,19 @@ def _synthesize_base_parameterization_edits(*, snapshot: CodemodSourceSnapshot, 
 
 
 def _node_accesses_subclasses_dunder(node: ast.AST) -> bool:
-    return any(a.attr == '__subclasses__' for a in iter_ast_nodes(node, ast.Attribute))
+    bool_only_attr_ids: set[int] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, (ast.If, ast.IfExp)):
+            test = sub.test
+            if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                test = test.operand
+            if isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute) and test.func.attr == '__subclasses__' and not test.args and not test.keywords:
+                bool_only_attr_ids.add(id(test.func))
+        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'bool' and len(sub.args) == 1:
+            arg0 = sub.args[0]
+            if isinstance(arg0, ast.Call) and isinstance(arg0.func, ast.Attribute) and arg0.func.attr == '__subclasses__' and not arg0.args and not arg0.keywords:
+                bool_only_attr_ids.add(id(arg0.func))
+    return any(a.attr == '__subclasses__' and id(a) not in bool_only_attr_ids for a in iter_ast_nodes(node, ast.Attribute))
 
 
 def _module_calls_subclasses_on_names(tree: ast.AST, target_names: frozenset[str]) -> int:

@@ -206,8 +206,17 @@ def _bindings_for_parsed_module(parsed: object, module_name: str, file_path: str
 
 
 def _import_insertion_line(tree: ast.Module, import_nodes: list[ast.Import | ast.ImportFrom], skip_lines: frozenset[int]) -> int:
-    cands = [n.end_lineno or n.lineno for n in import_nodes if not any(ln in skip_lines for ln in range(n.lineno, (n.end_lineno or n.lineno) + 1))]
-    return max(cands) if cands else (tree.body[0].end_lineno or tree.body[0].lineno) if tree.body and _is_string_expr_stmt(tree.body[0]) else 0
+    header_end = 0
+    for idx, stmt in enumerate(tree.body):
+        if idx == 0 and _is_string_expr_stmt(stmt):
+            header_end = stmt.end_lineno or stmt.lineno
+            continue
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            if not any(ln in skip_lines for ln in range(stmt.lineno, (stmt.end_lineno or stmt.lineno) + 1)):
+                header_end = stmt.end_lineno or stmt.lineno
+            continue
+        break
+    return header_end
 
 
 def _coalesce_import_lines(new_lines: Sequence[str]) -> tuple[str, ...]:

@@ -349,6 +349,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         has_existing_register = False
         has_existing_call = False
         has_dc_in_mro = False
+        registered_sources_anc: OverlapClass | None = None
 
         subclasses_dunder_ancs: list[str] = []
         for sym in linearized_mro:
@@ -370,14 +371,17 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     has_dc_in_mro = True
                 if '__call__' in anc_facts.method_names:
                     has_existing_call = True
-                if 'register_kind' in anc_facts.method_names:
+                anc_body_assign_names = {t.id for st_d in anc_cls.node.body if isinstance(st_d, ast.Assign) for t in st_d.targets if isinstance(t, ast.Name)} | {st_d.target.id for st_d in anc_cls.node.body if isinstance(st_d, ast.AnnAssign) and isinstance(st_d.target, ast.Name)}
+                if 'register_kind' in anc_facts.method_names or 'register_kind' in anc_body_assign_names:
                     has_register_kind = True
                     has_existing_register = True
-                elif 'register_instance' in anc_facts.method_names:
+                elif 'register_instance' in anc_facts.method_names or 'register_instance' in anc_body_assign_names:
                     has_register_instance = True
                     has_existing_register = True
-                elif 'register' in anc_facts.method_names:
+                elif 'register' in anc_facts.method_names or 'register' in anc_body_assign_names:
                     has_existing_register = True
+                if ('registered_sources' in anc_facts.method_names or 'registered_sources' in anc_body_assign_names) and '_declarations' in anc_body_assign_names:
+                    registered_sources_anc = anc_cls
                 for hook in ('__init__', '__new__'):
                     if hook in anc_facts.method_names:
                         raise NeedsInput(f'`{anc_facts.qualname}.{hook}` defines a custom constructor; cannot convert `{base.qualname}` leaves to dataclass instances.', NeededInput.PROOF)
@@ -418,10 +422,15 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                             uses_df = True
 
         uses_autoreg = (ar_root_cls is not None and bool(ar_registry_key) and not uses_df and not has_register_kind)
-        if subclasses_dunder_ancs and not has_register_kind and not has_existing_register:
+        has_mastery_guarded = any(s.rsplit('.', 1)[-1] == 'MasteryGuarded' for s in linearized_mro)
+        uses_reg_sources = (
+            registered_sources_anc is not None
+            and not has_existing_register
+        )
+        if subclasses_dunder_ancs and not has_register_kind and not has_existing_register and not uses_reg_sources:
             raise NeedsInput(f'`{subclasses_dunder_ancs[0]}` calls `.__subclasses__()`; collapsing leaves to instances would break discovery.', NeededInput.PROOF)
 
-        if not (uses_df or has_existing_register or uses_autoreg):
+        if not (uses_df or has_existing_register or uses_autoreg or uses_reg_sources):
             if (reg_ref := _registered_family_refusal_reason(snapshot, base, allow_declared_family=True, allow_value_family=True)):
                 raise NeedsInput(reg_ref, NeededInput.SOURCE_CHANGE)
         if (open_ref := _open_extension_ancestor_refusal_reason(snapshot, base)):
@@ -474,7 +483,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             if (sr := _string_import_refusal_reason(snapshot, leaf_parsed.module_name, leaf.facts.simple_name)):
                 last_leaf_err = sr
                 continue
-            extracted = _is_callable_leaf_body_ok(leaf.node, leaf_parsed.source, base.facts.simple_name, uses_df=uses_df or has_existing_register or uses_autoreg, allow_extra_caps=allow_extra_caps)
+            extracted = _is_callable_leaf_body_ok(leaf.node, leaf_parsed.source, base.facts.simple_name, uses_df=uses_df or has_existing_register or uses_autoreg or uses_reg_sources, allow_extra_caps=allow_extra_caps)
             if extracted is None:
                 last_leaf_err = f'Leaf `{leaf.qualname}` is not a pure-data / 1-3 method leaf.'
                 continue
@@ -658,9 +667,27 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         for aname in attr_order:
             if aname in base_fn_by_name or aname in seen_concrete_mro or aname in unimpl_abstract:
                 raise NeedsInput(f'`{base.qualname}.{aname}` is already declared as a method/property; cannot inject a colliding dataclass field.', NeededInput.PROOF)
+        reused_fn_methods: dict[str, tuple[bool, bool]] = {}
         for mname in (*triv_only_order, *body_order):
             if f'_fn_{mname}' in existing_param_names:
-                raise NeedsInput(f'`{base.qualname}` already declares `_fn_{mname}` from an earlier collapse; skip re-dispatching `{mname}`.', NeededInput.PROOF)
+                bfn_ex = base_fn_by_name.get(mname)
+                found_ex = False
+                called_ex = False
+                recv_ex = False
+                if bfn_ex is not None and bfn_ex.args.args:
+                    r_ex = bfn_ex.args.args[0].arg
+                    sl_ex = f'_fn_{mname}'
+                    for sub_ex in ast.walk(bfn_ex):
+                        if isinstance(sub_ex, ast.Call) and isinstance(sub_ex.func, ast.Attribute) and sub_ex.func.attr == sl_ex and isinstance(sub_ex.func.value, ast.Name) and sub_ex.func.value.id == r_ex:
+                            found_ex = True
+                            called_ex = True
+                            if sub_ex.args and isinstance(sub_ex.args[0], ast.Name) and sub_ex.args[0].id == r_ex:
+                                recv_ex = True
+                        elif isinstance(sub_ex, ast.Attribute) and sub_ex.attr == sl_ex and isinstance(sub_ex.value, ast.Name) and sub_ex.value.id == r_ex:
+                            found_ex = True
+                if not found_ex or (mname in body_order and (not called_ex or not recv_ex)):
+                    raise NeedsInput(f'`{base.qualname}` already declares `_fn_{mname}` from an earlier collapse; skip re-dispatching `{mname}`.', NeededInput.PROOF)
+                reused_fn_methods[mname] = (called_ex, recv_ex)
         for mname in triv_only_order:
             defining = [sp.trivial_methods[mname] for sp in specs if mname in sp.trivial_methods]
             first_d = defining[0]
@@ -680,9 +707,15 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             if (bfn is not None and any(_decorator_leaf_name(d) == 'classmethod' for d in bfn.decorator_list)) or (blam is not None and blam[2] == 'classmethod'):
                 cm_triv_names.append(mname)
             any_recv = any(d.uses_recv for d in defining) or triv_variadic
-            rep = merge_base_method_signature(bfn, first_d, base_parsed.source, force_uses_recv=any_recv) if (bfn is not None and not triv_variadic) else replace(first_d, uses_recv=any_recv)
             refs_sibling_leaf = any(isinstance(sub, ast.Name) and sub.id in surviving_names for d in defining for sub in ast.walk(d.return_expr_node))
             all_const_t = False if (triv_variadic or refs_sibling_leaf) else all(d.is_constant_value and not (isinstance(d.return_expr_node, ast.Constant) and d.return_expr_node.value is None) for d in defining)
+            if (reused_i := reused_fn_methods.get(mname)) is not None:
+                c_r, rv_r = reused_i
+                if not c_r and not all_const_t:
+                    raise NeedsInput(f'`{base.qualname}` already declares constant `_fn_{mname}`; cannot pass callable leaf override.', NeededInput.PROOF)
+                all_const_t = not c_r
+                any_recv = rv_r
+            rep = merge_base_method_signature(bfn, first_d, base_parsed.source, force_uses_recv=any_recv) if (bfn is not None and not triv_variadic) else replace(first_d, uses_recv=any_recv)
             triv_meta[mname] = (rep, all_def_t and not base_is_concrete_t and mname not in anc_concrete_methods, all_const_t, triv_variadic)
 
         body_meta: dict[str, tuple[_BodyMethodDecl, bool, ast.FunctionDef | None, bool]] = {}
@@ -744,7 +777,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 key_a = (anc_cls_chk.symbol, an_a)
                 if key_a in anc_seen_keys:
                     continue
-                if any(isinstance(sub_a, ast.Attribute) and isinstance(sub_a.value, ast.Name) and sub_a.value.id == cp_a and sub_a.attr in collapsed_attr_names for sub_a in ast.walk(walk_a)):
+                if any(isinstance(sub_a, ast.Attribute) and isinstance(sub_a.value, ast.Name) and sub_a.value.id == cp_a and sub_a.attr in collapsed_attr_names for sub_a in ast.walk(walk_a)) or (uses_reg_sources and an_a in ('row_sources', 'derived_sources', 'source_tags', 'source_tag', 'context_turns_first_try_row_sources', 'source_prerequisites', 'probe_choice_readout')):
                     anc_seen_keys.add(key_a)
                     anc_cm_to_dual.append((anc_cls_chk, an_a, st_a))
                     collapsed_attr_names.add(an_a)
@@ -775,9 +808,9 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                                 changed = True
         all_demoted_cm_names = frozenset(demoted_set)
         needs_dual_method = False
+        base_is_concrete_df = uses_df and not base.facts.is_abstract and not any(kw.arg == 'declared_name' and isinstance(kw.value, ast.Constant) and kw.value.value is None for kw in base.node.keywords)
         if all_demoted_cm_names:
             direct_hit = _base_direct_classmethod_call_hit(snapshot, base.facts.simple_name, base.file_path, id(base.node), all_demoted_cm_names)
-            base_is_concrete_df = uses_df and not base.facts.is_abstract and not any(kw.arg == 'declared_name' and isinstance(kw.value, ast.Constant) and kw.value.value is None for kw in base.node.keywords)
             if not is_full_collapse or direct_hit is not None or base_is_concrete_df or has_df_root_anc:
                 needs_dual_method = True
 
@@ -960,7 +993,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 added_fields.append(f_line)
 
         for mname in (*triv_only_order, *body_order):
-            added_fields.append(f'{body_indent}_fn_{mname}: object = None\n')
+            if mname not in reused_fn_methods:
+                added_fields.append(f'{body_indent}_fn_{mname}: object = None\n')
 
         added_methods: list[str] = []
         def _lambda_fallback_call(lam_node: ast.Lambda, recv_name: str, arg_exprs: str) -> str:
@@ -1024,6 +1058,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                         raise NeedsInput(f'Leaf `{sp.cls_obj.qualname}.{bd_s.name}` calls `super().{sa}` which is not resolved on `{base.qualname}` MRO.', NeededInput.PROOF)
 
         for mname in triv_only_order:
+            if mname in reused_fn_methods:
+                continue
             meta, all_def, all_const, is_var_t = triv_meta[mname]
             ret_ann = _safe_ret_ann(meta.return_type_src)
             prefix = '' if meta.is_void_expr else 'return '
@@ -1032,7 +1068,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             bfn_concrete = bfn if (bfn is not None and not _fn_is_abstract(bfn)) else None
             is_dual_t = needs_dual_method and mname in cm_triv_names_set
             dual_dec_t = (f'{body_indent}@_DualMethod\n',) if is_dual_t else ()
-            all_def_eff = all_def and is_full_collapse
+            all_def_eff = all_def and ((is_full_collapse and not base_is_concrete_df) or mname in unimpl_abstract)
             super_parts_t = ['*args', '**kwargs'] if is_var_t else [*meta.param_names, *(f'*{meta.sig_params_src.split("*", 1)[1].split(",", 1)[0].split(":", 1)[0].strip()}' for _ in (1,) if meta.has_vararg), *(f'{k}={k}' for k in meta.kwonly_names), *(f'**{meta.sig_params_src.rsplit("**", 1)[1].split(":", 1)[0].strip()}' for _ in (1,) if meta.has_kwarg)]
             super_args_t = ', '.join(super_parts_t)
             if meta.kind == 'property':
@@ -1099,12 +1135,14 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 added_methods.extend(mlines)
 
         for mname in body_order:
+            if mname in reused_fn_methods:
+                continue
             bmeta, all_def_b, bfn_default, is_var_b = body_meta[mname]
             blam_b = base_lambda_by_name.get(mname)
             ret_ann = _safe_ret_ann(bmeta.return_type_src)
             is_dual_b = needs_dual_method and mname in cm_triv_names_set
             dual_dec_b = (f'{body_indent}@_DualMethod\n',) if is_dual_b else ()
-            all_def_b_eff = all_def_b and is_full_collapse
+            all_def_b_eff = all_def_b and ((is_full_collapse and not base_is_concrete_df) or mname in unimpl_abstract)
             bfn_any = base_fn_by_name.get(mname)
             if bmeta.kind == 'property':
                 recv_b = bfn_any.args.args[0].arg if (bfn_any is not None and bfn_any.args.args) else 'self'
@@ -1195,8 +1233,12 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         if has_synth_caps and '_spec_capabilities' not in existing_param_names:
             added_fields.append(f'{body_indent}_spec_capabilities: tuple[type, ...] = ()\n')
 
-        reg_method = 'register_instance' if (has_register_instance or (uses_df and not has_existing_register) or (uses_autoreg and not has_existing_register)) else 'register'
+        reg_method = 'register_instance' if (has_register_instance or (uses_df and not has_existing_register) or (uses_autoreg and not has_existing_register) or uses_reg_sources) else 'register'
         root_added_lines: list[str] = []
+        if uses_reg_sources and not uses_df:
+            added_fields.append(f'{body_indent}_registered_instances = []\n')
+            added_methods.append(f"{body_indent}register_instance = classmethod(lambda cls, m: (cls._declarations.__setitem__(0, cls._declarations[0] + 1), cls.__dict__['_registered_instances'].append(m), m)[2])\n")
+            added_methods.append(f"{body_indent}registered_sources = classmethod(lambda cls: tuple(cls.__dict__.get('_registered_instances', ())))\n")
         if uses_autoreg and not has_existing_register and ar_root_cls is not None:
             NeedsInput.fail_if(ar_registry_key not in attr_order and ar_registry_key not in existing_param_names, f'`{base.qualname}` leaves do not define registry key `{ar_registry_key}`.', NeededInput.PROOF)
             ar_is_root = ar_root_cls.symbol != base.symbol
@@ -1215,7 +1257,11 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             target_fields.append(f'{ro_indent}_registered_instances = []\n')
             if reg_owner_is_root and has_synth_caps:
                 target_fields.append(f'{ro_indent}_spec_capabilities = ()\n')
-            target_methods.append(f"{ro_indent}register_instance = classmethod(lambda cls, name, m: (object.__setattr__(m, 'declared_name', name), {ro_name}._registered_instances.append(m), m)[2])\n")
+            if uses_reg_sources:
+                target_methods.append(f"{ro_indent}register_instance = classmethod(lambda cls, name, m: (object.__setattr__(m, 'declared_name', name), cls._declarations.__setitem__(0, cls._declarations[0] + 1), {ro_name}._registered_instances.append(m), m)[3])\n")
+                target_methods.append(f"{ro_indent}registered_sources = classmethod(lambda cls: tuple(m for m in {ro_name}._registered_instances if type(m) is cls))\n")
+            else:
+                target_methods.append(f"{ro_indent}register_instance = classmethod(lambda cls, name, m: (object.__setattr__(m, 'declared_name', name), {ro_name}._registered_instances.append(m), m)[2])\n")
             if 'members_with' not in reg_owner_fn_by_name and (not used_df_apis or (used_df_apis & frozenset({'members_with', 'members', 'names', 'member_names', 'declared_names', 'by_name', 'decode', 'member_selected', 'external_names', 'assessment_for'}))):
                 cap_pred = '(isinstance(m, cap) or any(issubclass(c, cap) for c in m._spec_capabilities))' if has_synth_caps else 'isinstance(m, cap)'
                 target_methods.append(f'{ro_indent}members_with = classmethod(lambda cls, cap: (*super({ro_name}, cls).members_with(cap), *(m for m in {ro_name}._registered_instances if isinstance(m, cls) and {cap_pred})))\n')
@@ -1357,9 +1403,9 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     caps_src = f'({sp.extra_marker_bases[0]},)' if len(sp.extra_marker_bases) == 1 else f"({', '.join(sp.extra_marker_bases)})"
                     rk_args.append(f'capabilities={caps_src}')
                 rhs = f"{base_name}.register_kind({', '.join(rk_args)})"
-            elif has_register_instance or (uses_df and not has_existing_register):
+            elif (has_register_instance and uses_df) or (uses_df and not has_existing_register):
                 rhs = f'{base_name}.register_instance({sp.declared_name!r}, {ctor_expr})'
-            elif uses_autoreg:
+            elif has_register_instance or uses_autoreg or uses_reg_sources:
                 rhs = f'{base_name}.register_instance({ctor_expr})'
             else:
                 rhs = f'{base_name}.{reg_method}({ctor_expr})' if has_existing_register else ctor_expr
@@ -1524,7 +1570,22 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                         break
             elif isinstance(st_a, ast.Assign) and isinstance(st_a.value, ast.Call) and st_a.value.args:
                 inner_src = ast.get_source_segment(anc_parsed_f.source, st_a.value.args[0]) or ast.unparse(st_a.value.args[0])
-                anc_raw_spans[anc_cls_chk.file_path].append((st_a.lineno, st_a.end_lineno or st_a.lineno, (f'{" " * st_a.col_offset}{an_a} = _DualMethod({inner_src})\n',)))
+                if st_a.lineno == anc_cls_chk.node.lineno and (st_a.end_lineno or st_a.lineno) == st_a.lineno and st_a.end_col_offset is not None:
+                    orig_line = anc_parsed_f.source.splitlines()[st_a.lineno - 1]
+                    patched = f'{orig_line[:st_a.col_offset]}{an_a} = _DualMethod({inner_src}){orig_line[st_a.end_col_offset:]}\n'
+                    anc_raw_spans[anc_cls_chk.file_path].append((st_a.lineno, st_a.lineno, (patched,)))
+                else:
+                    anc_raw_spans[anc_cls_chk.file_path].append((st_a.lineno, st_a.end_lineno or st_a.lineno, (f'{" " * st_a.col_offset}{an_a} = _DualMethod({inner_src})\n',)))
+        if uses_reg_sources and has_mastery_guarded and registered_sources_anc is not None:
+            rs_parsed = parsed_by_path[registered_sources_anc.file_path]
+            cm_fn = next((st for st in registered_sources_anc.node.body if isinstance(st, ast.FunctionDef) and st.name == 'concrete_members'), None)
+            if cm_fn is not None:
+                cm_src = ast.get_source_segment(rs_parsed.source, cm_fn) or ''
+                if 'registered_sources' not in cm_src:
+                    cm_ind = ' ' * cm_fn.col_offset
+                    cm_ret = f' -> {ast.unparse(cm_fn.returns)}' if cm_fn.returns is not None else ''
+                    cm_line = f'{cm_ind}def concrete_members({ast.unparse(cm_fn.args)}){cm_ret}: return tuple(member for sub in cls._subclass_tree() for member in ((sub,) if sub.is_concrete_source_member() else sub.registered_sources()))\n'
+                    anc_raw_spans[registered_sources_anc.file_path].append((cm_fn.lineno, cm_fn.end_lineno or cm_fn.lineno, (cm_line,)))
         for anc_fp in anc_dual_extra_files:
             ap = parsed_by_path[anc_fp]
             ab = leaf_bindings_cache[anc_fp]

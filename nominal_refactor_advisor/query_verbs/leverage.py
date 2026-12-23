@@ -1237,10 +1237,11 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         has_reg_kind = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == 'register_kind' and m[5] for m in a.members) for af in bmro)
         uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
         has_ar = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__registry_key__' for m in a.members) for af in bmro)
+        has_reg_src = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == 'registered_sources' for m in a.members) for af in bmro)
         if blocked and (has_vf or has_ar or uses_df):
             excl = _HOLLOW_ENUM_EXCLUDED_BASES - ({'ValueFamily', 'WireValue'} if has_vf else set()) - ({'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry'} if has_ar else set())
             blocked = any(af.rsplit('.', 1)[-1] in excl for af in bmro)
-        if blocked or (not has_reg_kind and (base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers)): continue
+        if blocked or (not has_reg_kind and not has_reg_src and (base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers)): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and (not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members)) for af in bmro): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and a.is_dataclass_class and any(not dt for _, _, dt in a.dataclass_fields) for af in bmro): continue
         has_ex_reg = has_reg_kind or has_vf or any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] in ('register', 'register_instance') and m[5] for m in a.members) for af in bmro)
@@ -1273,7 +1274,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
             if bad_extra: continue
             ssrc, snodes = _load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache)
             if (sn := snodes.get(s.start_line)) is None: continue
-            if is_family_instance_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df or has_ex_reg, allow_extra_caps=allow_extra_caps):
+            if is_family_instance_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df or has_ex_reg or has_reg_src, allow_extra_caps=allow_extra_caps):
                 cands.append(s)
         if not cands: continue
         del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in cands)
