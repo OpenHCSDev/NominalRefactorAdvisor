@@ -41,9 +41,8 @@ def _upper_snake(name: str) -> str:
 
 def _is_pure_constant_expr(node: ast.expr) -> bool:
     for sub in ast.walk(node):
-        if isinstance(sub, (ast.Yield, ast.YieldFrom, ast.Await, ast.NamedExpr)): return False
+        if isinstance(sub, (ast.Yield, ast.YieldFrom, ast.Await, ast.NamedExpr, ast.Call, ast.List, ast.Dict, ast.Set, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)): return False
         if isinstance(sub, ast.Name) and sub.id in ('self', 'cls'): return False
-        if isinstance(sub, ast.Call) and name_id(sub.func) == 'super': return False
     return True
 
 @dataclass(frozen=True, slots=True)

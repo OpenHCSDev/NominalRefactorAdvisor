@@ -331,17 +331,17 @@ def _rewrite_self_field_reads_in_body(
         idx_l = ln_no - s_ln
         if not (0 <= idx_l < len(patched_lines)):
             return None
-        line_txt = patched_lines[idx_l]
+        line_bytes = patched_lines[idx_l].encode('utf-8')
         for c_s, c_e, rep in sorted(spans, key=lambda t: (t[0], t[1]), reverse=True):
-            line_txt = f'{line_txt[:c_s]}{rep}{line_txt[c_e:]}'
-        patched_lines[idx_l] = line_txt
+            line_bytes = line_bytes[:c_s] + rep.encode('utf-8') + line_bytes[c_e:]
+        patched_lines[idx_l] = line_bytes.decode('utf-8')
 
     if s_ln == e_ln and ':' in patched_lines[0] and stmts[0].col_offset > 0:
-        # Handle single-line `def foo(self): return self.x`
-        raw_orig = source_lines[s_ln - 1]
-        colon_pos = raw_orig.find(':')
+        # Handle single-line `def foo(self): return self.x` (col_offset is UTF-8 byte offset)
+        raw_orig_b = source_lines[s_ln - 1].encode('utf-8')
+        colon_pos = raw_orig_b.find(b':')
         if colon_pos >= 0 and stmts[0].col_offset > colon_pos:
-            tail_orig = patched_lines[0][stmts[0].col_offset:].strip()
+            tail_orig = patched_lines[0].encode('utf-8')[stmts[0].col_offset:].decode('utf-8').strip()
             return (tail_orig,) if tail_orig else None
     indents = [len(ln) - len(ln.lstrip(' ')) for ln in patched_lines if ln.strip()]
     if not indents:
@@ -1161,7 +1161,9 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 return (d.kind == 'property', len(d.param_names), d.kwonly_names, d.has_vararg, d.has_kwarg, d.is_void_expr)
             is_var_t = first_d.kind != 'property' and any(_tkey(d) != _tkey(first_d) for d in decls)
             all_def = len(decls) == len(specs)
-            all_const = (False if is_var_t else all(d.is_constant_value for d in decls))
+            surv_names = frozenset(sp.simple_name for sp in specs)
+            refs_sib = any(isinstance(sub, ast.Name) and sub.id in surv_names for d in decls for sub in ast.walk(d.return_expr_node))
+            all_const = (False if (is_var_t or refs_sib) else all(d.is_constant_value for d in decls))
             bfn = base_fn_by_name.get(mname)
             base_is_concrete = bfn is not None and not _fn_is_abstract(bfn)
             if not all_def and not base_is_concrete and mname not in anc_concrete_methods and mname in unimpl_abstract:
@@ -1344,10 +1346,37 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if f'_fn_{mname}' not in existing_param_names:
                 kw_added_fields.append(f'{body_indent}_fn_{mname}: object = None\n')
 
+        def _safe_ret_ann(raw_ret: str) -> str:
+            if not raw_ret:
+                return ''
+            try:
+                ret_ast = ast.parse(raw_ret, mode='eval')
+            except SyntaxError:
+                return ''
+            if any(isinstance(n, ast.Name) and n.id not in _BUILTINS_OK and n.id not in base_bindings.all_bound and n.id != base.facts.simple_name for n in ast.walk(ret_ast)):
+                return ''
+            return f' -> {raw_ret}'
+
+        def _safe_sig_params(raw_params: str) -> str:
+            if not raw_params or ':' not in raw_params:
+                return raw_params
+            try:
+                fn_ast = ast.parse(f'def _f({raw_params}): pass').body[0]
+            except SyntaxError:
+                return raw_params
+            if not isinstance(fn_ast, ast.FunctionDef):
+                return raw_params
+            changed_ann = False
+            for a in (*fn_ast.args.posonlyargs, *fn_ast.args.args, *fn_ast.args.kwonlyargs, *(x for x in (fn_ast.args.vararg, fn_ast.args.kwarg) if x is not None)):
+                if a.annotation is not None and any(isinstance(n, ast.Name) and n.id not in _BUILTINS_OK and n.id not in base_bindings.all_bound and n.id != base.facts.simple_name for n in ast.walk(a.annotation)):
+                    a.annotation = None
+                    changed_ann = True
+            return ast.unparse(fn_ast.args) if changed_ann else raw_params
+
         added_methods: list[str] = []
         for mname in triv_only_order:
             meta, all_def, all_const, is_var_t = triv_meta[mname]
-            ret_ann = f' -> {meta.return_type_src}' if meta.return_type_src else ''
+            ret_ann = _safe_ret_ann(meta.return_type_src)
             prefix = '' if meta.is_void_expr else 'return '
             bfn = base_fn_by_name.get(mname)
             bfn_concrete = bfn if (bfn is not None and not _fn_is_abstract(bfn)) else None
@@ -1387,7 +1416,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     super_args_t = no_recv
                     call_expr = f'{recv_t}._fn_{mname}' if all_const else f'{recv_t}._fn_{mname}({with_recv if (meta.uses_recv or is_var_t) else no_recv})'
                 else:
-                    pstr = f'{recv_t}, *args, **kwargs' if is_var_t else (f'{recv_t}, {meta.sig_params_src}' if meta.sig_params_src else recv_t)
+                    sp_t = _safe_sig_params(meta.sig_params_src)
+                    pstr = f'{recv_t}, *args, **kwargs' if is_var_t else (f'{recv_t}, {sp_t}' if sp_t else recv_t)
                     call_expr = f'{recv_t}._fn_{mname}({recv_t}, *args, **kwargs)' if is_var_t else (f'{recv_t}._fn_{mname}' if all_const else f'{recv_t}._fn_{mname}({meta.call_args_src})')
                 if all_def and is_full_collapse:
                     mlines = (f'{body_indent}def {mname}({pstr}){ret_ann}: {prefix}{call_expr}\n',)
@@ -1409,7 +1439,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         for mname in body_order:
             bmeta, all_def_b, bfn_default, is_var_b = body_meta[mname]
             bfn_any = base_fn_by_name.get(mname)
-            ret_ann = f' -> {bmeta.return_type_src}' if bmeta.return_type_src else ''
+            ret_ann = _safe_ret_ann(bmeta.return_type_src)
             if bmeta.kind == 'property':
                 recv_b = bfn_any.args.args[0].arg if (bfn_any is not None and bfn_any.args.args) else 'self'
                 if bfn_any is not None:
@@ -1444,7 +1474,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     cargs = f'{recv_b}, {super_args}' if super_args else recv_b
                 else:
                     recv_b = 'self'
-                    pstr = f'{recv_b}, *args, **kwargs' if is_var_b else (f'{recv_b}, {bmeta.sig_params_src}' if bmeta.sig_params_src else recv_b)
+                    sp_b = _safe_sig_params(bmeta.sig_params_src)
+                    pstr = f'{recv_b}, *args, **kwargs' if is_var_b else (f'{recv_b}, {sp_b}' if sp_b else recv_b)
                     cargs = f'{recv_b}, *args, **kwargs' if is_var_b else (f'{recv_b}, {bmeta.call_args_src.split(", ", 1)[1]}' if ', ' in bmeta.call_args_src else recv_b)
                     super_parts = ['*args', '**kwargs'] if is_var_b else [*bmeta.param_names, *(f'*{bmeta.sig_params_src.split("*", 1)[1].split(",", 1)[0].split(":", 1)[0].strip()}' for _ in (1,) if bmeta.has_vararg), *(f'{k}={k}' for k in bmeta.kwonly_names), *(f'**{bmeta.sig_params_src.rsplit("**", 1)[1].split(":", 1)[0].strip()}' for _ in (1,) if bmeta.has_kwarg)]
                     super_args = ', '.join(super_parts)

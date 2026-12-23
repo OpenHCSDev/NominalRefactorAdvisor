@@ -658,7 +658,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 cm_triv_names.append(mname)
             any_recv = any(d.uses_recv for d in defining) or triv_variadic
             rep = merge_base_method_signature(bfn, first_d, base_parsed.source, force_uses_recv=any_recv) if (bfn is not None and not triv_variadic) else replace(first_d, uses_recv=any_recv)
-            triv_meta[mname] = (rep, all_def_t, (False if triv_variadic else all(d.is_constant_value for d in defining)), triv_variadic)
+            refs_sibling_leaf = any(isinstance(sub, ast.Name) and sub.id in surviving_names for d in defining for sub in ast.walk(d.return_expr_node))
+            triv_meta[mname] = (rep, all_def_t, (False if (triv_variadic or refs_sibling_leaf) else all(d.is_constant_value for d in defining)), triv_variadic)
 
         body_meta: dict[str, tuple[_BodyMethodDecl, bool, ast.FunctionDef | None, bool]] = {}
         for mname in body_order:
@@ -752,7 +753,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         needs_dual_method = False
         if all_demoted_cm_names:
             direct_hit = _base_direct_classmethod_call_hit(snapshot, base.facts.simple_name, base.file_path, id(base.node), all_demoted_cm_names)
-            if not is_full_collapse or direct_hit is not None:
+            base_is_concrete_df = uses_df and not base.facts.is_abstract and not any(kw.arg == 'declared_name' and isinstance(kw.value, ast.Constant) and kw.value.value is None for kw in base.node.keywords)
+            if not is_full_collapse or direct_hit is not None or base_is_concrete_df:
                 needs_dual_method = True
 
         reg_owner = df_root_cls if (uses_df and not has_existing_register and has_df_root_anc and df_root_cls is not None) else base
@@ -958,9 +960,36 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             ret_s = f' -> {ast.unparse(fn_node.returns)}' if fn_node.returns is not None else ''
             return (recv, pstr_fn, with_recv, no_recv, ret_s)
 
+        def _safe_ret_ann(raw_ret: str) -> str:
+            if not raw_ret:
+                return ''
+            try:
+                ret_ast = ast.parse(raw_ret, mode='eval')
+            except SyntaxError:
+                return ''
+            if any(isinstance(n, ast.Name) and n.id not in builtins_ok and n.id not in base_bindings.all_bound and n.id != base.facts.simple_name for n in ast.walk(ret_ast)):
+                return ''
+            return f' -> {raw_ret}'
+
+        def _safe_sig_params(raw_params: str) -> str:
+            if not raw_params or ':' not in raw_params:
+                return raw_params
+            try:
+                fn_ast = ast.parse(f'def _f({raw_params}): pass').body[0]
+            except SyntaxError:
+                return raw_params
+            if not isinstance(fn_ast, ast.FunctionDef):
+                return raw_params
+            changed_ann = False
+            for a in (*fn_ast.args.posonlyargs, *fn_ast.args.args, *fn_ast.args.kwonlyargs, *(x for x in (fn_ast.args.vararg, fn_ast.args.kwarg) if x is not None)):
+                if a.annotation is not None and any(isinstance(n, ast.Name) and n.id not in builtins_ok and n.id not in base_bindings.all_bound and n.id != base.facts.simple_name for n in ast.walk(a.annotation)):
+                    a.annotation = None
+                    changed_ann = True
+            return ast.unparse(fn_ast.args) if changed_ann else raw_params
+
         for mname in triv_only_order:
             meta, all_def, all_const, is_var_t = triv_meta[mname]
-            ret_ann = f' -> {meta.return_type_src}' if meta.return_type_src else ''
+            ret_ann = _safe_ret_ann(meta.return_type_src)
             prefix = '' if meta.is_void_expr else 'return '
             bfn = base_fn_by_name.get(mname)
             blam = base_lambda_by_name.get(mname)
@@ -990,7 +1019,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     call_expr = f'{recv_t}._fn_{mname}' if all_const else f'{recv_t}._fn_{mname}({t_call_args})'
                 else:
                     recv_t = 'self'
-                    pstr = f'{recv_t}, *args, **kwargs' if is_var_t else (f'{recv_t}, {meta.sig_params_src}' if meta.sig_params_src else recv_t)
+                    sp_t = _safe_sig_params(meta.sig_params_src)
+                    pstr = f'{recv_t}, *args, **kwargs' if is_var_t else (f'{recv_t}, {sp_t}' if sp_t else recv_t)
                     call_expr = f'{recv_t}._fn_{mname}({recv_t}, *args, **kwargs)' if is_var_t else (f'{recv_t}._fn_{mname}' if all_const else f'{recv_t}._fn_{mname}({meta.call_args_src})')
                 cond_t = f'isinstance({recv_t}, {base.facts.simple_name}) and {recv_t}._fn_{mname} is not None' if is_dual_t else f'{recv_t}._fn_{mname} is not None'
                 if all_def_eff:
@@ -1020,7 +1050,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         for mname in body_order:
             bmeta, all_def_b, bfn_default, is_var_b = body_meta[mname]
             blam_b = base_lambda_by_name.get(mname)
-            ret_ann = f' -> {bmeta.return_type_src}' if bmeta.return_type_src else ''
+            ret_ann = _safe_ret_ann(bmeta.return_type_src)
             is_dual_b = needs_dual_method and mname in cm_triv_names_set
             dual_dec_b = (f'{body_indent}@_DualMethod\n',) if is_dual_b else ()
             all_def_b_eff = all_def_b and is_full_collapse
@@ -1043,7 +1073,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     recv_b, pstr, cargs, super_args, ret_ann = _base_fn_sig_parts(bfn_any)
                 else:
                     recv_b = 'self'
-                    pstr = f'{recv_b}, *args, **kwargs' if is_var_b else (f'{recv_b}, {bmeta.sig_params_src}' if bmeta.sig_params_src else recv_b)
+                    sp_b = _safe_sig_params(bmeta.sig_params_src)
+                    pstr = f'{recv_b}, *args, **kwargs' if is_var_b else (f'{recv_b}, {sp_b}' if sp_b else recv_b)
                     if is_var_b:
                         cargs = f'{recv_b}, *args, **kwargs'
                     elif bmeta.call_args_src:
