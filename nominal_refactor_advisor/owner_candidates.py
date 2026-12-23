@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import keyword
 import math
 import re
@@ -15,17 +14,56 @@ from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.class_index import CompactIndexedClass, DataclassFrozenness
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_field, json_report_property
 from nominal_refactor_advisor.receipts import KeywordCuredReceipt, Receipt, ReceiptKind, ReorderingReceipt, ScoredByReceipts
-from nominal_refactor_advisor.models import BasePickExtensions, DeclaredBasePick, DeclaredBasePickMetrics, DefaultSynthesizedBasePick
+from nominal_refactor_advisor.models import BasePickExtensions, DeclaredBasePickMetrics, DefaultSynthesizedBasePick
 from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix, reserve_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 MINIMUM_SHARED_WEIGHT = 1.5
 "Declared bound on what is worth a verdict: the shared declarations' own receipts\nmust reach this weight (one method, a valued declaration and an annotation, or\nthree annotations). A lone shared field is not reported at all."
-OwnerReceiptKind = declare_member('OwnerReceiptKind', (ReceiptKind,), HOLDS_DECLARATION=('holds_declaration', 0.5, False), ANCESTOR_OF_BOTH=('ancestor_of_both', 1.0, False), SERVES_CONSUMER=('serves_consumer', 0.25, False), ALREADY_IMPORTED=('already_imported', 0.5, False), IMPORT_ADDED=('import_added', -0.25, False), OTHER_DESCENDANT=('other_descendant', -0.25, False), ALSO_RESTATED_BY=('also_restated_by', 0.5, False), NEW_CLASS=('new_class', -0.5, False), BRINGS_DECLARATIONS=('brings_declarations', -0.25, False), CYCLE_CREATED=('cycle_created', 0.0, True, NeededInput.SOURCE_CHANGE), EXTERNAL_DEPENDENCY_ADDED=('external_dependency_added', 0.0, True, NeededInput.SOURCE_CHANGE), CROSS_PACKAGE_EDGE_ADDED=('cross_package_edge_added', 0.0, True, NeededInput.OWNER_PICK), PLACED_BELOW=('placed_below', -0.25, False), CONSTRUCTION_CHANGED=('construction_changed', 0.0, True, NeededInput.SOURCE_CHANGE), FIELD_ORDER_CHANGED=('field_order_changed', 0.0, True, NeededInput.SOURCE_CHANGE), FIELD_ORDER_READ=('field_order_read', 0.0, True, NeededInput.SOURCE_CHANGE), KEYWORD_ONLY_COMPOSITION=('keyword_only_composition', -0.25, False), POSITIONAL_CONSTRUCTION=('positional_construction', 0.0, True, NeededInput.SOURCE_CHANGE), BASE_SERVES_OTHERS=('base_serves_others', 0.0, True, NeededInput.OWNER_PICK), OWNER_NOT_CONTAINED=('owner_not_contained', 0.0, True, NeededInput.OWNER_PICK), DIFFERENT_CONSTRUCTION=('different_construction', 0.0, True, NeededInput.SOURCE_CHANGE), CONFLICTING_DECLARATION=('conflicting_declaration', 0.0, True, NeededInput.SOURCE_CHANGE), COPIED_FROM=('copied_from', 0.0, True, NeededInput.OPERATION), COPIED_HERE_ONLY=('copied_here_only', -0.25, False), BUILT_WITHOUT_SOURCE=('built_without_source', 0.0, True, NeededInput.SOURCE_CHANGE), COPIES_ONE_VALUE=('copies_one_value', 1.0, False), SERVES_CALL_SITES=('serves_call_sites', 0.5, False), NO_EXACT_SUBSTITUTION=('no_exact_substitution', 0.0, True, NeededInput.PROOF), OWNED_BY_EXISTING_CLASSES=('owned_by_existing_classes', 0.0, True, NeededInput.OWNER_PICK), PLAYS_SAME_ROLE=('plays_same_role', 1.0, False), INHERITED_SHARE=('inherited_share', 0.0, True, NeededInput.OPERATION), HOISTS_INHERITED=('hoists_inherited', -0.25, False), ALSO_DECLARED_BY=('also_declared_by', -0.5, False), FROZEN_DIFFERS=('frozen_differs', 0.0, True, NeededInput.SOURCE_CHANGE), KEEPS_OWN_DECLARATION=('keeps_own_declaration', 0.0, False))
+class OwnerReceiptKind(ReceiptKind):
+    HOLDS_DECLARATION = ('holds_declaration', 0.5, False)
+    ANCESTOR_OF_BOTH = ('ancestor_of_both', 1.0, False)
+    SERVES_CONSUMER = ('serves_consumer', 0.25, False)
+    ALREADY_IMPORTED = ('already_imported', 0.5, False)
+    IMPORT_ADDED = ('import_added', -0.25, False)
+    OTHER_DESCENDANT = ('other_descendant', -0.25, False)
+    ALSO_RESTATED_BY = ('also_restated_by', 0.5, False)
+    NEW_CLASS = ('new_class', -0.5, False)
+    BRINGS_DECLARATIONS = ('brings_declarations', -0.25, False)
+    CYCLE_CREATED = ('cycle_created', 0.0, True, NeededInput.SOURCE_CHANGE)
+    EXTERNAL_DEPENDENCY_ADDED = ('external_dependency_added', 0.0, True, NeededInput.SOURCE_CHANGE)
+    CROSS_PACKAGE_EDGE_ADDED = ('cross_package_edge_added', 0.0, True, NeededInput.OWNER_PICK)
+    PLACED_BELOW = ('placed_below', -0.25, False)
+    CONSTRUCTION_CHANGED = ('construction_changed', 0.0, True, NeededInput.SOURCE_CHANGE)
+    FIELD_ORDER_CHANGED = ('field_order_changed', 0.0, True, NeededInput.SOURCE_CHANGE)
+    FIELD_ORDER_READ = ('field_order_read', 0.0, True, NeededInput.SOURCE_CHANGE)
+    KEYWORD_ONLY_COMPOSITION = ('keyword_only_composition', -0.25, False)
+    POSITIONAL_CONSTRUCTION = ('positional_construction', 0.0, True, NeededInput.SOURCE_CHANGE)
+    BASE_SERVES_OTHERS = ('base_serves_others', 0.0, True, NeededInput.OWNER_PICK)
+    OWNER_NOT_CONTAINED = ('owner_not_contained', 0.0, True, NeededInput.OWNER_PICK)
+    DIFFERENT_CONSTRUCTION = ('different_construction', 0.0, True, NeededInput.SOURCE_CHANGE)
+    CONFLICTING_DECLARATION = ('conflicting_declaration', 0.0, True, NeededInput.SOURCE_CHANGE)
+    COPIED_FROM = ('copied_from', 0.0, True, NeededInput.OPERATION)
+    COPIED_HERE_ONLY = ('copied_here_only', -0.25, False)
+    BUILT_WITHOUT_SOURCE = ('built_without_source', 0.0, True, NeededInput.SOURCE_CHANGE)
+    COPIES_ONE_VALUE = ('copies_one_value', 1.0, False)
+    SERVES_CALL_SITES = ('serves_call_sites', 0.5, False)
+    NO_EXACT_SUBSTITUTION = ('no_exact_substitution', 0.0, True, NeededInput.PROOF)
+    OWNED_BY_EXISTING_CLASSES = ('owned_by_existing_classes', 0.0, True, NeededInput.OWNER_PICK)
+    PLAYS_SAME_ROLE = ('plays_same_role', 1.0, False)
+    INHERITED_SHARE = ('inherited_share', 0.0, True, NeededInput.OPERATION)
+    HOISTS_INHERITED = ('hoists_inherited', -0.25, False)
+    ALSO_DECLARED_BY = ('also_declared_by', -0.5, False)
+    FROZEN_DIFFERS = ('frozen_differs', 0.0, True, NeededInput.SOURCE_CHANGE)
+    KEEPS_OWN_DECLARATION = ('keeps_own_declaration', 0.0, False)
 SERVED_CONSUMER_CAP = 4
 "At most this many shared consumers, or other restating classes, count toward a\ncandidate's score."
-OwnerCost = declare_record('OwnerCost', [('statements_rewritten', 'int'), ('imports_added', 'int'), ('cycles_created', 'int')], _bases=(SemanticRecord,))
+@dataclass(frozen=True)
+class OwnerCost(SemanticRecord):
+    statements_rewritten: int
+    imports_added: int
+    cycles_created: int
 
 def _pascal_name(raw: str, fallback: str='Shared') -> str:
     if not (tokens := [tok for tok in re.split('[^0-9A-Za-z]+', raw) if tok]): return fallback
@@ -62,7 +100,12 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord):
     def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None: return OwnerPick(finding=finding_id, owner=self.candidate_id, because=self.receipts[0].kind.value if self.receipts else OwnerReceiptKind.HOLDS_DECLARATION.value)
     @staticmethod
     def ranked_text(candidates: Iterable[OwnerCandidate]) -> str: return '; '.join((f'{candidate.confidence:.2f} {candidate.describe()} (' + ', '.join((f'{receipt.weight:+.2f} {receipt.kind.value}' for receipt in candidate.receipts)) + ')' for candidate in candidates))
-BlockOwnerCandidate = declare_record('BlockOwnerCandidate', [('composers', 'tuple[str, ...]'), ('block', 'tuple[str, ...]'), ('keeps_both_copies', 'ClassVar[bool]', True)], _bases=(OwnerCandidate,), kw_only=True, namespace={'with_kept_copy_refusal': lambda self, refusal: replace(self, receipts=(*self.receipts, refusal))})
+@dataclass(frozen=True, kw_only=True)
+class BlockOwnerCandidate(OwnerCandidate):
+    composers: tuple[str, ...]
+    block: tuple[str, ...]
+    keeps_both_copies: ClassVar[bool] = True
+    def with_kept_copy_refusal(self, refusal): return replace(self, receipts=(*self.receipts, refusal))
 
 @dataclass(frozen=True, kw_only=True)
 class SymbolOwnerCandidateABC(OwnerCandidate):
@@ -71,12 +114,30 @@ class SymbolOwnerCandidateABC(OwnerCandidate):
     def symbol(self) -> str: raise NotImplementedError
     @property
     def subject(self) -> tuple[str, ...]: return (self.symbol,)
-ScannedClassOwner = declare_record('ScannedClassOwner', [('symbol', 'str', '')], _bases=(SymbolOwnerCandidateABC, BlockOwnerCandidate), kw_only=True)
-SharedBaseOwner = declare_record('SharedBaseOwner', _bases=(ScannedClassOwner,), kw_only=True, namespace={'describe': lambda self: f'shared base `{self.symbol}`'})
-ExistingClassOwner = declare_record('ExistingClassOwner', [('held', 'tuple[str, ...]', ())], _bases=(ScannedClassOwner,), kw_only=True, namespace={'describe': lambda self: f'existing class `{self.symbol}`', '_auto_pick_priority': lambda self: 1 + int(set(self.block).issubset(self.held))})
-ComposeExistingOwner = declare_record('ComposeExistingOwner', [('symbols', 'tuple[str, ...]', ())], _bases=(BlockOwnerCandidate,), kw_only=True, namespace={'subject': AliasProperty[tuple[str, ...]]('symbols'), 'describe': lambda self: 'existing classes ' + ' + '.join((f'`{symbol}`' for symbol in self.symbols)), '_auto_pick_priority': lambda self: 1})
-CopySourceOwner = declare_record('CopySourceOwner', [('symbol', 'str', ''), ('keeps_both_copies', 'ClassVar[bool]', False)], _bases=(BlockOwnerCandidate,), kw_only=True, namespace={'subject': AliasProperty[tuple[str, ...]]('composers'), 'with_kept_copy_refusal': lambda self, refusal: self})
-DeleteAndRedirectOwner = declare_record('DeleteAndRedirectOwner', _bases=(CopySourceOwner,), kw_only=True, namespace={'describe': lambda self: f"delete {', '.join((f'`{name}`' for name in self.composers))} and use `{self.symbol}`"})
+@dataclass(frozen=True, kw_only=True)
+class ScannedClassOwner(SymbolOwnerCandidateABC, BlockOwnerCandidate):
+    symbol: str = ''
+@dataclass(frozen=True, kw_only=True)
+class SharedBaseOwner(ScannedClassOwner):
+    def describe(self): return f'shared base `{self.symbol}`'
+@dataclass(frozen=True, kw_only=True)
+class ExistingClassOwner(ScannedClassOwner):
+    held: tuple[str, ...] = ()
+    def describe(self): return f'existing class `{self.symbol}`'
+@dataclass(frozen=True, kw_only=True)
+class ComposeExistingOwner(BlockOwnerCandidate):
+    symbols: tuple[str, ...] = ()
+    subject = AliasProperty[tuple[str, ...]]('symbols')
+    def describe(self): return 'existing classes ' + ' + '.join((f'`{symbol}`' for symbol in self.symbols))
+@dataclass(frozen=True, kw_only=True)
+class CopySourceOwner(BlockOwnerCandidate):
+    symbol: str = ''
+    keeps_both_copies: ClassVar[bool] = False
+    subject = AliasProperty[tuple[str, ...]]('composers')
+    def with_kept_copy_refusal(self, refusal): return self
+@dataclass(frozen=True, kw_only=True)
+class DeleteAndRedirectOwner(CopySourceOwner):
+    def describe(self): return f"delete {', '.join((f'`{name}`' for name in self.composers))} and use `{self.symbol}`"
 
 @dataclass(frozen=True, kw_only=True)
 class HoldSourceOwner(CopySourceOwner):
@@ -107,7 +168,12 @@ class NewMixinOwner(BlockOwnerCandidate):
     def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None: return None
     @classmethod
     def declaration_location_phrase(cls, module_name): return f'a new class in `{module_name}`'
-NewModuleMixinOwner = declare_record('NewModuleMixinOwner', [('uses_existing_module', 'ClassVar[bool]', False)], _bases=(NewMixinOwner,), kw_only=True, namespace={'describe': lambda self: f'new mixin in a new module of `{self.module_name}`', 'declaration_location_phrase': classmethod(lambda cls, module_name: f'a new class in a new module of `{module_name}`')})
+@dataclass(frozen=True, kw_only=True)
+class NewModuleMixinOwner(NewMixinOwner):
+    uses_existing_module: ClassVar[bool] = False
+    def describe(self): return f'new mixin in a new module of `{self.module_name}`'
+    @classmethod
+    def declaration_location_phrase(cls, module_name): return f'a new class in a new module of `{module_name}`'
 
 @dataclass(frozen=True, kw_only=True)
 class HoistingMixinOwner(NewMixinOwner):
@@ -127,7 +193,11 @@ class HoistingMixinOwner(NewMixinOwner):
         if not hoisted_judgement: yield f'hoisting {list(self.hoisted)} out of `{self.base}` needs a `hoisted_judgement`: what that class is, for its docstring'
         elif _PLACEHOLDER_MIXIN_DOCSTRING_RE.match(hoisted_judgement): yield 'hoisted `hoisted_judgement` restates field names; state the domain concept it owns'
     def describe(self) -> str: return f'new mixin in `{self.module_name}`, after hoisting {list(self.hoisted)} out of `{self.base}`'
-OwnerPickOutcome = declare_record('OwnerPickOutcome', [('finding', 'str'), ('outcome', 'str'), ('detail', 'str')], _bases=(SemanticRecord,))
+@dataclass(frozen=True)
+class OwnerPickOutcome(SemanticRecord):
+    finding: str
+    outcome: str
+    detail: str
 
 @dataclass(frozen=True)
 class OwnerPick(BasePickExtensions, SemanticRecord):
@@ -150,20 +220,33 @@ class OwnerPick(BasePickExtensions, SemanticRecord):
         if self.consumer_methods:
             if any((not method.name or not method.judgement for method in self.consumer_methods)):
                 return (OwnerPickOutcome(finding.stable_id, 'rejected', 'each consumer method pick needs a method name and one-line judgement'), None)
-            pick_cls = DefaultSynthesizedBasePick if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE else DeclaredBasePick
+            pick_cls = DefaultSynthesizedBasePick if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE else DefaultSynthesizedBasePick
             return (OwnerPickOutcome(finding.stable_id, 'picked', f"methods `{', '.join((method.name for method in self.consumer_methods))}`"), pick_cls(self.name or self.consumer_methods[0].name, self.judgement or self.consumer_methods[0].judgement, hoisted_name=self.hoisted_name, hoisted_judgement=self.hoisted_judgement, consumer_methods=self.consumer_methods))
         if self.product_axes:
             if any((not axis.members or not axis.name or (not axis.judgement) for axis in self.product_axes)):
                 return (OwnerPickOutcome(finding.stable_id, 'rejected', 'each product axis pick needs members, a mixin name, and one-line judgement'), None)
-            pick_cls = DefaultSynthesizedBasePick if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE else DeclaredBasePick
+            pick_cls = DefaultSynthesizedBasePick if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE else DefaultSynthesizedBasePick
             return (OwnerPickOutcome(finding.stable_id, 'picked', f"axes `{', '.join((axis.name for axis in self.product_axes))}`"), pick_cls(self.name or self.product_axes[0].name, self.judgement or self.product_axes[0].judgement, product_axes=self.product_axes))
         if not self.name or not self.judgement: return (OwnerPickOutcome(finding.stable_id, 'rejected', 'a new base needs its class name and one-line judgement'), None)
-        pick_cls = DefaultSynthesizedBasePick if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE else DeclaredBasePick
+        pick_cls = DefaultSynthesizedBasePick if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE else DefaultSynthesizedBasePick
         return (OwnerPickOutcome(finding.stable_id, 'picked', f'base `{self.name}`'), pick_cls(self.name, self.judgement, hoisted_name=self.hoisted_name, hoisted_judgement=self.hoisted_judgement))
-OwnerPickResolution = declare_member('OwnerPickResolution', (ABC,), outcome=abstractmethod(lambda self, finding: None), picked=lambda self: ())
-DeclinedPick = declare_record('DeclinedPick', [('because', 'str')], _bases=(OwnerPickResolution,), namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'declined', self.because)})
-RejectedPick = declare_record('RejectedPick', [('reason', 'str')], _bases=(OwnerPickResolution,), namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'rejected', self.reason)})
-PickedOwner = declare_record('PickedOwner', [('candidate', 'OwnerCandidate', json_report_field(included=False))], _bases=(OwnerPick, OwnerPickResolution), kw_only=True, namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'picked', f'{self.owner} because {self.because}'), 'picked': lambda self: (self,)})
+class OwnerPickResolution(ABC):
+    @abstractmethod
+    def outcome(self, finding): return None
+    def picked(self): return ()
+@dataclass(frozen=True)
+class DeclinedPick(OwnerPickResolution):
+    because: str
+    def outcome(self, finding): return OwnerPickOutcome(finding, 'declined', self.because)
+@dataclass(frozen=True)
+class RejectedPick(OwnerPickResolution):
+    reason: str
+    def outcome(self, finding): return OwnerPickOutcome(finding, 'rejected', self.reason)
+@dataclass(frozen=True, kw_only=True)
+class PickedOwner(OwnerPick, OwnerPickResolution):
+    candidate: OwnerCandidate = json_report_field(included=False)
+    def outcome(self, finding): return OwnerPickOutcome(finding, 'picked', f'{self.owner} because {self.because}')
+    def picked(self): return (self,)
 
 @dataclass(frozen=True)
 class ModuleImportGraph:
@@ -266,7 +349,10 @@ class ModuleImportGraph:
     def pinning_reads(self, users: Iterable[str], reads: Iterable[str]) -> tuple[str, ...]:
         importers = frozenset(users)
         return tuple(sorted((read for read in frozenset(reads) if read in importers or any((self.reaches(read, user) for user in importers)))))
-LowerHome = declare_record('LowerHome', [('module', 'str'), ('keeps_annotation_mode', 'bool')])
+@dataclass(frozen=True)
+class LowerHome:
+    module: str
+    keeps_annotation_mode: bool
 
 def common_package(modules: Iterable[str]) -> str:
     if not (packages := [module.split('.')[:-1] for module in modules]): return ''
@@ -281,8 +367,13 @@ def common_package(modules: Iterable[str]) -> str:
 class BaseRegimeCompatibility(ABC):
     @abstractmethod
     def with_owner_receipt(self, receipts: tuple[Receipt, ...]) -> tuple[Receipt, ...]: raise NotImplementedError
-CompatibleBaseRegime = declare_member('CompatibleBaseRegime', (BaseRegimeCompatibility,), with_owner_receipt=lambda self, receipts: receipts)
-IncompatibleBaseRegime = declare_record('IncompatibleBaseRegime', [('detail', 'str'), ('locations', 'tuple[SourceLocation, ...]')], _bases=(BaseRegimeCompatibility,), namespace={'with_owner_receipt': lambda self, receipts: (*receipts, Receipt(OwnerReceiptKind.DIFFERENT_CONSTRUCTION, f'Python forbids sharing a base class across base-class regimes ({self.detail})', self.locations))})
+class CompatibleBaseRegime(BaseRegimeCompatibility):
+    def with_owner_receipt(self, receipts): return receipts
+@dataclass(frozen=True)
+class IncompatibleBaseRegime(BaseRegimeCompatibility):
+    detail: str
+    locations: tuple[SourceLocation, ...]
+    def with_owner_receipt(self, receipts): return (*receipts, Receipt(OwnerReceiptKind.DIFFERENT_CONSTRUCTION, f'Python forbids sharing a base class across base-class regimes ({self.detail})', self.locations))
 COMPATIBLE_BASE_REGIME = CompatibleBaseRegime()
 
 @dataclass(frozen=True)

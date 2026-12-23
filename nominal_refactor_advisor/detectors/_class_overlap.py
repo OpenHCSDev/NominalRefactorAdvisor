@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_tools import collected_family
 from collections.abc import Callable, Hashable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
@@ -7,8 +8,7 @@ from typing import ClassVar, TypeVar, cast
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, suspend_cyclic_gc
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.class_body import ClassBodyIndex, ClassBodyOverlap
-from nominal_refactor_advisor.class_families.declarative import declare_member
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, ModuleClassOverlapProjection, build_compact_class_family_index
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily, ModuleClassOverlapProjection, build_compact_class_family_index
 from nominal_refactor_advisor.class_overlap import PART_DECLARATIONS, REPORTED, ClassOverlapCandidate, ClassOverlapMetrics, ClassOverlapShape, ClassOverlapVerdicts, ComposeExisting, ExtractMixin, PromoteToSharedBase
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -26,10 +26,12 @@ from nominal_refactor_advisor.refactors.class_overlap import ComposeExistingClas
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.twin_classes import MergeTwinClassesOperation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-_HEADER_FIELD_NAMES = tuple((d.name for d in dataclass_fields(CompactModuleClassHeader)))
+_HEADER_FIELD_NAMES = tuple((d.name for d in dataclass_fields(CompactModuleClassProjection)))
 _FIELD_ORDER_TOKENS = ('fields(', 'astuple', 'asdict', '__dataclass_fields__')
 _IDENT_RE = re.compile('\\b[A-Za-z_]\\w*\\b')
-ModuleClassOverlapProjectionFamily = declare_member('ModuleClassOverlapProjectionFamily', (CollectedFamily[CompactModuleClassProjection],), item_type=CompactModuleClassProjection, cache_payload_max_bytes=CompactModuleClassProjectionFamily.cache_payload_max_bytes, collect=classmethod(lambda cls, parsed_module: [parsed_module.fact(ModuleClassOverlapProjection).projection]))
+def _module_class_overlap_projection_family_collect(parsed_module):
+    return [parsed_module.fact(ModuleClassOverlapProjection).projection]
+ModuleClassOverlapProjectionFamily = collected_family('ModuleClassOverlapProjectionFamily', _module_class_overlap_projection_family_collect, item_type=CompactModuleClassProjection, cache_payload_max_bytes=CompactModuleClassProjectionFamily.cache_payload_max_bytes)
 
 @ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
 def _focused_header_overlap_state(modules: ParsedModuleSet) -> tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex, ClassBodyIndex, dict[str, tuple[str, ...]]]:
@@ -38,9 +40,9 @@ def _focused_header_overlap_state(modules: ParsedModuleSet) -> tuple[tuple[Compa
         if all((m.has_family_batch(CompactModuleClassProjectionFamily) for m in mod_tuple)):
             light_projs = CompactModuleClassProjectionFamily.collect_modules(modules)
             class_index = build_compact_class_family_index(light_projs)
-            alias_sources: Sequence[CompactModuleClassProjection | CompactModuleClassHeader] = light_projs
+            alias_sources: Sequence[CompactModuleClassProjection | CompactModuleClassProjection] = light_projs
         else:
-            headers = CompactModuleClassHeader.from_modules(mod_tuple)
+            headers = CompactModuleClassProjection.from_modules(mod_tuple)
             light_projs = tuple((CompactModuleClassProjectionFamily._required_module_projection(m) if m.has_family_batch(CompactModuleClassProjectionFamily) else CompactModuleClassProjection(**{n: getattr(h, n) for n in _HEADER_FIELD_NAMES}) for m, h in zip(mod_tuple, headers)))
             class_index = CompactClassFamilyIndex.from_modules(mod_tuple)
             alias_sources = headers
@@ -153,7 +155,7 @@ class FocusedClassOverlapDetectorBase(CompactClassRepositoryCandidateDetector[_O
     def _verdicts_for_compact_context(context: CompactClassRepositoryContext) -> ClassOverlapVerdicts: return context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index))
     @staticmethod
     def _focused_target_symbols(modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> frozenset[str]:
-        return frozenset((c.symbol for m in modules if includes_path(m.path) for c in (CompactModuleClassProjectionFamily._required_module_projection(m) if m.has_family_batch(CompactModuleClassProjectionFamily) else CompactModuleClassHeader.from_module(m)).classes))
+        return frozenset((c.symbol for m in modules if includes_path(m.path) for c in (CompactModuleClassProjectionFamily._required_module_projection(m) if m.has_family_batch(CompactModuleClassProjectionFamily) else CompactModuleClassProjection.from_module(m)).classes))
 
 class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandidate], PrewarmSynthesizerMixin, FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, ClassBodyCompositionConcept):
     shape: ClassVar[ClassOverlapShape]
@@ -315,5 +317,7 @@ class DuplicateClassDetector(ClassOverlapDetectorABC):
                 yield op
             except NeedsInput: pass
 
-MissingMixinDetector = declare_member('MissingMixinDetector', (ClassOverlapDetectorABC,), shape=ClassOverlapShape.MISSING_MIXIN, finding_spec=finding_spec_template(PatternId.MISSING_MIXIN, 'Two classes declare the same block', 'Two classes make the same block of declarations and each keeps declarations of its own. The block is one capability declared twice; it belongs in a mixin, or in the base the two alone share.', 'one mixin or shared base declaring the block, composed by both classes', 'three or more identical declarations shared by two classes that each keep differences', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST)))
+class MissingMixinDetector(ClassOverlapDetectorABC):
+    shape = ClassOverlapShape.MISSING_MIXIN
+    finding_spec = finding_spec_template(PatternId.MISSING_MIXIN, 'Two classes declare the same block', 'Two classes make the same block of declarations and each keeps declarations of its own. The block is one capability declared twice; it belongs in a mixin, or in the base the two alone share.', 'one mixin or shared base declaring the block, composed by both classes', 'three or more identical declarations shared by two classes that each keep differences', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST))
 __all__ = ('ClassOverlapDetectorABC', 'DuplicateClassDetector', 'FocusedClassOverlapDetectorBase', 'MissingMixinDetector')

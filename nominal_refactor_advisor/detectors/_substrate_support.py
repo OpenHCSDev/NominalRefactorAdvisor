@@ -7,7 +7,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statem
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 _IGNORED_BASE_NAMES = frozenset({'ABC', 'object'})
@@ -17,20 +17,14 @@ def _selector_attribute_name(node: ast.AST) -> str | None:
     if not isinstance(node, ast.Attribute): return None
     if isinstance(node.value, ast.Name) and node.value.id in {'self', 'cls'}: return node.attr
     if isinstance(node.value, ast.Call):
-        queried = BuiltinCall.decoded(node.value).queried_type_subject
-        if isinstance(queried, ast.Name) and queried.id == 'self': return node.attr
+        if isinstance((queried := BuiltinCall.decoded(node.value).queried_type_subject), ast.Name) and queried.id == 'self': return node.attr
     return None
 
 def _is_dataclass_decorator(node: ast.AST) -> bool:
-    if isinstance(node, ast.Name): return node.id == 'dataclass'
-    if isinstance(node, ast.Call): return _is_dataclass_decorator(node.func)
-    if isinstance(node, ast.Attribute): return node.attr == 'dataclass'
-    return False
+    return node.id == 'dataclass' if isinstance(node, ast.Name) else _is_dataclass_decorator(node.func) if isinstance(node, ast.Call) else node.attr == 'dataclass' if isinstance(node, ast.Attribute) else False
 
 def _camel_case(value: str) -> str:
-    if not value: return ''
-    if value.isupper(): return value.title().replace('_', '')
-    return ''.join((chunk[:1].upper() + chunk[1:] for chunk in re.split('_+', value) if chunk))
+    return '' if not value else value.title().replace('_', '') if value.isupper() else ''.join((chunk[:1].upper() + chunk[1:] for chunk in re.split('_+', value) if chunk))
 
 def _constant_string(node: ast.AST | None) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
@@ -46,17 +40,16 @@ def _direct_assignments(node: ast.ClassDef) -> dict[str, ast.AST | None]:
     return assignments
 
 def _class_methods(node: ast.ClassDef) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
-    return tuple(FunctionDefinition.within(node.body))
+    return tuple(ast_within(node.body, FunctionDefinition))
 
 def _method_named(node: ast.ClassDef, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-    return next((stmt for stmt in FunctionDefinition.within(node.body) if stmt.name == method_name), None)
+    return next((stmt for stmt in ast_within(node.body, FunctionDefinition) if stmt.name == method_name), None)
 
 def _is_abstract_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return any((ExpressionReference.decoded(dec).terminal_name == 'abstractmethod' for dec in node.decorator_list))
 
 def _is_abstract_class(node: ast.ClassDef) -> bool:
-    if {'ABC', 'ABCMeta'} & set(_declared_base_names(node)): return True
-    return any((_is_abstract_method(stmt) for stmt in FunctionDefinition.within(node.body)))
+    return True if {'ABC', 'ABCMeta'} & set(_declared_base_names(node)) else any((_is_abstract_method(stmt) for stmt in ast_within(node.body, FunctionDefinition)))
 
 def _class_ancestor_name_map(base_lookup: dict[str, set[str]]) -> dict[str, tuple[str, ...]]:
     result: dict[str, tuple[str, ...]] = {}
@@ -64,8 +57,7 @@ def _class_ancestor_name_map(base_lookup: dict[str, set[str]]) -> dict[str, tupl
         seen: set[str] = set()
         stack = list(base_lookup[class_name])
         while stack:
-            base_name = stack.pop()
-            if base_name in seen or base_name == class_name: continue
+            if (base_name := stack.pop()) in seen or base_name == class_name: continue
             seen.add(base_name)
             if base_name in base_lookup: stack.extend(sorted(base_lookup[base_name] - seen))
         result[class_name] = tuple(sorted(seen))
@@ -82,8 +74,7 @@ def _descendant_names(class_defs_by_name: dict[str, ast.ClassDef], base_name: st
     queue = sorted(children_by_base.get(base_name, ()))
     seen: set[str] = set()
     while queue:
-        current = queue.pop(0)
-        if current in seen: continue
+        if (current := queue.pop(0)) in seen: continue
         seen.add(current)
         descendants.append(current)
         queue.extend((child for child in sorted(children_by_base.get(current, ())) if child not in seen))

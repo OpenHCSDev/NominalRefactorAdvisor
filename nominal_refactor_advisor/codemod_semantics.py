@@ -1,4 +1,3 @@
-from nominal_refactor_advisor.class_families.declarative import declare_member
 from collections.abc import Callable, Iterable
 from enum import StrEnum
 from typing import ClassVar
@@ -51,8 +50,13 @@ class FindingRecipePlanningHorizon(str):
         raise TypeError('planning horizons must form one nominal MRO chain')
     requires_trajectory_proof = ConstantProperty[bool](True)
     application_block_reason = ConstantProperty[str]('application requires a complete proof across reachable refactor trajectories')
-CurrentSnapshotFindingRecipePlanningHorizon = declare_member('CurrentSnapshotFindingRecipePlanningHorizon', (FindingRecipePlanningHorizon,), wire_value='current_snapshot', application_block_reason=ConstantProperty[str]('application requires a proof across reachable refactor trajectories'))
-CompleteFindingRecipePlanningHorizon = declare_member('CompleteFindingRecipePlanningHorizon', (CurrentSnapshotFindingRecipePlanningHorizon,), wire_value='none', requires_trajectory_proof=ConstantProperty[bool](False), application_block_reason=ConstantProperty[str](''))
+class CurrentSnapshotFindingRecipePlanningHorizon(FindingRecipePlanningHorizon):
+    wire_value = 'current_snapshot'
+    application_block_reason = ConstantProperty[str]('application requires a proof across reachable refactor trajectories')
+class CompleteFindingRecipePlanningHorizon(CurrentSnapshotFindingRecipePlanningHorizon):
+    wire_value = 'none'
+    requires_trajectory_proof = ConstantProperty[bool](False)
+    application_block_reason = ConstantProperty[str]('')
 FindingRecipePlanningHorizon.NONE = CompleteFindingRecipePlanningHorizon()
 FindingRecipePlanningHorizon.CURRENT_SNAPSHOT = CurrentSnapshotFindingRecipePlanningHorizon()
 FindingRecipePlanningHorizon.UNPROVED = FindingRecipePlanningHorizon()

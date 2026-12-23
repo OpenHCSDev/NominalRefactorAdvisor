@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 import ast
 from collections import defaultdict
@@ -16,10 +15,27 @@ from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.family_joins import attach_mro_companion_joins
 from nominal_refactor_advisor.query_verbs.structure import ClassQueryEvidence
 from nominal_refactor_advisor.semantic_match import as_ast
-ExternalAncestorMember = declare_record('ExternalAncestorMember', [('symbol', 'str'), ('signature', 'str')], _bases=(TextReportRow,), namespace={'lines': lambda self: [f'    {self.symbol} ({self.location})', f'      {self.signature}']})
+@dataclass(frozen=True)
+class ExternalAncestorMember(TextReportRow):
+    symbol: str
+    signature: str
+    def lines(self): return [f'    {self.symbol} ({self.location})', f'      {self.signature}']
 _FIELD_MEMBER_KINDS = frozenset({'field', 'attr', 'slot', 'property', 'classvar'})
-FieldCollisionOwner = declare_record('FieldCollisionOwner', [('owner', 'str'), ('origin', 'str'), ('method', 'str'), ('type_meaning', 'str'), ('additional_writes', 'tuple[str, ...]', ()), ('is_external', 'bool', False)], _bases=(QueryReportRow,), namespace={'render_line': lambda self: f"""      {self.owner}.{self.method} ({self.location}) [{self.origin}]{(f' -> {self.type_meaning}' if self.type_meaning else '')}{(f" (also {', '.join(self.additional_writes)})" if self.additional_writes else '')}"""})
-MroFieldCollision = declare_record('MroFieldCollision', [('field', 'str'), ('kind', 'str'), ('owners', 'tuple[FieldCollisionOwner, ...]')], _bases=(TextReportRow,), namespace={'lines': lambda self: [f'    {self.field} [{self.kind}] ({len(self.owners)} owners):', *(owner.render_line() for owner in self.owners)]})
+@dataclass(frozen=True)
+class FieldCollisionOwner(QueryReportRow):
+    owner: str
+    origin: str
+    method: str
+    type_meaning: str
+    additional_writes: tuple[str, ...] = ()
+    is_external: bool = False
+    def render_line(self): return f"""      {self.owner}.{self.method} ({self.location}) [{self.origin}]{(f' -> {self.type_meaning}' if self.type_meaning else '')}{(f" (also {', '.join(self.additional_writes)})" if self.additional_writes else '')}"""
+@dataclass(frozen=True)
+class MroFieldCollision(TextReportRow):
+    field: str
+    kind: str
+    owners: tuple[FieldCollisionOwner, ...]
+    def lines(self): return [f'    {self.field} [{self.kind}] ({len(self.owners)} owners):', *(owner.render_line() for owner in self.owners)]
 
 @dataclass(frozen=True)
 class GenericParamBindingRow(QueryReportRow):
@@ -33,9 +49,17 @@ class GenericParamBindingRow(QueryReportRow):
         detail = f'unspecified; declared at {self.location}'
         if self.bound: detail = f'{detail}; bound: {self.bound}'
         return f'      {self.parameter} = {self.value}  [{detail}]'
-ExplicitGenericParamBinding = declare_record('ExplicitGenericParamBinding', _bases=(GenericParamBindingRow,), namespace={'_detail_text': lambda self: f'explicit at {self.bound_at}; declared at {self.location}'})
-DefaultedGenericParamBinding = declare_record('DefaultedGenericParamBinding', _bases=(GenericParamBindingRow,), namespace={'_detail_text': lambda self: f'defaulted from {self.location}'})
-MroGenericBaseBindings = declare_record('MroGenericBaseBindings', [('base', 'str'), ('bindings', 'tuple[GenericParamBindingRow, ...]')], _bases=(TextReportRow,), namespace={'lines': lambda self: [f'    {self.base} ({self.location}):', *(row.render_line() for row in self.bindings)]})
+@dataclass(frozen=True)
+class ExplicitGenericParamBinding(GenericParamBindingRow):
+    def _detail_text(self): return f'explicit at {self.bound_at}; declared at {self.location}'
+@dataclass(frozen=True)
+class DefaultedGenericParamBinding(GenericParamBindingRow):
+    def _detail_text(self): return f'defaulted from {self.location}'
+@dataclass(frozen=True)
+class MroGenericBaseBindings(TextReportRow):
+    base: str
+    bindings: tuple[GenericParamBindingRow, ...]
+    def lines(self): return [f'    {self.base} ({self.location}):', *(row.render_line() for row in self.bindings)]
 
 @dataclass(frozen=True)
 class _DeclaredTypeParam:

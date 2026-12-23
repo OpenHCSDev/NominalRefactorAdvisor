@@ -1,4 +1,7 @@
 from __future__ import annotations
+from nominal_refactor_advisor.restated_fact_observations import site_family
+from nominal_refactor_advisor.ast_tools import collected_family
+from nominal_refactor_advisor.composition_layering import LayerRead
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
@@ -8,8 +11,7 @@ from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, StatementValues, visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, PythonSourcePathPolicy, ScanCache, SourceModule, collect_family_items, is_docstring_statement, walk_function_body_nodes
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, ModuleClassTypingProjection
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily, ModuleClassTypingProjection
 from nominal_refactor_advisor.class_mro import ClassMroAuthority, DeclaredBases
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
@@ -41,7 +43,7 @@ from nominal_refactor_advisor.refactors.repeated_leaf_mixin import identity_disc
 from nominal_refactor_advisor.refactors.roster_to_capability_mixin import extract_dotted_class_rosters, minimal_sound_ancestor_cover, module_compares_roster_against_dotted_names, most_specific_common_ancestor
 from nominal_refactor_advisor.refactors.severed_cooperative_super import RestoreCooperativeSuperOperation, SeveredCooperativeSuperSite, SeveredCooperativeSuperSpec, _is_abstract_method, _receiver_name
 from nominal_refactor_advisor.refactors.type_erased_parameter import TightenTypeErasedParameterOperation, TightenTypeErasedParameterProof, _function_erased_parameters, _is_dunder_name, _leading_narrowing_asserts
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
@@ -54,7 +56,11 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression
 from pathlib import Path
 from typing import ClassVar
 
-LayeringViolationCandidate = declare_record('LayeringViolationCandidate', [('reads', 'tuple[LayerRead, ...]'), ('home', 'str | None')], _bases=(ModuleNameSite,), namespace={'home_layer_sentence': lambda self: f'; its home is the `{self.home}` layer.' if self.home is not None else '; no layer below every reader loads every one of them.'})
+@dataclass(frozen=True)
+class LayeringViolationCandidate(ModuleNameSite):
+    reads: tuple[LayerRead, ...]
+    home: str | None
+    def home_layer_sentence(self): return f'; its home is the `{self.home}` layer.' if self.home is not None else '; no layer below every reader loads every one of them.'
 @ScanCache.cached
 def _layering_projections(modules: ParsedModuleSet) -> tuple[CompositionLayeringModuleFacts, ...]:
     CollectedFamilyCacheContext.preload_family_batches(modules.modules, CompositionLayeringModuleFamily)
@@ -100,15 +106,30 @@ class LayeringViolationDetector(PrimaryEvidenceActionKeysMixin, SourceContextFin
         operation = HubCut(module, (), (), evidence.file_path, closure.qualnames, destination).operation()
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Moving {len(closure.qualnames)} declaration(s) to `{destination}` puts `{evidence.symbol}` in the layer of the {len(reads)} read(s) of it.').with_proved_operation(operation, context)
         return self.executable_evaluation(recipe)
-DottedClassRosterSite = declare_record('DottedClassRosterSite', [('roster_name', 'str'), ('entries', 'tuple[str, ...]'), ('compared_with_dotted_name', 'bool')], _bases=(RestatingSite,))
-class DottedClassRosterProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[DottedClassRosterSite]:
-        if not (rosters := extract_dotted_class_rosters(parsed_module)): return
-        for roster in rosters:
-            compared = module_compares_roster_against_dotted_names(parsed_module.module, roster.name)
-            yield DottedClassRosterSite(file_path=roster.file_path, lineno=roster.line, symbol=roster.qualname, group=roster.qualname, detail=roster.entries, roster_name=roster.name, entries=roster.entries, compared_with_dotted_name=compared)
-DottedClassRosterCandidate = declare_record('DottedClassRosterCandidate', [('file_path', 'str'), ('line', 'int'), ('name', 'str'), ('qualname', 'str'), ('total_entries', 'int'), ('resolved_symbols', 'tuple[str, ...]'), ('unresolved_entries', 'tuple[str, ...]'), ('common_family_symbol', 'str | None'), ('minimal_cover_symbols', 'tuple[str, ...]'), ('compared_with_dotted_name', 'bool')])
+@dataclass(frozen=True)
+class DottedClassRosterSite(RestatingSite):
+    roster_name: str
+    entries: tuple[str, ...]
+    compared_with_dotted_name: bool
+def _dotted_class_roster_projection_family_sites(parsed_module: ParsedModule) -> Iterator[DottedClassRosterSite]:
+    if not (rosters := extract_dotted_class_rosters(parsed_module)):
+        return
+    for roster in rosters:
+        compared = module_compares_roster_against_dotted_names(parsed_module.module, roster.name)
+        yield DottedClassRosterSite(file_path=roster.file_path, lineno=roster.line, symbol=roster.qualname, group=roster.qualname, detail=roster.entries, roster_name=roster.name, entries=roster.entries, compared_with_dotted_name=compared)
+DottedClassRosterProjectionFamily = site_family('DottedClassRosterProjectionFamily', _dotted_class_roster_projection_family_sites)
+@dataclass(frozen=True)
+class DottedClassRosterCandidate:
+    file_path: str
+    line: int
+    name: str
+    qualname: str
+    total_entries: int
+    resolved_symbols: tuple[str, ...]
+    unresolved_entries: tuple[str, ...]
+    common_family_symbol: str | None
+    minimal_cover_symbols: tuple[str, ...]
+    compared_with_dotted_name: bool
 class DottedClassRosterDetector(CompactMultiProjectionCandidateDetector[DottedClassRosterCandidate]):
     supports_focused_report_scope = True
     module_projection_families = (DottedClassRosterProjectionFamily, CompactModuleClassProjectionFamily)
@@ -212,7 +233,14 @@ class _LiteralResolver:
             return raw_values if len((normalized := tuple((v.strip().lower() for v in raw_values)))) >= 2 and all((v in _BOOLEAN_TOKEN_VOCABULARY for v in normalized)) else None
         name = ExpressionReference.decoded(node).terminal_name
         return None if name is None or name in seen or name not in self.values_by_name else self.boolean_tokens(self.values_by_name[name], seen | {name})
-_EnvironmentRead = declare_record('_EnvironmentRead', [('line', 'int'), ('column', 'int'), ('kind', 'EnvironmentReadKind'), ('key', 'str'), ('missing_mode', 'str'), ('missing_literal', 'str | None', None)])
+@dataclass(frozen=True)
+class _EnvironmentRead:
+    line: int
+    column: int
+    kind: EnvironmentReadKind
+    key: str
+    missing_mode: str
+    missing_literal: str | None = None
 def _recognize_environment_read(node: ast.AST, aliases: _ImportAliases, resolver: _LiteralResolver) -> _EnvironmentRead | None:
     os_modules, imported_members = aliases
     kind: EnvironmentReadKind | None = None
@@ -240,8 +268,7 @@ def _recognize_environment_read(node: ast.AST, aliases: _ImportAliases, resolver
     else: return None
     key_literal = resolver.string(key_node)
     key = key_literal if key_literal is not None else ast.unparse(key_node)
-    missing_literal = None if default_node is None else resolver.string(default_node)
-    if missing_literal is not None: missing_mode = 'literal'
+    if (missing_literal := (None if default_node is None else resolver.string(default_node))) is not None: missing_mode = 'literal'
     return _EnvironmentRead(node.lineno, node.col_offset, kind, key, missing_mode, missing_literal)
 def _reads_in_expression(aliases: _ImportAliases, resolver: _LiteralResolver, node: ast.AST) -> tuple[_EnvironmentRead, ...]:
     return tuple({(r.line, r.column, r.kind): r for d in ast.walk(node) if (r := _recognize_environment_read(d, aliases, resolver)) is not None}.values())
@@ -277,12 +304,22 @@ def _resolve_absent_semantics(read: _EnvironmentRead, source_names: tuple[str, .
         if chain is not None and ov_lit is not None: return (_decision_for_literal(ov_lit, chain, token_values, matched_decision), f'`{src_name} is None` fallback {ov_lit!r}')
     if read.missing_mode == 'literal' and read.missing_literal is not None and chain is not None:
         return (_decision_for_literal(read.missing_literal, chain, token_values, matched_decision), f'environment-read default {read.missing_literal!r}')
-    if read.missing_mode == 'implicit None' and chain == ():
-        return (not matched_decision, 'implicit missing `None` value')
-    return (None, None)
-_EnvironmentBooleanParserSite = declare_record('_EnvironmentBooleanParserSite', [('read_kind', 'EnvironmentReadKind'), ('environment_key', 'str'), ('token_values', 'tuple[str, ...]'), ('matched_decision', 'bool'), ('absent_decision', 'bool | None'), ('absent_source', 'str | None')], _bases=(SourceLocation,))
-_DeclaredEnvironmentFlagAuthority = declare_record('_DeclaredEnvironmentFlagAuthority', [('selectors', 'tuple[str, ...]')], _bases=(SourceLocation,))
-_FixedKeyAuthorityWrapperFact = declare_record('_FixedKeyAuthorityWrapperFact', [('environment_key', 'str'), ('selector_chain', 'tuple[str, ...]')], _bases=(SourceLocation,))
+    return (not matched_decision, 'implicit missing `None` value') if read.missing_mode == 'implicit None' and chain == () else (None, None)
+@dataclass(frozen=True)
+class _EnvironmentBooleanParserSite(SourceLocation):
+    read_kind: EnvironmentReadKind
+    environment_key: str
+    token_values: tuple[str, ...]
+    matched_decision: bool
+    absent_decision: bool | None
+    absent_source: str | None
+@dataclass(frozen=True)
+class _DeclaredEnvironmentFlagAuthority(SourceLocation):
+    selectors: tuple[str, ...]
+@dataclass(frozen=True)
+class _FixedKeyAuthorityWrapperFact(SourceLocation):
+    environment_key: str
+    selector_chain: tuple[str, ...]
 def _semantic_name_tokens(value: str) -> frozenset[str]:
     return frozenset(('environment' if tok == 'env' else tok for tok in CLASS_NAME_ALGEBRA.token_set(value)))
 def _environment_boolean_parser_sites(scope: _FunctionScope, aliases: _ImportAliases) -> tuple[_EnvironmentBooleanParserSite, ...]:
@@ -375,7 +412,11 @@ def _native_environment_module_projection(source_module: SourceModule, syntax_in
             scopes.append(_FunctionScope(parsed_module, syntax_index.function_for(fn_node), synthetic_cls, cls_method_count))
         return [_EnvironmentBooleanModuleProjection.from_scopes(tuple(scopes), aliases)]
     except (SyntaxError, UnicodeDecodeError, ValueError, TypeError): return None
-_EnvironmentBooleanModuleProjectionFamily = declare_member('_EnvironmentBooleanModuleProjectionFamily', (CollectedFamily[_EnvironmentBooleanModuleProjection],), item_type=_EnvironmentBooleanModuleProjection, report_presence_predicate=staticmethod(lambda items, config: any((item.parser_sites or item.authorities or item.wrapper_facts for item in items if isinstance(item, _EnvironmentBooleanModuleProjection)))), source_collector=staticmethod(_native_environment_module_projection), collect=classmethod(lambda cls, parsed_module: [_EnvironmentBooleanModuleProjection.from_scopes(_function_scopes(parsed_module), _import_aliases_from_module(parsed_module.module))]))
+def __environment_boolean_module_projection_family_report_presence_predicate(items, config):
+    return any((item.parser_sites or item.authorities or item.wrapper_facts for item in items if isinstance(item, _EnvironmentBooleanModuleProjection)))
+def __environment_boolean_module_projection_family_collect(parsed_module):
+    return [_EnvironmentBooleanModuleProjection.from_scopes(_function_scopes(parsed_module), _import_aliases_from_module(parsed_module.module))]
+_EnvironmentBooleanModuleProjectionFamily = collected_family('_EnvironmentBooleanModuleProjectionFamily', __environment_boolean_module_projection_family_collect, item_type=_EnvironmentBooleanModuleProjection, source_collector=_native_environment_module_projection)
 class EnvironmentBooleanAuthorityDriftDetector(CompactModuleProjectionDetectorMixin[_EnvironmentBooleanModuleProjection], SemanticMirrorIssueDetector, PrimaryEvidenceActionKeysMixin, FindingRecipeEvaluator):
     module_projection_family = _EnvironmentBooleanModuleProjectionFamily
     supports_focused_report_scope = True
@@ -440,10 +481,9 @@ class _FocusedNamedSiteDetectorMixin:
         scope_context: FocusedCompactScopeContext,
     ) -> dict[type[CollectedFamily], frozenset[str] | None]:
         site_family = cls.module_projection_families[0]  # type: ignore[attr-defined]
-        local_items = scope_context.target_items_by_family.get(site_family, ())
         watched = frozenset(
             site.group
-            for item in local_items
+            for item in scope_context.target_items_by_family.get(site_family, ())
             for site in item.sites  # type: ignore[attr-defined]
         )
         if not watched: return {}
@@ -487,7 +527,18 @@ _MIN_DIRECT_LEAF_MI_SITES = 2
 _MIN_DOMINANCE_NUMERATOR = 1
 _MIN_DOMINANCE_DENOMINATOR = 2
 _MIN_SUITCASE_CLASSES = 2
-PartialSiblingCapabilityCandidate = declare_record('PartialSiblingCapabilityCandidate', [('base', 'CompactIndexedClass'), ('mixin', 'CompactIndexedClass'), ('with_mixin_leaves', 'tuple[CompactIndexedClass, ...]'), ('omitted_leaves', 'tuple[CompactIndexedClass, ...]'), ('attachment_sites', 'tuple[CompactIndexedClass, ...]')], namespace={'compression_certificate': property(lambda self: CompressionCertificate.from_object_family(manual_object_count=len(self.attachment_sites), replacement_shape=ObjectFamilyShape(shared_objects=('hoisted_capability_base',)), semantic_axes=(self.mixin.simple_name,))), 'summary': lambda self: f"`{self.base.qualname}` has {len(self.with_mixin_leaves)}/{len(self.with_mixin_leaves) + len(self.omitted_leaves)} concrete leaves directly repeating `{self.mixin.qualname}` in {len(self.attachment_sites)} leaf MI headers (`A_mixin ⊊ A_base`, edit locations > 1), while {len(self.omitted_leaves)} sibling(s) omit it ({', '.join((f'`{leaf.simple_name}`' for leaf in self.omitted_leaves[:4]))}{(f' (+{len(self.omitted_leaves) - 4} more)' if len(self.omitted_leaves) > 4 else '')}); if the omitted sibling(s) should have `{self.mixin.simple_name}`, hoist it onto `{self.base.simple_name}` via `nra codemod hoist-base`; otherwise make `{self.mixin.simple_name}` inherit `{self.base.simple_name}` so the {len(self.attachment_sites)} leaves stop repeating both bases{(f' (note: `{self.base.simple_name}` uses `AutoRegisterMeta`; if it sets a concrete registry key, shadow that key with `None` on an abstract intermediate)' if self.base.declares_autoregister_meta else '')} (Paper1 Prop 4.2, Thm 4.6, Thm 4.14, Cor 6.2).", 'evidence': property(lambda self: (SourceLocation(self.base.file_path, self.base.line, self.base.qualname), SourceLocation(self.mixin.file_path, self.mixin.line, self.mixin.qualname), *tuple((SourceLocation(leaf.file_path, leaf.line, leaf.qualname) for leaf in self.omitted_leaves[:4]))))})
+@dataclass(frozen=True)
+class PartialSiblingCapabilityCandidate:
+    base: CompactIndexedClass
+    mixin: CompactIndexedClass
+    with_mixin_leaves: tuple[CompactIndexedClass, ...]
+    omitted_leaves: tuple[CompactIndexedClass, ...]
+    attachment_sites: tuple[CompactIndexedClass, ...]
+    @property
+    def compression_certificate(self): return CompressionCertificate.from_object_family(manual_object_count=len(self.attachment_sites), replacement_shape=ObjectFamilyShape(shared_objects=('hoisted_capability_base',)), semantic_axes=(self.mixin.simple_name,))
+    def summary(self): return f"`{self.base.qualname}` has {len(self.with_mixin_leaves)}/{len(self.with_mixin_leaves) + len(self.omitted_leaves)} concrete leaves directly repeating `{self.mixin.qualname}` in {len(self.attachment_sites)} leaf MI headers (`A_mixin ⊊ A_base`, edit locations > 1), while {len(self.omitted_leaves)} sibling(s) omit it ({', '.join((f'`{leaf.simple_name}`' for leaf in self.omitted_leaves[:4]))}{(f' (+{len(self.omitted_leaves) - 4} more)' if len(self.omitted_leaves) > 4 else '')}); if the omitted sibling(s) should have `{self.mixin.simple_name}`, hoist it onto `{self.base.simple_name}` via `nra codemod hoist-base`; otherwise make `{self.mixin.simple_name}` inherit `{self.base.simple_name}` so the {len(self.attachment_sites)} leaves stop repeating both bases{(f' (note: `{self.base.simple_name}` uses `AutoRegisterMeta`; if it sets a concrete registry key, shadow that key with `None` on an abstract intermediate)' if self.base.declares_autoregister_meta else '')} (Paper1 Prop 4.2, Thm 4.6, Thm 4.14, Cor 6.2)."
+    @property
+    def evidence(self): return (SourceLocation(self.base.file_path, self.base.line, self.base.qualname), SourceLocation(self.mixin.file_path, self.mixin.line, self.mixin.qualname), *tuple((SourceLocation(leaf.file_path, leaf.line, leaf.qualname) for leaf in self.omitted_leaves[:4])))
 def _is_public_top_level_class(decl: CompactIndexedClass) -> bool:
     return '.' not in decl.qualname and not decl.simple_name.startswith('_') and not PythonSourcePathPolicy.is_test_path(Path(decl.file_path))
 def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Callable[[Path], bool] | None = None, focused_symbols: frozenset[str] | None = None) -> tuple[PartialSiblingCapabilityCandidate, ...]:
@@ -542,8 +593,7 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
         for mixin_sym, attach_sites in sorted(attach_by_mixin.items()):
             if len(attach_sites) < _MIN_DIRECT_LEAF_MI_SITES or sum((1 for s in attach_sites if base_sym in classes[s].resolved_base_symbols)) < _MIN_DIRECT_LEAF_MI_SITES or (descendants[mixin_sym] & concrete_leaves) - base_leaves: continue
             with_m = frozenset((leaf for leaf in base_leaves if mixin_sym in mro_sets[leaf]))
-            without_m = frozenset(base_leaves - with_m)
-            if not without_m or len(with_m) * _MIN_DOMINANCE_DENOMINATOR < len(base_leaves) * _MIN_DOMINANCE_NUMERATOR: continue
+            if not (without_m := frozenset(base_leaves - with_m)) or len(with_m) * _MIN_DOMINANCE_DENOMINATOR < len(base_leaves) * _MIN_DOMINANCE_NUMERATOR: continue
             mixin_ancs = tuple((a for a in mros.get(mixin_sym, (mixin_sym,))[1:] if a in classes and classes[a].simple_name != DeclaredFamily.__name__))
             if any((p in mro_sets[leaf] for p in mixin_ancs for leaf in without_m)) or any((sb != mixin_sym and mixin_sym not in mro_sets[sb] and with_m <= descendants[sb] and without_m.isdisjoint(descendants[sb]) for sb in descendants[base_sym])): continue
             raw_hits.append((base_sym, mixin_sym, with_m, without_m, frozenset(attach_sites)))
@@ -556,7 +606,12 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
     filtered = _filter_hits(filtered, 0, lambda h, o: o[1] != h[1] and o[1] in descendants[h[1]] and o[2] == h[2])
     pair_map = {(h[0], h[1]): h for h in filtered}
     return tuple((PartialSiblingCapabilityCandidate(classes[bs], classes[ms], tuple((classes[s] for s in sorted(h[2]))), tuple((classes[s] for s in sorted(h[3]))), tuple((classes[s] for s in sorted(h[4])))) for (bs, ms), h in sorted(pair_map.items()) if ForgottenCapabilityCandidate.for_pair(class_index, bs, ms) is None and not ((rev := pair_map.get((ms, bs))) and (len(h[2]) + len(h[3]), bs) < (len(rev[2]) + len(rev[3]), ms))))
-PartialSiblingCapabilityInheritanceDetector = declare_member('PartialSiblingCapabilityInheritanceDetector', (CompactClassRepositoryCandidateDetector[PartialSiblingCapabilityCandidate], PartialSiblingCapabilityFindingRecipeSynthesizer), finding_spec=finding_spec_template(PatternId.PARTIAL_SIBLING_CAPABILITY_INHERITANCE, 'Dedicated capability mixin repeated directly across >=50% of concrete sibling leaves (IMPL-12)', "A behavior-bearing capability mixin used exclusively under one base (`A_mixin ⊊ A_base`, non-crossing) is manually repeated in `>= 2` direct concrete-leaf MI headers covering `>= 50%` of the base's leaves while sibling(s) omit it. Either the omitted sibling(s) forgot the capability (hoist onto `Base` via `nra codemod hoist-base`), or `Mixin` should inherit `Base` so leaves stop repeating `(Base, Mixin)` (Paper1 Prop 4.2, Thm 4.6, Cor 6.2).", 'hoist the mixin onto the shared base via `nra codemod hoist-base` if omitted siblings should have it, or make the mixin inherit the base so leaves stay at edit locations = 1', 'common base with >= 2 concrete leaves where a dedicated non-crossing capability mixin is repeated directly in >= 2 leaf MI headers covering >= 50% of leaves', (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,)), finding_renderer=CandidateFindingRenderer(summary=lambda c: c.summary(), evidence=lambda c: c.evidence, compression_certificate=lambda c: c.compression_certificate), supports_focused_report_scope=True, detect_focused_report_scope=lambda self, modules, config, includes_path: self._findings_for_candidates(tuple((c for c in partial_sibling_capability_candidates(CompactClassFamilyIndex.from_modules(tuple(modules)), includes_path=includes_path) if any((includes_path(Path(loc.file_path)) for loc in c.evidence)))), config), _candidates_from_compact_context=lambda self, context, config: partial_sibling_capability_candidates(context.class_index, focused_symbols=context.focused_class_symbols))
+class PartialSiblingCapabilityInheritanceDetector(CompactClassRepositoryCandidateDetector[PartialSiblingCapabilityCandidate], PartialSiblingCapabilityFindingRecipeSynthesizer):
+    finding_spec = finding_spec_template(PatternId.PARTIAL_SIBLING_CAPABILITY_INHERITANCE, 'Dedicated capability mixin repeated directly across >=50% of concrete sibling leaves (IMPL-12)', "A behavior-bearing capability mixin used exclusively under one base (`A_mixin ⊊ A_base`, non-crossing) is manually repeated in `>= 2` direct concrete-leaf MI headers covering `>= 50%` of the base's leaves while sibling(s) omit it. Either the omitted sibling(s) forgot the capability (hoist onto `Base` via `nra codemod hoist-base`), or `Mixin` should inherit `Base` so leaves stop repeating `(Base, Mixin)` (Paper1 Prop 4.2, Thm 4.6, Cor 6.2).", 'hoist the mixin onto the shared base via `nra codemod hoist-base` if omitted siblings should have it, or make the mixin inherit the base so leaves stay at edit locations = 1', 'common base with >= 2 concrete leaves where a dedicated non-crossing capability mixin is repeated directly in >= 2 leaf MI headers covering >= 50% of leaves', (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
+    finding_renderer = CandidateFindingRenderer(summary=lambda c: c.summary(), evidence=lambda c: c.evidence, compression_certificate=lambda c: c.compression_certificate)
+    supports_focused_report_scope = True
+    def detect_focused_report_scope(self, modules, config, includes_path): return self._findings_for_candidates(tuple((c for c in partial_sibling_capability_candidates(CompactClassFamilyIndex.from_modules(tuple(modules)), includes_path=includes_path) if any((includes_path(Path(loc.file_path)) for loc in c.evidence)))), config)
+    def _candidates_from_compact_context(self, context, config): return partial_sibling_capability_candidates(context.class_index, focused_symbols=context.focused_class_symbols)
 class ForgottenCapabilityMixinDetector(CompactClassRepositoryCandidateDetector[ForgottenCapabilityCandidate], PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     finding_spec = finding_spec_template(PatternId.FORGOTTEN_CAPABILITY_MIXIN, 'A family member forgot the capability mixin its siblings inherit (IMPL-12)', 'At least three concrete members of a family inherit a capability mixin only that family uses, and they are at least two thirds of the members that have not refused it (declared one of its members themselves); each remaining member forgot it. Inheriting a capability at every leaf is a memory test a new member fails silently (Paper1 Thm 4.6, Thm 4.14, Cor 6.2).', 'the family base inheriting the capability once, so every member, future ones included, carries it', 'family base whose concrete members inherit a capability mixin only they use, at >= 3 members and >= 2/3 of the members that do not refuse it', (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
     finding_renderer = CandidateFindingRenderer(summary=lambda c: c.summary(), evidence=lambda c: c.evidence, compression_certificate=lambda c: c.compression_certificate)
@@ -575,28 +630,33 @@ class ForgottenCapabilityMixinDetector(CompactClassRepositoryCandidateDetector[F
             return self.rejected_evaluation(f'`{base_ev.symbol}` no longer has members that forgot `{mixin_ev.symbol}`', (NeededInput.PROOF,))
         op = HoistForgottenCapabilityOperation(target=source_rewrite_target(cand.base), mixin_target=source_rewrite_target(cand.mixin), covered_targets=tuple((source_rewrite_target(l) for l in cand.covered)))
         return self.prove_operation_for_finding(finding, context, op, f"`{cand.base.qualname}` inherits `{cand.mixin.qualname}` once, so {', '.join((f'`{l.qualname}`' for l in cand.forgetters))} get it and no future member can forget it.", recipe_id=f'{finding.stable_id}-{op.operation_key()}')
-SubclassImportSuitcaseSite = declare_record('SubclassImportSuitcaseSite', [('module_name', 'str'), ('reference_chains', 'tuple[tuple[str, ...], ...]')], _bases=(RestatingSite,))
-class SubclassImportSuitcaseSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[SubclassImportSuitcaseSite]:
-        if PythonSourcePathPolicy.is_test_path(parsed_module.path): return
-        scope_stack: list[str] = []
-        found: list[SubclassImportSuitcaseSite] = []
-        def _visit(node: ast.AST) -> None:
-            match node:
-                case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef():
-                    scope_stack.append(node.name)
-                    visit_children(node, _visit)
-                    scope_stack.pop()
-                case ast.Assign():
-                    if len(node.targets) == 1 and ExpressionReference.decoded(node.targets[0]).identifier == '_' and isinstance(node.value, (ast.Tuple, ast.List, ast.Set)) and len(node.value.elts) >= _MIN_SUITCASE_CLASSES:
-                        chains = [c for elt in node.value.elts if (c := ExpressionReference.decoded(elt).attribute_chain)]
-                        if len(chains) == len(node.value.elts):
-                            sym = f"{parsed_module.module_name}.{'.'.join(scope_stack)}" if scope_stack else parsed_module.module_name
-                            found.append(SubclassImportSuitcaseSite(parsed_module.file_path, node.lineno, sym, sym, tuple(('.'.join(c) for c in chains)), parsed_module.module_name, tuple(chains)))
-                case _: visit_children(node, _visit)
-        _visit(parsed_module.module)
-        yield from found
+@dataclass(frozen=True)
+class SubclassImportSuitcaseSite(RestatingSite):
+    module_name: str
+    reference_chains: tuple[tuple[str, ...], ...]
+def _subclass_import_suitcase_site_family_sites(parsed_module: ParsedModule) -> Iterator[SubclassImportSuitcaseSite]:
+    if PythonSourcePathPolicy.is_test_path(parsed_module.path):
+        return
+    scope_stack: list[str] = []
+    found: list[SubclassImportSuitcaseSite] = []
+
+    def _visit(node: ast.AST) -> None:
+        match node:
+            case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef():
+                scope_stack.append(node.name)
+                visit_children(node, _visit)
+                scope_stack.pop()
+            case ast.Assign():
+                if len(node.targets) == 1 and ExpressionReference.decoded(node.targets[0]).identifier == '_' and isinstance(node.value, (ast.Tuple, ast.List, ast.Set)) and (len(node.value.elts) >= _MIN_SUITCASE_CLASSES):
+                    chains = [c for elt in node.value.elts if (c := ExpressionReference.decoded(elt).attribute_chain)]
+                    if len(chains) == len(node.value.elts):
+                        sym = f"{parsed_module.module_name}.{'.'.join(scope_stack)}" if scope_stack else parsed_module.module_name
+                        found.append(SubclassImportSuitcaseSite(parsed_module.file_path, node.lineno, sym, sym, tuple(('.'.join(c) for c in chains)), parsed_module.module_name, tuple(chains)))
+            case _:
+                visit_children(node, _visit)
+    _visit(parsed_module.module)
+    yield from found
+SubclassImportSuitcaseSiteFamily = site_family('SubclassImportSuitcaseSiteFamily', _subclass_import_suitcase_site_family_sites)
 class SubclassImportSuitcaseDetector(CompactClassIndexMultiProjectionDetector, IssueDetector):
     module_projection_families = (SubclassImportSuitcaseSiteFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
@@ -628,7 +688,7 @@ class FlatModulePackageDestinationDetector(ImpureFocusedCompactProjectionMixin, 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not config.package_destination_tables or not (target_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))): return []
         table = DestinationTable.from_texts(config.package_destination_tables)
-        return [self.build_finding(f'`{destination.source_path}` belongs in `{destination.destination_path}`, the package its destination table declares.', (SourceLocation(destination.source_path, 1, '<module>'),), metrics=destination.metrics()) for destination in table.destinations(table.module_headers(tuple(modules), lambda mods: CompactModuleClassHeader.from_modules(tuple(mods)))) if destination.source_path in target_paths]
+        return [self.build_finding(f'`{destination.source_path}` belongs in `{destination.destination_path}`, the package its destination table declares.', (SourceLocation(destination.source_path, 1, '<module>'),), metrics=destination.metrics()) for destination in table.destinations(table.module_headers(tuple(modules), lambda mods: CompactModuleClassProjection.from_modules(tuple(mods)))) if destination.source_path in target_paths]
     @classmethod
     def prebuild_in_memory_shared_context(cls, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: MutableMapping[Hashable, object], config: DetectorConfig) -> None: pass
     def detect_with_prepared_projections(self, modules: ParsedModuleSet, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: Mapping[Hashable, object], config: DetectorConfig) -> list[RefactorFinding]: return self.detect(modules, config)
@@ -663,7 +723,15 @@ class FlatModulePackageDestinationDetector(ImpureFocusedCompactProjectionMixin, 
         return self.rejected_evaluation('every flat module of the table is imported by another one that still declares names, so their imports form a cycle no move order breaks', (NeededInput.SOURCE_CHANGE,)) if layers.next_path is None else self.rejected_evaluation(f"waits for {', '.join(waits_for)}, which import it and move first" if (waits_for := layers.upper_importers(source_path)) else f'waits its turn behind {layers.next_path}', (NeededInput.OPERATION,)) if layers.next_path != source_path else self.executable_evaluation(layers.single_recipe(source_path))
     @classmethod
     def trajectory_depth(cls, target_count: int, declared: int) -> int: return max(declared, 2 * target_count)
-CompactMethodSuperSite = declare_record('CompactMethodSuperSite', [('class_qualname', 'str'), ('method_name', 'str'), ('is_abstract', 'bool'), ('is_multi_parent', 'bool'), ('super_called_methods', 'frozenset[str]'), ('direct_class_calls', 'tuple[tuple[str, str], ...]'), ('called_own_helpers', 'frozenset[str]')], _bases=(RestatingSite,))
+@dataclass(frozen=True)
+class CompactMethodSuperSite(RestatingSite):
+    class_qualname: str
+    method_name: str
+    is_abstract: bool
+    is_multi_parent: bool
+    super_called_methods: frozenset[str]
+    direct_class_calls: tuple[tuple[str, str], ...]
+    called_own_helpers: frozenset[str]
 _SUPER_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom, ast.alias, ast.arg))
 def _scan_method_super_calls(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[frozenset[str], tuple[tuple[str, str], ...], frozenset[str]]:
     receiver = _receiver_name(func)
@@ -683,26 +751,28 @@ def _scan_method_super_calls(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tu
             if receiver and node.attr != func_name and type((value := node.value)) is ast.Name and value.id == receiver and type(node.ctx) is ast.Load: called_own_helpers.add(node.attr)
         stack.extend(ast.iter_child_nodes(node))
     return (frozenset(super_methods), tuple(sorted(direct_calls)), frozenset(called_own_helpers))
-class SeveredCooperativeSuperProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactMethodSuperSite]:
-        if 'class ' not in parsed_module.source: return
-        def _walk(stmts: Sequence[ast.stmt], class_stack: list[tuple[str, bool]]) -> Iterator[CompactMethodSuperSite]:
-            for node in stmts:
-                if isinstance(node, ast.ClassDef):
-                    class_stack.append((node.name, len(node.bases) >= 2))
-                    yield from _walk(node.body, class_stack)
-                    class_stack.pop()
-                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and class_stack:
-                    qual = '.'.join((name for name, _ in class_stack))
-                    super_methods, direct_calls, called_own_helpers = _scan_method_super_calls(node)
-                    yield CompactMethodSuperSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{parsed_module.module_name}.{qual}.{node.name}', group=f'{parsed_module.module_name}.{qual}', detail=(node.name,), class_qualname=qual, method_name=node.name, is_abstract=_is_abstract_method(node), is_multi_parent=class_stack[-1][1], super_called_methods=super_methods, direct_class_calls=direct_calls, called_own_helpers=called_own_helpers)
-                elif isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While, ast.Match)):
-                    for child in ast.iter_child_nodes(node):
-                        if isinstance(child, ast.stmt): yield from _walk((child,), class_stack)
-                        elif isinstance(child, (ast.ExceptHandler, ast.match_case)): yield from _walk(child.body, class_stack)
-        yield from _walk(parsed_module.module.body, [])
+def _severed_cooperative_super_projection_family_sites(parsed_module: ParsedModule) -> Iterator[CompactMethodSuperSite]:
+    if 'class ' not in parsed_module.source:
+        return
+
+    def _walk(stmts: Sequence[ast.stmt], class_stack: list[tuple[str, bool]]) -> Iterator[CompactMethodSuperSite]:
+        for node in stmts:
+            if isinstance(node, ast.ClassDef):
+                class_stack.append((node.name, len(node.bases) >= 2))
+                yield from _walk(node.body, class_stack)
+                class_stack.pop()
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and class_stack:
+                qual = '.'.join((name for name, _ in class_stack))
+                super_methods, direct_calls, called_own_helpers = _scan_method_super_calls(node)
+                yield CompactMethodSuperSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{parsed_module.module_name}.{qual}.{node.name}', group=f'{parsed_module.module_name}.{qual}', detail=(node.name,), class_qualname=qual, method_name=node.name, is_abstract=_is_abstract_method(node), is_multi_parent=class_stack[-1][1], super_called_methods=super_methods, direct_class_calls=direct_calls, called_own_helpers=called_own_helpers)
+            elif isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While, ast.Match)):
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, ast.stmt):
+                        yield from _walk((child,), class_stack)
+                    elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
+                        yield from _walk(child.body, class_stack)
+    yield from _walk(parsed_module.module.body, [])
+SeveredCooperativeSuperProjectionFamily = site_family('SeveredCooperativeSuperProjectionFamily', _severed_cooperative_super_projection_family_sites, focused_report_local_only=False)
 def _compact_method_calls_super_or_mixin(methods: dict[str, CompactMethodSuperSite], resolvable: dict[str, CompactMethodSuperSite], start_method: str, target_method_name: str, mixin_names: frozenset[str]) -> bool:
     visited: set[str] = set()
     stack: list[str] = [start_method]
@@ -781,32 +851,42 @@ class SeveredCooperativeSuperDetector(SourceContextFindingRecipeSynthesizer, Nom
         mixin_target = SourceRewriteTarget.for_symbol(next(iter(mixin_resolved)), mixin_qualname)
         operation = RestoreCooperativeSuperOperation(target=mixin_target, site=SeveredCooperativeSuperSpec(file_path=next(iter(sub_resolved)), line=sub_loc.line, subclass_qualname=subclass_qualname, method_name=method_name, mixin_qualname=mixin_qualname))
         return self.prove_operation_for_finding(finding, snapshot, operation, f'Restore cooperative `super().{method_name}()` in `{subclass_qualname}` to preserve `{mixin_qualname}` in C3 MRO.', authority_claim=ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, mixin_target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY))
-CompactTypeErasedParamSite = declare_record('CompactTypeErasedParamSite', [('module_name', 'str'), ('param_name', 'str'), ('annotation_name', 'str'), ('assert_line', 'int'), ('asserted_type_source', 'str')], _bases=(RestatingSite,))
-class TypeErasedParameterProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactTypeErasedParamSite]:
-        if 'assert' not in (source := parsed_module.source) or 'isinstance' not in source: return
-        def _walk(stmts: Sequence[ast.stmt], prefix: list[str]) -> Iterator[CompactTypeErasedParamSite]:
-            for node in stmts:
-                if isinstance(node, ast.ClassDef):
-                    prefix.append(node.name)
-                    yield from _walk(node.body, prefix)
-                    prefix.pop()
-                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    func_symbol = f"{''.join((f'{p}.' for p in prefix))}{node.name}"
-                    if not _is_dunder_name(node.name) and (erased := _function_erased_parameters(node)):
-                        for param_arg, assert_stmt, class_expr in _leading_narrowing_asserts(node, erased):
-                            if (ann := param_arg.annotation) is None: continue
-                            expr_source = ast.unparse(class_expr)
-                            yield CompactTypeErasedParamSite(file_path=parsed_module.file_path, lineno=ann.lineno, symbol=f'{func_symbol}.{param_arg.arg}', group=func_symbol, detail=(param_arg.arg, expr_source), module_name=parsed_module.module_name, param_name=param_arg.arg, annotation_name=ann.id if isinstance(ann, ast.Name) else 'object', assert_line=assert_stmt.lineno, asserted_type_source=expr_source)
-                    prefix.append(node.name)
-                    yield from _walk(node.body, prefix)
-                    prefix.pop()
-                elif isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While, ast.Match)):
-                    for child in ast.iter_child_nodes(node):
-                        if isinstance(child, ast.stmt): yield from _walk((child,), prefix)
-                        elif isinstance(child, (ast.ExceptHandler, ast.match_case)): yield from _walk(child.body, prefix)
-        yield from _walk(parsed_module.module.body, [])
+@dataclass(frozen=True)
+class CompactTypeErasedParamSite(RestatingSite):
+    module_name: str
+    param_name: str
+    annotation_name: str
+    assert_line: int
+    asserted_type_source: str
+def _type_erased_parameter_projection_family_sites(parsed_module: ParsedModule) -> Iterator[CompactTypeErasedParamSite]:
+    if 'assert' not in (source := parsed_module.source) or 'isinstance' not in source:
+        return
+
+    def _walk(stmts: Sequence[ast.stmt], prefix: list[str]) -> Iterator[CompactTypeErasedParamSite]:
+        for node in stmts:
+            if isinstance(node, ast.ClassDef):
+                prefix.append(node.name)
+                yield from _walk(node.body, prefix)
+                prefix.pop()
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                func_symbol = f"{''.join((f'{p}.' for p in prefix))}{node.name}"
+                if not _is_dunder_name(node.name) and (erased := _function_erased_parameters(node)):
+                    for param_arg, assert_stmt, class_expr in _leading_narrowing_asserts(node, erased):
+                        if (ann := param_arg.annotation) is None:
+                            continue
+                        expr_source = ast.unparse(class_expr)
+                        yield CompactTypeErasedParamSite(file_path=parsed_module.file_path, lineno=ann.lineno, symbol=f'{func_symbol}.{param_arg.arg}', group=func_symbol, detail=(param_arg.arg, expr_source), module_name=parsed_module.module_name, param_name=param_arg.arg, annotation_name=ann.id if isinstance(ann, ast.Name) else 'object', assert_line=assert_stmt.lineno, asserted_type_source=expr_source)
+                prefix.append(node.name)
+                yield from _walk(node.body, prefix)
+                prefix.pop()
+            elif isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While, ast.Match)):
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, ast.stmt):
+                        yield from _walk((child,), prefix)
+                    elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
+                        yield from _walk(child.body, prefix)
+    yield from _walk(parsed_module.module.body, [])
+TypeErasedParameterProjectionFamily = site_family('TypeErasedParameterProjectionFamily', _type_erased_parameter_projection_family_sites)
 class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept, CompactClassIndexMultiProjectionDetector, IssueDetector):
     supports_focused_report_scope = True
     module_projection_families = (TypeErasedParameterProjectionFamily, CompactModuleClassProjectionFamily)
@@ -832,5 +912,4 @@ class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeChe
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(file_path, param_loc.line, assert_loc.line)
         target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)
         proof = TightenTypeErasedParameterProof.proved(snapshot, target, param_name, assert_loc.line)
-        operation = TightenTypeErasedParameterOperation(target=target, param_name=param_name, assert_line=assert_loc.line)
-        return self.prove_operation_for_finding(finding, snapshot, operation, proof.rationale())
+        return self.prove_operation_for_finding(finding, snapshot, TightenTypeErasedParameterOperation(target=target, param_name=param_name, assert_line=assert_loc.line), proof.rationale())

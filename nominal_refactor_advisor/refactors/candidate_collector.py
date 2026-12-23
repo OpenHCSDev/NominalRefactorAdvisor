@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
@@ -63,7 +62,12 @@ class CandidateCollectorMigration:
     def candidate_method_deletion(self) -> SourceSpanDeletion: return NamedDeclarationSourceAuthority(self.candidate_method, self.source).declaration_line_span.line_deletion(file_path=self.target.file_path, rationale=self.rationale or 'Delete candidate traversal now owned by the collector base.')
 SourceRecipeCandidateT = TypeVar('SourceRecipeCandidateT', bound=ClassDefCollectedLineWitnessCandidate)
 SourceRecipeNodeT = TypeVar('SourceRecipeNodeT', bound=ast.AST)
-CurrentLineWitness = declare_record('CurrentLineWitness', [('target', 'AstTargetDigest'), ('node', 'SourceRecipeNodeT'), ('candidate', 'SourceRecipeCandidateT'), ('module', 'ParsedModule')], _bases=(Generic[SourceRecipeCandidateT, SourceRecipeNodeT],))
+@dataclass(frozen=True)
+class CurrentLineWitness(Generic[SourceRecipeCandidateT, SourceRecipeNodeT]):
+    target: AstTargetDigest
+    node: SourceRecipeNodeT
+    candidate: SourceRecipeCandidateT
+    module: ParsedModule
 
 @dataclass(frozen=True, kw_only=True)
 class LineWitnessSourceReprovedOperation(RepositorySourceReprovedOperation, Generic[SourceRecipeCandidateT, SourceRecipeNodeT], ABC):

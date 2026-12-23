@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import logging
 from functools import cached_property
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -72,8 +71,12 @@ if TYPE_CHECKING:
 
 StateT = TypeVar('StateT')
 ValueT = TypeVar('ValueT')
-CompilerNamespacePath = declare_record('CompilerNamespacePath', [('module', 'str'), ('original', 'str'), ('address', 'str')])
-CompilerNamespaceDirectory = declare_member('CompilerNamespaceDirectory', (CompilerNamespacePath,))
+@dataclass(frozen=True)
+class CompilerNamespacePath:
+    module: str
+    original: str
+    address: str
+class CompilerNamespaceDirectory(CompilerNamespacePath): pass
 
 @dataclass(frozen=True)
 class CompilerSourcePaths:
@@ -129,7 +132,11 @@ class CompilerSourcePaths:
         return tuple(((view.module, view.address, text) for original, (text, names) in selected.items() for view in self.by_original[original] if view.module in names or view.module in active_names))
 
 TYPES_EXTRA = "pip install 'nominal-refactor-advisor[types]'"
-TypeCheckerTiming = declare_record('TypeCheckerTiming', [('build_seconds', 'float', 0.0), ('lookup_seconds', 'float', 0.0), ('lookups', 'int', 0)], _bases=(DataclassJsonReport,))
+@dataclass(frozen=True)
+class TypeCheckerTiming(DataclassJsonReport):
+    build_seconds: float = 0.0
+    lookup_seconds: float = 0.0
+    lookups: int = 0
 
 class TypeCheckerTimingLedger:
     _active: ClassVar[ContextVar[TypeCheckerTimingLedger]]
@@ -152,7 +159,9 @@ class ScannedBuildRequest(ABC):
     @abstractmethod
     def settled(self, sources: SourceTexts, path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> ScannedBuild: raise NotImplementedError
 
-WholeScanRequest = declare_record('WholeScanRequest', _bases=(ScannedBuildRequest,), namespace={'settled': lambda self, sources, path_by_module, text_by_module: WholeScanBuild()})
+@dataclass(frozen=True)
+class WholeScanRequest(ScannedBuildRequest):
+    def settled(self, sources, path_by_module, text_by_module): return WholeScanBuild()
 
 @dataclass(frozen=True)
 class AskedFilesRequest(ScannedBuildRequest):
@@ -186,7 +195,11 @@ class TypeCheckerSources(ABC):
         try: yield session
         finally: session.stop()
 
-SourceFiles = declare_record('SourceFiles', [('paths', 'frozenset[str]')], _bases=(TypeCheckerSources,), namespace={'build_sources': lambda self, options: importlib.import_module('mypy.find_sources').create_source_list(sorted(self.paths), options), 'ast_resolver': lambda self: build_ast_resolver_for_files(self.paths)})
+@dataclass(frozen=True)
+class SourceFiles(TypeCheckerSources):
+    paths: frozenset[str]
+    def build_sources(self, options): return importlib.import_module('mypy.find_sources').create_source_list(sorted(self.paths), options)
+    def ast_resolver(self): return build_ast_resolver_for_files(self.paths)
 
 class SourceState(TypeCheckerSources):
     @property
@@ -206,7 +219,11 @@ class SourceState(TypeCheckerSources):
             digest.update(b'\x00')
         return digest.hexdigest()
 
-TextState = declare_record('TextState', [('texts', 'tuple[tuple[str, str, str], ...]')], _bases=(SourceState,), namespace={'state': AliasProperty[tuple[tuple[str, str, str], ...]]('texts'), 'ast_resolver': lambda self: AstAnnotationResolver(path_by_module={name: path for path, name, _text in self.texts}, text_by_module={name: text for _path, name, text in self.texts})})
+@dataclass(frozen=True)
+class TextState(SourceState):
+    texts: tuple[tuple[str, str, str], ...]
+    state = AliasProperty[tuple[tuple[str, str, str], ...]]('texts')
+    def ast_resolver(self): return AstAnnotationResolver(path_by_module={name: path for path, name, _text in self.texts}, text_by_module={name: text for _path, name, text in self.texts})
 
 @dataclass(frozen=True)
 class SourceTexts(SourceState):
@@ -250,8 +267,7 @@ class SourceTexts(SourceState):
         return session if session is not None else super().started()
     @contextmanager
     def scoped_session(self, spans: Iterable[ReceiverSpan]) -> Iterator[TypeCheckerSession]:
-        asked_spans = tuple(spans)
-        if not asked_spans:
+        if not (asked_spans := tuple(spans)):
             if (existing := TypeCheckerSession._active_incremental()) is not None and (synced := existing.sync_corpus(self)) is not None:
                 yield synced
                 return
@@ -311,8 +327,7 @@ def _elide_unrequested_annotated_bodies(text: str, requested_ranges: tuple[tuple
             indent = first_line[:len(first_line) - len(first_line.lstrip(' \t'))]
             last = stmt.body[-1]
             end_idx = last.end_lineno or last.lineno
-            pad = '\n' * max(0, end_idx - start_idx - 1) if requested_ranges else ''
-            replacements.append((start_idx, end_idx, f'{indent}...\n{pad}'))
+            replacements.append((start_idx, end_idx, f'{indent}...\n{('\n' * max(0, end_idx - start_idx - 1) if requested_ranges else '')}'))
     visit_block(tree.body, False)
     if not replacements: return text
     output: list[str] = []
@@ -479,7 +494,10 @@ class IncrementalCacheBuildPolicy(SourceBuildCachePolicy):
         return self.default_mtime
     def entry_text(self, source: BuildSource) -> str | None: return None
 
-SpanIncrementalCacheBuildPolicy = declare_record('SpanIncrementalCacheBuildPolicy', [('inline_paths', 'frozenset[str]', frozenset())], _bases=(IncrementalCacheBuildPolicy,), namespace={'entry_text': lambda self, source: source.text if source.path is not None and source.path in self.inline_paths else None})
+@dataclass(frozen=True)
+class SpanIncrementalCacheBuildPolicy(IncrementalCacheBuildPolicy):
+    inline_paths: frozenset[str] = frozenset()
+    def entry_text(self, source): return source.text if source.path is not None and source.path in self.inline_paths else None
 _DEFAULT_SOURCE_BUILD_POLICY = SourceBuildCachePolicy()
 
 @dataclass
@@ -692,7 +710,12 @@ class AstAnnotationTypeChecker(TypeCheckerSession):
     @property
     def status(self) -> str: return f'PEP 484 AST annotation fallback ({self.fallback_reason})'
 
-UnavailableTypeChecker = declare_record('UnavailableTypeChecker', [('reason', 'str')], _bases=(TypeCheckerSession,), namespace={'receiver_types': lambda self, spans: {span: FailedReceiverType(self.reason) for span in spans}, 'status': property(lambda self: f'no type checker: {self.reason}')})
+@dataclass(frozen=True)
+class UnavailableTypeChecker(TypeCheckerSession):
+    reason: str
+    def receiver_types(self, spans): return {span: FailedReceiverType(self.reason) for span in spans}
+    @property
+    def status(self): return f'no type checker: {self.reason}'
 
 @dataclass
 class DeferredTypeChecker(TypeCheckerSession):
@@ -818,8 +841,7 @@ def _ancestor_modules(module_name: str) -> tuple[str, ...]:
 def _collect_imported_reach(tree: ast.AST, bound_targets: Mapping[str, set[str]], modules: set[str], packages: set[str]) -> None:
     stack: list[ast.AST] = [tree]
     while stack:
-        node = stack.pop()
-        if isinstance(node, ast.Attribute):
+        if isinstance((node := stack.pop()), ast.Attribute):
             attrs: list[str] = [node.attr]
             cur: ast.expr = node.value
             while isinstance(cur, ast.Attribute):
@@ -892,7 +914,12 @@ class ScannedBuild(ABC):
     @abstractmethod
     def describe(self, scanned: int) -> str: raise NotImplementedError
 
-WholeScanBuild = declare_member('WholeScanBuild', (ScannedBuild,), covers_whole_scan=lambda self: True, holds=lambda self, module_name: True, delta=lambda self, changed, removed, asked, entered, path_by_module, text_by_module: (changed, removed, []), unbuilt=lambda self, module_names: [], describe=lambda self, scanned: f'{scanned} module(s)')
+class WholeScanBuild(ScannedBuild):
+    def covers_whole_scan(self): return True
+    def holds(self, module_name): return True
+    def delta(self, changed, removed, asked, entered, path_by_module, text_by_module): return (changed, removed, [])
+    def unbuilt(self, module_names): return []
+    def describe(self, scanned): return f'{scanned} module(s)'
 
 @dataclass
 class ImportClosureBuild(ScannedBuild):
@@ -1091,8 +1118,7 @@ class _FineGrainedSessionDiskCache:
                 shutil.copyfile(db_file, target_db)
                 os.chmod(target_db, 420)
             policy = self._disk_cache_policy(namespace_scope, mtimes=mtimes, absent_paths=absent_paths)
-            fscache = TypeCheckerSession.compiler_filesystem()
-            compiler_sources = CompilerNamespaceSources.prepared(unique, [source for _path, source in unique], fscache, options, cache_policy=policy)
+            compiler_sources = CompilerNamespaceSources.prepared(unique, [source for _path, source in unique], TypeCheckerSession.compiler_filesystem(), options, cache_policy=policy)
             try:
                 with suspend_cyclic_gc(), _quiet_mypy(): result = build.build(compiler_sources.entries, options, fscache=compiler_sources.filesystem, extra_plugins=list(_deserialized_builtins_plugins(options)))
             except sqlite3.OperationalError:
@@ -1327,8 +1353,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             next_canonical.update(
                 (module_name, path) for module_name, path, _text in changed
             )
-            next_paths = self._compiler_sources.paths.reselected(next_canonical)
-            if next_paths is None: return None
+            if (next_paths := self._compiler_sources.paths.reselected(next_canonical)) is None: return None
             next_texts = dict(self._text_by_module)
             for module_name, _path in removed: next_texts.pop(module_name)
             next_texts.update(
@@ -1352,19 +1377,17 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             self._path_by_module.pop(module_name, None)
             self._evict_path_caches(path)
         for module_name, path, text in changed:
-            old_path = self._path_by_module.get(module_name)
-            if old_path is not None and old_path != path:
+            if (old_path := self._path_by_module.get(module_name)) is not None and old_path != path:
                 self._delete_memory_file(module_name, old_path)
                 self._evict_path_caches(old_path)
             self._mtime += 1
-            is_new = module_name not in self._path_by_module or old_path != path
             self._put_memory_file(
                 self._fscache,
                 self._hash_digest,
                 path,
                 text,
                 self._mtime,
-                register_in_dir=is_new or not os.path.exists(path),
+                register_in_dir=(module_name not in self._path_by_module or old_path != path) or not os.path.exists(path),
             )
             self._compiler_sources.refresh_original(path, self._mtime)
             for view in self._compiler_sources.paths.by_original[path]: self._manager.manager.ast_cache.pop(view.module, None)
@@ -1415,8 +1438,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                     if self._manager.blocking_error is None and not self._manager.stale:
                         updated_modules = list(self._manager.updated_modules)
                         processed_targets = list(self._manager.processed_targets)
-                        retired = self._retire_unreachable_instances()
-                        if retired:
+                        if (retired := self._retire_unreachable_instances()):
                             updated_modules.extend(self._manager.updated_modules)
                             processed_targets.extend(self._manager.processed_targets)
             except (Exception, SystemExit):  # noqa: BLE001 - mypy fine-grained ICE
@@ -1434,8 +1456,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             | {parent for name in retired for parent in _ancestor_modules(name)}
         )
         for target in processed_targets:
-            prefix = self._module_prefix(self._manager.graph, target)
-            if prefix is not None: touched_modules.add(prefix)
+            if (prefix := self._module_prefix(self._manager.graph, target)) is not None: touched_modules.add(prefix)
         touched_paths = {
             touched_view.original
             for module_name in touched_modules
@@ -1646,8 +1667,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             sub_chunks: list[bytes] = []
             while chunk := os.read(sub_r, 1 << 20): sub_chunks.append(chunk)
             os.close(sub_r); os.waitpid(sub_pid, 0)
-            sub_raw = b"".join(sub_chunks)
-            if sub_raw and touched_a is not None:
+            if (sub_raw := b''.join(sub_chunks)) and touched_a is not None:
                 sub_ok, sub_val = pickle.loads(sub_raw)
                 if sub_ok and sub_val is not None:
                     touched_b, new_deps_b, fmt_b, coords_b = sub_val
@@ -1699,8 +1719,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         changed = [(m, p, t) for m, (p, t) in next_by_module.items() if self._path_by_module.get(m) != p or self._text_by_module.get(m) != t]
         removed = [(m, p) for m, p in self._path_by_module.items() if m not in next_by_module]
         if not (not removed and len(changed) >= 3 and all(self._path_by_module.get(name) == path for name, path, _t in changed) and _fine_grained_update_fits(len(changed), self._path_by_module)): return
-        gc_was_enabled = gc.isenabled()
-        if gc_was_enabled: gc.disable()
+        if (gc_was_enabled := gc.isenabled()): gc.disable()
         req_r, req_w = os.pipe()
         res_r, res_w = os.pipe()
         for pipe_fd in (req_w, res_w):

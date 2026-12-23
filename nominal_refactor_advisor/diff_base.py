@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import ClassVar
 import ast
 import gc
 import hashlib
@@ -22,7 +23,6 @@ from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, Pa
 from nominal_refactor_advisor.audit.checkers import CheckerSite, LintFindings
 from nominal_refactor_advisor.cache_checkout import checkout_relative_path, relative_posix_path
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, advisor_cache_layout
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
@@ -35,10 +35,9 @@ from nominal_refactor_advisor.detectors._sibling_family_duplication import find_
 from nominal_refactor_advisor.diff_base_reuse import DiffCommitBaselineKey, DiffRootBaselineKey, carry_forward_pure_compact_detector_findings, relative_module_sources_digest
 from nominal_refactor_advisor.diff_compression_gate import AutoFixPlanCoverage, ChangedCodeSizeDelta, CodeSizeDelta, CompressionGateVerdict, CrossRepoProdNetLoc, GeneralizationTaxRecord, ThinLeafCreationRecord, UncompressedHierarchySplitRecord, YieldGateVerdict, certify_nominal_composition_compression, compute_changed_code_size_delta, compute_cross_repo_prod_net_loc, detect_generalization_tax, detect_uncompressed_hierarchy_split, evaluate_compression_gate, evaluate_yield_gate, is_low_leverage_micro_finding
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
-from nominal_refactor_advisor.diff_report_grouping import format_compact_new_summary, format_grouped_type_errors, group_type_and_name_cascades, partition_new_findings
 from nominal_refactor_advisor.diff_report_inputs import DiffInputReceipt, DiffReportContext, DiffSourceInput, ReportEnvironment
 from nominal_refactor_advisor.finding_fix import FixAnchor
-from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
 from nominal_refactor_advisor.heavy_run_messages import detector_suite_semantic_identity, type_checker_semantic_identity
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
@@ -77,9 +76,19 @@ from typing import cast
 
 UNRESOLVED_NAME_RULES = ('F821', 'F823')
 """ruff's undefined-name and local-read-before-assignment rules."""
-RuffNameSite = declare_record('RuffNameSite', [('line_text', 'str')], _bases=(CheckerSite,), namespace={'key': property(lambda self: (self.path, self.message, self.line_text))})
-RuffTargetVersion = declare_member('RuffTargetVersion', arguments=property(lambda self: ()))
-ExplicitRuffTargetVersion = declare_record('ExplicitRuffTargetVersion', [('version', 'str')], _bases=(RuffTargetVersion,), namespace={'arguments': property(lambda self: ('--target-version', self.version))})
+@dataclass(frozen=True)
+class RuffNameSite(CheckerSite):
+    line_text: str
+    @property
+    def key(self): return (self.path, self.message, self.line_text)
+class RuffTargetVersion:
+    @property
+    def arguments(self): return ()
+@dataclass(frozen=True)
+class ExplicitRuffTargetVersion(RuffTargetVersion):
+    version: str
+    @property
+    def arguments(self): return ('--target-version', self.version)
 @dataclass(frozen=True)
 class RuffInvocation:
     root: Path
@@ -107,7 +116,21 @@ def ruff_unresolved_names(root: Path, relative_paths: Sequence[str], *, target_v
     completed = RuffInvocation(root).run('check', '--isolated', *target_version.arguments, '--no-cache', '--exit-zero', '--select', ','.join(UNRESOLVED_NAME_RULES), '--output-format', 'concise', *relative_paths)
     lines = {path: (root / path).read_text().splitlines() for path in relative_paths}
     return [RuffNameSite(site.path, site.line, site.message, lines[site.path][site.line - 1].strip()) for site in LintFindings.reported(completed.stdout)]
-UnresolvedNameWritten = declare_record('UnresolvedNameWritten', [('diagnostic', 'RuffNameSite'), ('pattern_id', 'ClassVar[PatternId]', PatternId.UNRESOLVED_NAME_WRITTEN)], _bases=(DiffGateFinding,), namespace={'detector_id': 'unresolved_name_written', 'title': 'Diff writes a name nothing binds', 'why': 'Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).', 'capability_gap': 'import the name, or rename the local that shadows it', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS,), 'observation_tags': (ObservationTag.PARTIAL_VIEW,), 'relation': ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy'), 'summary': property(lambda self: f'{self.diagnostic.message}: `{self.diagnostic.line_text}`. It imports cleanly and fails when this line runs.'), 'evidence': property(lambda self: (SourceLocation(self.diagnostic.path, self.diagnostic.line, self.diagnostic.line_text),))})
+@dataclass(frozen=True)
+class UnresolvedNameWritten(DiffGateFinding):
+    diagnostic: RuffNameSite
+    pattern_id: ClassVar[PatternId] = PatternId.UNRESOLVED_NAME_WRITTEN
+    detector_id = 'unresolved_name_written'
+    title = 'Diff writes a name nothing binds'
+    why = 'Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).'
+    capability_gap = 'import the name, or rename the local that shadows it'
+    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+    relation = ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy')
+    @property
+    def summary(self): return f'{self.diagnostic.message}: `{self.diagnostic.line_text}`. It imports cleanly and fails when this line runs.'
+    @property
+    def evidence(self): return (SourceLocation(self.diagnostic.path, self.diagnostic.line, self.diagnostic.line_text),)
 def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]) -> tuple[UnresolvedNameWritten, ...]:
     head_paths = frozenset((path for path in changed_files if path.endswith('.py') and (repo_root / path).is_file()))
     projects: dict[Path | None, list[str]] = {}
@@ -134,7 +157,15 @@ def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base
 _ERASED_TYPE_ATOMS: frozenset[str] = frozenset({'Any', 'object', 'typing.Any', 'builtins.object'})
 def is_erased_type_text(text: str) -> bool:
     return True if (cleaned := text.strip().strip('\'"')) in _ERASED_TYPE_ATOMS else bool((non_none := [p for p in [p.strip() for p in cleaned.split('|')] if p != 'None'])) and all((p in _ERASED_TYPE_ATOMS for p in non_none)) if '|' in cleaned else next((cleaned[len(prefix):-1].strip() in _ERASED_TYPE_ATOMS for prefix in ('Optional[', 'typing.Optional[') if cleaned.startswith(prefix) and cleaned.endswith(']')), False)
-TypeWideningRecord = declare_record('TypeWideningRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol_key', 'str'), ('slot_label', 'str'), ('before_type', 'str'), ('after_type', 'str'), ('relocation_hint', 'str', '')], slots=True)
+@dataclass(frozen=True, slots=True)
+class TypeWideningRecord:
+    rel_path: str
+    line: int
+    symbol_key: str
+    slot_label: str
+    before_type: str
+    after_type: str
+    relocation_hint: str = ''
 def _collect_annotation_map(root: ast.AST, module_name: str) -> dict[tuple[str, str], tuple[str, int]]:
     class_stack: list[str] = []
     slots: dict[tuple[str, str], tuple[str, int]] = {}
@@ -615,8 +646,7 @@ class TouchedClassFamilyContext(DataclassJsonReport):
     repeated_sibling_methods: tuple[str, ...] = ()
     unrooted_peers: tuple[str, ...] = ()
     def format_line(self) -> str:
-        bases_text = ', '.join(self.direct_bases) if self.direct_bases else 'object'
-        parts = [f'`{self.location.symbol}` (`{self.location.file_path}:{self.location.line}`): mro_len={self.mro_length} | bases=[{bases_text}]']
+        parts = [f'`{self.location.symbol}` (`{self.location.file_path}:{self.location.line}`): mro_len={self.mro_length} | bases=[{(', '.join(self.direct_bases) if self.direct_bases else 'object')}]']
         if self.primary_base: parts.append(f'siblings={self.sibling_count} under `{self.primary_base}`')
         if self.repeated_sibling_methods: parts.append('repeated_sibling_methods=[' + ', '.join(self.repeated_sibling_methods[:6]) + ']')
         if self.unrooted_peers: parts.append('unrooted_peers=[' + ', '.join(self.unrooted_peers[:4]) + ']')
@@ -652,8 +682,23 @@ class PartialFamilySweepCallout(SiblingSweepCallout):
         if self.untouched_missing: lines.append('  - untouched siblings missing touched/hoisted method(s): ' + _format_callout_preview(self.untouched_missing))
         if self.remaining_implementation_copies: lines.append("  - unchanged implementations matching the touched family's head or baseline AST: " + _format_callout_preview(self.remaining_implementation_copies))
         return tuple(lines)
-PartialBaseClusterCallout = declare_record('PartialBaseClusterCallout', [('shared_bases', 'tuple[str, ...]'), ('touched_count', 'int'), ('total_count', 'int'), ('untouched_peers', 'tuple[str, ...]'), ('header_touched', 'bool', False)], _bases=(SiblingSweepCallout,), namespace={'blocks_fail_on_new': property(lambda self: self.touched_count >= 2 or self.header_touched), 'render_callout_lines': lambda self: (f"- {self.severity_prefix}Base cluster `[{', '.join(self.shared_bases)}]`: touched {self.touched_count}/{self.total_count} concrete class(es)", f'  - untouched cluster peers: {_format_callout_preview(self.untouched_peers)}')})
-PartialTemplateHelperSweepCallout = declare_record('PartialTemplateHelperSweepCallout', [('package_name', 'str'), ('added_helpers', 'tuple[str, ...]'), ('untouched_template_sites', 'tuple[str, ...]')], _bases=(SiblingSweepCallout,), namespace={'blocks_fail_on_new': ConstantProperty[bool](True), 'render_callout_lines': lambda self: (f"- {self.severity_prefix}Package `{self.package_name}` added template helper(s) [{', '.join((f'`{h}`' for h in self.added_helpers[:4]))}] while {len(self.untouched_template_sites)} untouched sibling site(s) still hold inline templates", '  - untouched inline template sites: ' + _format_callout_preview(self.untouched_template_sites))})
+@dataclass(frozen=True)
+class PartialBaseClusterCallout(SiblingSweepCallout):
+    shared_bases: tuple[str, ...]
+    touched_count: int
+    total_count: int
+    untouched_peers: tuple[str, ...]
+    header_touched: bool = False
+    @property
+    def blocks_fail_on_new(self): return self.touched_count >= 2 or self.header_touched
+    def render_callout_lines(self): return (f"- {self.severity_prefix}Base cluster `[{', '.join(self.shared_bases)}]`: touched {self.touched_count}/{self.total_count} concrete class(es)", f'  - untouched cluster peers: {_format_callout_preview(self.untouched_peers)}')
+@dataclass(frozen=True)
+class PartialTemplateHelperSweepCallout(SiblingSweepCallout):
+    package_name: str
+    added_helpers: tuple[str, ...]
+    untouched_template_sites: tuple[str, ...]
+    blocks_fail_on_new = ConstantProperty[bool](True)
+    def render_callout_lines(self): return (f"- {self.severity_prefix}Package `{self.package_name}` added template helper(s) [{', '.join((f'`{h}`' for h in self.added_helpers[:4]))}] while {len(self.untouched_template_sites)} untouched sibling site(s) still hold inline templates", '  - untouched inline template sites: ' + _format_callout_preview(self.untouched_template_sites))
 def _concrete_non_test_descendants(base_symbol: str, class_index: CompactClassFamilyIndex) -> tuple[CompactIndexedClass, ...]:
     result: list[CompactIndexedClass] = [decl for desc in class_index.descendant_symbols(base_symbol) if not ((decl := class_index.classes_by_symbol.get(desc)) is None or class_index.is_effectively_abstract(desc) or PythonSourcePathPolicy.is_test_path(Path(decl.file_path)))]
     result.sort(key=lambda item: (item.file_path, item.line, item.symbol))
@@ -737,9 +782,9 @@ def _build_touched_family_contexts(head_modules: ParsedModuleSet, *, repo_root: 
     return tuple(contexts)
 def _class_method_line_spans(module: ParsedModule) -> dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]]:
     spans_by_class: dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]] = {}
-    for node in ClassDefinition.within(ast.walk(module.module)):
+    for node in ast_within(ast.walk(module.module), ast.ClassDef):
         method_spans: dict[tuple[str, int], tuple[int, int]] = {}
-        for stmt in FunctionDefinition.within(node.body):
+        for stmt in ast_within(node.body, FunctionDefinition):
             start = min((stmt.lineno, *(dec.lineno for dec in stmt.decorator_list)))
             span = (start, stmt.end_lineno or stmt.lineno)
             method_spans[stmt.name, stmt.lineno] = span
@@ -1004,26 +1049,6 @@ class ClassCompleteAuditReport(DataclassJsonReport):
     checked_detector_ids: tuple[str, ...]
     survivors: tuple[RefactorFinding, ...]
     audit_seconds: float = 0.0
-    def class_tally(self) -> str:
-        counts = Counter((finding.detector_id for finding in self.survivors))
-        return ', '.join((f'{detector_id}: {counts[detector_id]}' if counts[detector_id] else f'{detector_id}: complete' for detector_id in self.checked_detector_ids))
-    def format_markdown_lines(self, *, frontier: RefactorPlanFrontier=_EMPTY_FRONTIER) -> list[str]:
-        lines: list[str] = []
-        if self.survivors:
-            lines.append('')
-            lines.append(f'## CLASS-COMPLETE SURVIVORS ({len(self.survivors)}; {self.class_tally()})')
-            if (batch_banner := _batch_fix_banner(self.survivors)) is not None: lines.append(batch_banner)
-            for finding in sorted(self.survivors, key=finding_leverage_sort_key):
-                loc = finding.primary_evidence
-                lines.append(f"- [P{finding.pattern_id.value} {finding.detector_id}] `{(f'{loc.file_path}:{loc.line}' if loc is not None else '')}` {(f'`{loc.symbol}` ' if loc is not None and loc.symbol else '')}— {finding.summary}")
-                lines.append(_fix_line(finding, frontier=frontier))
-        elif self.checked_detector_ids:
-            lines.append('')
-            lines.append(f"## CLASS-COMPLETE: PASSED (0 survivors across {', '.join(self.checked_detector_ids)})")
-        return lines
-    def format_standalone_markdown(self) -> str:
-        classes = ', '.join(self.checked_detector_ids) if self.checked_detector_ids else 'none'
-        return '\n'.join([f'# Class-complete check ({classes})', '', f"Status: {('FAILED' if self.survivors else 'PASSED')} | Survivors: {len(self.survivors)} | Wall: {self.audit_seconds:.2f}s", *self.format_markdown_lines()])
 def _run_class_complete_audit_on_modules(head_modules: ParsedModuleSet, *, detector_ids: Sequence[str], config: DetectorConfig, repo_root: Path, analysis_roots: tuple[Path, ...]=(), analysis_cache_dir: Path | None=None, analysis_workers: int=1, source_policy: PythonSourcePathPolicy | None=None) -> ClassCompleteAuditReport:
     t_audit = time.perf_counter()
     if not (target_ids := tuple(dict.fromkeys(detector_ids))) or not head_modules: return ClassCompleteAuditReport(checked_detector_ids=target_ids, survivors=(), audit_seconds=round(time.perf_counter() - t_audit, 3))
@@ -1042,8 +1067,18 @@ def run_class_zero_audit(requested_paths: Sequence[Path], *, target_class_tokens
     scope = AnalysisPathScope.from_requested_roots(tuple(requested_paths), tuple(context_roots), auto_context=auto_context_root)
     with ScanCache.isolated_scope(), InstalledModule.cached_for_parse_cache(parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache, scanned=scope.analysis_roots[0]):
         return _run_class_complete_audit_on_modules(parse_python_module_roots(scope.analysis_roots, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy), detector_ids=detector_ids, config=config, repo_root=repo_root)
-UnverifiedZeroCallerCandidate = declare_record('UnverifiedZeroCallerCandidate', [('location', 'str'), ('symbol', 'str'), ('scanned_module_count', 'int')], _bases=(DataclassJsonReport,))
-UncoveredContextRootDetail = declare_record('UncoveredContextRootDetail', [('root', 'str'), ('relation', 'str'), ('triggered_by', 'tuple[str, ...]'), ('suggested_with', 'str'), ('reason', 'str')], _bases=(DataclassJsonReport,))
+@dataclass(frozen=True)
+class UnverifiedZeroCallerCandidate(DataclassJsonReport):
+    location: str
+    symbol: str
+    scanned_module_count: int
+@dataclass(frozen=True)
+class UncoveredContextRootDetail(DataclassJsonReport):
+    root: str
+    relation: str
+    triggered_by: tuple[str, ...]
+    suggested_with: str
+    reason: str
 @dataclass(frozen=True)
 class RelatedUneditedBatchCallout(DataclassJsonReport):
     relation: str
@@ -1055,11 +1090,6 @@ class RelatedUneditedBatchCallout(DataclassJsonReport):
     symbols: tuple[str, ...] = ()
     caller_files: tuple[str, ...] = ()
     preview_command: str = ''
-    def render_batch_lines(self) -> tuple[str, ...]:
-        lines = [f"NEXT RELATED BATCH OUTSIDE DIFF: `{self.detector_id}` in `{self.scope_label}` — {self.finding_count} finding(s) across {len(self.file_paths)} unedited file(s){(f' (~{self.estimated_loc} LOC)' if self.estimated_loc > 0 else '')} [{self.relation}]", f'  files: {_format_callout_preview(self.file_paths, limit=6)}']
-        if self.caller_files: lines.append(f'  callers ({len(self.caller_files)}): {_format_callout_preview(self.caller_files, limit=6)}')
-        if self.preview_command: lines.append(f'  preview: `{self.preview_command}`')
-        return tuple(lines)
 def _rel_posix(file_path: str, repo_root: Path) -> str:
     if (path := Path(file_path)).is_absolute():
         try: return path.resolve().relative_to(repo_root.resolve()).as_posix()
@@ -1149,135 +1179,10 @@ class DiffBaseReport(DataclassJsonReport):
     seam_growth_comparisons: tuple[SeamGrowthComparison, ...] = ()
     unrelated_class_survivor_count: int = 0
     next_related_batch: RelatedUneditedBatchCallout | None = None
-    @property
-    def blocking_partial_family_callouts(self) -> tuple[SiblingSweepCallout, ...]: return tuple((callout for callout in self.partial_family_callouts if callout.blocks_fail_on_new))
     def is_clean_pass(self) -> bool: return False if self.new_findings or (self.compression_gate is not None and (not self.compression_gate.passed)) else False if self.yield_gate is not None and (not self.yield_gate.passed) else self.class_complete is None or not self.class_complete.survivors
     @classmethod
     def empty(cls, *, base_ref: str, base_commit: str, repo_root: str, total_seconds: float, class_complete: ClassCompleteAuditReport | None, omitted_changed_files: tuple[str, ...], inputs: DiffInputReceipt) -> DiffBaseReport:
         return cls(base_ref=base_ref, base_commit=base_commit, repo_root=repo_root, changed_files=(), head_finding_count=0, base_finding_count=0, unchanged_count=0, new_findings=(), gone_findings=(), head_seconds=0.0, base_seconds=0.0, total_seconds=total_seconds, class_complete=class_complete, omitted_changed_files=omitted_changed_files, inputs=inputs)
-    def format_markdown(self) -> str:
-        touched_note = f' | TOUCHED-EXISTING: {len(self.touched_symbol_existing)}' if self.touched_symbol_existing else ''
-        class_complete_note = f' | CLASS-COMPLETE-SURVIVORS: {len(self.class_complete.survivors)}' if self.class_complete is not None else ''
-        lines = [f'# Diff against `{self.base_ref}` (fork point `{self.base_commit[:8]}`)', '', f"Changed Python files: {len(self.changed_files)} | NEW: {len(self.new_findings)}{(f' (~{sum((_estimated_removable_loc(f) for f in self.new_findings))} LOC)' if sum((_estimated_removable_loc(f) for f in self.new_findings)) > 0 else '')} | GONE: {len(self.gone_findings)}{(f' (~{sum((_estimated_removable_loc(f) for f in self.gone_findings))} LOC)' if sum((_estimated_removable_loc(f) for f in self.gone_findings)) > 0 else '')} | {(f'CASCADE: {len(self.unlocked_cascade_findings)} | ' if self.unlocked_cascade_findings else '')}UNCHANGED: {self.unchanged_count}{touched_note}{class_complete_note} | Wall: {self.total_seconds:.2f}s (head {self.head_seconds:.2f}s, base {self.base_seconds:.2f}s)"]
-        if len(self.new_findings) == 0 and self.next_related_batch is not None: lines.extend(self.next_related_batch.render_batch_lines())
-        if self.autofix_coverage is not None and self.autofix_coverage.total_autofix_count > 0:
-            lines.append(self.autofix_coverage.coverage_line())
-            if (promoted := self.autofix_coverage.promoted_bulk_plan_line()) is not None: lines.append(promoted)
-        if (touched_recipes := _touched_file_recipes_callout((*self.new_findings, *self.touched_symbol_existing), frontier=self.refactor_frontier)) is not None: lines.append(touched_recipes)
-        if not self.changed_files:
-            if self.yield_gate is not None: lines.extend(self.yield_gate.format_lines())
-            lines.append('')
-            lines.append('No changed Python files to analyze.')
-            if self.class_complete is not None: lines.extend(self.class_complete.format_markdown_lines(frontier=self.refactor_frontier))
-            return '\n'.join(lines)
-        lines.extend(self.structural_delta.format_lines(gone_count=len(self.gone_findings)))
-        if self.cross_repo_net_loc: lines.extend(self.cross_repo_net_loc.format_lines())
-        if self.compression_gate is not None: lines.extend(self.compression_gate.format_lines())
-        if self.yield_gate is not None: lines.extend(self.yield_gate.format_lines())
-        if self.co_relocation_clusters:
-            lines.append('')
-            lines.append(f'## CO-RELOCATION SUBGRAPH HINTS ({len(self.co_relocation_clusters)} closed cluster(s))')
-            for cluster in self.co_relocation_clusters[:5]:
-                lines.append(f'  - {cluster.headline()}')
-                lines.append(f"    siblings: {', '.join(cluster.sibling_paths[:6])}{(f' (+{len(cluster.sibling_paths) - 6} more)' if len(cluster.sibling_paths) > 6 else '')}")
-        if self.clean_sibling_clusters:
-            lines.append('')
-            lines.append(f'## PROACTIVE CLEAN-SIBLING SUBGRAPHS ({len(self.clean_sibling_clusters)} cluster(s))')
-            lines.extend((f'  - {clean_cluster.render_clean_sibling_summary()} (`{clean_cluster.suggested_move_command()}`)' for clean_cluster in self.clean_sibling_clusters[:5]))
-        if self.transitive_taint_reports:
-            lines.append('')
-            lines.append(f'## TRANSITIVE TAINT HUBS ({len(self.transitive_taint_reports)} layer pair(s))')
-            for taint_report in self.transitive_taint_reports[:3]:
-                lines.append(f'  - {taint_report.render_taint_summary()}')
-                lines.extend((f'    {hub.render_hub_line(rank)}' for rank, hub in enumerate(taint_report.hubs[:5], start=1)))
-        if self.seam_growth_comparisons:
-            lines.append('')
-            lines.append(f'## SEAM GROWTH VS. RELOCATION ({len(self.seam_growth_comparisons)} site(s))')
-            lines.extend((f'  - {comp.headline()}' for comp in self.seam_growth_comparisons[:5]))
-        if self.touched_family_contexts:
-            lines.append('')
-            lines.append(f'## FAMILY CONTEXT ({len(self.touched_family_contexts)} touched classes)')
-            lines.extend((ctx.format_line() for ctx in self.touched_family_contexts))
-            if (hint_bases := tuple(dict.fromkeys((ctx.primary_base for ctx in self.touched_family_contexts if ctx.primary_base and any((not method.endswith('abstract)') for method in ctx.repeated_sibling_methods)))))):
-                lines.append(f"  -> Factor across the family in 1 step instead of duplicating siblings: `nra query shared-members .` (`{' '.join(hint_bases[:3])}`) | `nra codemod hoist-base` | `nra --codemod-synthesize-class-plan {' '.join(dict.fromkeys((ctx.location.file_path for ctx in self.touched_family_contexts if ctx.primary_base in hint_bases)))} --plan-out plan.json`")
-        if self.partial_family_callouts:
-            blocking_count = len(self.blocking_partial_family_callouts)
-            lines.append('')
-            lines.append(f'## SIBLING COVERAGE ({len(self.partial_family_callouts)} partial slice(s); {blocking_count} blocking)')
-            for callout in sorted(self.partial_family_callouts, key=lambda item: 0 if item.blocks_fail_on_new else 1)[:6]: lines.extend(callout.render_callout_lines())
-            if blocking_count > 0:
-                lines.append('  -> Blocking `--fail-on-new`: sweep the whole family/cluster/package in one overhaul instead of per-sibling PRs (or pass `--allow-partial-sweep` when a single slice is justified).')
-            else: lines.append('  -> Advisory: consider sweeping remaining siblings in one overhaul (pass `--fail-on-partial-sweep` to gate on 1-sibling slices too).')
-        if self.omitted_changed_files:
-            lines.append('')
-            lines.append(f'## OMITTED CHANGED FILES ({len(self.omitted_changed_files)})')
-            lines.append(f'Positional paths excluded {len(self.omitted_changed_files)} changed Python file(s) from `--diff-base {self.base_ref}` (`--fail-on-new` fails until all changed files are audited):')
-            lines.extend((f'- `{omitted_path}`' for omitted_path in self.omitted_changed_files))
-            lines.append(f'  -> Audit the full diff: `nra . --diff-base {self.base_ref} --fail-on-new`')
-        if self.refactor_frontier.has_displayable_content():
-            lines.append('')
-            if self.refactor_frontier.total_certified_savings:
-                lines.append(f'## HIGH-LEVERAGE REFACTOR FRONTIER ({len(self.refactor_frontier.frontier_slices)} disjoint slice(s), {self.refactor_frontier.frontier_savings}/{self.refactor_frontier.total_certified_savings} certified MDL savings)')
-            else: lines.append(f'## HIGH-LEVERAGE REFACTOR FRONTIER ({len(self.refactor_frontier.plans)} plan(s))')
-            lines.extend(self.refactor_frontier.markdown_summary_lines())
-            if not self.refactor_frontier.lookahead and (self.refactor_frontier.has_high_leverage_moves() or len(self.refactor_frontier.plans) >= 2):
-                lines.append('  -> Rank compounding multi-step refactors via lookahead search: `nra --search-refactors .` | apply top frontier in 1 command: `nra fix --frontier .` (preview, then add `--apply`)')
-        if self.unlocked_cascade_findings:
-            lines.append('')
-            lines.append(f'## UNLOCKED CASCADE FOLLOW-UPS ({len(self.unlocked_cascade_findings)}; not a regression — exposed by folding a consumer in this diff)')
-            for finding in sorted(self.unlocked_cascade_findings, key=finding_leverage_sort_key):
-                lines.append(_finding_line(finding))
-                lines.append(_fix_line(finding, frontier=self.refactor_frontier))
-        if self.unverified_zero_caller_candidates:
-            roots_label = ', '.join((f'`{root}`' for root in self.uncovered_context_roots))
-            with_flags = ' '.join((detail.suggested_with for detail in self.uncovered_context_root_details))
-            verify_hint = f'pass `{with_flags}`' if with_flags else 'pass `--context-root`'
-            lines.append('')
-            lines.append(f'## UNVERIFIED ZERO-CALLER CHECK (partial scope: {self.unverified_zero_caller_candidates[0].scanned_module_count} scanned module(s))')
-            lines.append(f'Skipped `zero_caller_capability_method` gate because caller scope did not cover enclosing context root(s) {roots_label}:')
-            lines.extend((f'  - `{detail.root}`: {detail.reason}' for detail in self.uncovered_context_root_details))
-            lines.extend((f'- `{cand.symbol}` (`{cand.location}`) — 0 callers in scanned subset; run `nra query symbol {cand.symbol}` or {verify_hint} to verify repo-wide callers.' for cand in self.unverified_zero_caller_candidates))
-        if self.class_complete is not None: lines.extend(self.class_complete.format_markdown_lines(frontier=self.refactor_frontier))
-        if self.partial_class_survivors:
-            detector_list = ', '.join(sorted({f.detector_id for f in self.partial_class_survivors}))
-            lines.append('')
-            lines.append(f'## PARTIAL CLASS FIX — REMAINING SIBLINGS IN TOUCHED FILES ({len(self.partial_class_survivors)}; {detector_list})')
-            if (batch_banner := _batch_fix_banner(self.partial_class_survivors)) is not None: lines.append(batch_banner)
-            for finding in sorted(self.partial_class_survivors, key=finding_leverage_sort_key):
-                lines.append(_finding_line(finding))
-                lines.append(_fix_line(finding, frontier=self.refactor_frontier))
-            lines.append(f'  -> Blocking `--fail-on-new` (scoped to touched hierarchy/subgraph). Verify repo-wide: `nra --class {detector_list} --expect-zero .`')
-        if self.unrelated_class_survivor_count > 0: lines.append(f'  (Skipped {self.unrelated_class_survivor_count} unrelated repo-wide survivor(s) outside the touched type hierarchy / import neighborhood.)')
-        if self.touched_symbol_existing:
-            lines.append('')
-            lines.append(f'## TOUCHED-SYMBOL EXISTING ({len(self.touched_symbol_existing)})')
-            if (batch_banner := _batch_fix_banner(self.touched_symbol_existing)) is not None: lines.append(batch_banner)
-            for finding in sorted(self.touched_symbol_existing, key=finding_leverage_sort_key):
-                lines.append(_finding_line(finding))
-                lines.append(_fix_line(finding, frontier=self.refactor_frontier))
-        if self.gone_findings:
-            lines.append('')
-            lines.append(f'## GONE ({len(self.gone_findings)})')
-            lines.extend((_finding_line(finding) for finding in self.gone_findings))
-        if self.new_findings:
-            lines.append('')
-            lines.append(f'## NEW ({len(self.new_findings)})')
-            if (batch_banner := _batch_fix_banner(self.new_findings)) is not None: lines.append(batch_banner)
-            structural_new, type_cascade_new = partition_new_findings(self.new_findings)
-            if (structural_sorted := tuple(sorted(structural_new, key=finding_leverage_sort_key))) and type_cascade_new: lines.append(f'### Structural NEW ({len(structural_sorted)})')
-            for finding in structural_sorted:
-                lines.append(_finding_line(finding))
-                lines.append(_fix_line(finding, frontier=self.refactor_frontier))
-            type_groups = group_type_and_name_cascades(type_cascade_new)
-            if type_cascade_new:
-                if len(type_cascade_new) >= 2 and len(type_groups) < len(type_cascade_new): lines.extend(format_grouped_type_errors(type_cascade_new))
-                else:
-                    if structural_sorted: lines.append(f'### Type/Name Errors ({len(type_cascade_new)})')
-                    for finding in sorted(type_cascade_new, key=finding_leverage_sort_key):
-                        lines.append(_finding_line(finding))
-                        lines.append(_fix_line(finding, frontier=self.refactor_frontier))
-            lines.extend(format_compact_new_summary(structural_sorted, type_groups))
-        return '\n'.join(lines)
 def _estimated_removable_loc(finding: RefactorFinding) -> int: return finding.metrics.estimated_removable_loc()
 def _class_subclass_counts(modules: Iterable[ParsedModule]) -> dict[str, int]:
     counts: dict[str, int] = {}
@@ -1302,10 +1207,6 @@ def _split_unlocked_cascade_findings(new_findings: tuple[RefactorFinding, ...], 
             continue
         remaining_new.append(finding)
     return (tuple(remaining_new), tuple(cascades))
-def _finding_line(finding: RefactorFinding) -> str:
-    loc = finding.primary_evidence
-    est_loc = _estimated_removable_loc(finding)
-    return f"- [{finding.detector_id}]{(f' (~{est_loc} LOC)' if est_loc > 0 else '')} `{(f'{loc.file_path}:{loc.line}' if loc is not None else '')}` {finding.title} — {finding.summary}"
 def finding_leverage_sort_key(finding: RefactorFinding) -> tuple[int, int, int, int, int, str, str]:
     micro_tier = 1 if is_low_leverage_micro_finding(finding) else 0
     est_loc = _estimated_removable_loc(finding)
@@ -1329,14 +1230,6 @@ def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
     total_sites = sum((len(finding.evidence) for finding in covered))
     unique_files = sorted({loc.file_path for finding in covered for loc in finding.evidence})
     return None if len(covered) <= 1 and total_sites <= 1 else f"BULK PLAN (1 command -> -{len(covered)} findings, {total_sites} sites across {len(unique_files)} file(s)): `nra fix {(' '.join(unique_files) if 0 < len(unique_files) <= 4 else '.')} --apply --drop-failing`"
-def _touched_file_recipes_callout(findings: Sequence[RefactorFinding], *, frontier: RefactorPlanFrontier=_EMPTY_FRONTIER) -> str | None:
-    covered_ids = codemod_detector_ids()
-    if not (covered := [finding for finding in findings if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None and (not frontier.is_assessed_unproved(finding))]): return None
-    counts: dict[str, int] = {}
-    for finding in covered: counts[finding.detector_id] = counts.get(finding.detector_id, 0) + 1
-    breakdown = ', '.join((f'{det} x{cnt}' for det, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:4]))
-    unique_files = sorted({loc.file_path for finding in covered for loc in finding.evidence})
-    return f"TOUCHED-FILE RECIPES: {len(covered)} deterministic auto-fixable finding(s) in touched files ({breakdown}) -> `nra fix {(' '.join(unique_files) if 0 < len(unique_files) <= 4 else '.')} --apply --drop-failing`"
 def _fix_line(finding: RefactorFinding, *, frontier: RefactorPlanFrontier=_EMPTY_FRONTIER) -> str:
     sites = len(finding.evidence)
     files = len({loc.file_path for loc in finding.evidence})
@@ -1367,7 +1260,11 @@ def _filter_surviving_cross_file_gone_findings(gone_findings: tuple[RefactorFind
         if _has_untouched_evidence(finding, changed_files) and _finding_delta_key(finding) in surviving_keys: surviving_unchanged += 1
         else: retained.append(finding)
     return (tuple(retained), surviving_unchanged)
-_LocatedGateFinding = declare_record('_LocatedGateFinding', [('location', 'SourceLocation')], _bases=(DiffGateFinding,), namespace={'evidence': property(lambda self: (self.location,))})
+@dataclass(frozen=True)
+class _LocatedGateFinding(DiffGateFinding):
+    location: SourceLocation
+    @property
+    def evidence(self): return (self.location,)
 @dataclass(frozen=True)
 class NewTopLevelImportCycle(_LocatedGateFinding):
     importer: str
@@ -1391,8 +1288,37 @@ def _package_init_cycle_layering_advice(cycle_text: str) -> str | None:
         if (other_pkg := (other_nodes[0].rpartition('.')[0] or other_nodes[0])) == pkg.rpartition('.')[0]: other_pkg = other_nodes[0]
         return f'`{high_mod}` sits above `{other_pkg}` which depends on `{pkg}` — move `{high_mod}` out of `{pkg}` into a subpackage above `{{{pkg}, {other_pkg}}}` rather than exporting it from `{pkg}/__init__.py`.'
     return None
-ZeroCallerCapabilityMethod = declare_record('ZeroCallerCapabilityMethod', [('text', 'str')], _bases=(_LocatedGateFinding,), namespace={'pattern_id': PatternId.ZERO_CALLER_CAPABILITY_METHOD, 'detector_id': 'zero_caller_capability_method', 'title': 'Diff introduces a zero-caller suitcase capability method', 'why': 'Adding a public method on a capability/policy/mixin class with zero external callers leaves an unused suitcase alongside existing free functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10).', 'capability_gap': 'wire at least one live consumer to the capability method and delete any parallel copy', 'relation_context': 'new public non-override capability method added in changed file with 0 external callers', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'summary': AliasProperty[str]('text')})
-DuplicateDomainTypeFactory = declare_record('DuplicateDomainTypeFactory', [('domain_location', 'SourceLocation'), ('producer', 'str'), ('return_name', 'str'), ('domain_symbol', 'str'), ('factory_list', 'str')], _bases=(_LocatedGateFinding,), namespace={'pattern_id': PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY, 'detector_id': 'duplicate_domain_type_factory', 'title': "Diff introduces a consumer factory duplicating an owned domain type's factories", 'why': 'Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) inside a new consumer factory when that type already owns parametric `@classmethod` factories duplicates construction authority and hardcodes parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7).', 'capability_gap': "call or hoist onto the domain type's own `@classmethod` factory family", 'relation_context': 'new consumer function/method returning an owned domain type via direct construction or `.parse` despite existing `@classmethod` factories', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'evidence': property(lambda self: (self.location, self.domain_location)), 'summary': property(lambda self: f'`{self.producer}` introduces a new producer returning `{self.return_name}` via direct construction/`.parse`, while `{self.domain_symbol}` already owns structured `@classmethod` factories ({self.factory_list}); reuse or hoist onto `{self.return_name}` instead of adding a consumer-side copy (IMPL-12 / TIME-7).')})
+@dataclass(frozen=True)
+class ZeroCallerCapabilityMethod(_LocatedGateFinding):
+    text: str
+    pattern_id = PatternId.ZERO_CALLER_CAPABILITY_METHOD
+    detector_id = 'zero_caller_capability_method'
+    title = 'Diff introduces a zero-caller suitcase capability method'
+    why = 'Adding a public method on a capability/policy/mixin class with zero external callers leaves an unused suitcase alongside existing free functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10).'
+    capability_gap = 'wire at least one live consumer to the capability method and delete any parallel copy'
+    relation_context = 'new public non-override capability method added in changed file with 0 external callers'
+    capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE)
+    observation_tags = (ObservationTag.METHOD_ROLE,)
+    summary = AliasProperty[str]('text')
+@dataclass(frozen=True)
+class DuplicateDomainTypeFactory(_LocatedGateFinding):
+    domain_location: SourceLocation
+    producer: str
+    return_name: str
+    domain_symbol: str
+    factory_list: str
+    pattern_id = PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY
+    detector_id = 'duplicate_domain_type_factory'
+    title = "Diff introduces a consumer factory duplicating an owned domain type's factories"
+    why = 'Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) inside a new consumer factory when that type already owns parametric `@classmethod` factories duplicates construction authority and hardcodes parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7).'
+    capability_gap = "call or hoist onto the domain type's own `@classmethod` factory family"
+    relation_context = 'new consumer function/method returning an owned domain type via direct construction or `.parse` despite existing `@classmethod` factories'
+    capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY)
+    observation_tags = (ObservationTag.METHOD_ROLE,)
+    @property
+    def evidence(self): return (self.location, self.domain_location)
+    @property
+    def summary(self): return f'`{self.producer}` introduces a new producer returning `{self.return_name}` via direct construction/`.parse`, while `{self.domain_symbol}` already owns structured `@classmethod` factories ({self.factory_list}); reuse or hoist onto `{self.return_name}` instead of adding a consumer-side copy (IMPL-12 / TIME-7).'
 def _newly_introduced_top_level_cycle_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_files: Sequence[str], head_graph: SourceModuleImportGraph | None=None, base_graph: SourceModuleImportGraph | None=None) -> tuple[RefactorFinding, ...]:
     if not head_modules or not changed_files: return ()
     resolved_root = repo_root.resolve()
@@ -1529,7 +1455,7 @@ def _collect_class_method_implementations(tree: ast.Module) -> dict[tuple[str, s
             if isinstance(stmt, ast.ClassDef):
                 scope_stack.append(stmt.name)
                 owner = '.'.join(scope_stack)
-                for decl in FunctionDefinition.within(stmt.body): methods[owner, decl.name] = cast(_MethodAst, decl)
+                for decl in ast_within(stmt.body, FunctionDefinition): methods[owner, decl.name] = cast(_MethodAst, decl)
                 walk(stmt.body)
                 scope_stack.pop()
             elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):

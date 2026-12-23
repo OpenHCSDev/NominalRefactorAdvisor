@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Iterable
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.class_index import CompactModuleClassHeader
+from nominal_refactor_advisor.class_index import CompactModuleClassProjection
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion
@@ -50,8 +50,7 @@ def _strip_outer_not(expr: ast.expr) -> ast.expr:
 def _is_nontrivial_predicate(node: ast.AST) -> bool:
     if isinstance(node, ast.Call): return isinstance(node.func, ast.Name) and node.func.id in _QUANTIFIER_BUILTINS and len(node.args) == 1 and isinstance(node.args[0], (ast.GeneratorExp, ast.ListComp, ast.SetComp))
     if isinstance(node, ast.BoolOp): return len(node.values) >= 2 and _expr_node_count(node) >= _MIN_BOOLOP_EXPR_NODES and any(not _is_trivial_guard_term(v) for v in node.values)
-    if isinstance(node, ast.Compare): return not _contains_none_identity_compare(node) and (len(node.ops) >= 2 or _expr_node_count(node) >= _MIN_COMPARE_EXPR_NODES)
-    return False
+    return not _contains_none_identity_compare(node) and (len(node.ops) >= 2 or _expr_node_count(node) >= _MIN_COMPARE_EXPR_NODES) if isinstance(node, ast.Compare) else False
 
 def _normalize_predicate_key(expr: ast.expr) -> str:
     scopes: list[dict[str, str]] = []
@@ -63,8 +62,7 @@ def _normalize_predicate_key(expr: ast.expr) -> str:
             counter += 1
             mapping[node.id] = rep
             return ast.Name(id=rep, ctx=node.ctx)
-        if isinstance(node, ast.Tuple): return ast.Tuple(elts=[bind_target(e, mapping) for e in node.elts], ctx=node.ctx)
-        return node
+        return ast.Tuple(elts=[bind_target(e, mapping) for e in node.elts], ctx=node.ctx) if isinstance(node, ast.Tuple) else node
     def rewrite(node: ast.AST) -> ast.AST:
         if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
             mapping: dict[str, str] = {}
@@ -192,7 +190,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             target_key = viable[0][1]
         matched_by_method: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, MethodBindingKind, list[ast.expr]]] = [(method, _method_binding_kind(method), occ) for method in methods if (occ := _predicate_occurrences(method.body, target_key))]
         NeedsInput.fail_if(len(matched_by_method) < 3, f'fewer than 3 sibling methods on `{class_qualname}` match the target predicate', NeededInput.PROOF)
-        global_names = _BUILTIN_NAMES | {name for name, _ in CompactModuleClassHeader.from_module(parsed).import_aliases} | _collect_bound_names_in_stmts(parsed.module.body)
+        global_names = _BUILTIN_NAMES | {name for name, _ in CompactModuleClassProjection.from_module(parsed).import_aliases} | _collect_bound_names_in_stmts(parsed.module.body)
         canonical_expr: ast.expr | None = None
         canonical_free_locals: tuple[str, ...] | None = None
         uses_receiver = False

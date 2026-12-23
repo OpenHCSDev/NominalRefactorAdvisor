@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from abc import abstractmethod
@@ -20,7 +19,7 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanIt
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanDeletion, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.declaration_authority_rename import DeclarationAuthorityModuleRedirectProof, DeclarationAuthorityModuleRenameProof, DeclarationAuthorityRenameProof, DeclarationRedirectProof
+from nominal_refactor_advisor.declaration_authority_rename import DeclarationAuthorityModuleRedirectProof, DeclarationAuthorityModuleRenameProof, DeclarationBuiltinRedirectProof
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
 from nominal_refactor_advisor.enum_semantics import PythonEnumBaseKind
@@ -46,8 +45,16 @@ class ScopeBranchOperation(SourceReprovedOperation):
     def only(self, found: list[FoundT], what: str) -> FoundT:
         if len(found) != 1: raise ValueError(f'{len(found)} {what} at line {self.line} of the target scope')
         return found[0]
-CollapseIdenticalArmsOperation = declare_record('CollapseIdenticalArmsOperation', [('target_description', 'ClassVar[str]', 'branch(es) with identical arms')], _bases=(ScopeBranchOperation,), kw_only=True, namespace={'matching_targets': lambda self, scope: [arms for arms in IdenticalArms.in_scope(scope) if arms.node.lineno == self.line], 'collapse_target': lambda self, target, geometry, fit: (cast(IdenticalArms, target).collapse(geometry),)})
-MergeTypeTestArmsOperation = declare_record('MergeTypeTestArmsOperation', [('target_description', 'ClassVar[str]', 'undistinguished type test group(s)')], _bases=(ScopeBranchOperation,), kw_only=True, namespace={'matching_targets': lambda self, scope: [arms for arms in UndistinguishedTypeArms.in_scope(scope) if arms.line == self.line], 'collapse_target': lambda self, target, geometry, fit: cast(UndistinguishedTypeArms, target).collapse(geometry, fit)})
+@dataclass(frozen=True, kw_only=True)
+class CollapseIdenticalArmsOperation(ScopeBranchOperation):
+    target_description: ClassVar[str] = 'branch(es) with identical arms'
+    def matching_targets(self, scope): return [arms for arms in IdenticalArms.in_scope(scope) if arms.node.lineno == self.line]
+    def collapse_target(self, target, geometry, fit): return (cast(IdenticalArms, target).collapse(geometry),)
+@dataclass(frozen=True, kw_only=True)
+class MergeTypeTestArmsOperation(ScopeBranchOperation):
+    target_description: ClassVar[str] = 'undistinguished type test group(s)'
+    def matching_targets(self, scope): return [arms for arms in UndistinguishedTypeArms.in_scope(scope) if arms.line == self.line]
+    def collapse_target(self, target, geometry, fit): return cast(UndistinguishedTypeArms, target).collapse(geometry, fit)
 
 class ScopeBranchFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, FalseDistinctionErasureConcept):
     operation_type: ClassVar[type[ScopeBranchOperation]]
@@ -103,13 +110,13 @@ class RedirectEmptySubclassOperation(ClassRedirectOperationABC):
                 if EmptySubclassIndex.is_unconstructed_polymorphic_base(index, base_symbol, symbol, {base_name: frozenset((use.kind for module in snapshot.parsed_modules for use in NameUse.in_module(module) if use.name == base_name))}):
                     raise ValueError(f'`{subclass.name}` is the default empty member of unconstructed polymorphic family `{base_name}`; redirecting it would force direct `{base_name}()` instantiation beside overriding siblings')
             StoredRecords.of(snapshot, target.file_path).require_unstored(frozenset((symbol, *index.ancestor_symbols(symbol))), f'`{subclass.name}`')
-        proof = DeclarationRedirectProof.require_redirect(snapshot.parsed_modules, target, node, bound_name=subclass.base.id)
+        proof = DeclarationBuiltinRedirectProof.require_redirect(snapshot.parsed_modules, target, node, bound_name=subclass.base.id)
         if (refusals := (*self.refusals(proof, subclass), *self.test_refusals(SiblingTestModules.beside(snapshot.module_set, test_filter=MentioningSiblingTests.for_names(frozenset((subclass.name,)))), subclass.name))):
             raise ValueError('; '.join(dict.fromkeys(refusals)))
         rationale = self.rationale or f'Delete `{subclass.name}`: it differs from `{subclass.base.id}` only by name.'
         return (SourceSpanDeletion.for_statement(snapshot, target, rationale=rationale), *(edit for module in proof.modules for edit in self.module_edits(module, subclass.base.id, rationale)))
     @staticmethod
-    def refusals(proof: DeclarationAuthorityRenameProof, subclass: EmptySubclass) -> Iterator[str]:
+    def refusals(proof: DeclarationBuiltinRedirectProof, subclass: EmptySubclass) -> Iterator[str]:
         for module in proof.modules:
             parents = module.module.syntax_index.parent_by_node
             for reference in (*module.direct_references, *module.qualified_references):

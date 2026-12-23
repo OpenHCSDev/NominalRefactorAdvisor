@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.report_text import HeadlineReport
 from collections.abc import Mapping, Iterable, Sequence
 from nominal_refactor_advisor.stratum_contract import StratumGraph
@@ -45,7 +44,14 @@ def _graph_maps(graph: SourceModuleImportGraph, repo_root: Path) -> tuple[dict[s
 # ---------------------------------------------------------------------------
 # 1. Closed-subgraph / co-relocation hints on SourceModuleImportGraph
 # ---------------------------------------------------------------------------
-CoRelocationCluster = declare_record('CoRelocationCluster', [('source_package', 'str'), ('target_package', 'str'), ('moved_count', 'int'), ('sibling_paths', 'tuple[str, ...]'), ('total_cluster_size', 'int')], _bases=(DataclassJsonReport, HeadlineReport), namespace={'headline': lambda self: f'Moved {self.moved_count} module(s) to `{self.target_package}/`, leaving {len(self.sibling_paths)} closed sibling(s) in `{self.source_package}/` that depend on `{self.target_package}/` with 0 remaining external/lower callers — relocate the whole {self.total_cluster_size}-module cluster.'})
+@dataclass(frozen=True)
+class CoRelocationCluster(DataclassJsonReport, HeadlineReport):
+    source_package: str
+    target_package: str
+    moved_count: int
+    sibling_paths: tuple[str, ...]
+    total_cluster_size: int
+    def headline(self): return f'Moved {self.moved_count} module(s) to `{self.target_package}/`, leaving {len(self.sibling_paths)} closed sibling(s) in `{self.source_package}/` that depend on `{self.target_package}/` with 0 remaining external/lower callers — relocate the whole {self.total_cluster_size}-module cluster.'
 
 def compute_co_relocation_clusters(*, head_import_graph: SourceModuleImportGraph, base_import_graph: SourceModuleImportGraph, repo_root: Path, changed_files: Sequence[str]) -> tuple[CoRelocationCluster, ...]:
     head_m2p, head_p2m, head_fwd, head_rev = _graph_maps(head_import_graph, repo_root)
@@ -105,7 +111,18 @@ def parse_layer_rule(raw: str) -> tuple[str, str]:
             if lower and upper: return (lower, upper)
     raise ValueError(f"Invalid layer rule {raw!r}; expected format 'LOWER !-> UPPER' (e.g. 'L1 !-> L3')")
 
-LayerHubRank = declare_record('LayerHubRank', [('hub_module', 'str'), ('file_path', 'str'), ('lower_label', 'str'), ('upper_label', 'str'), ('direct_violation_count', 'int'), ('downstream_module_count', 'int'), ('collapsed_edges', 'int'), ('downstream_packages', 'tuple[str, ...]'), ('direct_targets', 'tuple[str, ...]')], namespace={'headline': lambda self: f"""moving `{self.file_path}` collapses {self.collapsed_edges} downstream edge(s){(f" across {', '.join((f'{p}/' for p in self.downstream_packages[:4]))}" if self.downstream_packages else '')} ({self.direct_violation_count} direct {self.lower_label} -> {self.upper_label} import(s))"""})
+@dataclass(frozen=True)
+class LayerHubRank:
+    hub_module: str
+    file_path: str
+    lower_label: str
+    upper_label: str
+    direct_violation_count: int
+    downstream_module_count: int
+    collapsed_edges: int
+    downstream_packages: tuple[str, ...]
+    direct_targets: tuple[str, ...]
+    def headline(self): return f"""moving `{self.file_path}` collapses {self.collapsed_edges} downstream edge(s){(f" across {', '.join((f'{p}/' for p in self.downstream_packages[:4]))}" if self.downstream_packages else '')} ({self.direct_violation_count} direct {self.lower_label} -> {self.upper_label} import(s))"""
 def _matches_any_prefix(module_name: str, prefixes: Sequence[str]) -> bool: return any((module_name == pref or module_name.startswith(f'{pref}.') for pref in prefixes))
 
 def compute_layer_hub_ranking(sym_graph: SymbolDependencyGraph, *, lower_prefixes: Sequence[str], upper_prefixes: Sequence[str], lower_label: str, upper_label: str, forbidden_externals: frozenset[str]=frozenset()) -> tuple[LayerHubRank, ...]:
@@ -166,7 +183,6 @@ def _self_attr_read_probe(_root, receiver_name: str):
     for _item in _root: _visit(_item)
     return _s_reads_receiver_attr
 
-
 def _is_owner_state_projection(node: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, *, is_method: bool) -> bool:
     if any((_is_property_decorator(dec) for dec in node.decorator_list)): return True
     if not is_method or not (pos_args := (*node.args.posonlyargs, *node.args.args)): return False
@@ -199,7 +215,14 @@ def _collect_indirection_seams(tree: ast.Module) -> tuple[set[str], set[str]]:
     walk(tree.body, None)
     return class_seams, func_seams | {f'{cn}.{mn}' for cn, mn in cand_methods if mn not in non_fwd}
 
-SeamGrowthComparison = declare_record('SeamGrowthComparison', [('caller_path', 'str'), ('cut_edge_count', 'int'), ('cut_targets', 'tuple[str, ...]'), ('added_seam_count', 'int'), ('added_seam_names', 'tuple[str, ...]')], _bases=(DataclassJsonReport, HeadlineReport), namespace={'headline': lambda self: f"Cut {self.cut_edge_count} import edge(s) by adding {self.added_seam_count} indirection seam(s) ({', '.join(self.added_seam_names[:4])}{(f' (+{len(self.added_seam_names) - 4} more)' if len(self.added_seam_names) > 4 else '')}); relocating `{self.caller_path}` removes the edge(s) with 0 new seams."})
+@dataclass(frozen=True)
+class SeamGrowthComparison(DataclassJsonReport, HeadlineReport):
+    caller_path: str
+    cut_edge_count: int
+    cut_targets: tuple[str, ...]
+    added_seam_count: int
+    added_seam_names: tuple[str, ...]
+    def headline(self): return f"Cut {self.cut_edge_count} import edge(s) by adding {self.added_seam_count} indirection seam(s) ({', '.join(self.added_seam_names[:4])}{(f' (+{len(self.added_seam_names) - 4} more)' if len(self.added_seam_names) > 4 else '')}); relocating `{self.caller_path}` removes the edge(s) with 0 new seams."
 
 def compute_seam_growth_comparisons(*, head_modules: Iterable[ParsedModule], base_modules: Iterable[ParsedModule], head_import_graph: SourceModuleImportGraph, base_import_graph: SourceModuleImportGraph, repo_root: Path, changed_files: Sequence[str]) -> tuple[SeamGrowthComparison, ...]:
     resolved_root = repo_root.resolve()
@@ -307,7 +330,12 @@ def partition_partial_class_survivors(*, unchanged_findings: Sequence[RefactorFi
 # ---------------------------------------------------------------------------
 # 5. Layer-graph queries: imports, transitive taint hubs, clean siblings
 # ---------------------------------------------------------------------------
-LayerImportEdge = declare_record('LayerImportEdge', [('source_module', 'str'), ('target_module', 'str'), ('via_path', 'tuple[str, ...]')], namespace={'render_edge_line': lambda self: f'{self.source_module} -> {self.target_module}' if len(self.via_path) <= 2 else ' -> '.join(self.via_path)})
+@dataclass(frozen=True)
+class LayerImportEdge:
+    source_module: str
+    target_module: str
+    via_path: tuple[str, ...]
+    def render_edge_line(self): return f'{self.source_module} -> {self.target_module}' if len(self.via_path) <= 2 else ' -> '.join(self.via_path)
 
 def _reverse_adjacency(upstream: Mapping[str, Sequence[str] | frozenset[str]]) -> dict[str, list[str]]:
     rev: dict[str, list[str]] = {mod: [] for mod in upstream}

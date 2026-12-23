@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from dataclasses import dataclass
 import ast
 import typing
 import types
@@ -95,7 +95,9 @@ class StringSubscript(WholeModule, OccurrenceMeasure, Headline):
     @classmethod
     def module_occurrences(cls, module: ast.Module) -> int: return len(cls.module_lines(module))
 
-AnyReference = declare_member('AnyReference', (TypingReference,), is_any=property(lambda self: self.value is typing.Any))
+class AnyReference(TypingReference):
+    @property
+    def is_any(self): return self.value is typing.Any
 
 class AnyInTypeExpression(MroDispatch):
     def __init__(self, imports: dict[str, object], quoted: bool) -> None:
@@ -135,7 +137,11 @@ class AnyInTypeExpression(MroDispatch):
         except (SyntaxError, ValueError): return
         self.dispatch_sync(quoted.body)
 
-AnyUse = declare_record('AnyUse', [('line', 'int'), ('site', 'str'), ('owner', 'str')])
+@dataclass(frozen=True)
+class AnyUse:
+    line: int
+    site: str
+    owner: str
 
 class DeclaredTypeSites(MroDispatch):
     def __init__(self, imports: dict[str, object]) -> None:
@@ -163,8 +169,7 @@ class DeclaredTypeSites(MroDispatch):
         reference.dispatch_sync(node)
         if reference.is_any:
             self.counted.add(node)
-            owner = ".".join(enclosing.name for enclosing in scope)
-            self.uses.append(AnyUse(node.lineno, "reference", owner))
+            self.uses.append(AnyUse(node.lineno, "reference", ".".join(enclosing.name for enclosing in scope)))
     @staticmethod
     def record_class(owner: ast.ClassDef) -> bool:
         def last_name(expression: ast.AST) -> str:

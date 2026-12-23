@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import inspect
 from abc import ABC, abstractmethod
@@ -41,12 +40,29 @@ class GuardedEffectStep(EffectStep[T, U], Generic[T, U]):
     @abstractmethod
     def project(self, value: T) -> U | None: raise NotImplementedError
 
-SingleCompareMatch = declare_record('SingleCompareMatch', [('left', 'ast.AST'), ('operator', 'ast.cmpop'), ('right', 'ast.AST')])
-_AttributeCallParts = declare_record('_AttributeCallParts', [('call', 'ast.Call'), ('attribute', 'ast.Attribute')])
-_AttributeCallOwnedParts = declare_record('_AttributeCallOwnedParts', [('owner', 'OwnerT')], _bases=(_AttributeCallParts, Generic[OwnerT]))
-AttributeCallMatch = declare_record('AttributeCallMatch', [('single_argument', 'ast.AST | None')], _bases=(_AttributeCallOwnedParts[OwnerT],))
-CallArgumentMatch = declare_record('CallArgumentMatch', [('argument', 'ast.AST | None'), ('arguments', 'tuple[ast.AST, ...]', ())])
-NamedCallAssignment = declare_record('NamedCallAssignment', [('target_name', 'str'), ('call', 'ast.Call')])
+@dataclass(frozen=True)
+class SingleCompareMatch:
+    left: ast.AST
+    operator: ast.cmpop
+    right: ast.AST
+@dataclass(frozen=True)
+class _AttributeCallParts:
+    call: ast.Call
+    attribute: ast.Attribute
+@dataclass(frozen=True)
+class _AttributeCallOwnedParts(_AttributeCallParts, Generic[OwnerT]):
+    owner: OwnerT
+@dataclass(frozen=True)
+class AttributeCallMatch(_AttributeCallOwnedParts[OwnerT]):
+    single_argument: ast.AST | None
+@dataclass(frozen=True)
+class CallArgumentMatch:
+    argument: ast.AST | None
+    arguments: tuple[ast.AST, ...] = ()
+@dataclass(frozen=True)
+class NamedCallAssignment:
+    target_name: str
+    call: ast.Call
 
 @dataclass(frozen=True)
 class NamedValueBinding:
@@ -60,8 +76,14 @@ class NamedValueBinding:
         values[self.name] = self.value
         return True
     def as_assigned(self) -> AssignedNamedValueBinding | None: return None if self.value is None else AssignedNamedValueBinding(self.name, self.value, self.line)
-AssignedNamedValueBinding = declare_record('AssignedNamedValueBinding', [('value', 'ast.expr')], _bases=(NamedValueBinding,), namespace={'as_assigned': lambda self: self})
-AstTemplateNameBinding = declare_record('AstTemplateNameBinding', [('name', 'str'), ('value', 'ast.expr')])
+@dataclass(frozen=True)
+class AssignedNamedValueBinding(NamedValueBinding):
+    value: ast.expr
+    def as_assigned(self): return self
+@dataclass(frozen=True)
+class AstTemplateNameBinding:
+    name: str
+    value: ast.expr
 
 @dataclass(frozen=True)
 class AstNameTemplateMatch:
@@ -90,9 +112,19 @@ class AstNameTemplateMatch:
             candidate_fields = tuple(ast.iter_fields(candidate))
             return False if tuple((name for name, _value in template_fields)) != tuple((name for name, _value in candidate_fields)) else bool(all((cls._matches_value(template_value, candidate_value, bindable_names, bindings_by_name) for (_template_field, template_value), (_candidate_field, candidate_value) in zip(template_fields, candidate_fields, strict=True))))
         return bool(isinstance(candidate, list) and len(template) == len(candidate) and all((cls._matches_value(template_item, candidate_item, bindable_names, bindings_by_name) for template_item, candidate_item in zip(template, candidate, strict=True)))) if isinstance(template, list) else template == candidate
-CollectionLiteral = declare_record('CollectionLiteral', [('node', 'ast.Tuple | ast.List | ast.Set'), ('elements', 'tuple[ast.AST, ...]')])
-_AttributeCallMethodStep = declare_record('_AttributeCallMethodStep', [('method_names', 'frozenset[str]')], _bases=(GuardedEffectStep[ast.Call, _AttributeCallParts],), namespace={'project': lambda self, value: None if (attribute := as_ast(value.func, ast.Attribute)) is None or (self.method_names and attribute.attr not in self.method_names) else _AttributeCallParts(value, attribute)})
-_AttributeCallOwnerStep = declare_record('_AttributeCallOwnerStep', [('owner_type', 'type[OwnerT]'), ('owner_name', 'str | None')], _bases=(GuardedEffectStep[_AttributeCallParts, _AttributeCallOwnedParts[OwnerT]], Generic[OwnerT]), namespace={'project': lambda self, value: None if (owner := as_ast(value.attribute.value, self.owner_type)) is None or (self.owner_name is not None and (not node_has_owner_name(owner, self.owner_name))) else _AttributeCallOwnedParts(value.call, value.attribute, owner)})
+@dataclass(frozen=True)
+class CollectionLiteral:
+    node: ast.Tuple | ast.List | ast.Set
+    elements: tuple[ast.AST, ...]
+@dataclass(frozen=True)
+class _AttributeCallMethodStep(GuardedEffectStep[ast.Call, _AttributeCallParts]):
+    method_names: frozenset[str]
+    def project(self, value): return None if (attribute := as_ast(value.func, ast.Attribute)) is None or (self.method_names and attribute.attr not in self.method_names) else _AttributeCallParts(value, attribute)
+@dataclass(frozen=True)
+class _AttributeCallOwnerStep(GuardedEffectStep[_AttributeCallParts, _AttributeCallOwnedParts[OwnerT]], Generic[OwnerT]):
+    owner_type: type[OwnerT]
+    owner_name: str | None
+    def project(self, value): return None if (owner := as_ast(value.attribute.value, self.owner_type)) is None or (self.owner_name is not None and (not node_has_owner_name(owner, self.owner_name))) else _AttributeCallOwnedParts(value.call, value.attribute, owner)
 
 @dataclass(frozen=True)
 class _AttributeCallArgumentStep(GuardedEffectStep[_AttributeCallOwnedParts[OwnerT], AttributeCallMatch[OwnerT]], Generic[OwnerT]):
@@ -122,8 +154,25 @@ class Maybe(ABC, Generic[T]):
     @abstractmethod
     def unwrap_or_none(self) -> T | None: raise NotImplementedError
     def bind(self, step: EffectStep[T, U]) -> Maybe[U]: return self.bind_step(step)
-Just = declare_record('Just', [('value', 'T')], _bases=(Maybe[T],), namespace={'bind_step': lambda self, step: Maybe.of(step.apply(self.value)), 'project': lambda self, projector: Maybe.of(projector(self.value)), 'map': lambda self, projector: Maybe.of(projector(self.value)), 'filter': lambda self, predicate: self if predicate(self.value) else cast(Maybe[T], _NOTHING), 'with_projection': lambda self, projector: cast(Maybe[tuple[T, U]], _NOTHING) if (projected := projector(self.value)) is None else Just((self.value, projected)), 'combine': lambda self, projector, combiner: cast(Maybe[V], _NOTHING) if (projected := projector(self.value)) is None else Maybe.of(combiner(self.value, projected)), 'unwrap_or_none': lambda self: self.value})
-_Nothing = declare_record('_Nothing', _bases=(Maybe[Never],), namespace={'bind_step': lambda self, step: cast(Maybe[U], self), 'project': lambda self, projector: cast(Maybe[U], self), 'map': lambda self, projector: cast(Maybe[U], self), 'filter': lambda self, predicate: self, 'with_projection': lambda self, projector: cast(Maybe[tuple[Never, U]], self), 'combine': lambda self, projector, combiner: cast(Maybe[V], self), 'unwrap_or_none': lambda self: None})
+@dataclass(frozen=True)
+class Just(Maybe[T]):
+    value: T
+    def bind_step(self, step): return Maybe.of(step.apply(self.value))
+    def project(self, projector): return Maybe.of(projector(self.value))
+    def map(self, projector): return Maybe.of(projector(self.value))
+    def filter(self, predicate): return self if predicate(self.value) else cast(Maybe[T], _NOTHING)
+    def with_projection(self, projector): return cast(Maybe[tuple[T, U]], _NOTHING) if (projected := projector(self.value)) is None else Just((self.value, projected))
+    def combine(self, projector, combiner): return cast(Maybe[V], _NOTHING) if (projected := projector(self.value)) is None else Maybe.of(combiner(self.value, projected))
+    def unwrap_or_none(self): return self.value
+@dataclass(frozen=True)
+class _Nothing(Maybe[Never]):
+    def bind_step(self, step): return cast(Maybe[U], self)
+    def project(self, projector): return cast(Maybe[U], self)
+    def map(self, projector): return cast(Maybe[U], self)
+    def filter(self, predicate): return self
+    def with_projection(self, projector): return cast(Maybe[tuple[Never, U]], self)
+    def combine(self, projector, combiner): return cast(Maybe[V], self)
+    def unwrap_or_none(self): return None
 _NOTHING = _Nothing()
 
 def single_item(items: Sequence[T]) -> T | None: return items[0] if len(items) == 1 else None

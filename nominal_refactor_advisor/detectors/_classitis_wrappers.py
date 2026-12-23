@@ -1,11 +1,12 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_tools import collected_family
+from dataclasses import dataclass
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CompactModuleIdentity, ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.ast_tools import CompactModuleIdentity, ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.compound_classitis import WrapperTowerCandidate, find_wrapper_tower_candidates
@@ -25,10 +26,30 @@ _TRIVIAL_WRAPPER_BASES: frozenset[str] = frozenset({'object', 'Generic'})
 _LIFECYCLE_ONLY_METHODS: frozenset[str] = frozenset({'__init__', '__post_init__', '__repr__', '__eq__', '__hash__'})
 _OPEN_EXTENSION_NAME_MARKERS: tuple[str, ...] = ('Extension', 'Plugin', 'Hook')
 _EXCLUDED_BASE_NAMES: frozenset[str] = frozenset({DeclaredFamily.__name__, 'Protocol', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'Exception', 'BaseException', 'NamedTuple', 'TypedDict'})
-SingleCallerWrapperCandidate = declare_record('SingleCallerWrapperCandidate', [('class_name', 'str'), ('line', 'int'), ('method_count', 'int')])
-NamespaceClassCandidate = declare_record('NamespaceClassCandidate', [('constant_count', 'int'), ('own_member_names', 'tuple[str, ...]')], _bases=(SingleCallerWrapperCandidate,))
-UppercaseCallSite = declare_record('UppercaseCallSite', [('called_name', 'str'), ('line', 'int'), ('enclosing_scope', 'str')], slots=True)
-ClassitisWrapperModuleProjection = declare_record('ClassitisWrapperModuleProjection', [('is_test_module', 'bool'), ('namespace_candidates', 'tuple[NamespaceClassCandidate, ...]'), ('wrapper_candidates', 'tuple[SingleCallerWrapperCandidate, ...]'), ('imported_symbols', 'tuple[tuple[str, str], ...]'), ('imported_modules', 'tuple[str, ...]'), ('uppercase_calls', 'tuple[UppercaseCallSite, ...]'), ('non_import_upper_refs', 'tuple[tuple[str, str], ...]'), ('accessed_attrs', 'frozenset[str]')], _bases=(CompactModuleIdentity,))
+@dataclass(frozen=True)
+class SingleCallerWrapperCandidate:
+    class_name: str
+    line: int
+    method_count: int
+@dataclass(frozen=True)
+class NamespaceClassCandidate(SingleCallerWrapperCandidate):
+    constant_count: int
+    own_member_names: tuple[str, ...]
+@dataclass(frozen=True, slots=True)
+class UppercaseCallSite:
+    called_name: str
+    line: int
+    enclosing_scope: str
+@dataclass(frozen=True)
+class ClassitisWrapperModuleProjection(CompactModuleIdentity):
+    is_test_module: bool
+    namespace_candidates: tuple[NamespaceClassCandidate, ...]
+    wrapper_candidates: tuple[SingleCallerWrapperCandidate, ...]
+    imported_symbols: tuple[tuple[str, str], ...]
+    imported_modules: tuple[str, ...]
+    uppercase_calls: tuple[UppercaseCallSite, ...]
+    non_import_upper_refs: tuple[tuple[str, str], ...]
+    accessed_attrs: frozenset[str]
 
 def _looks_like_class_name(name: str) -> bool: return bool((s := name.lstrip('_'))) and s[0].isupper()
 
@@ -93,25 +114,24 @@ def _collect_module_facts(root: ast.AST, module_name: str, file_path: str) -> tu
     _visit(root)
     return (imported_symbols, imported_modules, uppercase_calls, non_import_upper_refs, accessed_attrs)
 
-class ClassitisWrapperModuleFamily(CollectedFamily[ClassitisWrapperModuleProjection]):
-    item_type = ClassitisWrapperModuleProjection
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[ClassitisWrapperModuleProjection]:
-        fp, mod_name = (parsed_module.file_path, parsed_module.module_name)
-        is_test = is_test_module_path(fp)
-        exported: frozenset[str] = frozenset() if is_test else frozenset(_AllExportFinder.in_module(parsed_module.module).all_names)
-        ns_cands: list[NamespaceClassCandidate] = []
-        wrap_cands: list[SingleCallerWrapperCandidate] = []
-        if not is_test:
-            for cls_node in top_level_class_defs_by_line(parsed_module.module).values():
-                if cls_node.name in exported: continue
-                if not cls_node.keywords and all((_base_simple_name(b) in _TRIVIAL_WRAPPER_BASES for b in cls_node.bases)) and all((_is_dataclass_decorator(d) for d in cls_node.decorator_list)):
-                    if (mcount := sum((1 for s in cls_node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name not in _LIFECYCLE_ONLY_METHODS))) >= 1:
-                        wrap_cands.append(SingleCallerWrapperCandidate(cls_node.name, cls_node.lineno, mcount))
-                if (insp := inspect_namespace_class_node(cls_node)).ok and namespace_class_refs_are_safe(parsed_module.module, parsed_module.source, class_name=cls_node.name, local_names=frozenset({cls_node.name}), module_aliases=frozenset(), own_member_names=frozenset((own_names := tuple((m.name for m in insp.members)))), excluded_node_ids=frozenset({id(cls_node)})):
-                    ns_cands.append(NamespaceClassCandidate(cls_node.name, cls_node.lineno, insp.method_count, insp.constant_count, own_names))
-        imp_syms, imp_mods, up_calls, up_refs, attrs = _collect_module_facts(parsed_module.module, mod_name, fp)
-        return [ClassitisWrapperModuleProjection(fp, mod_name, is_test, tuple(ns_cands), tuple(wrap_cands), tuple(sorted(imp_syms)), tuple(sorted(imp_mods)), tuple(up_calls), tuple(sorted(up_refs)), frozenset(attrs))]
+def _classitis_wrapper_module_family_collect(parsed_module: ParsedModule) -> list[ClassitisWrapperModuleProjection]:
+    fp, mod_name = (parsed_module.file_path, parsed_module.module_name)
+    is_test = is_test_module_path(fp)
+    exported: frozenset[str] = frozenset() if is_test else frozenset(_AllExportFinder.in_module(parsed_module.module).all_names)
+    ns_cands: list[NamespaceClassCandidate] = []
+    wrap_cands: list[SingleCallerWrapperCandidate] = []
+    if not is_test:
+        for cls_node in top_level_class_defs_by_line(parsed_module.module).values():
+            if cls_node.name in exported:
+                continue
+            if not cls_node.keywords and all((_base_simple_name(b) in _TRIVIAL_WRAPPER_BASES for b in cls_node.bases)) and all((_is_dataclass_decorator(d) for d in cls_node.decorator_list)):
+                if (mcount := sum((1 for s in cls_node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name not in _LIFECYCLE_ONLY_METHODS))) >= 1:
+                    wrap_cands.append(SingleCallerWrapperCandidate(cls_node.name, cls_node.lineno, mcount))
+            if (insp := inspect_namespace_class_node(cls_node)).ok and namespace_class_refs_are_safe(parsed_module.module, parsed_module.source, class_name=cls_node.name, local_names=frozenset({cls_node.name}), module_aliases=frozenset(), own_member_names=frozenset((own_names := tuple((m.name for m in insp.members)))), excluded_node_ids=frozenset({id(cls_node)})):
+                ns_cands.append(NamespaceClassCandidate(cls_node.name, cls_node.lineno, insp.method_count, insp.constant_count, own_names))
+    imp_syms, imp_mods, up_calls, up_refs, attrs = _collect_module_facts(parsed_module.module, mod_name, fp)
+    return [ClassitisWrapperModuleProjection(fp, mod_name, is_test, tuple(ns_cands), tuple(wrap_cands), tuple(sorted(imp_syms)), tuple(sorted(imp_mods)), tuple(up_calls), tuple(sorted(up_refs)), frozenset(attrs))]
+ClassitisWrapperModuleFamily = collected_family('ClassitisWrapperModuleFamily', _classitis_wrapper_module_family_collect, item_type=ClassitisWrapperModuleProjection)
 
 def _load_parsed_file(file_path: str, cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None]) -> tuple[str, ast.Module, dict[int, ast.ClassDef]] | None:
     if file_path in cache: return cache[file_path]
@@ -129,7 +149,8 @@ def _has_excluded_base_or_ancestry(cls_symbol: str, class_index: CompactClassFam
         return idx.simple_name in _EXCLUDED_BASE_NAMES or any((b.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES for b in idx.declared_base_names)) or any((r.source_parts and r.source_parts[-1] in _EXCLUDED_BASE_NAMES for r in idx.base_references))
     return any((sym.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES or ((idx := class_index.class_for(sym)) is not None and _is_excl(idx)) for sym in (cls_symbol, *class_index.ancestor_symbols(cls_symbol))))
 
-_ClassitisWrapperDetector = declare_member('_ClassitisWrapperDetector', (SingleProjectionSpecDetector[ClassitisWrapperModuleProjection],), primary_projection_family=ClassitisWrapperModuleFamily)
+class _ClassitisWrapperDetector(SingleProjectionSpecDetector[ClassitisWrapperModuleProjection]):
+    primary_projection_family = ClassitisWrapperModuleFamily
 
 class StatelessNamespaceClassDetector(_ClassitisWrapperDetector, ClassTargetFindingRecipeSynthesizer):
     detector_id = 'stateless_namespace_class'
@@ -151,8 +172,7 @@ class StatelessNamespaceClassDetector(_ClassitisWrapperDetector, ClassTargetFind
             for cand in proj.namespace_candidates:
                 if class_index.descendant_symbols((cls_sym := f'{proj.module_name}.{cand.class_name}')) or _has_excluded_base_or_ancestry(cls_sym, class_index): continue
                 cand_imps = (importers_by_symbol.get((proj.module_name, cand.class_name), set()) | importers_by_module.get(proj.module_name, set())) - {proj.module_name}
-                involved = (proj.file_path, *(proj_by_mod[m].file_path for m in cand_imps if m in proj_by_mod))
-                if _outside_scope(involved, in_scope_paths): continue
+                if _outside_scope((proj.file_path, *(proj_by_mod[m].file_path for m in cand_imps if m in proj_by_mod)), in_scope_paths): continue
                 own_names, reexported_by, safe = (frozenset(cand.own_member_names), set(), True)
                 for imp_mod in sorted(cand_imps):
                     if (ip := proj_by_mod.get(imp_mod)) is None: continue

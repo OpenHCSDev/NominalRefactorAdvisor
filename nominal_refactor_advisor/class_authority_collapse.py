@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
 from dataclasses import dataclass, field
@@ -9,11 +8,19 @@ from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyInde
 from nominal_refactor_advisor.class_index import ClassBodyModuleScope, ClassBodyNormalForm, ModuleNominalBindingSnapshot, module_star_import_origins
 from nominal_refactor_advisor.class_method_facets import ClassMethodPromotionSafetyProfile
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 _NESTED_METHOD_SCOPES = (ast.AsyncFunctionDef, ast.ClassDef, ast.DictComp, ast.FunctionDef, ast.GeneratorExp, ast.Lambda, ast.ListComp, ast.SetComp)
-ClassBehaviorProofContext = declare_record('ClassBehaviorProofContext', [('owner', 'IndexedClass'), ('class_bound_names', 'frozenset[str]'), ('source_lines', 'tuple[str, ...]'), ('scope', 'ClassBodyModuleScope')], namespace={'binding_snapshot': AliasProperty[ModuleNominalBindingSnapshot]('scope.declaration'), 'from_declaration': classmethod(lambda cls, parsed_module, owner: cls(owner=owner, class_bound_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.node.body), source_lines=tuple(parsed_module.source.splitlines(keepends=True)), scope=ClassBodyModuleScope.for_lines(parsed_module, (owner.line,))[owner.line]))})
+@dataclass(frozen=True)
+class ClassBehaviorProofContext:
+    owner: IndexedClass
+    class_bound_names: frozenset[str]
+    source_lines: tuple[str, ...]
+    scope: ClassBodyModuleScope
+    binding_snapshot = AliasProperty[ModuleNominalBindingSnapshot]('scope.declaration')
+    @classmethod
+    def from_declaration(cls, parsed_module, owner): return cls(owner=owner, class_bound_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.node.body), source_lines=tuple(parsed_module.source.splitlines(keepends=True)), scope=ClassBodyModuleScope.for_lines(parsed_module, (owner.line,))[owner.line])
 
 @dataclass(frozen=True)
 class ClassMethodBehaviorAuthority:
@@ -30,7 +37,10 @@ class ClassMethodBehaviorAuthority:
         if (unbound := (*(normal_form := ClassBodyNormalForm.of_method(method, context.scope, context.class_bound_names)).unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))):
             raise ValueError(f'Method {context.owner.qualname}.{method.name} has unresolved global binding {unbound[0]!r}')
         return cls(normal_form.digest, normal_form)
-ObsoleteClassAuthorityImport = declare_record('ObsoleteClassAuthorityImport', [('module_name', 'str'), ('imported_name', 'str')])
+@dataclass(frozen=True)
+class ObsoleteClassAuthorityImport:
+    module_name: str
+    imported_name: str
 
 @dataclass(frozen=True)
 class ClassBaseBehaviorAuthority:
@@ -159,7 +169,7 @@ class RedundantClassAuthorityCollapseProof:
             raise ValueError(f'Class authority {indexed_class.qualname!r} has non-method state')
     @staticmethod
     def _methods_by_name(indexed_class: IndexedClass) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
-        methods = tuple((statement for statement in FunctionDefinition.within(indexed_class.node.body)))
+        methods = tuple((statement for statement in ast_within(indexed_class.node.body, FunctionDefinition)))
         if len((methods_by_name := {method.name: method for method in methods})) != len(methods): raise ValueError(f'Class authority {indexed_class.qualname!r} rebinds a method')
         return methods_by_name
 

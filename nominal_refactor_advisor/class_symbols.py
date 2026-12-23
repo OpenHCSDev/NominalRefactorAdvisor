@@ -255,8 +255,7 @@ def _synthetic_dynamic_class_defs(statement: ast.stmt) -> tuple[ast.ClassDef, ..
                 for mk, mv in spec.items():
                     if mk in {'_bases', 'bases', '_class_kw', '_kwds', '_ann', '_annotations'} or not mk.isidentifier(): continue
                     body.append(mdef if (mdef := _lambda_to_method_def(mk, mv, statement)) is not None else ast.copy_location(ast.Assign(targets=[ast.Name(id=mk, ctx=ast.Store())], value=mv), statement))
-                ann_dict = spec.get('_ann') or spec.get('_annotations')
-                if isinstance(ann_dict, ast.Dict):
+                if isinstance((ann_dict := (spec.get('_ann') or spec.get('_annotations'))), ast.Dict):
                     body.extend((ast.copy_location(ast.AnnAssign(target=ast.Name(id=ak.value, ctx=ast.Store()), annotation=av, value=None, simple=1), statement) for ak, av in zip(ann_dict.keys, ann_dict.values) if isinstance(ak, ast.Constant) and isinstance(ak.value, str) and ak.value.isidentifier() and av is not None))
                 if not body: body = [ast.copy_location(ast.Pass(), statement)]
                 multi.append(ast.copy_location(SyntheticClassDef(name=k.value, bases=bases, keywords=[], body=body, decorator_list=[]), statement))

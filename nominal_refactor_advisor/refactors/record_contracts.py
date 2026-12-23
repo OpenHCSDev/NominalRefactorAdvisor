@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.declared_receivers import ReceiverPath
 import ast
 import builtins
 from abc import ABC, abstractmethod
@@ -20,9 +20,23 @@ _SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict
 _WIRE_CODEC_NAMES = frozenset({'FieldCodec', 'TypedTable', 'LockedStore'})
 _SCHEMA_ATTRIBUTES = frozenset({'__dict__', '__class__', '__dataclass_fields__', '__dataclass_params__', '__match_args__', '__slots__'})
 _DATACLASS_DEFAULTS = {name: parameter.default for name, parameter in signature(dataclass).parameters.items()}
-RecordContractObservation = declare_record('RecordContractObservation', [('file_path', 'str'), ('line', 'int'), ('values', 'tuple[ReceiverPath, ...]')], _bases=(ABC,), namespace={'carried_symbols': lambda self, typing: frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols())), 'constructor_symbols': lambda self, typing: (), 'unprojected_symbols': lambda self, typing: frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols())), 'require_boundary_preserved': abstractmethod(lambda self, typing: None)})
-RecordCallable = declare_record('RecordCallable', [('path', 'ReceiverPath')], namespace={'qualified_native': lambda self, typing: ''})
-ImportedRecordCallable = declare_record('ImportedRecordCallable', _bases=(RecordCallable,), namespace={'qualified_native': lambda self, typing: self.path.qualified_reference(typing)})
+@dataclass(frozen=True)
+class RecordContractObservation(ABC):
+    file_path: str
+    line: int
+    values: tuple[ReceiverPath, ...]
+    def carried_symbols(self, typing): return frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
+    def constructor_symbols(self, typing): return ()
+    def unprojected_symbols(self, typing): return frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
+    @abstractmethod
+    def require_boundary_preserved(self, typing): return None
+@dataclass(frozen=True)
+class RecordCallable:
+    path: ReceiverPath
+    def qualified_native(self, typing): return ''
+@dataclass(frozen=True)
+class ImportedRecordCallable(RecordCallable):
+    def qualified_native(self, typing): return self.path.qualified_reference(typing)
 
 @dataclass(frozen=True)
 class RecordCallObservation(RecordContractObservation):

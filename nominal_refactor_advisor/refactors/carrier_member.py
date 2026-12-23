@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import copy
 from dataclasses import dataclass
@@ -23,8 +22,7 @@ def _text_annotation_probe(annotation: ast.expr) -> bool | None:
         match node:
             case ast.Constant(value=None): return True
         return False
-    _node = annotation
-    match _node:
+    match annotation:
         case ast.Name() as node:
             if node.id == 'str': optional = False
         case ast.BinOp() as node:
@@ -34,7 +32,12 @@ def _text_annotation_probe(annotation: ast.expr) -> bool | None:
             if ExpressionReference.decoded(node.value).qualified_name in {'Optional', 'typing.Optional'} and _is_str_name(node.slice): optional = True
     return optional
 
-CarriedMember = declare_record('CarriedMember', [('expression', 'ast.expr'), ('symbol', 'str')], namespace={'source': property(lambda self: ast.unparse(self.expression))})
+@dataclass(frozen=True)
+class CarriedMember:
+    expression: ast.expr
+    symbol: str
+    @property
+    def source(self): return ast.unparse(self.expression)
 
 @dataclass(frozen=True)
 class CarrierField:

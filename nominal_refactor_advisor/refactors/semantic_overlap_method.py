@@ -1,6 +1,5 @@
 from __future__ import annotations
 from typing import ClassVar
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 import copy
@@ -213,8 +212,7 @@ class SemanticOverlapMethodProof:
         template_method, template_body = (self.sibling_methods[0], self.template_body)
         prefix = 'async def' if isinstance(template_method, ast.AsyncFunctionDef) else 'def'
         args_src = ast.unparse(template_method.args)
-        ret_src = f' -> {ast.unparse(template_method.returns)}' if template_method.returns is not None else ''
-        method_source = '\n'.join((f'{prefix} {template_method.name}({args_src}){ret_src}:', *_render_indented_statements(template_body, '    ')))
+        method_source = '\n'.join((f'{prefix} {template_method.name}({args_src}){(f' -> {ast.unparse(template_method.returns)}' if template_method.returns is not None else '')}:', *_render_indented_statements(template_body, '    ')))
         classvar_decls = '\n'.join((f'{cv_name}: ClassVar[{slot.type_annotation}]' for cv_name, slot in zip(self.classvar_names, self.slots, strict=True)))
         edits: list[NominalSourceEdit] = list(self.import_edits)
         base_geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.base.file_path])
@@ -236,7 +234,14 @@ class SemanticOverlapMethodProof:
             replacements_by_file.setdefault(sib.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement_text))
         edits.extend((SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(file_replacements), rationale=rationale) for file_path, file_replacements in replacements_by_file.items()))
         return tuple(edits)
-FactorSemanticOverlapMethodOperation = declare_record('FactorSemanticOverlapMethodOperation', [('operation_key_value', 'ClassVar[str]', 'factor_semantic_overlap_method'), ('target', 'SourceRewriteTarget'), ('method_name', 'str'), ('sibling_targets', 'tuple[SourceRewriteTarget, ...]'), ('classvar_names', 'tuple[str, ...]')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := SemanticOverlapMethodProof.proved(snapshot, self.target, self.method_name, self.sibling_targets, self.classvar_names)).edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class FactorSemanticOverlapMethodOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'factor_semantic_overlap_method'
+    target: SourceRewriteTarget
+    method_name: str
+    sibling_targets: tuple[SourceRewriteTarget, ...]
+    classvar_names: tuple[str, ...]
+    def source_edits_from_snapshot(self, snapshot): return (proof := SemanticOverlapMethodProof.proved(snapshot, self.target, self.method_name, self.sibling_targets, self.classvar_names)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 def _common_lowest_base_symbol(snapshot: CodemodSourceSnapshot, sibling_symbols: tuple[str, ...]) -> str | None:
     index = snapshot.overlap_class_index

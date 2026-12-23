@@ -8,8 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import alias_names, capture_names, declared_annotations, end_line_numbers, import_modules, optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassHeader, NotStandardDataclass
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, NotStandardDataclass, CompactModuleClassProjection
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -77,10 +76,8 @@ def extract_iterable_element_type(node: ast.AST) -> tuple[str, ...]:
 
 def _unwrap_for_iter(node: ast.AST) -> tuple[tuple[str, ...], tuple[str, ...]]:
     if isinstance(node, ast.Call):
-        callee = extract_pure_attr_chain(node.func)
-        if callee in (('iter',), ('reversed',)): return (extract_pure_attr_chain(node.args[0]) if len(node.args) == 1 and not node.keywords else (), ())
-        if callee == ('enumerate',) and node.args: return ((), _unwrap_for_iter(node.args[0])[0])
-        return ((), ())
+        if (callee := extract_pure_attr_chain(node.func)) in (('iter',), ('reversed',)): return (extract_pure_attr_chain(node.args[0]) if len(node.args) == 1 and not node.keywords else (), ())
+        return ((), _unwrap_for_iter(node.args[0])[0]) if callee == ('enumerate',) and node.args else ((), ())
     return (extract_pure_attr_chain(node), ())
 
 def _extract_for_loop_binding(target: ast.expr, iter_expr: ast.expr) -> tuple[str, tuple[str, ...]] | None:
@@ -194,8 +191,7 @@ class _LocalBindingCollector:
                 if (extracted := _extract_for_loop_binding(node.target, node.iter)) is not None:
                     loop_var, iter_parts = extracted
                     if (elem_parts := self._resolve_iterable_elem_parts(iter_parts)) and loop_var not in collect_scope_rebindings(node.body):
-                        end_ln = _node_end_line(node.body[-1]) if node.body else _node_end_line(node)
-                        self.scoped_loop_vars[loop_var].append((node.lineno, end_ln, elem_parts))
+                        self.scoped_loop_vars[loop_var].append((node.lineno, (_node_end_line(node.body[-1]) if node.body else _node_end_line(node)), elem_parts))
                 for stmt in (*node.body, *node.orelse): self.visit(stmt)
             case ast.ListComp() | ast.SetComp() | ast.GeneratorExp(): self._visit_comprehension(node.generators, (node.elt,))
             case ast.DictComp(): self._visit_comprehension(node.generators, (node.key, node.value))
@@ -215,11 +211,39 @@ class _LocalBindingCollector:
         for stmt in fn_node.body: collector.visit(stmt)
         return collector
 
-ClassBodyFieldFacts = declare_record('ClassBodyFieldFacts', [('field_types', 'Mapping[str, tuple[str, ...]]'), ('field_iterable_elems', 'Mapping[str, tuple[str, ...]]'), ('field_rhs_values', 'Mapping[str, ast.expr]')])
-ResolvedFieldDefault = declare_record('ResolvedFieldDefault', [('field_name', 'str'), ('expr_source', 'str'), ('needed_imports', 'tuple[str, ...]')])
-_CachedModuleDefaultContext = declare_record('_CachedModuleDefaultContext', [('module_name', 'str'), ('is_package_init', 'bool'), ('top_defs', 'frozenset[str]'), ('top_imports', 'Mapping[str, tuple[str, str]]'), ('classes_by_qualname', 'Mapping[str, ast.ClassDef]')])
-_ProvedConverterCall = declare_record('_ProvedConverterCall', [('call_node', 'ast.Call'), ('target_expr_src', 'str'), ('source_expr_src', 'str'), ('target_cls', 'CompactIndexedClass'), ('source_cls', 'CompactIndexedClass'), ('copied_fields', 'tuple[str, ...]'), ('override_keywords', 'tuple[ast.keyword, ...]'), ('preserved_defaults', 'tuple[ResolvedFieldDefault, ...]'), ('projector_module', 'str'), ('projector_name', 'str')])
-MultilineAstSpanEdit = declare_record('MultilineAstSpanEdit', [('span', 'SourceByteSpan'), ('replacement', 'str')])
+@dataclass(frozen=True)
+class ClassBodyFieldFacts:
+    field_types: Mapping[str, tuple[str, ...]]
+    field_iterable_elems: Mapping[str, tuple[str, ...]]
+    field_rhs_values: Mapping[str, ast.expr]
+@dataclass(frozen=True)
+class ResolvedFieldDefault:
+    field_name: str
+    expr_source: str
+    needed_imports: tuple[str, ...]
+@dataclass(frozen=True)
+class _CachedModuleDefaultContext:
+    module_name: str
+    is_package_init: bool
+    top_defs: frozenset[str]
+    top_imports: Mapping[str, tuple[str, str]]
+    classes_by_qualname: Mapping[str, ast.ClassDef]
+@dataclass(frozen=True)
+class _ProvedConverterCall:
+    call_node: ast.Call
+    target_expr_src: str
+    source_expr_src: str
+    target_cls: CompactIndexedClass
+    source_cls: CompactIndexedClass
+    copied_fields: tuple[str, ...]
+    override_keywords: tuple[ast.keyword, ...]
+    preserved_defaults: tuple[ResolvedFieldDefault, ...]
+    projector_module: str
+    projector_name: str
+@dataclass(frozen=True)
+class MultilineAstSpanEdit:
+    span: SourceByteSpan
+    replacement: str
 _MODULE_DEFAULT_CTX_CACHE: dict[tuple[str, str, int, int], _CachedModuleDefaultContext] = {}
 
 def iter_simple_ann_assigns(stmts: Sequence[ast.stmt]) -> tuple[tuple[str, ast.AnnAssign], ...]:
@@ -494,7 +518,7 @@ def _resolve_field_type_on_class(cls_rec: CompactIndexedClass, attr_name: str, s
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
     for anc_sym in (cls_rec.symbol, *class_index.ancestor_symbols(cls_rec.symbol)):
         if (anc := class_index.class_for(anc_sym)) is not None and (anc_parsed := parsed_by_path.get(anc.file_path)) is not None and (cls_node := _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)) is not None and (ann_parts := collect_class_body_field_facts(cls_node).field_types.get(attr_name)):
-            anc_header = CompactModuleClassHeader.from_module(anc_parsed)
+            anc_header = CompactModuleClassProjection.from_module(anc_parsed)
             return _resolve_symbol_from_parts(ann_parts, anc_parsed, class_index, dict((*anc_header.type_checking_import_aliases, *anc_header.import_aliases)))
     return None
 
@@ -578,7 +602,7 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
             custom_projector = (mod_name, fn_name)
         call_lines = frozenset((active_line,)) if active_line > 0 else frozenset()
         min_copied_fields = max(self.min_copied_fields, 2)
-        header = CompactModuleClassHeader.from_module(parsed)
+        header = CompactModuleClassProjection.from_module(parsed)
         runtime_bindings = dict(header.import_aliases)
         annotation_bindings = dict((*header.type_checking_import_aliases, *header.import_aliases))
         parsed_trees_by_path = {m.file_path: m.module for m in snapshot.parsed_modules}
@@ -593,8 +617,7 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
             self_param = all_params[0].arg if enclosing_classes and all_params and _is_instance_method(matched_fn) else ''
             local_bindings = _LocalBindingCollector.collect_for_function(matched_fn, module_context=target_mod_ctx, self_param=self_param, self_field_iterable_elems=_collect_class_mro_iterable_field_elems(enclosing_classes[0], snapshot, class_index) if enclosing_classes and self_param else {})
             cls_param_name = '' if not (binding := _method_binding_kind(matched_fn)).decorator_lines() else binding.receiver_from_params(pos_args) if (pos_args := tuple(arg.arg for arg in (*matched_fn.args.posonlyargs, *matched_fn.args.args))) else ''
-            calls = [node for stmt in matched_fn.body for node in ast.walk(stmt) if isinstance(node, ast.Call)]
-            for call in calls:
+            for call in [node for stmt in matched_fn.body for node in ast.walk(stmt) if isinstance(node, ast.Call)]:
                 if call_lines and call.lineno not in call_lines or call.args or len(call.keywords) < min_copied_fields or _has_kw_splat(call.keywords) or not (callee_parts := extract_pure_attr_chain(call.func)): continue
                 named_kws = _iter_named_keywords(call.keywords)
                 target_cls = enclosing_classes[0] if enclosing_classes and cls_param_name and callee_parts == (cls_param_name,) else _resolve_symbol_from_parts(callee_parts, parsed, class_index, runtime_bindings)

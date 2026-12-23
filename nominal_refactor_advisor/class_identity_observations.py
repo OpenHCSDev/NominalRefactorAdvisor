@@ -1,6 +1,6 @@
 from __future__ import annotations
+from nominal_refactor_advisor.restated_fact_observations import site_family
 from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, StatementValues
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
 import enum
@@ -13,7 +13,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
@@ -25,12 +25,31 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.annotation_semantics import TypeQualifier
 from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter, ModuleReferenceScope, ReferenceRewrite, SpelledModules
 from nominal_refactor_advisor.observation_families import ShapeFamily
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.semantic_match import is_ast
-DeclaredClass = declare_record('DeclaredClass', [('name', 'str'), ('line', 'int'), ('base_names', 'tuple[str, ...]'), ('keywords', 'tuple[tuple[str, str], ...]'), ('consumed_keywords', 'tuple[str, ...]'), ('slots', 'tuple[str, ...]'), ('constants', 'tuple[tuple[str, str], ...]'), ('instance_attributes', 'tuple[str, ...]'), ('lookups', 'tuple[str, ...]'), ('defines', 'tuple[str, ...]', ()), ('unnamed_keywords', 'tuple[str, ...]', ()), ('enumerators', 'tuple[str, ...]', ()), ('top_level', 'bool', False), ('decorators', 'tuple[str, ...]', ()), ('origins', 'tuple[str, ...]', ()), ('writes_name', 'bool', False), ('class_constants', 'tuple[tuple[str, str], ...]', ()), ('stored_keywords', 'tuple[str, ...]', ())], slots=True)
+@dataclass(frozen=True, slots=True)
+class DeclaredClass:
+    name: str
+    line: int
+    base_names: tuple[str, ...]
+    keywords: tuple[tuple[str, str], ...]
+    consumed_keywords: tuple[str, ...]
+    slots: tuple[str, ...]
+    constants: tuple[tuple[str, str], ...]
+    instance_attributes: tuple[str, ...]
+    lookups: tuple[str, ...]
+    defines: tuple[str, ...] = ()
+    unnamed_keywords: tuple[str, ...] = ()
+    enumerators: tuple[str, ...] = ()
+    top_level: bool = False
+    decorators: tuple[str, ...] = ()
+    origins: tuple[str, ...] = ()
+    writes_name: bool = False
+    class_constants: tuple[tuple[str, str], ...] = ()
+    stored_keywords: tuple[str, ...] = ()
 
 def _top_level_uniform_import_probe(node: ast.AST, index: int, uniform_map: dict[str, str], uniform_names: frozenset[str], top_from: dict[str, tuple[int, str]], bound_in_stmt: list[tuple[int, frozenset[str]]]):
     match node:
@@ -75,8 +94,7 @@ class NameBindings(ParsedModuleFact):
         for index, statement in enumerate(parsed_module.module.body):
             stack: list[ast.AST] = [statement]
             while stack:
-                node = stack.pop()
-                if isinstance(node, ast.Name):
+                if isinstance((node := stack.pop()), ast.Name):
                     named.add(node.id)
                     if not isinstance(node.ctx, ast.Load): counts[node.id] += 1; non_from_bound.add(node.id)
                     continue
@@ -84,7 +102,7 @@ class NameBindings(ParsedModuleFact):
                     proj = ImportBoundNameProjection(node)
                     is_dir = bool(node.level == 0 and node.module)
                     for alias in node.names:
-                        if (is_star := (alias.name == DeclaredIdentityFamily.STAR)): starred = True
+                        if (is_star := (alias.name == InstalledDeclaredIdentityFamily.STAR)): starred = True
                         bn = proj.alias_bound_name(alias); counts[bn] += 1; named.add(bn)
                         if is_dir and not alias.asname and not is_star:
                             from_targets[bn].add(f'{node.module}.{alias.name}')
@@ -135,40 +153,29 @@ class NameBindings(ParsedModuleFact):
     def reference(self, holding: int | None, name: str, lineno: int=0) -> tuple[str, str]:
         return ('', '') if holding is None or self.starred else (bound[1] if bound[0] < holding else '', '') if (bound := self.by_name.get(name)) is not None else (((top[1] if top[0] < holding else '', '') if (top := self.top_from_by_name.get(name)) is not None else ('', str(holding))) if name not in self.bound_in_statement_by_index.get(holding, frozenset()) else (local[1], '') if lineno > 0 and (local := self.direct_local_from_by_key.get((holding, name))) is not None and (local[0] < lineno) else ('', '')) if self.uniform_from_by_name.get(name) is not None else ('', '') if name in self.named or hasattr(builtins, name) else ('', str(holding))
 
-FromImport = declare_record('FromImport', [('index', 'int'), ('module', 'str'), ('names', 'tuple[str, ...]')], slots=True)
-ModuleDeclarations = declare_record('ModuleDeclarations', [('module_name', 'str'), ('file_path', 'str'), ('classes', 'tuple[DeclaredClass, ...]'), ('imports', 'tuple[tuple[str, str], ...]', ()), ('from_imports', 'tuple[FromImport, ...]', ()), ('star_imports', 'tuple[str, ...]', ()), ('bound_after', 'tuple[tuple[str, int], ...]', ()), ('rebound', 'tuple[str, ...]', ()), ('renamed', 'tuple[str, ...]', ()), ('imported', 'tuple[tuple[str, tuple[str, ...]], ...]', ()), ('last_import', 'int', -1), ('names', 'NameBindings', NameBindings())])
+@dataclass(frozen=True, slots=True)
+class FromImport:
+    index: int
+    module: str
+    names: tuple[str, ...]
+@dataclass(frozen=True)
+class ModuleDeclarations:
+    module_name: str
+    file_path: str
+    classes: tuple[DeclaredClass, ...]
+    imports: tuple[tuple[str, str], ...] = ()
+    from_imports: tuple[FromImport, ...] = ()
+    star_imports: tuple[str, ...] = ()
+    bound_after: tuple[tuple[str, int], ...] = ()
+    rebound: tuple[str, ...] = ()
+    renamed: tuple[str, ...] = ()
+    imported: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    last_import: int = -1
+    names: NameBindings = NameBindings()
 def _is_ast_store(_ctx: ast.expr_context) -> bool: return is_ast(_ctx, ast.Store)
 
 def _bare_name_id(expr: ast.expr) -> str:
-    if isinstance(expr, ast.Name): return expr.id
-    return ''
-
-def _module_name_write_scanner(_root, names: QualifiedNames, *, check_setattr: bool):
-    (_enclosing_classes): list[int] = []
-    (renamed): set[str] = set()
-    (classes_writing_name): set[int] = set()
-    def _visit(_node):
-        match _node:
-            case ast.ClassDef() as node:
-                _enclosing_classes.append(id(node))
-                visit_children(node, _visit)
-                _enclosing_classes.pop()
-            case ast.Attribute() as node:
-                if node.attr == DeclaredIdentityFamily.NAME and _is_ast_store(node.ctx):
-                    if (qualified := names.qualified(node.value)): renamed.add(qualified)
-                    classes_writing_name.update(_enclosing_classes)
-                visit_children(node, _visit)
-            case ast.Name() as node:
-                if not _enclosing_classes or node.id != DeclaredIdentityFamily.NAME: return
-                if _is_ast_store(node.ctx): classes_writing_name.update(_enclosing_classes)
-            case ast.Call() as node:
-                if check_setattr and (receiver := BuiltinCall.decoded(node).setattr_receiver_for_constant_name(DeclaredIdentityFamily.NAME)) is not None:
-                    if (qualified := names.qualified(receiver)): renamed.add(qualified)
-                    classes_writing_name.update(_enclosing_classes)
-                visit_children(node, _visit)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return (renamed, classes_writing_name)
+    return expr.id if isinstance(expr, ast.Name) else ''
 
 def _self_attribute_write_scanner(_roots, own: str):
     (found): list[str] = []
@@ -183,7 +190,22 @@ def _self_attribute_write_scanner(_roots, own: str):
     for _item in _roots: _visit(_item)
     return found
 
-class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
+class InstalledDeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
+        names = parsed_module.fact(QualifiedNames)
+        has_name_attr = cls.NAME in parsed_module.source
+        _names = names
+        _has_name_attr = has_name_attr
+        declared: list[DeclaredClass] = []
+        for _node in parsed_module.module.body:
+            if isinstance(_node, ast.ClassDef):
+                methods = list(ast_within(_node.body, FunctionDefinition))
+                declared.append(DeclaredClass(name=_node.name, line=_node.lineno, base_names=(), keywords=InstalledDeclaredIdentityFamily._class_keywords(_node), consumed_keywords=(), slots=(), constants=tuple(InstalledDeclaredIdentityFamily.constants(_node)), instance_attributes=(), lookups=(), defines=InstalledDeclaredIdentityFamily._class_defines(_node, methods), top_level=True, decorators=tuple((_names.qualified(decorator) for decorator in _node.decorator_list)), origins=InstalledDeclaredIdentityFamily._class_origins(_node, _names), writes_name=InstalledDeclaredIdentityFamily.writes_name(_node) if _has_name_attr else False))
+        classes = declared
+        renamed: tuple[str, ...] = ()
+        if has_name_attr: renamed = tuple(sorted({qualified for node in ast.walk(parsed_module.module) for receiver in cls.renamed_receivers(node) if (qualified := names.qualified(receiver))}))
+        return [ModuleDeclarations(module_name=parsed_module.module_name, file_path=parsed_module.file_path, classes=tuple(classes), imports=tuple(sorted(names.imports.items())), star_imports=tuple(dict.fromkeys(cls.star_imports(parsed_module))), bound_after=tuple(sorted(ModuleReferenceScope(parsed_module.module).bound_after.items())), rebound=tuple(sorted((name for name, count in cls.module_scope_bindings(parsed_module.module).items() if count > 1))), renamed=renamed)]
     item_type = ModuleDeclarations
     focused_report_always_full_context = True
     SUBCLASS_HOOK = '__init_subclass__'
@@ -213,19 +235,6 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                     if stmt.orelse: stack.append(stmt.orelse)
                     if stmt.finalbody: stack.append(stmt.finalbody)
                 elif isinstance(stmt, ast.Match): stack.extend((case.body for case in stmt.cases))
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
-        names = parsed_module.fact(QualifiedNames)
-        if cls.NAME in parsed_module.source:
-            _name_scanner_renamed, _name_scanner_classes_writing_name = _module_name_write_scanner(parsed_module.module, names, check_setattr='setattr' in parsed_module.source)
-            renamed = tuple(sorted(_name_scanner_renamed))
-            classes_writing_name: frozenset[int] = frozenset(_name_scanner_classes_writing_name)
-        else:
-            renamed = ()
-            classes_writing_name = frozenset()
-        top_level = {id(statement) for statement in parsed_module.module.body if isinstance(statement, ast.ClassDef)}
-        class_nodes = tuple(cls._iter_class_defs(parsed_module.module.body)) if 'class ' in parsed_module.source else ()
-        return [ModuleDeclarations(module_name=parsed_module.module_name, file_path=parsed_module.file_path, classes=tuple((cls.declared_class(node, names, id(node) in top_level, writes_name_override=id(node) in classes_writing_name) for node in class_nodes)), imports=tuple(sorted(names.imports.items())), from_imports=tuple(cls.from_imports(parsed_module)), star_imports=tuple(dict.fromkeys(cls.star_imports(parsed_module))), bound_after=tuple(sorted(ModuleReferenceScope(parsed_module.module).bound_after.items())), rebound=tuple(sorted((name for name, count in cls.module_scope_bindings(parsed_module.module).items() if count > 1))), renamed=renamed, imported=tuple(sorted(set(cls.imported(parsed_module)))), last_import=max((index for index, statement in enumerate(parsed_module.module.body) if isinstance(statement, (ast.Import, ast.ImportFrom))), default=-1), names=parsed_module.fact(NameBindings))]
     @staticmethod
     def imported(parsed_module: ParsedModule) -> Iterator[tuple[str, tuple[str, ...]]]:
         stack: list[Sequence[ast.stmt]] = [parsed_module.module.body]
@@ -293,7 +302,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     def _class_origins(cls, node: ast.ClassDef, names: QualifiedNames) -> tuple[str, ...]: return tuple((names.qualified(origin) for origin in (*node.bases, *(keyword.value for keyword in node.keywords if keyword.arg == 'metaclass'))))
     @classmethod
     def declared_class(cls, node: ast.ClassDef, names: QualifiedNames, top_level: bool, *, check_writes_name: bool=True, writes_name_override: bool | None=None) -> DeclaredClass:
-        methods = list(FunctionDefinition.within(node.body))
+        methods = list(ast_within(node.body, FunctionDefinition))
         return DeclaredClass(name=node.name, line=node.lineno, base_names=tuple((name for base in node.bases if (name := cls.base_name(base)))), keywords=cls._class_keywords(node), consumed_keywords=tuple((argument.arg for method in methods if method.name == cls.SUBCLASS_HOOK for argument in (*method.args.posonlyargs[1:], *method.args.args[1:], *method.args.kwonlyargs))), slots=tuple((statement.target.id for statement, _bare in StatementValues.keyed(((statement, statement) for statement in node.body if isinstance(statement, ast.AnnAssign))).bare if isinstance(statement.target, ast.Name) and ClassVar.__name__ in ast.unparse(statement.annotation))), constants=tuple(cls.constants(node)), instance_attributes=tuple(sorted(set(cls.instance_attributes(node, methods)))), lookups=tuple((method.name for method in methods if cls.is_lookup(method, node.name))), enumerators=tuple((method.name for method in methods if cls.is_enumerator(method, node.name))), unnamed_keywords=tuple((keyword.name for keyword in CallKeywords.of(node.keywords).named if isinstance(keyword.value, ast.Constant) and keyword.value.value is None)), defines=cls._class_defines(node, methods), top_level=top_level, decorators=tuple((names.qualified(decorator) for decorator in node.decorator_list)), origins=cls._class_origins(node, names), writes_name=writes_name_override if writes_name_override is not None else cls.writes_name(node) if check_writes_name else False, class_constants=tuple(cls.class_constants(node)), stored_keywords=tuple(cls.stored_keywords(methods)))
     @classmethod
     def base_name(cls, base: ast.expr) -> str:
@@ -332,8 +341,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                     if ClassVar.__name__ not in ast.unparse(annotation): yield name
         for method in methods:
             if not (parameters := [*method.args.posonlyargs, *method.args.args]): continue
-            _scanner_found = _self_attribute_write_scanner(method.body, parameters[0].arg)
-            yield from _scanner_found
+            yield from _self_attribute_write_scanner(method.body, parameters[0].arg)
     @staticmethod
     def is_enumerator(function: ast.FunctionDef | ast.AsyncFunctionDef, owner: str) -> bool:
         decorated = any((isinstance(decorator, ast.Name) and decorator.id == classmethod.__name__ for decorator in function.decorator_list))
@@ -348,23 +356,6 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
         match function.returns:
             case ast.Subscript(value=ast.Name(id='type'), slice=ast.Name(id=returned) | ast.Constant(value=str() as returned)): return decorated and len(parameters) >= 2 and (returned in ('Self', owner))
         return False
-
-class InstalledDeclaredIdentityFamily(DeclaredIdentityFamily):
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
-        names = parsed_module.fact(QualifiedNames)
-        has_name_attr = cls.NAME in parsed_module.source
-        _names = names
-        _has_name_attr = has_name_attr
-        declared: list[DeclaredClass] = []
-        for _node in parsed_module.module.body:
-            if isinstance(_node, ast.ClassDef):
-                methods = list(FunctionDefinition.within(_node.body))
-                declared.append(DeclaredClass(name=_node.name, line=_node.lineno, base_names=(), keywords=DeclaredIdentityFamily._class_keywords(_node), consumed_keywords=(), slots=(), constants=tuple(DeclaredIdentityFamily.constants(_node)), instance_attributes=(), lookups=(), defines=DeclaredIdentityFamily._class_defines(_node, methods), top_level=True, decorators=tuple((_names.qualified(decorator) for decorator in _node.decorator_list)), origins=DeclaredIdentityFamily._class_origins(_node, _names), writes_name=DeclaredIdentityFamily.writes_name(_node) if _has_name_attr else False))
-        classes = declared
-        renamed: tuple[str, ...] = ()
-        if has_name_attr: renamed = tuple(sorted({qualified for node in ast.walk(parsed_module.module) for receiver in cls.renamed_receivers(node) if (qualified := names.qualified(receiver))}))
-        return [ModuleDeclarations(module_name=parsed_module.module_name, file_path=parsed_module.file_path, classes=tuple(classes), imports=tuple(sorted(names.imports.items())), star_imports=tuple(dict.fromkeys(cls.star_imports(parsed_module))), bound_after=tuple(sorted(ModuleReferenceScope(parsed_module.module).bound_after.items())), rebound=tuple(sorted((name for name, count in cls.module_scope_bindings(parsed_module.module).items() if count > 1))), renamed=renamed)]
 
 @dataclass(frozen=True)
 class QualifiedNames(ParsedModuleFact):
@@ -389,7 +380,11 @@ class QualifiedNames(ParsedModuleFact):
             case ast.Name(id=name): return name
         return ''
 
-NameImport = declare_record('NameImport', [('name', 'str'), ('statement', 'int | None', None), ('created', 'str', '')])
+@dataclass(frozen=True)
+class NameImport:
+    name: str
+    statement: int | None = None
+    created: str = ''
 
 @dataclass(frozen=True)
 class ClassNameOwners:
@@ -449,7 +444,7 @@ class ClassNameOwners:
             tried.update(reading)
             added = False
             for module_name in reading:
-                if (found := DeclaredIdentityFamily.installed(module_name)) is not None:
+                if (found := InstalledDeclaredIdentityFamily.installed(module_name)) is not None:
                     loaded[module_name] = found
                     for declared in found.classes:
                         if declared.top_level and declared.name not in found.rebound: classes_cache[f'{found.module_name}.{declared.name}'] = declared
@@ -578,8 +573,7 @@ class ClassNameOwners:
             cache = {}
             self.__dict__["_canonical_cache"] = cache
         sentinel = _MISSING_CACHE_ENTRY
-        cached = cache.get(qualified, sentinel)
-        if cached is not sentinel:
+        if (cached := cache.get(qualified, sentinel)) is not sentinel:
             return cached  # type: ignore[return-value]
         pending: list[tuple[str, int]] = [(qualified, 0)]
         seen: set[str] = {qualified}
@@ -593,17 +587,14 @@ class ClassNameOwners:
             if depth >= self.MAX_REEXPORTS: continue
             module, _dot, name = current.rpartition(".")
             if not module: continue
-            reexported = self.imports.get(module, {}).get(name)
-            if reexported is not None:
+            if (reexported := self.imports.get(module, {}).get(name)) is not None:
                 if reexported not in seen:
                     seen.add(reexported)
                     pending.append((reexported, depth + 1))
                 continue
-            mod_decl = self.modules.get(module)
-            if mod_decl is not None:
+            if (mod_decl := self.modules.get(module)) is not None:
                 for star_module in mod_decl.star_imports:
-                    candidate = f"{star_module}.{name}"
-                    if candidate not in seen:
+                    if (candidate := f'{star_module}.{name}') not in seen:
                         seen.add(candidate)
                         pending.append((candidate, depth + 1))
         result = next(iter(found)) if len(found) == 1 else None
@@ -717,8 +708,7 @@ class ClassNameOwners:
         declared = self.classes.get(qualified)
         return False if declared is None or qualified in visiting else any((origin in standard or ((found := self.canonical(origin)) is not None and self.reaches(found, standard, visiting | {qualified})) for origin in declared.origins))
     def new_import(self, file_path: str, holding: int, literal: str, *, require_keeps_name: bool=True) -> str | None:
-        module = self.by_path.get(file_path)
-        if module is None or len((owners := self.scanned_classes.get(literal, ()))) != 1 or module.last_import < 0 or (holding <= module.last_import): return None
+        if (module := self.by_path.get(file_path)) is None or len((owners := self.scanned_classes.get(literal, ()))) != 1 or module.last_import < 0 or (holding <= module.last_import): return None
         owner, = owners
         return None if (owner_module := owner.rpartition('.')[0]) == module.module_name or (require_keeps_name and (not self.keeps_name(owner))) else None if self.imports_back(owner_module, module.module_name) else owner_module
     def imports_back(self, owner_module: str, module_name: str) -> bool:
@@ -739,7 +729,15 @@ class ClassNameOwners:
         return False
 
 _MISSING_CACHE_ENTRY: object = object()
-IdentityBaselineAccumulator = declare_record('IdentityBaselineAccumulator', [('by_class_lit', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('by_module_lit', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('by_member_attr', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('with_compared_word', 'set[str]', field(default_factory=set)), ('by_lookup_method', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('by_enum_lit', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('with_enum_value', 'set[str]', field(default_factory=set))])
+@dataclass(frozen=True)
+class IdentityBaselineAccumulator:
+    by_class_lit: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    by_module_lit: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    by_member_attr: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    with_compared_word: set[str] = field(default_factory=set)
+    by_lookup_method: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    by_enum_lit: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    with_enum_value: set[str] = field(default_factory=set)
 
 class IdentitySpelling(ABC):
     tag: ClassVar[str] = ''
@@ -783,10 +781,21 @@ class IdentitySpelling(ABC):
     @abstractmethod
     def resolve(cls, site: RestatingSite, identities: DeclaredIdentities) -> ResolvedIdentity | None: raise NotImplementedError
 
-ResolvedIdentity = declare_record('ResolvedIdentity', [('identity', 'str'), ('declared_at', 'tuple[SourceLocation, ...]')], namespace={'restated_by': lambda self, site: replace(site, group=self.identity)})
-DirectRewriteIdentitySpelling = declare_member('DirectRewriteIdentitySpelling', (IdentitySpelling,), rewrite=classmethod(lambda cls, detail, identities, file_path: ReferenceRewrite(detail[1])))
-ClassLiteralSpelling = declare_member('ClassLiteralSpelling', (IdentitySpelling,), class_literal_tags=classmethod(lambda cls: frozenset((position.tag for position in cls._all_tagged_subclasses()))), resolve=classmethod(lambda cls, site, identities: identities.class_named(site.detail[-1])), index_baseline_site=classmethod(lambda cls, site, module_name, accumulator: (accumulator.by_class_lit[site.detail[-1]].add(module_name), None)[1]))
-TypeSpelling = declare_member('TypeSpelling', (DirectRewriteIdentitySpelling, ClassLiteralSpelling), tag='type')
+@dataclass(frozen=True)
+class ResolvedIdentity:
+    identity: str
+    declared_at: tuple[SourceLocation, ...]
+    def restated_by(self, site): return replace(site, group=self.identity)
+class DirectRewriteIdentitySpelling(IdentitySpelling):
+    @classmethod
+    def rewrite(cls, detail, identities, file_path): return ReferenceRewrite(detail[1])
+class ClassLiteralSpelling(IdentitySpelling):
+    @classmethod
+    def resolve(cls, site, identities): return identities.class_named(site.detail[-1])
+    @classmethod
+    def index_baseline_site(cls, site, module_name, accumulator): return (accumulator.by_class_lit[site.detail[-1]].add(module_name), None)[1]
+class TypeSpelling(DirectRewriteIdentitySpelling, ClassLiteralSpelling):
+    tag = 'type'
 
 class LazyAnnotationSpelling(DirectRewriteIdentitySpelling, ClassLiteralSpelling):
     tag = 'annotation'
@@ -795,7 +804,10 @@ class LazyAnnotationSpelling(DirectRewriteIdentitySpelling, ClassLiteralSpelling
 
 TypeSpelling.rewrite_kind = TypeSpelling
 LazyAnnotationSpelling.rewrite_kind = TypeSpelling
-WordSpelling = declare_member('WordSpelling', (ClassLiteralSpelling,), tag='word', rewrite=classmethod(lambda cls, detail, identities, file_path: ClassNameSpelling.rewrite(detail, identities, file_path)))
+class WordSpelling(ClassLiteralSpelling):
+    tag = 'word'
+    @classmethod
+    def rewrite(cls, detail, identities, file_path): return ClassNameSpelling.rewrite(detail, identities, file_path)
 
 class ComparedWordSpelling(ClassLiteralSpelling):
     tag = 'compared word'
@@ -840,7 +852,9 @@ class Receiver:
         text, name, class_object, instance = detail
         return cls(text, name, class_object, instance)
 
-MemberAttributeSpelling = declare_member('MemberAttributeSpelling', (IdentitySpelling,), index_baseline_site=classmethod(lambda cls, site, module_name, accumulator: (accumulator.by_member_attr[site.detail[1]].add(module_name), None)[1]))
+class MemberAttributeSpelling(IdentitySpelling):
+    @classmethod
+    def index_baseline_site(cls, site, module_name, accumulator): return (accumulator.by_member_attr[site.detail[1]].add(module_name), None)[1]
 
 class MemberSpelling(MemberAttributeSpelling):
     tag = 'member'
@@ -867,7 +881,13 @@ class FlattenedSpelling(MemberAttributeSpelling):
         else: declared_at = ()
         return found.read_off(read.text, identities.reads_any_member(read, found), declared_at=declared_at)
 
-ModuleSpelling = declare_member('ModuleSpelling', (DirectRewriteIdentitySpelling,), tag='module', respects_target_import_boundary=True, index_baseline_site=classmethod(lambda cls, site, module_name, accumulator: (accumulator.by_module_lit[site.detail[-1]].add(module_name), None)[1]), resolve=classmethod(lambda cls, site, identities: identities.module_named(site.detail[-1])))
+class ModuleSpelling(DirectRewriteIdentitySpelling):
+    tag = 'module'
+    respects_target_import_boundary = True
+    @classmethod
+    def index_baseline_site(cls, site, module_name, accumulator): return (accumulator.by_module_lit[site.detail[-1]].add(module_name), None)[1]
+    @classmethod
+    def resolve(cls, site, identities): return identities.module_named(site.detail[-1])
 ModuleSpelling.rewrite_kind = ModuleSpelling
 ClassNameSpelling.rewrite_kind = ClassNameSpelling
 WordSpelling.rewrite_kind = ClassNameSpelling
@@ -907,7 +927,14 @@ class EnumValueSpelling(IdentitySpelling):
         return None if (member := identities.typed_member(site.file_path, name, literal)) is None else member.resolved()
 
 EnumValueSpelling.rewrite_kind = EnumValueSpelling
-EnumMember = declare_record('EnumMember', [('enum', 'str'), ('member', 'str'), ('declared_at', 'SourceLocation')], namespace={'names_member': staticmethod(lambda name: not name.startswith('__') and (not (name.startswith('_') and name.endswith('_')))), 'resolved': lambda self: ResolvedIdentity(f"enum member `{self.enum.rpartition('.')[2]}.{self.member}`", (self.declared_at,))})
+@dataclass(frozen=True)
+class EnumMember:
+    enum: str
+    member: str
+    declared_at: SourceLocation
+    @staticmethod
+    def names_member(name): return not name.startswith('__') and (not (name.startswith('_') and name.endswith('_')))
+    def resolved(self): return ResolvedIdentity(f"enum member `{self.enum.rpartition('.')[2]}.{self.member}`", (self.declared_at,))
 # A finding names this many declaring sites of one identity.
 LISTED_DECLARATIONS = 4
 
@@ -937,7 +964,12 @@ class MemberSpellings:
     def spelled_among(self, literal: str, members: tuple[tuple[str, SourceLocation], ...]) -> ResolvedIdentity | None:
         return None if not (named := tuple(dict.fromkeys((location for value, location in members if value == literal)))) and (not self.declared_by_keyword) else ResolvedIdentity(f"{self.identity} {literal!r} ({(' and '.join((f'`{location.symbol}`' for location in named)) if named else 'a member whose spelling the family derives')})", (named or self.declared_at)[:LISTED_DECLARATIONS])
 
-_DeclaredIdentitiesBaseline = declare_record('_DeclaredIdentitiesBaseline', [('by_path', 'dict[str, ModuleDeclarations]'), ('identities', 'DeclaredIdentities'), ('path_order', 'dict[str, int]'), ('paths_by_class_name', 'dict[str, tuple[str, ...]]')])
+@dataclass(frozen=True)
+class _DeclaredIdentitiesBaseline:
+    by_path: dict[str, ModuleDeclarations]
+    identities: DeclaredIdentities
+    path_order: dict[str, int]
+    paths_by_class_name: dict[str, tuple[str, ...]]
 
 @ScanCache.cached
 def _base_declared_identities_slot() -> list[_DeclaredIdentitiesBaseline | None]: return [None]
@@ -957,7 +989,7 @@ class DeclaredIdentities:
     covered: dict[tuple[str, str, str], tuple[tuple[str, str], ...]] = field(default_factory=dict)
     rewritten_files: dict[str, tuple[str, ...]] = field(default_factory=dict)
     @classmethod
-    def from_projection_groups(cls, groups: Mapping[type, Sequence[object]]) -> DeclaredIdentities: return cls.from_modules(DeclaredIdentityFamily.modules_in(groups))
+    def from_projection_groups(cls, groups: Mapping[type, Sequence[object]]) -> DeclaredIdentities: return cls.from_modules(InstalledDeclaredIdentityFamily.modules_in(groups))
     @classmethod
     def from_modules(cls, modules: Iterable[ModuleDeclarations]) -> DeclaredIdentities:
         modules = tuple(modules)
@@ -1377,7 +1409,7 @@ class IdentityPositions:
                     cur = parents[cur]
             all_scopes = {scope_id: {name: tuple(sorted(attrs)) for name, attrs in bucket.items()} for scope_id, bucket in grouped.items()}
             self._all_scope_receiver_attrs = all_scopes
-        return () if (by_receiver := all_scopes.get(id(next((ancestor for ancestor in FunctionDefinition.within(reversed(self.index.ancestor_nodes(node_index)))), self.parsed_module.module)))) is None else by_receiver.get(self.called(receiver), ())
+        return () if (by_receiver := all_scopes.get(id(next((ancestor for ancestor in ast_within(reversed(self.index.ancestor_nodes(node_index)), FunctionDefinition)), self.parsed_module.module)))) is None else by_receiver.get(self.called(receiver), ())
     REFUSAL_CHECKS: ClassVar[frozenset[str]] = frozenset(('raises', 'assertRaises', 'assertRaisesRegex'))
     def tests_the_decoder(self, node_index: int) -> bool:
         match (ancestors := self.index.ancestor_nodes(node_index))[-1:]:
@@ -1479,9 +1511,8 @@ class IdentityPositions:
             for argument, default in (*zip(positional[len(positional) - len(arguments.defaults):], arguments.defaults), *zip(arguments.kwonlyargs, arguments.kw_defaults)):
                 yield from self.typed_site(default, argument.annotation)
         for node_index, returned in StatementValues.keyed(self.index.indexed_nodes_of_type(ast.Return)).supplied:
-            if (function := next((ancestor for ancestor in FunctionDefinition.within(reversed(self.index.ancestor_nodes(node_index)))), None)) is not None: yield from self.typed_site(returned.value, function.returns)
+            if (function := next((ancestor for ancestor in ast_within(reversed(self.index.ancestor_nodes(node_index)), FunctionDefinition)), None)) is not None: yield from self.typed_site(returned.value, function.returns)
 
-class IdentitySpellingFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]: yield from IdentityPositions(parsed_module).sites()
+def _identity_spelling_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    yield from IdentityPositions(parsed_module).sites()
+IdentitySpellingFamily = site_family('IdentitySpellingFamily', _identity_spelling_family_sites, focused_report_local_only=False)

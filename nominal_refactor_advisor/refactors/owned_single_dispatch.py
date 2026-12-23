@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import copy
 import keyword as keyword_module
@@ -26,9 +25,20 @@ from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edi
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.type_test_dispatch import SharedAncestorBaseSelection
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
-RegisteredSingleDispatchArm = declare_record('RegisteredSingleDispatchArm', [('function', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('target_class', 'CompactIndexedClass')])
-DirectSingleDispatchCall = declare_record('DirectSingleDispatchCall', [('file_path', 'str'), ('call_node', 'ast.Call')])
-RequiredSingleDispatchImport = declare_record('RequiredSingleDispatchImport', [('file_path', 'str'), ('module_name', 'str'), ('imported_name', 'str'), ('local_name', 'str')])
+@dataclass(frozen=True)
+class RegisteredSingleDispatchArm:
+    function: ast.FunctionDef | ast.AsyncFunctionDef
+    target_class: CompactIndexedClass
+@dataclass(frozen=True)
+class DirectSingleDispatchCall:
+    file_path: str
+    call_node: ast.Call
+@dataclass(frozen=True)
+class RequiredSingleDispatchImport:
+    file_path: str
+    module_name: str
+    imported_name: str
+    local_name: str
 
 def _decorator_leaf_name(decorator: ast.expr) -> str | None:
     match decorator:
@@ -186,12 +196,10 @@ class OwnedSingleDispatchProof:
         for fn_node, owner_cls in ((self.dispatcher, self.base_class), *((arm.function, arm.target_class) for arm in self.arms)):
             if (class_node := _class_node_in_module(snapshot.parsed_module_for_source_path(owner_cls.file_path), owner_cls.qualname)) is None:
                 raise NeedsInput(f'could not locate `{owner_cls.qualname}` in `{owner_cls.file_path}`', NeededInput.PROOF)
-            source = snapshot.sources_by_file_path[owner_cls.file_path]
-            header_line = source.splitlines()[class_node.lineno - 1]
+            header_line = snapshot.sources_by_file_path[owner_cls.file_path].splitlines()[class_node.lineno - 1]
             insert_line, indent = ((class_node.end_lineno or class_node.lineno) + 1, header_line[:len(header_line) - len(header_line.lstrip(' \t'))] + '    ')
             fn, method_name = (fn_node, self.method_name)
-            first_param = (*fn.args.posonlyargs, *fn.args.args)[0].arg
-            if first_param != 'self' and 'self' in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(fn.body): raise NeedsInput(f'`{fn.name}` already binds local name `self`', NeededInput.SOURCE_CHANGE)
+            if (first_param := (*fn.args.posonlyargs, *fn.args.args)[0].arg) != 'self' and 'self' in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(fn.body): raise NeedsInput(f'`{fn.name}` already binds local name `self`', NeededInput.SOURCE_CHANGE)
             new_posonly = list(fn.args.posonlyargs)
             new_args = list(fn.args.args)
             if new_posonly: new_posonly[0] = ast.arg(arg='self', annotation=None)

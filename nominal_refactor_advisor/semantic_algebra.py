@@ -1,7 +1,5 @@
 from __future__ import annotations
-from typing import Generic, Self, TypeAlias, TypeVar
-from nominal_refactor_advisor.class_families.declarative import declare_record
-from abc import ABC, abstractmethod
+from typing import Generic, TypeAlias, TypeVar
 from collections import deque
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
@@ -27,19 +25,18 @@ def projection_groups(objects: Iterable[ObjectT], projection: Callable[[ObjectT]
     for item in objects: buckets.setdefault(projection(item), []).append(item)
     return sorted_tuple(((value, tuple(members)) for value, members in buckets.items()), key=lambda item: repr(item[0]))
 
-class GroupedProjectionPartition(ABC, Generic[ObjectT, ValueT, ProjectionMemberT]):
-    @classmethod
-    def from_projection(cls, objects: Iterable[ObjectT], projection: Callable[[ObjectT], ValueT]) -> Self: return cls.from_projection_groups(projection_groups(objects, projection))
-    @classmethod
-    def from_projection_groups(cls, groups: Iterable[tuple[ValueT, tuple[ObjectT, ...]]]) -> Self: return cls(tuple((cls.projection_group_member(value, members) for value, members in groups)))
-    @staticmethod
-    @abstractmethod
-    def projection_group_member(value: ValueT, members: tuple[ObjectT, ...]) -> ProjectionMemberT: raise NotImplementedError
-CallableProjectionModel = declare_record('CallableProjectionModel', [('objects', 'tuple[ObjectT, ...]'), ('projector', 'Callable[[ObjectT], ValueT]'), ('semantic_objects', 'ClassVar[AliasProperty[tuple[ObjectT, ...]]]', AliasProperty('objects'))], _bases=(Generic[ObjectT, ValueT],), namespace={'project': lambda self, value: self.projector(value)})
-RepresentationFiber = declare_record('RepresentationFiber', [('representation_value', 'ValueT'), ('members', 'tuple[ObjectT, ...]')], _bases=(Generic[ObjectT, ValueT],), namespace={'size': property(lambda self: len(self.members)), 'auxiliary_bits': property(lambda self: ceil_log2_cardinality(self.size)), 'is_ambiguous': property(lambda self: self.size > 1)})
+@dataclass(frozen=True)
+class RepresentationFiber(Generic[ObjectT, ValueT]):
+    representation_value: ValueT
+    members: tuple[ObjectT, ...]
+    @property
+    def size(self): return len(self.members)
+    @property
+    def is_ambiguous(self): return self.size > 1
 RepresentationFibers: TypeAlias = tuple[RepresentationFiber[ObjectT, ValueT], ...]
-FiberGeometry = declare_record('FiberGeometry', [('fibers', 'RepresentationFibers[ObjectT, ValueT]')], _bases=(GroupedProjectionPartition[ObjectT, ValueT, RepresentationFiber[ObjectT, ValueT]],), namespace={'projection_group_member': staticmethod(lambda value, members: RepresentationFiber(value, members)), 'ambiguous_fibers': property(lambda self: tuple((fiber for fiber in self.fibers if fiber.is_ambiguous))), 'max_fiber_size': property(lambda self: max((fiber.size for fiber in self.fibers), default=0)), 'worst_case_auxiliary_bits': property(lambda self: ceil_log2_cardinality(self.max_fiber_size)), 'adaptive_auxiliary_bits': property(lambda self: tuple(((fiber.representation_value, fiber.auxiliary_bits) for fiber in self.fibers))), 'is_injective': property(lambda self: not self.ambiguous_fibers), 'collision_excess': property(lambda self: sum((max(fiber.size - 1, 0) for fiber in self.fibers)))})
-DispatchAxisExpression = declare_record('DispatchAxisExpression', [('dispatch_axis_expression', 'str')])
+@dataclass(frozen=True)
+class DispatchAxisExpression:
+    dispatch_axis_expression: str
 
 @dataclass(frozen=True)
 class AxisPoint(Generic[ObjectT, AxisT]):
@@ -53,7 +50,14 @@ class AxisPoint(Generic[ObjectT, AxisT]):
         for axis_name, value in self.axis_values:
             if axis_name == axis: return value
         raise KeyError(axis)
-VertexIndexEdge = declare_record('VertexIndexEdge', [('left', 'int'), ('right', 'int')], namespace={'from_indices': classmethod(lambda cls, first_index, second_index: cls(first_index, second_index) if first_index < second_index else cls(second_index, first_index)), 'from_distinct_indices': classmethod(lambda cls, first_index, second_index: None if first_index == second_index else cls.from_indices(first_index, second_index)), 'as_pair': lambda self: (self.left, self.right)})
+@dataclass(frozen=True)
+class VertexIndexEdge:
+    left: int
+    right: int
+    @classmethod
+    def from_indices(cls, first_index, second_index): return cls(first_index, second_index) if first_index < second_index else cls(second_index, first_index)
+    @classmethod
+    def from_distinct_indices(cls, first_index, second_index): return None if first_index == second_index else cls.from_indices(first_index, second_index)
 
 @dataclass(frozen=True)
 class DirectedGraph(Generic[ValueT]):
@@ -129,7 +133,9 @@ class UndirectedGraph(Generic[ObjectT]):
     def clique_components(self) -> tuple[tuple[ObjectT, ...], ...]: return tuple((tuple((self.vertices[index] for index in component)) for component in self._connected_component_indices() if all((self.adjacent(left, right) for left, right in combinations(component, 2)))))
     @property
     def components_are_cliques(self) -> bool: return len(self.clique_components) == len(self.connected_components)
-ConfusabilityGraph = declare_record('ConfusabilityGraph', _bases=(UndirectedGraph[ObjectT],), namespace={'is_transitive': AliasProperty[bool]('components_are_cliques'), 'component_tag_bits': property(lambda self: ceil_log2_cardinality(len(self.connected_components)))})
+@dataclass(frozen=True)
+class ConfusabilityGraph(UndirectedGraph[ObjectT]):
+    is_transitive = AliasProperty[bool]('components_are_cliques')
 
 @dataclass(frozen=True)
 class FiniteAxisSystem(Generic[ObjectT, AxisT]):

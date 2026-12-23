@@ -1,12 +1,13 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_tools import collected_family
+from typing import ClassVar
 import ast
 import builtins
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.product_flow import CompactMutationKind, CompactValueDestinationKind
@@ -19,7 +20,6 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 DECLARED_NAME_ATTRIBUTES = frozenset({'declared_name', 'family_name'})
 "Attributes that answer a declaration's own identity name."
 _BUILTIN_NAMES = frozenset(dir(builtins))
-
 
 def _module_import_bindings(module: ParsedModule) -> tuple[frozenset[str], dict[str, set[str]], frozenset[str]]:
     defined: set[str] = set()
@@ -48,16 +48,37 @@ def _module_import_bindings(module: ParsedModule) -> tuple[frozenset[str], dict[
                     by_alias[bound].add(f'{mod_target}.{alias.name}')
     return (frozenset(defined), by_alias, frozenset(by_alias))
 
-
-TextSite = declare_record('TextSite', [('path', 'str'), ('line', 'int'), ('text', 'str')], namespace={'location': lambda self, symbol: SourceLocation(self.path, self.line, symbol)})
-ReturnedKeyBinding = declare_record('ReturnedKeyBinding', [('name', 'str'), ('line', 'int'), ('call_span', 'SourceByteSpan'), ('kind', 'int')])
-ComparedKeySite = declare_record('ComparedKeySite', [('literal', 'str'), ('site', 'TextSite'), ('name', 'str'), ('operand_span', 'SourceByteSpan')])
-KeyedValueSite = declare_record('KeyedValueSite', [('key', 'str'), ('site', 'TextSite'), ('span', 'SourceByteSpan'), ('call_root', 'str | None', None)])
-NominalKeyedValue = declare_record('NominalKeyedValue', [('value', 'KeyedValueSite'), ('value_class', 'str')])
+@dataclass(frozen=True)
+class TextSite:
+    path: str
+    line: int
+    text: str
+    def location(self, symbol): return SourceLocation(self.path, self.line, symbol)
+@dataclass(frozen=True)
+class ReturnedKeyBinding:
+    name: str
+    line: int
+    call_span: SourceByteSpan
+    kind: int
+@dataclass(frozen=True)
+class ComparedKeySite:
+    literal: str
+    site: TextSite
+    name: str
+    operand_span: SourceByteSpan
+@dataclass(frozen=True)
+class KeyedValueSite:
+    key: str
+    site: TextSite
+    span: SourceByteSpan
+    call_root: str | None = None
+@dataclass(frozen=True)
+class NominalKeyedValue:
+    value: KeyedValueSite
+    value_class: str
 
 # Key binding projection kinds: 0=pair assignment, 1=iterated pair, 2=iterated mapping
 _BIND_PAIR, _BIND_ITER_PAIR, _BIND_ITER_MAPPING = 0, 1, 2
-
 
 def _flattened_declared_name(joined: ast.JoinedStr) -> str | None:
     first_name: str | None = None
@@ -68,7 +89,6 @@ def _flattened_declared_name(joined: ast.JoinedStr) -> str | None:
         elif isinstance(node, ast.Attribute) and node.attr in DECLARED_NAME_ATTRIBUTES and first_name is None:
             first_name = ast.unparse(node)
     return first_name if first_name and literal_text else None
-
 
 @dataclass
 class StringIdentitySites:
@@ -81,8 +101,7 @@ class StringIdentitySites:
 
     @classmethod
     def of(cls, path: str, module: ParsedModule) -> StringIdentitySites:
-        lines = module.source.splitlines()
-        sites = cls(path, lines, [], [], {})
+        sites = cls(path, module.source.splitlines(), [], [], {})
         for node in ast.walk(module.module):
             match node:
                 case ast.Assign():
@@ -191,21 +210,62 @@ class StringIdentitySites:
                         if compared.literal in keys:
                             yield ComparesReturnedKey(compared.site, compared.literal, (symbol,))
 
-
-TextSiteFinding = declare_member('TextSiteFinding', (DiffGateFinding,), _annotations={'detector_id': 'ClassVar[str]', 'site': 'TextSite'}, capability_tags=(CapabilityTag.FAIL_LOUD_CONTRACTS,), observation_tags=(ObservationTag.PARTIAL_VIEW,), evidence=property(lambda self: (self.site.location(self.detector_id),)))
-DeclaredNameFlattenedToText = declare_record('DeclaredNameFlattenedToText', [('site', 'TextSite'), ('name', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.DECLARED_NAME_FLATTENED_TO_TEXT, 'detector_id': 'declared_name_flattened_to_text', 'title': "Diff writes a declared member's identity into composite text", 'why': "A class's own name joined with other text is a key every consumer must split to recover the class (BOUND-8; Paper1 Thm 3.2).", 'capability_gap': 'carry the member itself (or a record holding it) instead of its name in a string', 'summary': property(lambda self: f'`{self.name}` is written into a string with other text: `{self.site.text}`. Every reader recovers the member by parsing the string; carry the member or a typed record.')})
-LiteralKeyedFamily = declare_record('LiteralKeyedFamily', [('site', 'TextSite'), ('value_class', 'str'), ('key', 'str'), ('keys', 'tuple[str, ...]'), ('modules', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.LITERAL_KEYED_FAMILY, 'detector_id': 'literal_keyed_family', 'title': 'Diff adds a literal key to a family spelled as dict keys across modules', 'why': 'One kind of value stored under literal keys in several modules is a family no class declares: each module spells its members, and nothing lists them (MEMB-4; Paper1 Thm 3.2).', 'capability_gap': 'declare the family (one class per key) and let each member build its value', 'summary': property(lambda self: f'''`["{self.key}"]` holds declared `{self.value_class}` instances: {len(self.keys)} literal keys in {len(self.modules)} modules ({', '.join((f'`{key}`' for key in self.keys[:6]))}). Declare the family.''')})
-ComparesReturnedKey = declare_record('ComparesReturnedKey', [('site', 'TextSite'), ('literal', 'str'), ('returners', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.COMPARES_RETURNED_KEY, 'detector_id': 'compares_returned_key', 'title': 'Diff compares against a key another function returns', 'why': "A string a function hands out as a key, tested with `==` elsewhere, is a member's identity restated as text: rename the key and the test silently stops matching (IDEN-3).", 'capability_gap': 'give the member a type and ask it, instead of comparing its key', 'summary': property(lambda self: f'''`{self.site.text}` tests `"{self.literal}"`, a key returned by {', '.join(self.returners[:3])}. Ask the member instead of comparing its key.''')})
-StringIdentityModuleFacts = declare_record('StringIdentityModuleFacts', [('keyed', 'tuple[KeyedValueSite, ...]')])
-StringIdentityModuleFamily = declare_member('StringIdentityModuleFamily', (CollectedFamily[StringIdentityModuleFacts],), item_type=StringIdentityModuleFacts, collect=classmethod(lambda cls, parsed_module: [StringIdentityModuleFacts(keyed=tuple(StringIdentitySites.of(parsed_module.module_name, parsed_module).keyed))]))
-
+class TextSiteFinding(DiffGateFinding):
+    detector_id: ClassVar[str]
+    site: TextSite
+    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+    @property
+    def evidence(self): return (self.site.location(self.detector_id),)
+@dataclass(frozen=True)
+class DeclaredNameFlattenedToText(TextSiteFinding):
+    site: TextSite
+    name: str
+    pattern_id = PatternId.DECLARED_NAME_FLATTENED_TO_TEXT
+    detector_id = 'declared_name_flattened_to_text'
+    title = "Diff writes a declared member's identity into composite text"
+    why = "A class's own name joined with other text is a key every consumer must split to recover the class (BOUND-8; Paper1 Thm 3.2)."
+    capability_gap = 'carry the member itself (or a record holding it) instead of its name in a string'
+    @property
+    def summary(self): return f'`{self.name}` is written into a string with other text: `{self.site.text}`. Every reader recovers the member by parsing the string; carry the member or a typed record.'
+@dataclass(frozen=True)
+class LiteralKeyedFamily(TextSiteFinding):
+    site: TextSite
+    value_class: str
+    key: str
+    keys: tuple[str, ...]
+    modules: tuple[str, ...]
+    pattern_id = PatternId.LITERAL_KEYED_FAMILY
+    detector_id = 'literal_keyed_family'
+    title = 'Diff adds a literal key to a family spelled as dict keys across modules'
+    why = 'One kind of value stored under literal keys in several modules is a family no class declares: each module spells its members, and nothing lists them (MEMB-4; Paper1 Thm 3.2).'
+    capability_gap = 'declare the family (one class per key) and let each member build its value'
+    @property
+    def summary(self): return f'''`["{self.key}"]` holds declared `{self.value_class}` instances: {len(self.keys)} literal keys in {len(self.modules)} modules ({', '.join((f'`{key}`' for key in self.keys[:6]))}). Declare the family.'''
+@dataclass(frozen=True)
+class ComparesReturnedKey(TextSiteFinding):
+    site: TextSite
+    literal: str
+    returners: tuple[str, ...]
+    pattern_id = PatternId.COMPARES_RETURNED_KEY
+    detector_id = 'compares_returned_key'
+    title = 'Diff compares against a key another function returns'
+    why = "A string a function hands out as a key, tested with `==` elsewhere, is a member's identity restated as text: rename the key and the test silently stops matching (IDEN-3)."
+    capability_gap = 'give the member a type and ask it, instead of comparing its key'
+    @property
+    def summary(self): return f'''`{self.site.text}` tests `"{self.literal}"`, a key returned by {', '.join(self.returners[:3])}. Ask the member instead of comparing its key.'''
+@dataclass(frozen=True)
+class StringIdentityModuleFacts:
+    keyed: tuple[KeyedValueSite, ...]
+def _string_identity_module_family_collect(parsed_module):
+    return [StringIdentityModuleFacts(keyed=tuple(StringIdentitySites.of(parsed_module.module_name, parsed_module).keyed))]
+StringIdentityModuleFamily = collected_family('StringIdentityModuleFamily', _string_identity_module_family_collect, item_type=StringIdentityModuleFacts)
 
 def _cached_module_facts(modules: Iterable[ParsedModule]) -> dict[ParsedModule, StringIdentityModuleFacts]:
     if not (module_list := list(modules)):
         return {}
     CollectedFamilyCacheContext.preload_family_batches(module_list, StringIdentityModuleFamily)
     return {module: module.family_batch(StringIdentityModuleFamily).items[0] for module in module_list}
-
 
 def _filter_resolvable_keyed(module: ParsedModule, keyed_sites: Iterable[KeyedValueSite], scanned_by_name: Mapping[str, ParsedModule]) -> tuple[list[KeyedValueSite], set[ParsedModule]]:
     if not (sites_list := list(keyed_sites)):
@@ -214,8 +274,7 @@ def _filter_resolvable_keyed(module: ParsedModule, keyed_sites: Iterable[KeyedVa
     kept: list[KeyedValueSite] = []
     needed_mods: set[ParsedModule] = {module}
     for item in sites_list:
-        root = item.call_root
-        if root is None or root in defined:
+        if (root := item.call_root) is None or root in defined:
             kept.append(item)
         elif root in all_aliases:
             if (matched := [scanned_by_name[target] for target in by_alias[root] if target in scanned_by_name]):
@@ -224,7 +283,6 @@ def _filter_resolvable_keyed(module: ParsedModule, keyed_sites: Iterable[KeyedVa
         elif root not in _BUILTIN_NAMES:
             kept.append(item)
     return (kept, needed_mods)
-
 
 def _scoped_repository(seed_modules: Iterable[ParsedModule], scanned_by_name: Mapping[str, ParsedModule]) -> SourceProductFlowRepository:
     selected: dict[str, ParsedModule] = {m.module_name: m for m in seed_modules}
@@ -235,7 +293,6 @@ def _scoped_repository(seed_modules: Iterable[ParsedModule], scanned_by_name: Ma
                 if (imported := scanned_by_name.get(target)) is not None:
                     selected[imported.module_name] = imported
     return SourceProductFlowRepository(tuple(selected.values()))
-
 
 def string_identity_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str]) -> tuple[DiffGateFinding, ...]:
     if not changed:
@@ -270,8 +327,7 @@ def string_identity_written(modules: Iterable[tuple[str, ParsedModule]], changed
             unchanged_facts = _cached_module_facts(module for _, module in unchanged_modules)
             for path, module in unchanged_modules:
                 if (facts := unchanged_facts[module]).keyed:
-                    rebound = tuple(KeyedValueSite(item.key, TextSite(path, item.site.line, item.site.text), item.span, item.call_root) for item in facts.keyed)
-                    resolvable, seed_mods = _filter_resolvable_keyed(module, rebound, scanned_by_name)
+                    resolvable, seed_mods = _filter_resolvable_keyed(module, tuple(KeyedValueSite(item.key, TextSite(path, item.site.line, item.site.text), item.span, item.call_root) for item in facts.keyed), scanned_by_name)
                     if resolvable:
                         for keyed in StringIdentitySites(path, [], resolvable, [], {}).nominal_keyed_values(module, _scoped_repository(seed_mods, scanned_by_name), resolvable):
                             if keyed.value_class in target_classes:

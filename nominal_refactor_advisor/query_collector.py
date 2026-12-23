@@ -4,10 +4,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, import_modules, optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import ModuleNominalBindingTimeline
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
+from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
 from nominal_refactor_advisor.query_ast_probes import _ARGPARSE_DECL_CALL_NAMES, _FirstUseIndex, _PASSTHROUGH_ITER_FUNCS, _answered_from, _bare_name_id, _collect_bound_targets, _compact_expr_label, _constant_str_values, _dotted_name, _is_enumerate_call, _is_items_call, _is_property_decorator, _leading_positional_args, _name_or_attr_tail, _statement_blocks, argparse_dest
 from nominal_refactor_advisor.query_records import ArgvBuilderTuple, CallArgTuple, CallShapeTuple, CallSiteTuple, ClassCallTuple, ConstructionTuple, DeclareAccess, FamilyRosterTuple, FieldAccessTuple, MemberBindingTuple, MemberTypeTuple, ParamSignatureTuple, ReadAccess, ReceiverConstructionTuple, ReferenceSiteTuple, SELF_TYPE_SENTINEL, SignatureTuple, SuperCallTuple, WriteAccess, _CLI_RUNNER_TOKENS, _CONTAINER_ELEMENT_WRAPPERS, _FAMILY_ITER_METHOD_NAMES, _MAPPING_VALUE_MARK, _MAPPING_VALUE_VIEWS, _MAPPING_VALUE_WRAPPERS, _MAX_ROSTER_LITERAL_ITEMS, _MEMBER_ROSTER_ATTR_NAMES, _NON_CLASS_TYPE_NAMES, _SIGNATURE_KEEPING_DECORATORS, _TYPE_WRAPPER_NAMES, _is_receiver_param_name, _looks_like_class_identifier, extract_cli_flags, extract_cli_scripts, has_cli_runner_token, iterated_type, mapping_value_type
@@ -65,7 +64,10 @@ def _bind_target_var_or_self_field(collector: _ReferenceAndFieldCollector, targe
         owner_type, owner_chain = collector._receiver_type_and_chain(owner)
         if (target_key := (f'@T:{owner_type}' if owner_type else owner_chain)): collector.member_bindings.append((target_key, attr, value_key))
 
-_NestedFunctionDeclaration = declare_record('_NestedFunctionDeclaration', [('scope', 'tuple[str, ...]'), ('node', 'ast.FunctionDef | ast.AsyncFunctionDef')])
+@dataclass(frozen=True)
+class _NestedFunctionDeclaration:
+    scope: tuple[str, ...]
+    node: ast.FunctionDef | ast.AsyncFunctionDef
 
 class _ReferenceAndFieldCollector:
     @classmethod
@@ -85,7 +87,7 @@ class _ReferenceAndFieldCollector:
         self._class_receiver_stack: list[str] = []
         self._local_imports: dict[str, str] = {}
         self._local_bound_stack: list[frozenset[str]] = []
-        self._class_scope_bindings: dict[str, ScopeBindingProjection] = {}
+        self._class_scope_bindings: dict[str, FunctionBindingProjection] = {}
         self._var_type_stack: list[dict[str, str]] = [{}]
         self._var_elem_type_stack: list[dict[str, str]] = [{}]
         self._var_chain_stack: list[dict[str, str]] = [{}]
@@ -525,7 +527,7 @@ class _ReferenceAndFieldCollector:
         self._scope_stack.append(node.name); self._class_stack.append(node.name)
         self._receiver_stack.append(''); self._class_receiver_stack.append('')
         cur_cls_fqn = self._current_class_fqn()
-        self._class_scope_bindings[self._scope()] = ScopeBindingProjection.from_nodes(node.body, node=node)
+        self._class_scope_bindings[self._scope()] = FunctionBindingProjection.from_nodes(node.body, node=node)
         precollect_class_body(self, self._class_member_types.setdefault(cur_cls_fqn, {}), node.body)
         self._mark_leading_docstring(node.body)
         for item in node.body:
@@ -572,15 +574,14 @@ class _ReferenceAndFieldCollector:
             rt, re_ = self._type_from_annotation(ann), self._elem_type_from_annotation(ann)
             if rt or re_: self._local_return_types[node.name] = (rt, re_)
         param_chains = self._record_untyped_params(node)
-        decorators = _decorator_tails(node)
-        if decorators <= _SIGNATURE_KEEPING_DECORATORS:
+        if (decorators := _decorator_tails(node)) <= _SIGNATURE_KEEPING_DECORATORS:
             implicit = int(self._in_class_body() and 'staticmethod' not in decorators)
             explicit = (*node.args.posonlyargs, *node.args.args)[implicit:]
             leading = explicit[0] if explicit else None
             af, fb = _answered_from(node.body, leading.arg) if leading and implicit else ('', '')
             self.signatures.append((f'{self._scope()}.{node.name}', tuple(a.arg for a in (*node.args.args, *node.args.kwonlyargs)), bool(node.args.kwarg), leading.arg if leading else '', ast.unparse(leading.annotation) if leading and leading.annotation else '', af, fb))
         saved_depth, saved_local_imports = self._loop_depth, dict(self._local_imports)
-        local_names = ScopeBindingProjection.from_nodes(node.body, LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node), node=node).local_names
+        local_names = FunctionBindingProjection.from_nodes(node.body, LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node), node=node).local_names
         self._loop_depth = 0
         positional = (*node.args.posonlyargs, *node.args.args)
         bound = self._in_class_body() and (node.name == '__new__' or 'staticmethod' not in decorators)

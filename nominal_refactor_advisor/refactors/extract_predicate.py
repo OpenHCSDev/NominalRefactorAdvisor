@@ -1,7 +1,7 @@
 from __future__ import annotations
+from collections.abc import Callable
 from collections.abc import Sequence
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
 import copy
@@ -21,10 +21,15 @@ class _HelperKind:
     def allows_instance_helper(self) -> bool: return False
     def allows_classmethod_helper(self) -> bool: return False
 
-_StaticHelperKind = declare_member('_StaticHelperKind', (_HelperKind,), render_header=lambda self, helper_name, formatted_params, indent: f"{indent}@staticmethod\n{indent}def {helper_name}({', '.join(formatted_params)}) -> bool:\n")
-_BoundHelperKind = declare_member('_BoundHelperKind', (_HelperKind,), allows_classmethod_helper=lambda self: True)
-_ClassmethodHelperKind = declare_member('_ClassmethodHelperKind', (_BoundHelperKind,), render_header=lambda self, helper_name, formatted_params, indent: f"{indent}@classmethod\n{indent}def {helper_name}({', '.join(['cls', *formatted_params])}) -> bool:\n")
-_InstanceHelperKind = declare_member('_InstanceHelperKind', (_BoundHelperKind,), render_header=lambda self, helper_name, formatted_params, indent: f"{indent}def {helper_name}({', '.join(['self', *formatted_params])}) -> bool:\n", allows_instance_helper=lambda self: True)
+class _StaticHelperKind(_HelperKind):
+    def render_header(self, helper_name, formatted_params, indent): return f"{indent}@staticmethod\n{indent}def {helper_name}({', '.join(formatted_params)}) -> bool:\n"
+class _BoundHelperKind(_HelperKind):
+    def allows_classmethod_helper(self): return True
+class _ClassmethodHelperKind(_BoundHelperKind):
+    def render_header(self, helper_name, formatted_params, indent): return f"{indent}@classmethod\n{indent}def {helper_name}({', '.join(['cls', *formatted_params])}) -> bool:\n"
+class _InstanceHelperKind(_BoundHelperKind):
+    def render_header(self, helper_name, formatted_params, indent): return f"{indent}def {helper_name}({', '.join(['self', *formatted_params])}) -> bool:\n"
+    def allows_instance_helper(self): return True
 _STATIC_HELPER: _HelperKind = _StaticHelperKind()
 _CLASSMETHOD_HELPER: _HelperKind = _ClassmethodHelperKind()
 _INSTANCE_HELPER: _HelperKind = _InstanceHelperKind()
@@ -108,12 +113,10 @@ def _ordered_free_load_names(expr: ast.expr) -> tuple[str, ...]:
 def _ast_key(node: ast.AST) -> str: return ast.dump(node, include_attributes=False)
 
 def _is_none_literal(node: ast.expr) -> bool:
-    if isinstance(node, ast.Constant): return node.value is None
-    return False
+    return node.value is None if isinstance(node, ast.Constant) else False
 
 def _is_isinstance_name(expr: ast.expr) -> bool:
-    if isinstance(expr, ast.Name): return expr.id == 'isinstance'
-    return False
+    return expr.id == 'isinstance' if isinstance(expr, ast.Name) else False
 
 def _record_narrowing_target(node: ast.AST, targets: dict[str, str]) -> None:
     match node:
@@ -148,8 +151,7 @@ def _find_deref_hit(stmts: Sequence[ast.stmt], target_dumps: dict[str, str]) -> 
     return best
 
 def _unwrap_not(expr: ast.expr) -> ast.expr | None:
-    if isinstance(expr, ast.UnaryOp): return expr.operand if is_ast(expr.op, ast.Not) else None
-    return None
+    return (expr.operand if is_ast(expr.op, ast.Not) else None) if isinstance(expr, ast.UnaryOp) else None
 
 def _test_matches_dump(test: ast.expr, target_dump: str) -> bool: return True if _ast_key(test) == target_dump else (unwrapped := _unwrap_not(test)) is not None and _ast_key(unwrapped) == target_dump
 
@@ -272,7 +274,16 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
         return (SourceTextGeometry(parsed.source).nominal_edit(file_path=source_path, replacements=tuple(replacements)),)
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
-_DeclaredOwnerClass = declare_record('_DeclaredOwnerClass', [('owner_file_path', 'str'), ('module_name', 'str'), ('owner_qualname', 'str'), ('source_authority', 'ClassSourceAuthority')], namespace={'fqn': property(lambda self: f'{self.module_name}.{self.owner_qualname}' if self.module_name else self.owner_qualname), 'declaration_key': property(lambda self: (self.module_name, self.owner_qualname))})
+@dataclass(frozen=True)
+class _DeclaredOwnerClass:
+    owner_file_path: str
+    module_name: str
+    owner_qualname: str
+    source_authority: ClassSourceAuthority
+    @property
+    def fqn(self): return f'{self.module_name}.{self.owner_qualname}' if self.module_name else self.owner_qualname
+    @property
+    def declaration_key(self): return (self.module_name, self.owner_qualname)
 
 def _collect_classes_in_stmt(stmt: ast.stmt, prefix: tuple[str, ...], out: list[tuple[str, ast.ClassDef]]) -> None:
     if isinstance(stmt, ast.ClassDef):
@@ -297,8 +308,12 @@ def _dotted_expr_parts(node: ast.AST) -> tuple[str, ...] | None:
             return _dotted_expr_parts(parsed.body)
     return None
 
-
-_ModuleBindings = declare_record('_ModuleBindings', [('import_bindings', 'dict[str, tuple[str, str]]'), ('module_aliases', 'dict[str, str]'), ('local_classes', 'set[str]'), ('resolve_import_from', 'Callable[..., str | None] | None')], frozen=False)
+@dataclass
+class _ModuleBindings:
+    import_bindings: dict[str, tuple[str, str]]
+    module_aliases: dict[str, str]
+    local_classes: set[str]
+    resolve_import_from: Callable[..., str | None] | None
 
 def _record_module_stmt(stmt: ast.stmt, bindings: _ModuleBindings) -> None:
     match stmt:

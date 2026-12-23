@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,8 +11,27 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 ScalarLiteralValue: TypeAlias = int | float | str | bool
-OwnerDefaultConstant = declare_record('OwnerDefaultConstant', [('owner_symbol', 'str'), ('owner_qualname', 'str'), ('owner_file_path', 'str'), ('constant_line', 'int'), ('constant_name', 'str'), ('param_name', 'str'), ('literal_value', 'ScalarLiteralValue'), ('literal_repr', 'str')])
-OwnerDefaultLiteralOverrideSite = declare_record('OwnerDefaultLiteralOverrideSite', [('call_file_path', 'str'), ('caller_symbol', 'str'), ('call_line', 'int'), ('call_col', 'int'), ('owner_default', 'OwnerDefaultConstant'), ('arg_value', 'ScalarLiteralValue'), ('arg_repr', 'str')], namespace={'matches_owner_default': property(lambda self: _scalar_values_equal(self.arg_value, self.owner_default.literal_value))})
+@dataclass(frozen=True)
+class OwnerDefaultConstant:
+    owner_symbol: str
+    owner_qualname: str
+    owner_file_path: str
+    constant_line: int
+    constant_name: str
+    param_name: str
+    literal_value: ScalarLiteralValue
+    literal_repr: str
+@dataclass(frozen=True)
+class OwnerDefaultLiteralOverrideSite:
+    call_file_path: str
+    caller_symbol: str
+    call_line: int
+    call_col: int
+    owner_default: OwnerDefaultConstant
+    arg_value: ScalarLiteralValue
+    arg_repr: str
+    @property
+    def matches_owner_default(self): return _scalar_values_equal(self.arg_value, self.owner_default.literal_value)
 
 def _is_test_path(file_path: str) -> bool: return True if 'tests' in (parts := set((path := Path(file_path)).parts)) or 'test' in parts else (name := path.name).startswith('test_') or name.endswith('_test.py')
 
@@ -105,7 +123,12 @@ def _remove_keyword_arg_source(source_text: str, geometry: SourceTextGeometry, c
         elif rest.startswith('\n') and (line_start := call_src.rfind('\n', 0, rel_start)) != -1 and (call_src[line_start + 1:rel_start].strip() == ''): return (call_start + line_start, call_start + comma_offset, '')
         return (call_start + rel_start, call_start + comma_offset, '')
     return (call_start + (len(before_rstripped) - 1), call_start + rel_end, '') if (before_rstripped := call_src[:rel_start].rstrip(' \t\r\n')).endswith(',') else (kw_start, kw_end, '')
-OwnerDefaultCallSiteSpec = declare_record('OwnerDefaultCallSiteSpec', [('file_path', 'str'), ('line', 'int'), ('param_name', 'str'), ('constant_name', 'str')], _bases=(CodemodPayloadRecord,))
+@dataclass(frozen=True)
+class OwnerDefaultCallSiteSpec(CodemodPayloadRecord):
+    file_path: str
+    line: int
+    param_name: str
+    constant_name: str
 
 @dataclass(frozen=True, kw_only=True)
 class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):

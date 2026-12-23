@@ -1,6 +1,7 @@
 from __future__ import annotations
+from nominal_refactor_advisor.product_flow import CompactFlowContext
+from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration
 from nominal_refactor_advisor.product_flow import CompactProductFlowModuleProjection
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -10,7 +11,11 @@ from nominal_refactor_advisor.class_index import CompactModuleClassProjection, C
 from nominal_refactor_advisor.product_flow_authority import CompactCallableComponentAuthorityProof, CompactFunctionCallIdentity, CompactProductFlowRepository, CompactResolvedFunctionCall, ProductFlowRepository, SourceProductFlowRepository
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
-CarrierCollapseFieldBinding = declare_record('CarrierCollapseFieldBinding', [('field_name', 'str'), ('parameter_name', 'str'), ('value_reference', 'LexicalValueReference')])
+@dataclass(frozen=True)
+class CarrierCollapseFieldBinding:
+    field_name: str
+    parameter_name: str
+    value_reference: LexicalValueReference
 
 class CarrierCollapseCallEdge(ABC):
     resolved_call: CompactResolvedFunctionCall
@@ -27,7 +32,11 @@ class CarrierCollapseCallEdge(ABC):
     field_names = CollectionAttributeProjection('field_bindings', 'field_name')
     @property
     def field_mapping(self) -> tuple[tuple[str, str], ...]: return tuple(((binding.field_name, binding.parameter_name) for binding in self.field_bindings))
-CarrierCollapseParticipant = declare_record('CarrierCollapseParticipant', [('declaration', 'CompactFunctionDeclaration'), ('context', 'CompactFlowContext')], namespace={'symbol': AliasProperty[str]('declaration.identity.symbol')})
+@dataclass(frozen=True)
+class CarrierCollapseParticipant:
+    declaration: CompactFunctionDeclaration
+    context: CompactFlowContext
+    symbol = AliasProperty[str]('declaration.identity.symbol')
 
 @dataclass(frozen=True, kw_only=True)
 class CarrierCollapseAuthorityProof(ABC):

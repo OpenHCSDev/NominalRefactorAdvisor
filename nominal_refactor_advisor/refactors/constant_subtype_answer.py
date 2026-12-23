@@ -8,7 +8,6 @@ from dataclasses import dataclass, replace
 from typing import ClassVar, Final, cast
 from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, ast_node_covers_line, iter_ast_preorder
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactIndexedClass, ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_payload import BooleanPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -37,11 +36,26 @@ _KNOWN_STDLIB_BASES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'Pr
 ConstantValue = bool | str
 ComprehensionNode = ast.GeneratorExp | ast.ListComp | ast.SetComp
 
-ParsedAnswerTest = declare_record('ParsedAnswerTest', [('subject', 'ast.expr'), ('tested_value', 'ConstantValue'), ('negated', 'bool'), ('test_node', 'ast.expr')])
-AnswerBranchSite = declare_record('AnswerBranchSite', [('dispatch', 'DispatchSite'), ('arm_values', 'tuple[ConstantValue, ...]')])
-SumComprehensionDispatchSite = declare_record('SumComprehensionDispatchSite', [('comp', 'ast.GeneratorExp'), ('remaining_last_ifs', 'tuple[ast.expr, ...]')], _bases=(GeneratorComprehensionRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite))
-ComprehensionFilterDispatchSite = declare_record('ComprehensionFilterDispatchSite', [('comp', 'ComprehensionNode'), ('remaining_last_ifs', 'tuple[ast.expr, ...]'), ('trailing_ifs', 'tuple[ast.expr, ...]'), ('item_name', 'str')], _bases=(ComprehensionFlatteningRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite))
-
+@dataclass(frozen=True)
+class ParsedAnswerTest:
+    subject: ast.expr
+    tested_value: ConstantValue
+    negated: bool
+    test_node: ast.expr
+@dataclass(frozen=True)
+class AnswerBranchSite:
+    dispatch: DispatchSite
+    arm_values: tuple[ConstantValue, ...]
+@dataclass(frozen=True)
+class SumComprehensionDispatchSite(GeneratorComprehensionRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite):
+    comp: ast.GeneratorExp
+    remaining_last_ifs: tuple[ast.expr, ...]
+@dataclass(frozen=True)
+class ComprehensionFilterDispatchSite(ComprehensionFlatteningRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite):
+    comp: ComprehensionNode
+    remaining_last_ifs: tuple[ast.expr, ...]
+    trailing_ifs: tuple[ast.expr, ...]
+    item_name: str
 
 def _subject_allowed_for_site(site: DispatchSite) -> bool:
     if _is_pure_subject((subject := site.subject)): return True
@@ -49,13 +63,11 @@ def _subject_allowed_for_site(site: DispatchSite) -> bool:
     bodies = (*(arm.body for arm in site.arms), site.default_body)
     return True if not _expr_occurs_in_nodes(ast.dump(subject), tuple(s for b in bodies for s in b)) else _is_pure_subscript(subject) and all(len(b) == 1 and isinstance(b[0], ast.Return) for b in bodies)
 
-
 def _extract_answer_read(expr: ast.expr, member_name: str) -> ast.expr | None:
     match expr:
         case ast.Attribute(value=subj, attr=a) if a == member_name and _is_dispatchable_match_subject(subj): return subj
         case ast.Call(func=ast.Attribute(value=subj, attr=a), args=[], keywords=[]) if a == member_name and _is_dispatchable_match_subject(subj): return subj
     return None
-
 
 def _parse_answer_test(expr: ast.expr, member_name: str) -> ParsedAnswerTest | None:
     negated, inner = (True, expr.operand) if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not) else (False, expr)
@@ -67,7 +79,6 @@ def _parse_answer_test(expr: ast.expr, member_name: str) -> ParsedAnswerTest | N
             return None if (subj := _extract_answer_read(right, member_name)) is None else ParsedAnswerTest(subj, const, negated ^ isinstance(op, (ast.IsNot, ast.NotEq)), expr)
     return None
 
-
 def _match_comp_and_filter(if_expr: ast.expr, test_line: int, member_name: str) -> tuple[ParsedAnswerTest, ast.expr | None, ast.expr | None] | None:
     if (direct := _parse_answer_test(if_expr, member_name)) is not None and ast_node_covers_line(if_expr, test_line): return (direct, None, None)
     if isinstance(if_expr, ast.BoolOp) and isinstance(if_expr.op, ast.And) and len(if_expr.values) >= 2:
@@ -77,9 +88,7 @@ def _match_comp_and_filter(if_expr: ast.expr, test_line: int, member_name: str) 
             return (parsed, None if not pre else pre[0] if len(pre) == 1 else ast.BoolOp(op=ast.And(), values=pre), None if not suf else suf[0] if len(suf) == 1 else ast.BoolOp(op=ast.And(), values=suf))
     return None
 
-
 def _has_named_expr(nodes: Sequence[ast.AST]) -> bool: return any(isinstance(c, ast.NamedExpr) for r in nodes for c in ast.walk(r))
-
 
 def _extract_sum_comprehension(call: ast.Call, test_line: int, member_name: str, kind: DispatchKind) -> AnswerBranchSite | None:
     match call:
@@ -92,7 +101,6 @@ def _extract_sum_comprehension(call: ast.Call, test_line: int, member_name: str,
     present, absent = (ast.Return(value=comp.elt),), (ast.Return(value=ast.Constant(value=0)),)
     return AnswerBranchSite(SumComprehensionDispatchSite(subject=parsed.subject, kind=kind, arms=(TypeTestArm((), absent if parsed.negated else present, False),), default_body=present if parsed.negated else absent, is_whole_function=False, test_nodes=(parsed.test_node,), comp=comp, remaining_last_ifs=tuple(rem)), (parsed.tested_value,))
 
-
 def _extract_comprehension_filter(function: FunctionNode, comp: ComprehensionNode, test_line: int, member_name: str, kind: DispatchKind) -> AnswerBranchSite | None:
     if not comp.generators or any(g.is_async for g in comp.generators) or not (lg := comp.generators[-1]).ifs or _has_named_expr((comp.elt, *lg.ifs)): return None
     for idx, if_expr in enumerate(lg.ifs):
@@ -104,10 +112,8 @@ def _extract_comprehension_filter(function: FunctionNode, comp: ComprehensionNod
         return AnswerBranchSite(ComprehensionFilterDispatchSite(subject=parsed.subject, kind=kind, arms=(TypeTestArm((), absent if parsed.negated else present, False),), default_body=present if parsed.negated else absent, is_whole_function=False, test_nodes=(parsed.test_node,), comp=comp, remaining_last_ifs=rem, trailing_ifs=trail, item_name=_fresh_comp_item_name(function, comp)), (parsed.tested_value,))
     return None
 
-
 def _covers_test_line(test: ast.expr, test_line: int) -> bool:
     return ast_node_covers_line(test, test_line) or (isinstance(test, ast.BoolOp) and any(ast_node_covers_line(v, test_line) for v in test.values))
-
 
 def find_answer_dispatch_site(function: FunctionNode, test_line: int, member_name: str, kind: DispatchKind) -> AnswerBranchSite | None:
     def _parse(expr: ast.expr) -> ParsedTypeTest | None:
@@ -140,7 +146,6 @@ def find_answer_dispatch_site(function: FunctionNode, test_line: int, member_nam
         if isinstance(n, ast.IfExp) and _covers_test_line(n.test, test_line) and (ext := _wrap(_extract_ternary_site(n, False, test_line=test_line, parse_test=_parse))) is not None: return ext
         if isinstance(n, ast.BoolOp) and id(n) not in branch_tests and id(n) not in comp_ifs and any(ast_node_covers_line(v, test_line) for v in n.values) and (ext := _wrap(_extract_boolean_expr_site(n, False, test_line=test_line, parse_test=_parse, allow_bare=False, allow_multi=False))) is not None: return ext
     return None
-
 
 @dataclass(frozen=True)
 class ConstantAnswerFamily:
@@ -200,7 +205,6 @@ class ConstantAnswerFamily:
         rows = tuple(r for _, owners in sorted(decls.items()) if len(owners) > 1 for r in owners)
         return '' if not rows else '\nExisting family override declarations (source evidence, not equivalence proofs):\n' + '\n'.join(rows)
 
-
 def _method_header_text(function: FunctionNode, source_geometry: SourceTextGeometry) -> str:
     start, _ = source_geometry.required_node_offsets(function.decorator_list[0] if function.decorator_list else function)
     line_start = source_geometry.source.rfind('\n', 0, start) + 1
@@ -209,16 +213,13 @@ def _method_header_text(function: FunctionNode, source_geometry: SourceTextGeome
     base_indent = function.col_offset
     return '\n'.join(line[base_indent:] if len(line) >= base_indent and line[:base_indent].isspace() else line.lstrip() for line in source_geometry.source[line_start:colon_idx + 1].splitlines())
 
-
 def _render_in_place_override(header_text: str, body: tuple[ast.stmt, ...]) -> str:
     lines = header_text.splitlines()
     for stmt in body: lines.extend(f'    {rl}' if rl else '' for rl in ast.unparse(ast.fix_missing_locations(stmt)).splitlines())
     return '\n'.join(lines)
 
-
 def _contains_super_call(statements: Sequence[ast.stmt]) -> bool:
     return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'super' for st in statements for n in ast.walk(st))
-
 
 def _family_prefers_class_dispatch(snapshot: CodemodSourceSnapshot, family: ConstantAnswerFamily, function: FunctionNode, site: DispatchSite) -> bool:
     if not family.is_class_level: return False
@@ -244,37 +245,30 @@ def _family_prefers_class_dispatch(snapshot: CodemodSourceSnapshot, family: Cons
                 elif not (st.name.startswith('__') and st.name.endswith('__')) or st.name == '__init__': return False
     return saw_cm
 
-
 def _resolve_dispatch_kind(snapshot: CodemodSourceSnapshot, source_path: str, function: FunctionNode, enclosure: FunctionEnclosure, subject: ast.expr) -> DispatchKind:
     positional = (*function.args.posonlyargs, *function.args.args)
     return enclosure.dispatch_kind_for_receiver(subject, positional[0].arg if positional else None, function, source_path, snapshot)
-
 
 def _statement_full_line_span(geometry: SourceTextGeometry, statement: ast.stmt) -> tuple[int, int, str]:
     start, _ = geometry.required_node_offsets(statement.decorator_list[0] if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and statement.decorator_list else statement)
     _, end = geometry.required_node_offsets(statement)
     line_start = geometry.source.rfind('\n', 0, start) + 1
     raw_prefix = geometry.source[line_start:start]
-    indent = raw_prefix[:len(raw_prefix) - len(raw_prefix.lstrip(' \t'))] or (' ' * statement.col_offset if statement.col_offset > 0 else '')
-    return (line_start, end, indent)
-
+    return (line_start, end, (raw_prefix[:len(raw_prefix) - len(raw_prefix.lstrip(' \t'))] or (' ' * statement.col_offset if statement.col_offset > 0 else '')))
 
 def _indent_methods(methods: Sequence[str], indent: str) -> str:
     return '\n'.join(f'{indent}{line}' if line else '' for line in '\n\n'.join(m.strip('\n') for m in methods).splitlines())
 
-
 def _iter_direct_returns(statements: Sequence[ast.stmt]) -> Iterator[ast.Return]:
     stack: list[ast.AST] = list(reversed(statements))
     while stack:
-        if isinstance((node := stack.pop()), NestedScope.members): continue
+        if isinstance((node := stack.pop()), NestedScope.__args__): continue
         if isinstance(node, ast.Return): yield node; continue
         stack.extend(reversed(list(ast.iter_child_nodes(node))))
-
 
 def _join_types(exprs: Sequence[ast.expr | None]) -> str:
     ts = list(dict.fromkeys(_infer_expr_type_name(e) if e is not None else 'object' for e in exprs))
     return ' | '.join(ts) if len(ts) > 1 else ts[0]
-
 
 def _infer_expr_type_name(expr: ast.expr) -> str:
     match expr:
@@ -291,20 +285,17 @@ def _infer_expr_type_name(expr: ast.expr) -> str:
         case ast.Compare() | ast.BoolOp() | ast.UnaryOp(op=ast.Not()): return 'bool'
     return 'object'
 
-
 def _infer_branch_return_annotation(bodies: Sequence[tuple[ast.stmt, ...]]) -> ast.expr:
     inferred: list[str] = []
     saw = False
     for body in bodies:
         for ret in _iter_direct_returns(body):
             saw = True
-            tn = 'None' if ret.value is None else _infer_expr_type_name(ret.value)
-            if tn not in inferred: inferred.append(tn)
+            if (tn := ('None' if ret.value is None else _infer_expr_type_name(ret.value))) not in inferred: inferred.append(tn)
     if not saw: return ast.Constant(value=None)
     if 'tuple[object, ...]' in inferred and any(t.startswith('tuple[') and t != 'tuple[object, ...]' for t in inferred):
         inferred = [t for t in inferred if t != 'tuple[object, ...]']
     return ast.Name(id='object', ctx=ast.Load()) if 'object' in inferred else ast.parse(' | '.join(inferred), mode='eval').body
-
 
 @dataclass(frozen=True, kw_only=True)
 class AnswerBranchPushProofABC(ConsumerBranchProofBase, ABC):
@@ -325,9 +316,7 @@ class AnswerBranchPushProofABC(ConsumerBranchProofBase, ABC):
             return (start, end, rendered)
         subj_txt = ast.unparse(site.subject)
         if not isinstance(site.subject, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)): subj_txt = f'({subj_txt})'
-        call = f"{'await ' if self.is_async else ''}{subj_txt}.{self.method_name}({', '.join(a.call_expr for a in self.captured_args)})"
-        return (start, end, site.render_call_replacement(call, line_indent))
-
+        return (start, end, site.render_call_replacement((f"{'await ' if self.is_async else ''}{subj_txt}.{self.method_name}({', '.join(a.call_expr for a in self.captured_args)})"), line_indent))
 
 def _validate_pushed_receiver_attributes(classes: Mapping[str, CompactIndexedClass], target_symbol: str, receiver: str, statements: tuple[ast.stmt, ...]) -> None:
     attrs = [n.attr for r in statements for n in iter_ast_preorder(r) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == receiver and not (n.attr.startswith('__') and n.attr.endswith('__'))]
@@ -345,7 +334,6 @@ def _validate_pushed_receiver_attributes(classes: Mapping[str, CompactIndexedCla
             if base_sym not in classes: return
             stack.append(base_sym)
     for attr in attrs: NeedsInput.fail_if(attr not in declared, f'pushed body accesses `{receiver}.{attr}` which is not declared on `{classes[target_symbol].qualname}` or its MRO', NeededInput.SOURCE_CHANGE)
-
 
 @dataclass(frozen=True, kw_only=True)
 class ConstantAnswerPushProof(AnswerBranchPushProofABC):
@@ -444,7 +432,6 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
         parsed_source = snapshot.parsed_module_for_source_path(self.source_path)
         return (*ann_imps, *(e for tc, b in ((self.owner, self.base_body), *self.overrides) for e in _cross_module_imports_for_body(snapshot, parsed_source, self.test_line, tc, b, local_excl, rationale)))
 
-
 def _can_delete_constant_answer(snapshot: CodemodSourceSnapshot, family: ConstantAnswerFamily, consumed_ids: frozenset[int]) -> bool:
     for parsed in snapshot.parsed_modules:
         if family.member_name in parsed.source and any(id(n) not in consumed_ids for n in parsed.fact(ModuleNodeIndex).attributes_by_attr.get(family.member_name, ())): return False
@@ -454,7 +441,6 @@ def _can_delete_constant_answer(snapshot: CodemodSourceSnapshot, family: Constan
         except ValueError: return False
         if sym == family.base_symbol and classes[sym].abstract_method_names == frozenset((family.member_name,)): return False
     return True
-
 
 @dataclass(frozen=True, kw_only=True)
 class PushConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
@@ -487,8 +473,7 @@ class PushConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
         dropped: dict[str, list[ast.AST]] = {}
         for sym in family.family_symbols:
             app_entry = appended.get(sym)
-            decl_entry = family.declaring_statements.get(sym) if delete_ans else None
-            if decl_entry is None and app_entry is None: continue
+            if (decl_entry := (family.declaring_statements.get(sym) if delete_ans else None)) is None and app_entry is None: continue
             if decl_entry is None and app_entry is not None:
                 tc, methods = app_entry
                 for mname, rendered in methods: extra.extend(_class_append_edits(tc.file_path, geom(tc.file_path), tc.node, rendered, member_names=(mname,), rationale=rationale))
@@ -504,7 +489,6 @@ class PushConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
                 dropped.setdefault(tc.file_path, []).append(stmt)
         for fp, drp in dropped.items(): extra.extend(obsolete_import_edits(snapshot, fp, tuple(drp), rationale))
         return (*tuple(geom(fp).nominal_edit(file_path=fp, replacements=tuple(SourceTextSpanReplacement.from_offsets(start_offset=s, end_offset=e, replacement_source=t) for s, e, t in spans), rationale=rationale) for fp, spans in reps_by_file.items()), *extra)
-
 
 @dataclass(frozen=True, kw_only=True)
 class DeleteConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
@@ -529,7 +513,6 @@ class DeleteConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
             by_file.setdefault(tc.file_path, []).append(stmt)
         for fp, drp in by_file.items(): edits.extend(obsolete_import_edits(snapshot, fp, tuple(drp), rationale))
         return tuple(edits)
-
 
 class ConstantSubtypeAnswerFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, PrewarmTypeCheckerMixin, ClassFamilyAuthorityConcept):
     missing_context_reason: ClassVar[str] = 'pushing a constant subtype answer needs source context and family metrics'
@@ -577,13 +560,11 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
                 msg = f"multiple embedded branches ({len(embedded)}) on `{metrics.member_name}` can push onto `{base_idx.qualname}` ({', '.join(f'{s.symbol}:{s.line}' for s in embedded)}); supply `owner` `{metrics.consumer_symbol}` with `consumer_methods` entries (`line`, `name`, `judgement`) in `--codemod-owner-picks`" if len(embedded) > 1 else f'embedded branch on `{metrics.member_name}` in `{c.symbol}` can push onto `{base_idx.qualname}`; supply `owner` `{metrics.consumer_symbol}` with a method name and one-line judgement in `--codemod-owner-picks`'
                 return self.stopped_evaluation(NeedsInput(msg + existing_disp, NeededInput.OWNER_PICK))
             consumers.append(PushForeignAbsenceBranchOperation(target=ct, test_line=c.line, method_name=mname, docstring=doc))
-        chosen = [e.method_name for e in consumers]
-        if len(set(chosen)) != len(chosen):
+        if len(set((chosen := [e.method_name for e in consumers]))) != len(chosen):
             return self.stopped_evaluation(NeedsInput(f'pushed method names for `{metrics.member_name}` on `{base_idx.qualname}` must be distinct (got {chosen})', NeededInput.OWNER_PICK))
         op = PushConstantSubtypeAnswerOperation(target=base_target, member_name=metrics.member_name, consumers=tuple(consumers), delete_if_unread=True)
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-push-constant-subtype-answer', reason=f'Pushes branch consumer(s) of `{base_idx.qualname}.{metrics.member_name}` onto polymorphic methods on the family.' + existing_disp).with_operation(op)
         if not recipe.simulate(snapshot).is_clean: return self.stopped_evaluation(NeedsInput(f'pushing `{metrics.member_name}` consumers produced conflicting edits', NeededInput.SOURCE_CHANGE))
         return self.executable_evaluation(recipe)
-
 
 __all__ = ('AnswerBranchSite', 'ConstantAnswerFamily', 'ConstantAnswerPushProof', 'ConstantSubtypeAnswerFindingRecipeSynthesizer', 'DeleteConstantSubtypeAnswerOperation', 'OrElseGuardedStatementDispatchSite', 'ParsedAnswerTest', 'PushConstantSubtypeAnswerOperation', 'find_answer_dispatch_site')

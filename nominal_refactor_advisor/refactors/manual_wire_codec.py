@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
 from abc import ABC, abstractmethod
@@ -171,8 +170,10 @@ class _CustomWireMethodRepair(_WireCodecRepairRule):
     @classmethod
     def prove(cls, snapshot: CodemodSourceSnapshot, file_path: str, module_node: ast.Module, source_text: str, class_indexed: CompactIndexedClass, class_node: ast.ClassDef, method_node: ast.FunctionDef) -> DeriveWireRecordProof:
         raise NeedsInput(f'`{class_node.name}.{method_node.name}` has custom wire-shape or caller semantics; inherit `WireRecord`/`CoercedWireRecord` and migrate custom transforms to `WireValue` field types in source', NeededInput.SOURCE_CHANGE)
-_PureToWireRepair = declare_member('_PureToWireRepair', (_CustomWireMethodRepair,), method_name='to_wire')
-_PureFromPayloadRepair = declare_member('_PureFromPayloadRepair', (_CustomWireMethodRepair,), method_name='from_payload')
+class _PureToWireRepair(_CustomWireMethodRepair):
+    method_name = 'to_wire'
+class _PureFromPayloadRepair(_CustomWireMethodRepair):
+    method_name = 'from_payload'
 
 def _prove_manual_wire_codec(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, method_name: str) -> DeriveWireRecordProof:
     _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
@@ -192,5 +193,10 @@ def _prove_manual_wire_codec(snapshot: CodemodSourceSnapshot, target: SourceRewr
         raise NeedsInput(f'could not resolve `{class_node.name}` in compact class index', NeededInput.PROOF)
     rule = NeedsInput.require_some(_WireCodecRepairRule.__registry__.get(method_name), f'no wire-codec derivation rule registered for `{method_name}`', NeededInput.SOURCE_CHANGE)
     return rule.prove(snapshot, file_path, module_node, source_text, class_indexed, class_node, method_node)
-DeriveWireRecordOperation = declare_record('DeriveWireRecordOperation', [('operation_key_value', 'ClassVar[str]', 'derive_wire_record'), ('target', 'SourceRewriteTarget'), ('method_name', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := _prove_manual_wire_codec(snapshot, self.target, self.method_name)).edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class DeriveWireRecordOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'derive_wire_record'
+    target: SourceRewriteTarget
+    method_name: str
+    def source_edits_from_snapshot(self, snapshot): return (proof := _prove_manual_wire_codec(snapshot, self.target, self.method_name)).edits(snapshot, self.rationale_text(proof.rationale()))
 __all__ = ('DeriveWireRecordOperation', 'DeriveWireRecordProof', 'ManualWireCodecFindingRecipeSynthesizer')

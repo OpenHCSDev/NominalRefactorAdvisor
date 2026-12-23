@@ -1,18 +1,27 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Iterable
-from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSet, ParsedModuleSetFact
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ParsedModuleSetFact
 from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, ClassLineBindingSnapshots, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, CompactClassFamilyIndexBuilder, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, ModuleClassOverlapProjection, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
 from nominal_refactor_advisor.class_namespace import ClassNamespaceExecutionEvidence
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _unique_known_symbol_by_suffix, _UniqueKnownSymbolSuffixIndex, iter_class_definitions
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.native_declarations import ClassNamespaceDeclaration
-IndexedClass = declare_record('IndexedClass', [('node', 'ast.ClassDef')], _bases=(ClassDeclaration, ClassNamespaceDeclaration), namespace={'member_binding_names': AliasProperty[frozenset[str]]('namespace_execution.binding_names'), 'namespace_execution': cached_property(lambda self: ClassNamespaceExecutionEvidence.from_class(self.node)), 'ast_class_node': lambda self: self.node, 'is_final': property(lambda self: any((isinstance(decorator, ast.Name) and decorator.id == 'final' or (isinstance(decorator, ast.Attribute) and decorator.attr == 'final') for decorator in self.node.decorator_list))), 'from_parsed_class': classmethod(lambda cls, parsed_module, qualname, node, module_binding_snapshot: cls(symbol=f'{parsed_module.module_name}.{qualname}', module_name=parsed_module.module_name, qualname=qualname, simple_name=qualname.rsplit('.', 1)[-1], file_path=parsed_module.file_path, line=node.lineno, node=node, declared_base_names=tuple((declared_base_name for base in node.bases if (declared_base_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None)), resolved_base_symbols=(), registry_facts=ClassRegistryFacts.of_class(node, module_binding_snapshot, parsed_module), dataclass_declaration=_dataclass_declaration(module_binding_snapshot, parsed_module.module_name, qualname, node), class_decorators_are_promotion_safe=all((ClassMethodPromotionSafeDecorator.for_qualified_name(_class_scope_qualified_import_name(module_binding_snapshot, {}, decorator.func if isinstance(decorator, ast.Call) else decorator, frozenset())) is not None for decorator in node.decorator_list))))})
+@dataclass(frozen=True)
+class IndexedClass(ClassDeclaration, ClassNamespaceDeclaration):
+    node: ast.ClassDef
+    member_binding_names = AliasProperty[frozenset[str]]('namespace_execution.binding_names')
+    @cached_property
+    def namespace_execution(self): return ClassNamespaceExecutionEvidence.from_class(self.node)
+    def ast_class_node(self): return self.node
+    @property
+    def is_final(self): return any((isinstance(decorator, ast.Name) and decorator.id == 'final' or (isinstance(decorator, ast.Attribute) and decorator.attr == 'final') for decorator in self.node.decorator_list))
+    @classmethod
+    def from_parsed_class(cls, parsed_module, qualname, node, module_binding_snapshot): return cls(symbol=f'{parsed_module.module_name}.{qualname}', module_name=parsed_module.module_name, qualname=qualname, simple_name=qualname.rsplit('.', 1)[-1], file_path=parsed_module.file_path, line=node.lineno, node=node, declared_base_names=tuple((declared_base_name for base in node.bases if (declared_base_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None)), resolved_base_symbols=(), registry_facts=ClassRegistryFacts.of_class(node, module_binding_snapshot, parsed_module), dataclass_declaration=_dataclass_declaration(module_binding_snapshot, parsed_module.module_name, qualname, node), class_decorators_are_promotion_safe=all((ClassMethodPromotionSafeDecorator.for_qualified_name(_class_scope_qualified_import_name(module_binding_snapshot, {}, decorator.func if isinstance(decorator, ast.Call) else decorator, frozenset())) is not None for decorator in node.decorator_list)))
 
 @dataclass(frozen=True)
 class ClassFamilyIndex(ClassDeclarationIndex[IndexedClass], ParsedModuleSetFact):
@@ -24,7 +33,7 @@ class ClassFamilyIndex(ClassDeclarationIndex[IndexedClass], ParsedModuleSetFact)
         previous = {module.file_path: module for module in previous_modules}
         projected = {module.file_path: module for module in projected_modules}
         replaced = tuple(((previous.get(path), projected.get(path)) for path in previous.keys() | projected.keys() if previous.get(path) is not projected.get(path)))
-        return self if all((old is not None and new is not None and (not old.fact(ModuleIndexedClasses).records) and (not new.fact(ModuleIndexedClasses).records) and (old.fact(ModuleClassHeaderCore) == new.fact(ModuleClassHeaderCore)) for old, new in replaced)) else ClassFamilyIndexBuilder(projected_modules, previous=ClassFamilyIndexPredecessor(self, previous)).build()
+        return self if all((old is not None and new is not None and (not old.fact(_module_indexed_classes_fact)) and (not new.fact(_module_indexed_classes_fact)) and (old.fact(ModuleClassHeaderCore) == new.fact(ModuleClassHeaderCore)) for old, new in replaced)) else ClassFamilyIndexBuilder(projected_modules, previous=ClassFamilyIndexPredecessor(self, previous)).build()
 
 @dataclass(frozen=True)
 class ModuleClassReferenceResolver:
@@ -46,8 +55,7 @@ class ModuleClassReferenceResolver:
         symbols: set[str] = set()
         stack: list[ast.AST] = [root]
         while stack:
-            node = stack.pop()
-            if isinstance(node, ast.Call):
+            if isinstance((node := stack.pop()), ast.Call):
                 if (symbol := self._direct_constructor_symbol(node)) is not None: symbols.add(symbol)
                 if not collection_attr_mode:
                     stack.extend(node.args)
@@ -64,20 +72,20 @@ class ModuleClassReferenceResolver:
     def symbol_for_reference(self, node: ast.AST) -> str | None: return self._direct_constructor_symbol(node) if isinstance(node, ast.Call) else constructor_symbol if isinstance(node, ast.Name) and (constructor_symbol := self.constructor_assignment_symbols.get(node.id)) is not None else self.reference_resolution.symbol_for_node(node)
     def _direct_constructor_symbol(self, node: ast.AST) -> str | None: return None if not isinstance(node, ast.Call) else self.reference_resolution.symbol_for_node(node.func)
 
-@dataclass(frozen=True)
-class ModuleIndexedClasses(ParsedModuleFact):
-    records: tuple[IndexedClass, ...]
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> ModuleIndexedClasses:
-        if not (indexed_class_nodes := iter_class_definitions(list(parsed_module.module.body))): return cls(())
-        projection = parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0] if parsed_module.has_family_batch(CompactModuleClassProjectionFamily) else overlap.projection if (overlap := parsed_module.existing_fact(ModuleClassOverlapProjection)) is not None else None
-        if projection is not None and len(projection.classes) == len(indexed_class_nodes):
-            return cls(tuple((IndexedClass(symbol=compact.symbol, module_name=compact.module_name, qualname=compact.qualname, simple_name=compact.simple_name, file_path=compact.file_path, line=compact.line, node=node, declared_base_names=compact.declared_base_names, resolved_base_symbols=compact.resolved_base_symbols, dataclass_declaration=compact.dataclass_declaration, class_decorators_are_promotion_safe=compact.class_decorators_are_promotion_safe, registry_facts=compact.registry_facts, declares_autoregister_meta=compact.declares_autoregister_meta) for compact, (_qualname, node) in zip(projection.classes, indexed_class_nodes, strict=True))))
-        binding_snapshots = parsed_module.fact(ClassLineBindingSnapshots).snapshots
-        return cls(tuple((IndexedClass.from_parsed_class(parsed_module, qualname, node, binding_snapshots[node.lineno]) for qualname, node in indexed_class_nodes)))
+def _module_indexed_classes_fact(parsed_module: ParsedModule) -> tuple[IndexedClass, ...]:
+    if not (indexed_class_nodes := iter_class_definitions(list(parsed_module.module.body))):
+        return ()
+    projection = parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0] if parsed_module.has_family_batch(CompactModuleClassProjectionFamily) else overlap.projection if (overlap := parsed_module.existing_fact(ModuleClassOverlapProjection)) is not None else None
+    if projection is not None and len(projection.classes) == len(indexed_class_nodes):
+        return tuple((IndexedClass(symbol=compact.symbol, module_name=compact.module_name, qualname=compact.qualname, simple_name=compact.simple_name, file_path=compact.file_path, line=compact.line, node=node, declared_base_names=compact.declared_base_names, resolved_base_symbols=compact.resolved_base_symbols, dataclass_declaration=compact.dataclass_declaration, class_decorators_are_promotion_safe=compact.class_decorators_are_promotion_safe, registry_facts=compact.registry_facts, declares_autoregister_meta=compact.declares_autoregister_meta) for compact, (_qualname, node) in zip(projection.classes, indexed_class_nodes, strict=True)))
+    binding_snapshots = parsed_module.fact(ClassLineBindingSnapshots).snapshots
+    return tuple((IndexedClass.from_parsed_class(parsed_module, qualname, node, binding_snapshots[node.lineno]) for qualname, node in indexed_class_nodes))
 
 def build_class_family_index(modules: Sequence[ParsedModule]) -> ClassFamilyIndex: return ClassFamilyIndexBuilder(tuple(modules)).build()
-ClassFamilyIndexPredecessor = declare_record('ClassFamilyIndexPredecessor', [('index', 'ClassFamilyIndex'), ('modules_by_file_path', 'dict[str, ParsedModule]')], namespace={'resolution_of': lambda self, record, module: None if self.modules_by_file_path.get(record.file_path) is not module else self.index.classes_by_symbol.get(record.symbol)})
+@dataclass(frozen=True)
+class ClassFamilyIndexPredecessor:
+    index: ClassFamilyIndex
+    modules_by_file_path: dict[str, ParsedModule]
 
 @dataclass(frozen=True)
 class ClassFamilyIndexBuilder:
@@ -90,9 +98,9 @@ class ClassFamilyIndexBuilder:
             prev_classes = previous.index.classes_by_symbol
             if len((changed_modules := tuple((module for module in self.modules if prev_modules.get(module.file_path) is not module)))) + len((removed_paths := (prev_modules.keys() - module_by_file_path.keys()))) <= 64:
                 dropped_paths = {module.file_path for module in changed_modules} | removed_paths
-                new_records = tuple((record for module in changed_modules for record in module.fact(ModuleIndexedClasses).records))
+                new_records = tuple((record for module in changed_modules for record in module.fact(_module_indexed_classes_fact)))
                 if len((new_symbols := {record.symbol for record in new_records})) == len(new_records):
-                    dropped_symbols = {record.symbol for path in dropped_paths if path in prev_modules for record in prev_modules[path].fact(ModuleIndexedClasses).records}
+                    dropped_symbols = {record.symbol for path in dropped_paths if path in prev_modules for record in prev_modules[path].fact(_module_indexed_classes_fact)}
                     if (retained_keys := (prev_classes.keys() - dropped_symbols)).isdisjoint(new_symbols):
                         known_symbols = frozenset(retained_keys | new_symbols)
                         moved_terminal_names = self.moved_terminal_names(known_symbols)
@@ -135,7 +143,7 @@ class ClassFamilyIndexBuilder:
         if (need_metaclass_recheck := bool((metaclass_records := tuple(((symbol, record) for symbol, record in classes_by_symbol.items() if record.registry_facts.metaclass_references))))) and previous is not None:
             changed_paths = {module.file_path for module in self.modules if prev_modules.get(module.file_path) is not module}
             removed_paths = prev_modules.keys() - module_by_file_path.keys()
-            changed_or_removed_classes = (*(record for module in self.modules if module.file_path in changed_paths for record in module.fact(ModuleIndexedClasses).records), *(record for path in (*changed_paths, *removed_paths) if path in prev_modules for record in prev_modules[path].fact(ModuleIndexedClasses).records))
+            changed_or_removed_classes = (*(record for module in self.modules if module.file_path in changed_paths for record in module.fact(_module_indexed_classes_fact)), *(record for path in (*changed_paths, *removed_paths) if path in prev_modules for record in prev_modules[path].fact(_module_indexed_classes_fact)))
             if not any((record.registry_facts.stores_created_class or record.registry_facts.metaclass_references or any((ref.resolved_parts[-1] == 'type' for ref in record.registry_facts.base_references)) for record in changed_or_removed_classes)) and (not any((record.file_path in changed_paths or (moved_terminal_names and any((ref.resolved_parts[-1] in moved_terminal_names for ref in record.registry_facts.metaclass_references))) for _, record in metaclass_records))):
                 need_metaclass_recheck = False
         if need_metaclass_recheck and metaclass_records:
@@ -160,6 +168,6 @@ class ClassFamilyIndexBuilder:
     def moved_terminal_names(self, known_symbols: frozenset[str]) -> frozenset[str]: return frozenset() if self.previous is None else frozenset((symbol.rsplit('.', 1)[-1] for symbol in known_symbols ^ self.previous.index.known_symbols))
     @cached_property
     def module_by_file_path(self) -> dict[str, ParsedModule]: return {module.file_path: module for module in self.modules}
-    def module_class_records(self) -> tuple[IndexedClass, ...]: return tuple((record for parsed_module in self.modules for record in parsed_module.fact(ModuleIndexedClasses).records))
+    def module_class_records(self) -> tuple[IndexedClass, ...]: return tuple((record for parsed_module in self.modules for record in parsed_module.fact(_module_indexed_classes_fact)))
     def resolved_record(self, record: IndexedClass, known_symbols: frozenset[str], unique_symbols_by_suffix: _UniqueKnownSymbolSuffixIndex) -> IndexedClass:
         return record.with_resolved_base_symbols(tuple((resolved for reference in record.registry_facts.base_references if (resolved := CompactClassFamilyIndexBuilder._resolved_bound_symbol(reference, record.module_name, known_symbols, unique_symbols_by_suffix)) is not None)))

@@ -2,14 +2,13 @@ from __future__ import annotations
 import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import cast
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
-from nominal_refactor_advisor.foreign_family import ClassDefinition, Expression, ForeignFamily, FunctionDefinition, NameExpression, ReturnStatement
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, ImportSeparatingScopeBindingCollector
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredProperty
@@ -18,11 +17,8 @@ from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 DECORATOR_KINDS = {'property': 'property', 'classmethod': 'classmethod', 'abstractmethod': 'abstract'}
 'The decorators a constant method may carry, by the kind each declares.'
 
-class _MutableValue(ForeignFamily):
-    members = (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)
-
-class _ComputedValue(ForeignFamily):
-    members = (ast.Call, ast.Lambda, ast.NamedExpr, ast.Await, ast.Yield, ast.GeneratorExp)
+_MUTABLE_VALUE_NODES = (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)
+_COMPUTED_VALUE_NODES = (ast.Call, ast.Lambda, ast.NamedExpr, ast.Await, ast.Yield, ast.GeneratorExp)
 
 @dataclass(frozen=True)
 class _ConstantMethod:
@@ -46,7 +42,7 @@ class _ConstantMethod:
                 raise NeedsInput(f'{where} `{method.name}` is decorated with `{ast.unparse(decorator)}`, which a class attribute drops', NeededInput.SOURCE_CHANGE)
             kinds.add(kind)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
-        returns = cast(list[ast.expr], list(Expression.within((statement.value for statement in ReturnStatement.within(body)))))
+        returns = [statement.value for statement in body if isinstance(statement, ast.Return) and isinstance(statement.value, ast.expr)]
         if len(body) == 1 and len(returns) == 1:
             definition = cls(file_path, class_node, method, frozenset(kinds), returns[0])
             definition._require_constant(snapshot, returns[0])
@@ -54,7 +50,7 @@ class _ConstantMethod:
         if 'abstract' in kinds: return cls(file_path, class_node, method, frozenset(kinds), None)
         raise NeedsInput(f'{where} `{method.name}` does more than return one value', NeededInput.SOURCE_CHANGE)
     def _require_constant(self, snapshot: CodemodSourceSnapshot, value: ast.expr) -> None:
-        if next(_MutableValue.within((value,)), None) is not None:
+        if isinstance(value, _MUTABLE_VALUE_NODES):
             raise NeedsInput(f'{self.where} `{self.method.name}` returns a fresh `{ast.unparse(value)}` on every call; a class attribute would share one, so it needs an immutable value (a tuple) first', NeededInput.SOURCE_CHANGE)
         module = snapshot.module_nodes_by_file_path[self.file_path]
         identity = snapshot.parsed_module_for_source_path(self.file_path).module_path_identity
@@ -65,11 +61,12 @@ class _ConstantMethod:
         for statement in module.body:
             if statement.lineno >= self.class_node.lineno: continue
             collector.visit(statement)
-            declared.update((_node.name for _node in ClassDefinition.within((statement,)) if f'{module_name}.{_node.name}' in known))
+            if isinstance(statement, ast.ClassDef) and f'{module_name}.{statement.name}' in known: declared.add(statement.name)
         classes = frozenset(declared) | frozenset((bound for statement in collector.imports for bound, qualified in ImportBoundNameProjection(statement).qualified_origins(identity) if qualified in known))
-        if next(_MutableValue.within((nodes := tuple(ast.walk(value)))), None) is not None or next(_ComputedValue.within(nodes), None) is not None:
+        nodes = tuple(ast.walk(value))
+        if any(isinstance(node, _MUTABLE_VALUE_NODES + _COMPUTED_VALUE_NODES) for node in nodes):
             raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which is computed, not a constant', NeededInput.SOURCE_CHANGE)
-        if (read := sorted({node.id for node in NameExpression.within(nodes)} - classes)):
+        if (read := sorted({node.id for node in nodes if isinstance(node, ast.Name)} - classes)):
             raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which reads `{read[0]}`, not a class bound before this one: if it is a module import, declare the import on the family once and derive the value from it instead', NeededInput.SOURCE_CHANGE)
     def require_value(self) -> None: NeedsInput.fail_if(self.value is None, f'{self.where} `{self.method.name}` is abstract below the base', NeededInput.SOURCE_CHANGE)
     def _value_text(self, source: str) -> str: return '' if self.value is None else ast.get_source_segment(source, self.value) or ast.unparse(self.value)
@@ -80,8 +77,7 @@ class _ConstantMethod:
     def span(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         lines = geometry.source.splitlines(keepends=True)
         first = statement_start_line(self.method)
-        last = self.method.end_lineno or self.method.lineno
-        return (sum((len(line) for line in lines[:first - 1])), sum((len(line) for line in lines[:last])))
+        return (sum((len(line) for line in lines[:first - 1])), sum((len(line) for line in lines[:(self.method.end_lineno or self.method.lineno)])))
 
 def _infer_constant_return_type(members: Sequence[_ConstantMethod]) -> str:
     scalar_types: set[str] = set()
@@ -139,7 +135,7 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
         for symbol in sorted(answered_family.descendants):
             declaration = classes[symbol]
             member = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname))
-            if name not in {node.name for node in FunctionDefinition.within(member.node.body)}: continue
+            if name not in {node.name for node in ast_within(member.node.body, FunctionDefinition)}: continue
             definition = _ConstantMethod.of(snapshot, declaration.file_path, member.node, self._declared(member.node, name, declaration.qualname))
             definition.require_value()
             members.append(definition)
@@ -167,5 +163,5 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
     @staticmethod
     def _declared(class_node: ast.ClassDef, name: str, where: str) -> ast.FunctionDef:
-        NeedsInput.fail_if((method := next((node for node in FunctionDefinition.within(class_node.body) if node.name == name), None)) is None or not isinstance(method, ast.FunctionDef), f'{where} declares no plain method `{name}`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((method := next((node for node in ast_within(class_node.body, FunctionDefinition) if node.name == name), None)) is None or not isinstance(method, ast.FunctionDef), f'{where} declares no plain method `{name}`', NeededInput.SOURCE_CHANGE)
         return method

@@ -1,6 +1,7 @@
 from __future__ import annotations
+from dataclasses import dataclass
+from typing import ClassVar
 from typing import TYPE_CHECKING
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
 from abc import abstractmethod
@@ -16,7 +17,12 @@ NATIVE_BUILTIN_DECLARATIONS = tuple((NativeDeclaration(declaration) for declarat
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 
-InertNativeArgumentWitness = declare_record('InertNativeArgumentWitness', [('environment', 'NativeReferenceEnvironment'), ('read', 'CompactFlowValue')], eq=False, namespace={'value': property(lambda self: NativeArgumentInspection(self.environment).visit(self.environment.source.value_operation(self.read).node))})
+@dataclass(frozen=True, eq=False)
+class InertNativeArgumentWitness:
+    environment: NativeReferenceEnvironment
+    read: CompactFlowValue
+    @property
+    def value(self): return NativeArgumentInspection(self.environment).visit(self.environment.source.value_operation(self.read).node)
 
 class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperation):
     node = AliasProperty[ast.Subscript]('operation.node')
@@ -63,13 +69,14 @@ class BuiltinGenericAliasSubscription(NativeSubscriptionAuthority):
         self.require_closed()
         return self.declaration.declaration[self.inspected_argument.value]
 
-class ClassVariableSubscription(NativeSubscriptionAuthority):
-    native_declarations = (CPythonCreationBackend.class_variable,)
-    def require_invocation(self) -> None:
-        NativeCreationBackend.current().require_classvar_binding(self.inspected_argument)
-        self.environment.kernel.effects.require_native_behavior(self)
-
-BuiltinGenericAliasCapture = declare_record('BuiltinGenericAliasCapture', [('authority', 'BuiltinGenericAliasSubscription'), ('native_type', 'ClassVar[type]', GenericAlias)], _bases=(NativeTypeCapture, OpaqueCapturedObjectOperations), eq=False, namespace={'violation': CapturedReferenceViolation.UNPROVED_ACCESS, 'origin': AliasProperty[CapturedReferenceResolution]('authority.receiver'), 'argument': AliasProperty[CapturedReferenceResolution]('authority.argument'), 'require_closed': lambda self: (self.authority.require_closed(), None)[1]})
+@dataclass(frozen=True, eq=False)
+class BuiltinGenericAliasCapture(NativeTypeCapture, OpaqueCapturedObjectOperations):
+    authority: BuiltinGenericAliasSubscription
+    native_type: ClassVar[type] = GenericAlias
+    violation = CapturedReferenceViolation.UNPROVED_ACCESS
+    origin = AliasProperty[CapturedReferenceResolution]('authority.receiver')
+    argument = AliasProperty[CapturedReferenceResolution]('authority.argument')
+    def require_closed(self): return (self.authority.require_closed(), None)[1]
 
 class NativeArgumentInspection:
     def __init__(self, environment: NativeReferenceEnvironment) -> None: self.environment = environment

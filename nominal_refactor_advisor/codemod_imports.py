@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import tokenize
 import sys
@@ -65,9 +64,13 @@ class ImportInsertionSlot(ABC):
     @abstractmethod
     def previous_statement(self, point: ImportBlockInsertionPointABC) -> ImportStatement | None: """Return the import the additions follow, for their leading group boundary."""
 
-AfterPreviousImport = declare_member('AfterPreviousImport', (ImportInsertionSlot,), line_number=lambda self, point: point.initial_line_number if self.index == 0 else ((previous := point.leading_import_statements[self.index - 1]).end_lineno or previous.lineno) + 1, previous_statement=lambda self, point: point.leading_import_statements[self.index - 1] if self.index else None)
+class AfterPreviousImport(ImportInsertionSlot):
+    def line_number(self, point): return point.initial_line_number if self.index == 0 else ((previous := point.leading_import_statements[self.index - 1]).end_lineno or previous.lineno) + 1
+    def previous_statement(self, point): return point.leading_import_statements[self.index - 1] if self.index else None
 
-StartOfNextFamily = declare_member('StartOfNextFamily', (ImportInsertionSlot,), line_number=lambda self, point: point.leading_import_statements[self.index].lineno, previous_statement=lambda self, point: None)
+class StartOfNextFamily(ImportInsertionSlot):
+    def line_number(self, point): return point.leading_import_statements[self.index].lineno
+    def previous_statement(self, point): return None
 
 @dataclass(frozen=True)
 class ModuleImportInsertionPoint(ImportBlockInsertionPointABC):
@@ -135,8 +138,15 @@ def _statement_comment(source: str, statement: ast.stmt) -> tuple[str, bool] | N
 
 def node_contains_comment(source: str, node: ast.AST) -> bool: return False if (span := ast_line_span(node)) is None else SourceTextSpan(start_offset=0, end_offset=len((fragment := SourceLineSpan(start_line=span[0], end_line=span[1]).source_from(source)))).contains_comment(fragment)
 
-ImportNameRemoval = declare_record('ImportNameRemoval', [('module_name', 'ImportFromModuleName'), ('names', 'tuple[str, ...]'), ('scope', 'ModuleImportScope', ModuleImportScope.RUNTIME)])
-ImportBoundNameRemoval = declare_record('ImportBoundNameRemoval', [('name', 'str'), ('scope', 'ModuleImportScope', ModuleImportScope.RUNTIME)])
+@dataclass(frozen=True)
+class ImportNameRemoval:
+    module_name: ImportFromModuleName
+    names: tuple[str, ...]
+    scope: ModuleImportScope = ModuleImportScope.RUNTIME
+@dataclass(frozen=True)
+class ImportBoundNameRemoval:
+    name: str
+    scope: ModuleImportScope = ModuleImportScope.RUNTIME
 type _AstNodeSpan = tuple[int, int, int, int]
 
 class _TopLevelImportSectionScanner:
@@ -182,7 +192,11 @@ def _direct_local_import_collector(fn: ast.FunctionDef | ast.AsyncFunctionDef) -
     _visit_suites(fn.body)
     return imports
 
-DeferredExpressionImportPrune = declare_record('DeferredExpressionImportPrune', [('replaced_spans', 'tuple[_AstNodeSpan, ...]'), ('kept_capture_spans', 'tuple[_AstNodeSpan, ...]'), ('introduced_names', 'frozenset[str]')])
+@dataclass(frozen=True)
+class DeferredExpressionImportPrune:
+    replaced_spans: tuple[_AstNodeSpan, ...]
+    kept_capture_spans: tuple[_AstNodeSpan, ...]
+    introduced_names: frozenset[str]
 def _ast_span_contains(outer: _AstNodeSpan, inner: _AstNodeSpan) -> bool: return (outer[0], outer[1]) <= (inner[0], inner[1]) and (inner[2], inner[3]) <= (outer[2], outer[3])
 def _located_span(node: ast.stmt | ast.expr) -> _AstNodeSpan: return (node.lineno, node.col_offset, node.end_lineno or node.lineno, node.end_col_offset or node.col_offset)
 
@@ -530,7 +544,22 @@ class ImportLayout(ABC):
     @classmethod
     def in_string(cls) -> ImportLayout: return OneLineImportLayout()
 
-OneLineImportLayout = declare_member('OneLineImportLayout', (ImportLayout,), fits_one_line=lambda self, line, alias_sources: True)
-FittedImportLayout = declare_record('FittedImportLayout', [('line_length', 'int')], _bases=(ImportLayout,), namespace={'fits_one_line': lambda self, line, alias_sources: len(alias_sources) == 1 or len(line) - 1 <= self.line_length})
-ColumnImportLayout = declare_member('ColumnImportLayout', (ImportLayout,), fits_one_line=lambda self, line, alias_sources: len(alias_sources) == 1)
-ImportFromSource = declare_record('ImportFromSource', [('module_name', 'str'), ('aliases', 'tuple[ast.alias, ...]'), ('layout', 'ImportLayout')], namespace={'source': property(lambda self: '' if not self.aliases else self.layout.render(f'from {self.module_name} import ', self.alias_sources)), 'alias_sources': property(lambda self: tuple((self.alias_source(alias) for alias in self.aliases))), 'alias_source': staticmethod(lambda alias: ImportAlias.from_alias(alias).source)})
+class OneLineImportLayout(ImportLayout):
+    def fits_one_line(self, line, alias_sources): return True
+@dataclass(frozen=True)
+class FittedImportLayout(ImportLayout):
+    line_length: int
+    def fits_one_line(self, line, alias_sources): return len(alias_sources) == 1 or len(line) - 1 <= self.line_length
+class ColumnImportLayout(ImportLayout):
+    def fits_one_line(self, line, alias_sources): return len(alias_sources) == 1
+@dataclass(frozen=True)
+class ImportFromSource:
+    module_name: str
+    aliases: tuple[ast.alias, ...]
+    layout: ImportLayout
+    @property
+    def source(self): return '' if not self.aliases else self.layout.render(f'from {self.module_name} import ', self.alias_sources)
+    @property
+    def alias_sources(self): return tuple((self.alias_source(alias) for alias in self.aliases))
+    @staticmethod
+    def alias_source(alias): return ImportAlias.from_alias(alias).source

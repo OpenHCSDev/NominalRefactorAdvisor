@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from typing import ClassVar
 import ast
 import difflib
 import itertools
@@ -64,8 +64,7 @@ def _format_default_replacement(geometry: SourceTextGeometry, default_expr: ast.
             segment = geometry.segment_for_node(default_expr)
             text = segment if segment is not None else ast.unparse(default_expr)
         case _: return ast.unparse(default_expr)
-    if isinstance(default_expr, (ast.Name, ast.Attribute, ast.Call, ast.Subscript, ast.Constant)): return text
-    return f'({text})'
+    return text if isinstance(default_expr, (ast.Name, ast.Attribute, ast.Call, ast.Subscript, ast.Constant)) else f'({text})'
 
 @dataclass(frozen=True)
 class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
@@ -112,5 +111,8 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
             raise NeedsInput(f'absent probe `{call.builtin_name}` on `{receiver_source}` has no foldable fallback value', NeededInput.SOURCE_CHANGE)
         return (call_offsets[0], call_offsets[1], _format_default_replacement(geometry, default_expr))
     def rationale(self) -> str: return f"Fold provably-absent attribute probe(s) ({', '.join((repr(name) for name in self.attributes))}) on `{self.receiver_source}` whose closed receiver family never binds or stores the attribute."
-FoldAbsentAttributeProbeOperation = declare_record('FoldAbsentAttributeProbeOperation', [('operation_key_value', 'ClassVar[str]', 'fold_absent_attribute_probe')], _bases=(_AttributeProbeOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := FoldAbsentAttributeProbeProof.proved(snapshot, self.target, self.receiver_source, self.site_lines)).edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class FoldAbsentAttributeProbeOperation(_AttributeProbeOperation):
+    operation_key_value: ClassVar[str] = 'fold_absent_attribute_probe'
+    def source_edits_from_snapshot(self, snapshot): return (proof := FoldAbsentAttributeProbeProof.proved(snapshot, self.target, self.receiver_source, self.site_lines)).edits(snapshot, self.rationale_text(proof.rationale()))
 __all__ = ('AbsentAttributeProbeFindingRecipeSynthesizer', 'FoldAbsentAttributeProbeOperation', 'FoldAbsentAttributeProbeProof')

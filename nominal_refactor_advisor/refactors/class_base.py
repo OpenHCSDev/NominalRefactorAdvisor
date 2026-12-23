@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import inspect
 from abc import abstractmethod
@@ -84,9 +83,16 @@ class ClassAuthorityReferenceProof:
         if import_binding is not None: raise ValueError(f'Class authority name {authority_name!r} is imported from another declaration')
         return context.module_import_graph.required_import_source(importing_file_path=self.projection_module.file_path, imported_file_path=self.authority.file_path, imported_name=authority_name)
 
-AddClassBaseOperation = declare_record('AddClassBaseOperation', _bases=(ClassBaseMutationOperationABC,), kw_only=True, namespace={'replacement_header_lines': lambda self, header_authority: header_authority.with_added_base(self.base_name)})
-RemoveClassBaseOperation = declare_record('RemoveClassBaseOperation', _bases=(ClassBaseMutationOperationABC,), kw_only=True, namespace={'replacement_header_lines': lambda self, header_authority: header_authority.without_base(self.base_name)})
-ReplaceClassBaseOperation = declare_record('ReplaceClassBaseOperation', [('replacement_base_name', 'str')], _bases=(ClassBaseMutationOperationABC,), kw_only=True, namespace={'replacement_header_lines': lambda self, header_authority: header_authority.with_replaced_base(self.base_name, self.replacement_base_name)})
+@dataclass(frozen=True, kw_only=True)
+class AddClassBaseOperation(ClassBaseMutationOperationABC):
+    def replacement_header_lines(self, header_authority): return header_authority.with_added_base(self.base_name)
+@dataclass(frozen=True, kw_only=True)
+class RemoveClassBaseOperation(ClassBaseMutationOperationABC):
+    def replacement_header_lines(self, header_authority): return header_authority.without_base(self.base_name)
+@dataclass(frozen=True, kw_only=True)
+class ReplaceClassBaseOperation(ClassBaseMutationOperationABC):
+    replacement_base_name: str
+    def replacement_header_lines(self, header_authority): return header_authority.with_replaced_base(self.base_name, self.replacement_base_name)
 
 @dataclass(frozen=True, kw_only=True)
 class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
@@ -122,7 +128,8 @@ class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return (*self.direct_class_base_source_edits(snapshot), *self.post_replacement_edits(snapshot))
     def post_replacement_edits(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return ()
 
-ReplaceDirectClassBaseOperation = declare_record('ReplaceDirectClassBaseOperation', _bases=(DirectClassBaseReplacementOperationABC,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class ReplaceDirectClassBaseOperation(DirectClassBaseReplacementOperationABC): pass
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseClassAuthorityOperationABC(DirectClassBaseReplacementOperationABC):
@@ -135,8 +142,16 @@ class CollapseClassAuthorityOperationABC(DirectClassBaseReplacementOperationABC)
         proof = self.collapse_proof_type.require(snapshot.parsed_modules, snapshot.required_class_family_index, displaced_symbol=displaced.required_symbol(snapshot), replacement_symbol=replacement.required_symbol(snapshot))
         return (*(ModuleImportMutation.remove_names(file_path=displaced.file_path, module_name=obsolete_import.module_name, names=(obsolete_import.imported_name,), rationale=self.rationale_text(self.obsolete_import_rationale)) for obsolete_import in proof.obsolete_imports), *DeleteTargetOperation(target=self.target, rationale=self.rationale_text(self.delete_target_rationale)).source_edits(snapshot))
 
-CollapseRedundantClassAuthorityOperation = declare_record('CollapseRedundantClassAuthorityOperation', [('collapse_proof_type', 'ClassVar[type[RedundantClassAuthorityCollapseProof] | type[IntermediateClassAuthorityCollapseProof]]', RedundantClassAuthorityCollapseProof), ('obsolete_import_rationale', 'ClassVar[str]', 'Remove an import used only by the displaced class authority.'), ('delete_target_rationale', 'ClassVar[str]', 'Delete the displaced redundant class authority.')], _bases=(CollapseClassAuthorityOperationABC,), kw_only=True)
-CollapseIntermediateClassAuthorityOperation = declare_record('CollapseIntermediateClassAuthorityOperation', [('collapse_proof_type', 'ClassVar[type[RedundantClassAuthorityCollapseProof] | type[IntermediateClassAuthorityCollapseProof]]', IntermediateClassAuthorityCollapseProof), ('obsolete_import_rationale', 'ClassVar[str]', 'Remove an import used only by the displaced intermediary.'), ('delete_target_rationale', 'ClassVar[str]', 'Delete the behavior-free intermediate class authority.')], _bases=(CollapseClassAuthorityOperationABC,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class CollapseRedundantClassAuthorityOperation(CollapseClassAuthorityOperationABC):
+    collapse_proof_type: ClassVar[type[RedundantClassAuthorityCollapseProof] | type[IntermediateClassAuthorityCollapseProof]] = RedundantClassAuthorityCollapseProof
+    obsolete_import_rationale: ClassVar[str] = 'Remove an import used only by the displaced class authority.'
+    delete_target_rationale: ClassVar[str] = 'Delete the displaced redundant class authority.'
+@dataclass(frozen=True, kw_only=True)
+class CollapseIntermediateClassAuthorityOperation(CollapseClassAuthorityOperationABC):
+    collapse_proof_type: ClassVar[type[RedundantClassAuthorityCollapseProof] | type[IntermediateClassAuthorityCollapseProof]] = IntermediateClassAuthorityCollapseProof
+    obsolete_import_rationale: ClassVar[str] = 'Remove an import used only by the displaced intermediary.'
+    delete_target_rationale: ClassVar[str] = 'Delete the behavior-free intermediate class authority.'
 _BaseEntryT = TypeVar('_BaseEntryT')
 _INERT_EXTERNAL_BASES = frozenset((NativeMroBase.OBJECT.value, 'abc.ABC'))
 
@@ -153,7 +168,18 @@ class _MroWinnerShift:
         after_short = self.after_owner.rpartition('.')[2]
         return f"`super().{self.member}` in `{self.via_super_of.rpartition('.')[2]}` (via `{subject_short}`) shifts from `{before_short}` to `{after_short}`" if self.via_super_of else f'`{subject_short}.{self.member}` shifts from `{before_short}` to `{after_short}`'
 
-_PrunedDescendantTarget = declare_record('_PrunedDescendantTarget', [('symbol', 'str'), ('file_path', 'str'), ('qualname', 'str'), ('node', 'ast.ClassDef'), ('header', 'ClassHeaderSpanSourceAuthority'), ('base_symbols', 'tuple[str, ...]'), ('matching_bases', 'tuple[ast.expr, ...]')], namespace={'dropped_base_items': lambda self, hoisted_symbol: tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol != hoisted_symbol)), 'specialized_hoisted_base_items': lambda self, hoisted_symbol: tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol == hoisted_symbol and '[' in item)), 'relocated_base_items': lambda self, *, hoisted_symbol, carrying_symbols: _relocate_carrying_bases(self.header.base_items, hoisted_flags=tuple((sym == hoisted_symbol for sym in self.base_symbols)), carrying_flags=tuple((sym in carrying_symbols for sym in self.base_symbols)))})
+@dataclass(frozen=True)
+class _PrunedDescendantTarget:
+    symbol: str
+    file_path: str
+    qualname: str
+    node: ast.ClassDef
+    header: ClassHeaderSpanSourceAuthority
+    base_symbols: tuple[str, ...]
+    matching_bases: tuple[ast.expr, ...]
+    def dropped_base_items(self, hoisted_symbol): return tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol != hoisted_symbol))
+    def specialized_hoisted_base_items(self, hoisted_symbol): return tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol == hoisted_symbol and '[' in item))
+    def relocated_base_items(self, *, hoisted_symbol, carrying_symbols): return _relocate_carrying_bases(self.header.base_items, hoisted_flags=tuple((sym == hoisted_symbol for sym in self.base_symbols)), carrying_flags=tuple((sym in carrying_symbols for sym in self.base_symbols)))
 def _super_call_probe(_root):
     _s_call_id = 0
     for _node in (_root,) if isinstance(_root, ast.AST) else _root:
@@ -175,8 +201,7 @@ def _super_lookup_collector(_root, root: ast.ClassDef):
                 if node is _s__root:
                     for stmt in node.body: _visit(stmt)
             case ast.Attribute() as node:
-                _probe_call_id = _super_call_probe(node.value)
-                if _probe_call_id:
+                if (_probe_call_id := _super_call_probe(node.value)):
                     attrs.add(node.attr)
                     _attribute_super_ids.add(_probe_call_id)
                 visit_children(node, _visit)

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.report_text import LineReport
 import ast
 from collections import Counter
@@ -31,7 +30,11 @@ def _module_size_stats(tree: ast.AST) -> tuple[int, dict[str, int]]:
         node_count += 1
         if isinstance(node, ast.ClassDef): classes.setdefault(node.name, node.lineno)
     return (node_count, classes)
-CodeSizeDelta = declare_record('CodeSizeDelta', [('class_delta', 'int', 0), ('loc_delta', 'int', 0), ('ast_node_delta', 'int', 0)], _bases=(DataclassJsonReport,))
+@dataclass(frozen=True)
+class CodeSizeDelta(DataclassJsonReport):
+    class_delta: int = 0
+    loc_delta: int = 0
+    ast_node_delta: int = 0
 
 @dataclass(frozen=True)
 class ChangedCodeSizeDelta(CodeSizeDelta):
@@ -132,8 +135,18 @@ def touched_file_collapse_commands(head_findings: Sequence[RefactorFinding], cha
         commands.append(f'`nra codemod collapse-mixin {rel} --class {symbol} --apply` (or `nra fix {rel} --detector {finding.detector_id} --apply --drop-failing`) for `{target_label}`' if finding.detector_id in _MIXIN_COLLAPSE_DETECTORS and symbol else f'`nra fix {rel} --detector {finding.detector_id} --apply --drop-failing` for `{target_label}`')
         if len(commands) >= limit: break
     return tuple(commands)
-_LocatedGateRecord = declare_record('_LocatedGateRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol', 'str')], _bases=(DataclassJsonReport,), slots=True)
-UncompressedHierarchySplitRecord = declare_record('UncompressedHierarchySplitRecord', [('added_class_names', 'tuple[str, ...]'), ('cleared_detectors', 'tuple[str, ...]'), ('size_delta', 'ChangedCodeSizeDelta'), ('suggested_collapse_commands', 'tuple[str, ...]', ())], _bases=(_LocatedGateRecord,), slots=True, namespace={'format_collapse_hint': lambda self: '' if not self.suggested_collapse_commands else f" Touched-file collapse move(s): {'; '.join(self.suggested_collapse_commands)}."})
+@dataclass(frozen=True, slots=True)
+class _LocatedGateRecord(DataclassJsonReport):
+    rel_path: str
+    line: int
+    symbol: str
+@dataclass(frozen=True, slots=True)
+class UncompressedHierarchySplitRecord(_LocatedGateRecord):
+    added_class_names: tuple[str, ...]
+    cleared_detectors: tuple[str, ...]
+    size_delta: ChangedCodeSizeDelta
+    suggested_collapse_commands: tuple[str, ...] = ()
+    def format_collapse_hint(self): return '' if not self.suggested_collapse_commands else f" Touched-file collapse move(s): {'; '.join(self.suggested_collapse_commands)}."
 
 def _symbol_class_tokens(symbol: str) -> tuple[str, ...]:
     if not symbol: return ()
@@ -165,7 +178,13 @@ def detect_uncompressed_hierarchy_split(size_delta: ChangedCodeSizeDelta, gone_f
         return None
     rel_path, first_cls, first_line = size_delta.added_classes[0]
     return UncompressedHierarchySplitRecord(rel_path=rel_path, line=first_line, symbol=first_cls, added_class_names=tuple(dict.fromkeys((cls_name for _rel, cls_name, _ln in size_delta.added_classes))), cleared_detectors=tuple(dict.fromkeys((finding.detector_id for finding in related_cleared))), size_delta=size_delta, suggested_collapse_commands=touched_file_collapse_commands(head_findings, changed_files))
-RepoProdLocDelta = declare_record('RepoProdLocDelta', [('repo_name', 'str'), ('added_lines', 'int'), ('deleted_lines', 'int')], _bases=(DataclassJsonReport,), namespace={'net_loc': property(lambda self: self.added_lines - self.deleted_lines)})
+@dataclass(frozen=True)
+class RepoProdLocDelta(DataclassJsonReport):
+    repo_name: str
+    added_lines: int
+    deleted_lines: int
+    @property
+    def net_loc(self): return self.added_lines - self.deleted_lines
 
 @dataclass(frozen=True)
 class CrossRepoProdNetLoc(DataclassJsonReport, LineReport):
@@ -278,7 +297,15 @@ def evaluate_compression_gate(size_delta: ChangedCodeSizeDelta, *, min_net_reduc
     return CompressionGateVerdict(passed=passed, required_min_loc_reduction=min_net_reduction, size_delta=size_delta, certified_mdl_savings=certified_mdl_savings, reason=reason, gone_finding_count=gone_finding_count, eliminated_class_count=max(0, -size_delta.class_delta), cross_repo_net_loc=cross_repo_net_loc)
 
 def is_low_leverage_micro_finding(finding: RefactorFinding) -> bool: return finding.pattern_id.is_micro_split or finding.metrics.is_micro_split_candidate()
-RepoCompressionDefaults = declare_record('RepoCompressionDefaults', [('require_compression', 'bool', False), ('min_net_reduction', 'int', 0), ('min_gone', 'int', 0), ('drain_plan', 'bool', False), ('fail_on_new', 'bool', False), ('fail_on_partial_sweep', 'bool', False), ('allow_partial_sweep', 'bool', False)], namespace={'optional_min_net_reduction': property(lambda self: self.min_net_reduction if self.min_net_reduction > 0 else None), 'optional_min_gone': property(lambda self: self.min_gone if self.min_gone > 0 else None)})
+@dataclass(frozen=True)
+class RepoCompressionDefaults:
+    require_compression: bool = False
+    min_net_reduction: int = 0
+    min_gone: int = 0
+    drain_plan: bool = False
+    fail_on_new: bool = False
+    fail_on_partial_sweep: bool = False
+    allow_partial_sweep: bool = False
 
 def _parse_nonneg_int_setting(raw: object) -> int: return 0 if raw in (True, False) or raw is None else max(int(str(raw)), 0)
 
@@ -308,22 +335,13 @@ def resolve_diff_base_policy(*, start_path: Path, require_compression: bool, min
         effective_min_net = max(min_net_reduction, 0) or defaults.min_net_reduction
     return replace(defaults, require_compression=effective_require, min_net_reduction=effective_min_net, min_gone=max(min_gone, 0) or defaults.min_gone, drain_plan=drain_plan or defaults.drain_plan, fail_on_new=fail_on_new or defaults.fail_on_new, fail_on_partial_sweep=False if allow_partial_sweep else fail_on_partial_sweep or defaults.fail_on_partial_sweep, allow_partial_sweep=allow_partial_sweep)
 
-def resolve_compression_gate_args(*, start_path: Path, require_compression: bool, min_net_reduction: int | None, allow_zero_compression: bool) -> tuple[bool, int | None]:
-    return ((policy := resolve_diff_base_policy(start_path=start_path, require_compression=require_compression, min_net_reduction=min_net_reduction or 0, allow_zero_compression=allow_zero_compression)).require_compression, policy.optional_min_net_reduction)
-
 @dataclass(frozen=True)
 class AutoFixPlanCoverage(DataclassJsonReport):
     gone_autofix_count: int = 0
     remaining_autofix_count: int = 0
     total_autofix_count: int = 0
     remaining_autofix_files: tuple[str, ...] = ()
-    def coverage_percent(self) -> float: return 100.0 if self.total_autofix_count <= 0 else round(100.0 * self.gone_autofix_count / self.total_autofix_count, 1)
     def bulk_plan_command(self) -> str: return f"nra fix {(' '.join(self.remaining_autofix_files) if 0 < len(self.remaining_autofix_files) <= 4 else '.')} --apply --drop-failing"
-    def coverage_line(self) -> str: return f'Auto-fixable plan coverage: {self.gone_autofix_count} / {self.total_autofix_count} ({self.coverage_percent():.1f}%) — {self.remaining_autofix_count} 1-command ops remaining'
-    def promoted_bulk_plan_line(self) -> str | None:
-        if self.remaining_autofix_count <= 0: return None
-        file_count = len(self.remaining_autofix_files)
-        return f"BULK PLAN (1 command -> -{self.remaining_autofix_count} findings{(f' across {file_count} file(s)' if file_count > 0 else '')}): `{self.bulk_plan_command()}`"
 
 @dataclass(frozen=True)
 class YieldGateVerdict(DataclassJsonReport, LineReport):
@@ -353,7 +371,12 @@ def evaluate_yield_gate(*, actual_gone: int, min_gone: int, drain_plan: bool, au
     return YieldGateVerdict(passed=not reasons, min_gone=min_gone, actual_gone=actual_gone, drain_plan=drain_plan, remaining_autofix_count=remaining, reasons=tuple(reasons), recommended_command=autofix_coverage.bulk_plan_command() if remaining > 0 else None)
 _ABSTRACTION_BASE_NAMES = frozenset({'Protocol', 'ABC', 'Generic'})
 _ADAPTER_NAME_SUFFIXES = ('Adapter', 'Wrapper', 'Bridge', 'Shim')
-GeneralizationTaxRecord = declare_record('GeneralizationTaxRecord', [('abstraction_kind', 'str'), ('class_loc', 'int'), ('consumer_count', 'int'), ('effective_loc_delta', 'int')], _bases=(_LocatedGateRecord,))
+@dataclass(frozen=True)
+class GeneralizationTaxRecord(_LocatedGateRecord):
+    abstraction_kind: str
+    class_loc: int
+    consumer_count: int
+    effective_loc_delta: int
 
 def _expr_tail_name(node: ast.expr) -> str:
     cur: ast.expr = node
@@ -415,7 +438,14 @@ _THIN_LEAF_MAX_DATA_FIELDS = 2
 _THIN_LEAF_MAX_COLLAPSIBLE_UNION_FIELDS = 4
 _NON_DATA_ANNOTATION_NAMES: frozenset[str] = frozenset({'ClassVar', 'Literal'})
 _THIN_LEAF_EXCLUDED_BASES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'Protocol', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'Exception', 'BaseException', 'TypedDict', 'NamedTuple'})
-ThinLeafCreationRecord = declare_record('ThinLeafCreationRecord', [('family_owner', 'str'), ('family_kind', 'str'), ('existing_sibling_count', 'int'), ('thin_sibling_count', 'int'), ('data_field_count', 'int'), ('class_delta', 'int')], _bases=(_LocatedGateRecord,))
+@dataclass(frozen=True)
+class ThinLeafCreationRecord(_LocatedGateRecord):
+    family_owner: str
+    family_kind: str
+    existing_sibling_count: int
+    thin_sibling_count: int
+    data_field_count: int
+    class_delta: int
 
 @dataclass(frozen=True)
 class _ClassShape:
@@ -440,15 +470,10 @@ def _is_trivial_return_expr(node: ast.AST) -> bool:
     return False
 
 def _is_trivial_method_body(body: Sequence[ast.stmt]) -> bool:
-    start = 1 if body and isinstance(body[0], ast.Expr) and _is_trivial_return_expr(body[0].value) else 0
-    rest = body[start:]
-    if not rest: return True
+    if not (rest := body[(1 if body and isinstance(body[0], ast.Expr) and _is_trivial_return_expr(body[0].value) else 0):]): return True
     if len(rest) > 1: return False
-    stmt = rest[0]
-    if isinstance(stmt, ast.Pass): return True
-    if isinstance(stmt, ast.Expr): return _is_trivial_return_expr(stmt.value)
-    if isinstance(stmt, ast.Return): return stmt.value is None or _is_trivial_return_expr(stmt.value)
-    return False
+    if isinstance((stmt := rest[0]), ast.Pass): return True
+    return _is_trivial_return_expr(stmt.value) if isinstance(stmt, ast.Expr) else stmt.value is None or _is_trivial_return_expr(stmt.value) if isinstance(stmt, ast.Return) else False
 
 def _scan_class_body_shape(body: Sequence[ast.stmt]) -> tuple[int, int, list[str]]:
     data_fields = non_trivial = 0

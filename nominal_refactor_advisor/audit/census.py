@@ -1,11 +1,18 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.audit.repository import Repository
 from dataclasses import dataclass, field
 from typing import ClassVar, Iterable
 from nominal_refactor_advisor.json_reports import JsonObject, JsonReport
-from nominal_refactor_advisor.audit.measures import Headline, MeasuredRevisions, MechanismOwners, Measured, NodeCount, NodeTable, ParseOutcome, Tally, Unparsed, interpreter
-Undeclared = declare_member('Undeclared', (MechanismOwners,), owns_mechanism=lambda self, path: False)
-CensusRun = declare_record('CensusRun', [('repo', 'Repository'), ('owners', 'MechanismOwners'), ('table', 'NodeTable', field(default_factory=NodeTable.of_family))], _bases=(MeasuredRevisions,), namespace={'read': lambda self, path, text: self.table.measure(self.owners, path, text), 'measure': lambda self, rev, path: self.read(path, self.repo.source(rev, path))})
+from nominal_refactor_advisor.audit.measures import Headline, MechanismOwners, Measured, NodeCount, NodeTable, ParseOutcome, Tally, Unparsed, interpreter
+class Undeclared(MechanismOwners):
+    def owns_mechanism(self, path): return False
+@dataclass(frozen=True)
+class CensusRun:
+    repo: Repository
+    owners: MechanismOwners
+    table: NodeTable = field(default_factory=NodeTable.of_family)
+    def read(self, path, text): return self.table.measure(self.owners, path, text)
+    def measure(self, rev, path): return self.read(path, self.repo.source(rev, path))
 
 @dataclass(frozen=True)
 class Census(JsonReport):

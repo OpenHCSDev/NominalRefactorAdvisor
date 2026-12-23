@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import io
 import sys
@@ -17,7 +16,6 @@ from pathlib import Path
 from typing import ClassVar, Self, TypeVar, cast
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, statement_start_line
-from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.codemod_paths import SourceCreationPathAuthority as SourceCreationPathAuthority
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, DataclassPayloadProjection, PayloadRecordArrayValueCodec, codemod_payload_field
@@ -31,51 +29,38 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceLineS
 from nominal_refactor_advisor.source_identity import python_source_cache_signature
 from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex, SourceTargetSpan
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-TokenDelimiterScanState = declare_record('TokenDelimiterScanState', [('depth', 'int', 0), ('seen_open', 'bool', False), ('stopped', 'bool', False)], frozen=False)
+@dataclass
+class TokenDelimiterScanState:
+    depth: int = 0
+    seen_open: bool = False
+    stopped: bool = False
 
-class SourceTokenDelimiter(Family, ABC, root=True, affix='Delimiter'):
-    @classmethod
-    def for_op(cls, token: tokenize.TokenInfo) -> type[SourceTokenDelimiter] | None:
-        if token.type != tokenize.OP: return None
-        try: return cls.decode(token.string)
-        except LookupError: return None
-    @classmethod
-    def advance_reverse_call_parens(cls, depth: int) -> tuple[int, bool]: return (depth, False)
-    @classmethod
-    def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool: return False
-    @classmethod
-    def advance_enclosing_scan(cls, state: TokenDelimiterScanState, tok_end: int, rel_end: int) -> bool: return False
+_OPEN_DELIMITERS = frozenset({'(', '[', '{'})
+_CLOSE_DELIMITERS = frozenset({')', ']', '}'})
 
-class _OpeningDelimiter(SourceTokenDelimiter, abstract=True):
+class SourceTokenDelimiter:
+    def __init__(self, tok: str) -> None: self.tok = tok
     @classmethod
-    def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool:
-        state.depth += 1
-        state.seen_open = True
+    def for_op(cls, token: tokenize.TokenInfo) -> SourceTokenDelimiter | None:
+        return cls(token.string) if token.type == tokenize.OP and token.string in ('(', '[', '{', ')', ']', '}', ':') else None
+    def advance_reverse_call_parens(self, depth: int) -> tuple[int, bool]:
+        if self.tok == '(': return ((d := depth - 1), d == 0)
+        if self.tok == ')': return (depth + 1, False)
+        return (depth, False)
+    def advance_signature_scan(self, state: TokenDelimiterScanState) -> bool:
+        if self.tok in _OPEN_DELIMITERS:
+            state.depth += 1; state.seen_open = True; return False
+        if self.tok in _CLOSE_DELIMITERS:
+            state.depth -= 1; return False
+        return self.tok == ':' and state.seen_open and state.depth == 0
+    def advance_enclosing_scan(self, state: TokenDelimiterScanState, tok_end: int, rel_end: int) -> bool:
+        if self.tok in _OPEN_DELIMITERS:
+            state.depth += 1; return False
+        if self.tok in _CLOSE_DELIMITERS:
+            if state.depth == 0: state.stopped = True; return False
+            state.depth -= 1
+            return tok_end > rel_end and state.depth == 0
         return False
-    @classmethod
-    def advance_enclosing_scan(cls, state: TokenDelimiterScanState, tok_end: int, rel_end: int) -> bool:
-        state.depth += 1
-        return False
-
-class _ClosingDelimiter(SourceTokenDelimiter, abstract=True):
-    @classmethod
-    def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool:
-        state.depth -= 1
-        return False
-    @classmethod
-    def advance_enclosing_scan(cls, state: TokenDelimiterScanState, tok_end: int, rel_end: int) -> bool:
-        if state.depth == 0:
-            state.stopped = True
-            return False
-        state.depth -= 1
-        return tok_end > rel_end and state.depth == 0
-OpenParenDelimiter = declare_member('OpenParenDelimiter', (_OpeningDelimiter,), _kwds={'name': '('}, advance_reverse_call_parens=classmethod(lambda cls, depth: ((next_depth := (depth - 1)), next_depth == 0)))
-OpenBracketDelimiter = declare_member('OpenBracketDelimiter', (_OpeningDelimiter,), _kwds={'name': '['})
-OpenBraceDelimiter = declare_member('OpenBraceDelimiter', (_OpeningDelimiter,), _kwds={'name': '{'})
-CloseParenDelimiter = declare_member('CloseParenDelimiter', (_ClosingDelimiter,), _kwds={'name': ')'}, advance_reverse_call_parens=classmethod(lambda cls, depth: (depth + 1, False)))
-CloseBracketDelimiter = declare_member('CloseBracketDelimiter', (_ClosingDelimiter,), _kwds={'name': ']'})
-CloseBraceDelimiter = declare_member('CloseBraceDelimiter', (_ClosingDelimiter,), _kwds={'name': '}'})
-ColonDelimiter = declare_member('ColonDelimiter', (SourceTokenDelimiter,), _kwds={'name': ':'}, advance_signature_scan=classmethod(lambda cls, state: state.seen_open and state.depth == 0))
 
 class SourceNodeDecoratorPolicy(Case):
     includes_decorators: bool
@@ -88,10 +73,33 @@ class SourceNodeDecoratorPolicy(Case):
     def region_start(cls, node: Callable[[], ast.stmt]) -> int | None: return None
     @classmethod
     def node_start_line(cls, node, self): return self.decorated_node_start_line(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else node.lineno
-Exclude = declare_member('Exclude', (SourceNodeDecoratorPolicy,), value='exclude', includes_decorators=False, node_start_line=classmethod(lambda cls, node, self: node.lineno))
-Include = declare_member('Include', (SourceNodeDecoratorPolicy,), value='include', includes_decorators=True, validate_replacement=classmethod(lambda cls, node: None), region_start=classmethod(lambda cls, node: cls.start_line(node())), start_line=classmethod(lambda cls, node: statement_start_line(node)))
-ReplacementSource = declare_record('ReplacementSource', [('replacement_source', 'str')], kw_only=True)
-SourceEditOrigin = declare_record('SourceEditOrigin', [('recipe_id', 'str'), ('plan_item_declaration', 'str'), ('plan_item_index', 'int')], _bases=(DataclassPayloadProjection,), namespace={'identity': property(lambda self: (self.recipe_id, self.plan_item_declaration, self.plan_item_index)), 'contributor_for': lambda self, source_edit, sources_by_file_path: SourceRewriteContributor.from_source_edit(recipe_id=self.recipe_id, plan_item_declaration=self.plan_item_declaration, plan_item_index=self.plan_item_index, source_edit=source_edit, sources_by_file_path=sources_by_file_path), 'merge': classmethod(lambda cls, *origin_groups: tuple({origin.identity: origin for origin_group in origin_groups for origin in origin_group}.values()))})
+class Exclude(SourceNodeDecoratorPolicy):
+    value = 'exclude'
+    includes_decorators = False
+    @classmethod
+    def node_start_line(cls, node, self): return node.lineno
+class Include(SourceNodeDecoratorPolicy):
+    value = 'include'
+    includes_decorators = True
+    @classmethod
+    def validate_replacement(cls, node): return None
+    @classmethod
+    def region_start(cls, node): return cls.start_line(node())
+    @classmethod
+    def start_line(cls, node): return statement_start_line(node)
+@dataclass(frozen=True, kw_only=True)
+class ReplacementSource:
+    replacement_source: str
+@dataclass(frozen=True)
+class SourceEditOrigin(DataclassPayloadProjection):
+    recipe_id: str
+    plan_item_declaration: str
+    plan_item_index: int
+    @property
+    def identity(self): return (self.recipe_id, self.plan_item_declaration, self.plan_item_index)
+    def contributor_for(self, source_edit, sources_by_file_path): return SourceRewriteContributor.from_source_edit(recipe_id=self.recipe_id, plan_item_declaration=self.plan_item_declaration, plan_item_index=self.plan_item_index, source_edit=source_edit, sources_by_file_path=sources_by_file_path)
+    @classmethod
+    def merge(cls, *origin_groups): return tuple({origin.identity: origin for origin_group in origin_groups for origin in origin_group}.values())
 
 @dataclass(frozen=True, kw_only=True)
 class SourceRewriteContributor(SourceEditOrigin, CodemodPayloadRecord):
@@ -159,8 +167,18 @@ class SourceIntervalProjectionABC(ABC):
     def project_retained_interiors(self, spans: Iterable[SourceTextSpan]) -> tuple[SourceTextSpan, ...]: return self._project_retained_interiors(spans) if (spans := tuple(spans)) else ()
     def _project_retained_interiors(self, spans: tuple[SourceTextSpan, ...]) -> tuple[SourceTextSpan, ...]: raise ValueError('Opaque source window has no unchanged-text correspondence')
 
-SourceEditWindowABC = declare_member('SourceEditWindowABC', (SourceIntervalProjectionABC,), replacement_length=property(lambda self: sum((len(line) for line in self.physical_edit.replacement_lines))), original_span=lambda self, geometry: self.physical_edit.original_span(geometry), physical_edit=property(abstractmethod(lambda self: None)))
-SingleFileNominalSourceEditABC = declare_record('SingleFileNominalSourceEditABC', [('file_path', 'str')], _bases=(NominalSourceEdit,), kw_only=True, namespace={'affected_file_paths': property(lambda self: (self.file_path,))})
+class SourceEditWindowABC(SourceIntervalProjectionABC):
+    @property
+    def replacement_length(self): return sum((len(line) for line in self.physical_edit.replacement_lines))
+    def original_span(self, geometry): return self.physical_edit.original_span(geometry)
+    @property
+    @abstractmethod
+    def physical_edit(self): return None
+@dataclass(frozen=True, kw_only=True)
+class SingleFileNominalSourceEditABC(NominalSourceEdit):
+    file_path: str
+    @property
+    def affected_file_paths(self): return (self.file_path,)
 
 @dataclass(frozen=True, kw_only=True)
 class PhysicalSourceEdit(SourceEditWindowABC, SingleFileNominalSourceEditABC):
@@ -356,7 +374,13 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
         for insertion in unique_insertions[1:]: coalesced_lines = insertion.leading_boundary.coalesce_lines(coalesced_lines, insertion.inserted_lines)
         return replace(unique_insertions[0], inserted_lines=coalesced_lines, declared_member_names=tuple(sorted(seen_member_names)), enclosing_header_lines=tuple(sorted(seen_enclosing_headers)))
     def inserts_at_same_line(self, left): return left.insertion_line == self.insertion_line
-OperationFileChangeMixin = declare_record('OperationFileChangeMixin', [('operation_type', 'type[SourceRewritePlanItem]'), ('file_path', 'str'), ('rationale', 'str', '')], kw_only=True, namespace={'operation_key': property(lambda self: self.operation_type.operation_key())})
+@dataclass(frozen=True, kw_only=True)
+class OperationFileChangeMixin:
+    operation_type: type[SourceRewritePlanItem]
+    file_path: str
+    rationale: str = ''
+    @property
+    def operation_key(self): return self.operation_type.operation_key()
 
 @dataclass(frozen=True, kw_only=True)
 class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditABC):
@@ -378,7 +402,8 @@ class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditAB
     def resolved_windows(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
         if context.sources_by_file_path[self.file_path] != self.source: raise ValueError(f'Virtual source for {self.file_path!r} disagrees with its creation')
         return (SourceInsertion(file_path=self.file_path, insertion_line=1, inserted_lines=(), rationale=self.rationale or f'Create source file {self.file_path!r}.', contributors=self.contributors, origins=self.origins),)
-SourceFileDeletion = declare_record('SourceFileDeletion', _bases=(OperationFileChangeMixin,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class SourceFileDeletion(OperationFileChangeMixin): pass
 
 @dataclass(frozen=True, kw_only=True)
 class TextFileChange(OperationFileChangeMixin, ABC):
@@ -430,19 +455,47 @@ class TextFileCarryEnd(TextFileChange):
         return (change.rewrite(),)
     @abstractmethod
     def rewrite(self) -> TextFileRewrite: ...
-TextFileCreation = declare_record('TextFileCreation', _bases=(TextFileCarryEnd,), kw_only=True, namespace={'rewrite': lambda self: TextFileRewrite(file_path=self.file_path, before=AbsentFileText(), after=PresentFileText(self.text))})
-TextFileRemoval = declare_record('TextFileRemoval', _bases=(TextFileCarryEnd,), kw_only=True, namespace={'rewrite': lambda self: TextFileRewrite(file_path=self.file_path, before=PresentFileText(self.text), after=AbsentFileText())})
+@dataclass(frozen=True, kw_only=True)
+class TextFileCreation(TextFileCarryEnd):
+    def rewrite(self): return TextFileRewrite(file_path=self.file_path, before=AbsentFileText(), after=PresentFileText(self.text))
+@dataclass(frozen=True, kw_only=True)
+class TextFileRemoval(TextFileCarryEnd):
+    def rewrite(self): return TextFileRewrite(file_path=self.file_path, before=PresentFileText(self.text), after=AbsentFileText())
 
-FileText = declare_member('FileText', (ABC,), sources=abstractmethod(lambda self, file_path: None), required_text=abstractmethod(lambda self, path: None), identity=property(abstractmethod(lambda self: None)))
-PresentFileText = declare_record('PresentFileText', [('text', 'str')], _bases=(FileText,), namespace={'sources': lambda self, file_path: {file_path: self.text}, 'required_text': lambda self, path: self.text, 'identity': property(lambda self: f'present\x00{self.text}')})
+class FileText(ABC):
+    @abstractmethod
+    def sources(self, file_path): return None
+    @abstractmethod
+    def required_text(self, path): return None
+    @property
+    @abstractmethod
+    def identity(self): return None
+@dataclass(frozen=True)
+class PresentFileText(FileText):
+    text: str
+    def sources(self, file_path): return {file_path: self.text}
+    def required_text(self, path): return self.text
+    @property
+    def identity(self): return f'present\x00{self.text}'
 
 @dataclass(frozen=True)
 class AbsentFileText(FileText):
     def sources(self, file_path: str) -> Mapping[str, str]: return {}
     def required_text(self, path: Path) -> str: raise ValueError(f'{path.as_posix()!r} is gone in this state of the plan')
     identity = ConstantProperty[str]('absent')
-TextFileRewrite = declare_record('TextFileRewrite', [('file_path', 'str'), ('before', 'FileText'), ('after', 'FileText')], kw_only=True, namespace={'carried': staticmethod(lambda text_files, rewrites: {**text_files, **{rewrite.file_path: rewrite.after for rewrite in rewrites}})})
-SourceOffsetSpan = declare_record('SourceOffsetSpan', [('start_offset', 'int'), ('end_offset', 'int')], namespace={'is_within': lambda self, other: other.start_offset <= self.start_offset <= self.end_offset <= other.end_offset, 'overlaps': lambda self, other: self.start_offset < other.end_offset and other.start_offset < self.end_offset})
+@dataclass(frozen=True, kw_only=True)
+class TextFileRewrite:
+    file_path: str
+    before: FileText
+    after: FileText
+    @staticmethod
+    def carried(text_files, rewrites): return {**text_files, **{rewrite.file_path: rewrite.after for rewrite in rewrites}}
+@dataclass(frozen=True)
+class SourceOffsetSpan:
+    start_offset: int
+    end_offset: int
+    def is_within(self, other): return other.start_offset <= self.start_offset <= self.end_offset <= other.end_offset
+    def overlaps(self, other): return self.start_offset < other.end_offset and other.start_offset < self.end_offset
 
 @dataclass(frozen=True)
 class SourceTextSpan(SourceOffsetSpan):
@@ -455,8 +508,23 @@ class SourceTextSpan(SourceOffsetSpan):
         try: return any((token.type == tokenize.COMMENT for token in tokenize.generate_tokens(io.StringIO(self.source_text(source)).readline)))
         except (IndentationError, tokenize.TokenError): return True
     def replacement(self, source: str, new_source: str) -> SourceTextReplacement: return SourceTextReplacement(old_source=self.source_text(source), new_source=new_source)
-SourceTextSpanReplacement = declare_record('SourceTextSpanReplacement', _bases=(ReplacementSource, SourceOffsetSpan, SourceIntervalProjectionABC), namespace={'replacement_length': property(lambda self: len(self.replacement_source)), 'original_span': lambda self, geometry: self, 'from_offsets': classmethod(lambda cls, *, start_offset, end_offset, replacement_source: cls(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement_source))})
-SourceTextMutation = declare_record('SourceTextMutation', [('revision', 'CodemodSourceRevision'), ('replacements', 'tuple[SourceTextSpanReplacement, ...]')], _bases=(KeyedSourceEdit,), kw_only=True, namespace={'resolved_windows': lambda self, context: self.resolved_peer_windows((self,), context), 'resolved_peer_windows': lambda self, peers, context: tuple((window for resolution in self.peer_resolutions(cast(tuple[Self, ...], peers), context) for window in resolution.windows)), 'file_path': AliasProperty[str]('revision.file_path'), 'coalescence_key': AliasProperty[Hashable]('revision.file_path'), 'peer_resolutions': classmethod(lambda cls, peers, context: tuple((ExactSourceEditResolution(group, SourceTextGeometry(context.sources_by_file_path[group[0].revision.file_path]), module_node=context.module_nodes_by_file_path.get(group[0].revision.file_path)) for group in cls.peer_groups(peers))))})
+@dataclass(frozen=True)
+class SourceTextSpanReplacement(ReplacementSource, SourceOffsetSpan, SourceIntervalProjectionABC):
+    @property
+    def replacement_length(self): return len(self.replacement_source)
+    def original_span(self, geometry): return self
+    @classmethod
+    def from_offsets(cls, *, start_offset, end_offset, replacement_source): return cls(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement_source)
+@dataclass(frozen=True, kw_only=True)
+class SourceTextMutation(KeyedSourceEdit):
+    revision: CodemodSourceRevision
+    replacements: tuple[SourceTextSpanReplacement, ...]
+    def resolved_windows(self, context): return self.resolved_peer_windows((self,), context)
+    def resolved_peer_windows(self, peers, context): return tuple((window for resolution in self.peer_resolutions(cast(tuple[Self, ...], peers), context) for window in resolution.windows))
+    file_path = AliasProperty[str]('revision.file_path')
+    coalescence_key = AliasProperty[Hashable]('revision.file_path')
+    @classmethod
+    def peer_resolutions(cls, peers, context): return tuple((ExactSourceEditResolution(group, SourceTextGeometry(context.sources_by_file_path[group[0].revision.file_path]), module_node=context.module_nodes_by_file_path.get(group[0].revision.file_path)) for group in cls.peer_groups(peers)))
 
 @dataclass(frozen=True)
 class ExactSourceEditResolution:
@@ -533,8 +601,21 @@ class SourceTextPatch:
         for replacement in self.replacements: replacement_source = replacement.apply_exactly_once(replacement_source, subject=subject)
         if replacement_source == source: raise ValueError('Source text patch leaves its source unchanged')
         return replacement_source
-SourceNodeSpan = declare_record('SourceNodeSpan', [('node', 'ast.stmt'), ('decorator_policy', 'type[SourceNodeDecoratorPolicy]', Exclude)], namespace={'start_line': property(lambda self: self.decorator_policy.start_line(self.node)), 'end_line': property(lambda self: self.node.end_lineno or self.node.lineno), 'line_span': property(lambda self: SourceLineSpan(start_line=self.start_line, end_line=self.end_line))})
-ExtendedNodeSpan = declare_record('ExtendedNodeSpan', [('through', 'ast.stmt', field(kw_only=True))], _bases=(SourceNodeSpan,), namespace={'end_line': property(lambda self: self.through.end_lineno or self.through.lineno)})
+@dataclass(frozen=True)
+class SourceNodeSpan:
+    node: ast.stmt
+    decorator_policy: type[SourceNodeDecoratorPolicy] = Exclude
+    @property
+    def start_line(self): return self.decorator_policy.start_line(self.node)
+    @property
+    def end_line(self): return self.node.end_lineno or self.node.lineno
+    @property
+    def line_span(self): return SourceLineSpan(start_line=self.start_line, end_line=self.end_line)
+@dataclass(frozen=True)
+class ExtendedNodeSpan(SourceNodeSpan):
+    through: ast.stmt = field(kw_only=True)
+    @property
+    def end_line(self): return self.through.end_lineno or self.through.lineno
 
 @dataclass(frozen=True)
 class SourceRetainedSpanIndex:
@@ -822,10 +903,23 @@ class SourceLineSpan:
     def line_deletion(self, *, file_path: str, rationale: str='') -> SourceSpanDeletion: return SourceSpanDeletion(file_path=file_path, span=self, rationale=rationale)
 
 def _joined_rationales(rationales: Iterable[str]) -> str: return ' '.join(tuple(dict.fromkeys((item for item in rationales if item))))
-SourceRewriteDelta = declare_record('SourceRewriteDelta', [('operation', 'ClassVar[RewriteOperation]', RewriteOperation.REPLACE_TARGET), ('rationale', 'str', ''), ('contributors', 'tuple[SourceRewriteContributor, ...]', ())], _bases=(ReplacementSource,), kw_only=True)
-PlannedSourceRewrite = declare_record('PlannedSourceRewrite', [('target_id', 'str')], _bases=(SourceRewriteDelta,), kw_only=True)
-SimulatedSourceRewrite = declare_record('SimulatedSourceRewrite', [('replacement_source', 'str', json_report_field(included=False)), ('original_source', 'str', json_report_field(included=False))], _bases=(SourceTargetSpan, SourceRewriteDelta, DataclassJsonReport), kw_only=True, namespace={'report_operation': json_report_property(field_name='operation')(lambda self: self.operation)})
-ResolvedSourceRewrite = declare_record('ResolvedSourceRewrite', [('rewrite', 'PlannedSourceRewrite'), ('target', 'AstTargetDigest')])
+@dataclass(frozen=True, kw_only=True)
+class SourceRewriteDelta(ReplacementSource):
+    operation: ClassVar[RewriteOperation] = RewriteOperation.REPLACE_TARGET
+    rationale: str = ''
+    contributors: tuple[SourceRewriteContributor, ...] = ()
+@dataclass(frozen=True, kw_only=True)
+class PlannedSourceRewrite(SourceRewriteDelta):
+    target_id: str
+@dataclass(frozen=True, kw_only=True)
+class SimulatedSourceRewrite(SourceTargetSpan, SourceRewriteDelta, DataclassJsonReport):
+    replacement_source: str = json_report_field(included=False)
+    original_source: str = json_report_field(included=False)
+    report_operation = json_report_property(field_name='operation')(lambda self: self.operation)
+@dataclass(frozen=True)
+class ResolvedSourceRewrite:
+    rewrite: PlannedSourceRewrite
+    target: AstTargetDigest
 
 class PlannedRewriteConflictError(ValueError):
     def __init__(self, first: ResolvedSourceRewrite, second: ResolvedSourceRewrite) -> None:

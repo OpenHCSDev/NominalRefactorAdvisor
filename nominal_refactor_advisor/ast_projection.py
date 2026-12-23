@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -27,7 +26,6 @@ def iter_ast_non_nested(root: ast.AST) -> Iterator[ast.AST]:
         yield node
         if (children := list(ast.iter_child_nodes(node))): stack.extend(reversed(children))
 
-
 EXIT_STATEMENT_NODES: Final = (ast.Return, ast.Raise)
 YIELD_EXPRESSION_NODES: Final = (ast.Yield, ast.YieldFrom)
 SCOPE_DECLARATION_NODES: Final = (ast.Global, ast.Nonlocal)
@@ -41,8 +39,7 @@ LOOP_CONTROL_BOUNDARY_NODES: Final = (ast.For, ast.AsyncFor, ast.While, ast.Func
 _LOCATED_AST_TYPES = (ast.stmt, ast.expr, ast.excepthandler, ast.arg, ast.keyword, ast.alias, ast.type_param)
 
 def ast_line_span(node: ast.AST) -> tuple[int, int] | None:
-    if isinstance(node, _LOCATED_AST_TYPES): return (node.lineno, node.end_lineno or node.lineno)
-    return None
+    return (node.lineno, node.end_lineno or node.lineno) if isinstance(node, _LOCATED_AST_TYPES) else None
 
 def ast_node_covers_line(node: ast.AST, line: int) -> bool: return (span := ast_line_span(node)) is not None and span[0] <= line <= span[1]
 
@@ -77,15 +74,68 @@ class ExpressionReference(ForeignAdapter):
     def keywords(self) -> CallKeywords: return CallKeywords.of(())
     arguments = ConstantProperty(())
     mapping_items = ConstantProperty[tuple[ast.expr, ...] | None](None)
-MappingReference = declare_member('MappingReference', (ExpressionReference,), _annotations={'node': 'ast.Dict'}, adapts=ast.Dict, mapping_items=property(lambda self: tuple((item for item in (*self.node.keys, *self.node.values) if item is not None))))
-BooleanSelectionReference = declare_member('BooleanSelectionReference', (ExpressionReference,), _annotations={'node': 'ast.BoolOp'}, adapts=ast.BoolOp, selected_values=property(lambda self: tuple(self.node.values)))
-AssignedValueReference = declare_member('AssignedValueReference', (ExpressionReference,), _annotations={'node': 'ast.NamedExpr'}, adapts=ast.NamedExpr, selected_values=property(lambda self: (self.node.value,)))
-SpelledReference = declare_member('SpelledReference', (ExpressionReference,), qualified_name=property(lambda self: ast.unparse(self.node)))
-NameReference = declare_member('NameReference', (SpelledReference,), _annotations={'node': 'ast.Name'}, adapts=ast.Name, identifier=AliasProperty[str | None]('node.id'), name_nodes=property(lambda self: (self.node,)), binds_in_local_scope=lambda self, external_names: self.node.id not in external_names, terminal_name=AliasProperty[str | None]('node.id'), attribute_chain=property(lambda self: (self.node.id,)))
-AttributeReference = declare_member('AttributeReference', (SpelledReference,), _annotations={'node': 'ast.Attribute'}, adapts=ast.Attribute, attribute_owners=property(lambda self: (self.node.value,)), terminal_name=AliasProperty[str | None]('node.attr'), attribute_chain=property(lambda self: None if (parent := ExpressionReference.decoded(self.node.value).attribute_chain) is None else (*parent, self.node.attr)), attribute_projection=property(lambda self: (ast.unparse(self.node.value), self.node.attr)))
-SubscriptReference = declare_member('SubscriptReference', (ExpressionReference,), adapts=ast.Subscript, subscripted=property(lambda self: ExpressionReference.decoded(self.node.value)), referenced=AliasProperty[ast.expr]('subscripted.referenced'), terminal_name=AliasProperty[str | None]('subscripted.terminal_name'), attribute_chain=AliasProperty[tuple[str, ...] | None]('subscripted.attribute_chain'))
-CallReference = declare_member('CallReference', (ExpressionReference,), _annotations={'node': 'ast.Call'}, adapts=ast.Call, calls=property(lambda self: (self.node,)), argumentless_calls=property(lambda self: () if self.node.args or self.node.keywords else self.calls), method_receivers=property(lambda self: ExpressionReference.decoded(self.node.func).attribute_owners), callee=property(lambda self: ExpressionReference.decoded(self.node.func).callee), keywords=property(lambda self: CallKeywords.of(self.node.keywords)), arguments=property(lambda self: tuple(self.node.args)))
-OpaqueReference = declare_member('OpaqueReference', (ExpressionReference,), adapts=object)
+class MappingReference(ExpressionReference):
+    node: ast.Dict
+    adapts = ast.Dict
+    @property
+    def mapping_items(self): return tuple((item for item in (*self.node.keys, *self.node.values) if item is not None))
+class BooleanSelectionReference(ExpressionReference):
+    node: ast.BoolOp
+    adapts = ast.BoolOp
+    @property
+    def selected_values(self): return tuple(self.node.values)
+class AssignedValueReference(ExpressionReference):
+    node: ast.NamedExpr
+    adapts = ast.NamedExpr
+    @property
+    def selected_values(self): return (self.node.value,)
+class SpelledReference(ExpressionReference):
+    @property
+    def qualified_name(self): return ast.unparse(self.node)
+class NameReference(SpelledReference):
+    node: ast.Name
+    adapts = ast.Name
+    identifier = AliasProperty[str | None]('node.id')
+    @property
+    def name_nodes(self): return (self.node,)
+    def binds_in_local_scope(self, external_names): return self.node.id not in external_names
+    terminal_name = AliasProperty[str | None]('node.id')
+    @property
+    def attribute_chain(self): return (self.node.id,)
+class AttributeReference(SpelledReference):
+    node: ast.Attribute
+    adapts = ast.Attribute
+    @property
+    def attribute_owners(self): return (self.node.value,)
+    terminal_name = AliasProperty[str | None]('node.attr')
+    @property
+    def attribute_chain(self): return None if (parent := ExpressionReference.decoded(self.node.value).attribute_chain) is None else (*parent, self.node.attr)
+    @property
+    def attribute_projection(self): return (ast.unparse(self.node.value), self.node.attr)
+class SubscriptReference(ExpressionReference):
+    adapts = ast.Subscript
+    @property
+    def subscripted(self): return ExpressionReference.decoded(self.node.value)
+    referenced = AliasProperty[ast.expr]('subscripted.referenced')
+    terminal_name = AliasProperty[str | None]('subscripted.terminal_name')
+    attribute_chain = AliasProperty[tuple[str, ...] | None]('subscripted.attribute_chain')
+class CallReference(ExpressionReference):
+    node: ast.Call
+    adapts = ast.Call
+    @property
+    def calls(self): return (self.node,)
+    @property
+    def argumentless_calls(self): return () if self.node.args or self.node.keywords else self.calls
+    @property
+    def method_receivers(self): return ExpressionReference.decoded(self.node.func).attribute_owners
+    @property
+    def callee(self): return ExpressionReference.decoded(self.node.func).callee
+    @property
+    def keywords(self): return CallKeywords.of(self.node.keywords)
+    @property
+    def arguments(self): return tuple(self.node.args)
+class OpaqueReference(ExpressionReference):
+    adapts = object
 
 def explicit_metaclass(node: ast.ClassDef) -> ast.expr | None:
     if CallKeywords.of(node.keywords).splats: raise ValueError('Expanded class keywords leave metaclass selection unproved')
@@ -95,7 +145,13 @@ def explicit_metaclass(node: ast.ClassDef) -> ast.expr | None:
 def require_explicit_metaclass(node: ast.ClassDef) -> ast.expr:
     if (operand := explicit_metaclass(node)) is None: raise ValueError('Class requires one actual metaclass operand')
     return operand
-AstNameFamily = declare_record('AstNameFamily', [('names', 'frozenset[str]')], namespace={'from_names': classmethod(lambda cls, names: cls(frozenset(names))), 'matching_name': lambda self, node: terminal_name if (terminal_name := ExpressionReference.decoded(node).callee.terminal_name) in self.names else None, 'matches': lambda self, node: self.matching_name(node) is not None})
+@dataclass(frozen=True)
+class AstNameFamily:
+    names: frozenset[str]
+    @classmethod
+    def from_names(cls, names): return cls(frozenset(names))
+    def matching_name(self, node): return terminal_name if (terminal_name := ExpressionReference.decoded(node).callee.terminal_name) in self.names else None
+    def matches(self, node): return self.matching_name(node) is not None
 
 class CallKeyword(ABC):
     node: ast.keyword
@@ -112,8 +168,23 @@ class CallKeyword(ABC):
     def source(self) -> str: raise NotImplementedError
     @abstractmethod
     def sort_into(self, named: list[NamedKeyword], splats: list[KeywordSplat]) -> None: raise NotImplementedError
-NamedKeyword = declare_record('NamedKeyword', [('node', 'ast.keyword'), ('name', 'str')], _bases=(CallKeyword,), namespace={'spelled_name': AliasProperty[str]('name'), 'names': property(lambda self: (self.name,)), 'source': lambda self: f'{self.name}={ast.unparse(self.value)}', 'sort_into': lambda self, named, splats: (named.append(self), None)[1]})
-KeywordSplat = declare_record('KeywordSplat', [('node', 'ast.keyword')], _bases=(CallKeyword,), namespace={'spelled_name': ConstantProperty[str]('**'), 'names': property(lambda self: ()), 'source': lambda self: f'**{ast.unparse(self.value)}', 'sort_into': lambda self, named, splats: (splats.append(self), None)[1]})
+@dataclass(frozen=True)
+class NamedKeyword(CallKeyword):
+    node: ast.keyword
+    name: str
+    spelled_name = AliasProperty[str]('name')
+    @property
+    def names(self): return (self.name,)
+    def source(self): return f'{self.name}={ast.unparse(self.value)}'
+    def sort_into(self, named, splats): return (named.append(self), None)[1]
+@dataclass(frozen=True)
+class KeywordSplat(CallKeyword):
+    node: ast.keyword
+    spelled_name = ConstantProperty[str]('**')
+    @property
+    def names(self): return ()
+    def source(self): return f'**{ast.unparse(self.value)}'
+    def sort_into(self, named, splats): return (splats.append(self), None)[1]
 
 @dataclass(frozen=True)
 class CallKeywords:
@@ -161,8 +232,24 @@ class StatementValue(ABC):
     def value_kind_name(self) -> str: raise NotImplementedError
     @abstractmethod
     def compact_value(self) -> CompactValueExpression: raise NotImplementedError
-SuppliedValue = declare_record('SuppliedValue', [('statement', 'ValuedStatement'), ('value', 'ast.expr')], _bases=(StatementValue,), namespace={'sort_into': lambda self, key, supplied, bare: (supplied.append((key, self)), None)[1], 'answer': lambda self, question: question.supplied(self), 'walk': lambda self: ast.walk(self.value), 'value_kind_name': property(lambda self: type(self.value).__name__), 'compact_value': lambda self: CompactValueExpression.project(self.value)})
-NoStatementValue = declare_record('NoStatementValue', [('statement', 'ValuedStatement')], _bases=(StatementValue,), namespace={'sort_into': lambda self, key, supplied, bare: (bare.append((key, self)), None)[1], 'answer': lambda self, question: question.bare(self), 'walk': lambda self: (), 'value_kind_name': ConstantProperty[str]('None'), 'compact_value': lambda self: UnassignedValueExpression()})
+@dataclass(frozen=True)
+class SuppliedValue(StatementValue):
+    statement: ValuedStatement
+    value: ast.expr
+    def sort_into(self, key, supplied, bare): return (supplied.append((key, self)), None)[1]
+    def answer(self, question): return question.supplied(self)
+    def walk(self): return ast.walk(self.value)
+    @property
+    def value_kind_name(self): return type(self.value).__name__
+    def compact_value(self): return CompactValueExpression.project(self.value)
+@dataclass(frozen=True)
+class NoStatementValue(StatementValue):
+    statement: ValuedStatement
+    def sort_into(self, key, supplied, bare): return (bare.append((key, self)), None)[1]
+    def answer(self, question): return question.bare(self)
+    def walk(self): return ()
+    value_kind_name = ConstantProperty[str]('None')
+    def compact_value(self): return UnassignedValueExpression()
 
 @dataclass(frozen=True)
 class StatementValues(Generic[KeyT]):

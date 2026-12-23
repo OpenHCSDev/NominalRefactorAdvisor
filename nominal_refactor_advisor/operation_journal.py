@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import fcntl
 import hashlib
 import json
@@ -19,7 +18,7 @@ from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ProcessIdentit
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_envelope import ActivatedCorpus, HeavyAnswer, HeavyRequest, SubmittedInputReceipt, code_identity
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
-from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost, repository_of
+from nominal_refactor_advisor.heavy_run_memory_cost import repository_of, WorkloadMemoryCost
 from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, MemoryReservation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
@@ -36,7 +35,7 @@ class OriginalCapacity:
     @classmethod
     def observed(cls, request: HeavyRequest, record: ExecutionRecord, endpoint_owner: ProcessIdentity | None) -> OriginalCapacity:
         if record.subject_id != request.operation.hex: raise ValueError('The capacity observer received another operation identity')
-        return cls(repository=(repository := repository_of(request.resource_directory)), minimum_forecast_kib=HeavyJobMemoryCost.at(repository).forecast_kib(0), host_budget_kib=request.admission_lane.budget_kib(HostMemory.read()), reservations=HostMemoryReservations.here().snapshot(), endpoint_owner=endpoint_owner, execution=record)
+        return cls(repository=(repository := repository_of(request.resource_directory)), minimum_forecast_kib=WorkloadMemoryCost.at(repository).forecast_kib(0), host_budget_kib=request.admission_lane.budget_kib(HostMemory.read()), reservations=HostMemoryReservations.here().snapshot(), endpoint_owner=endpoint_owner, execution=record)
 
 @dataclass(frozen=True)
 class RunReceipt:
@@ -68,8 +67,13 @@ class RunReceipt:
     def summary(self) -> dict[str, object]:
         return {'state': type(self).__name__, 'outcome': 'UNKNOWN', 'request_source': self.request.source(), 'execution_reaped': self.execution_reaped, 'consumer_roots': tuple((str(root) for root in self.inputs.roots)), 'consumer_module_count': self.inputs.module_count, 'consumer_source_bytes': self.inputs.source_bytes}
     def answer(self) -> HeavyAnswer: raise RuntimeError(f'Operation {self.request.operation.hex} has no recorded terminal exit; its outcome remains UNKNOWN and must not be replayed')
-NoRemoteWork = declare_member('NoRemoteWork', (RunReceipt,), cancel=lambda self, cancel, cancel_local=None: self, after_local_cancellation=lambda self, acknowledged: self, local_cancelled=lambda self: self)
-LocalAdmissionPending = declare_member('LocalAdmissionPending', (RunReceipt,), local_interrupted=lambda self, interruption: self.local_cancelled(), local_cancelled=lambda self: CancelledBeforeAdmission(self.request, self.inputs))
+class NoRemoteWork(RunReceipt):
+    def cancel(self, cancel, cancel_local=None): return self
+    def after_local_cancellation(self, acknowledged): return self
+    def local_cancelled(self): return self
+class LocalAdmissionPending(RunReceipt):
+    def local_interrupted(self, interruption): return self.local_cancelled()
+    def local_cancelled(self): return CancelledBeforeAdmission(self.request, self.inputs)
 
 @dataclass(frozen=True)
 class LocalProcessRun(RunReceipt):
@@ -80,10 +84,19 @@ class LocalProcessRun(RunReceipt):
     def summary(self) -> dict[str, object]:
         base = super().summary()
         return base if self.owner is None else {**base, 'local_pid': self.owner.pid}
-PreparedRun = declare_record('PreparedRun', _bases=(LocalAdmissionPending,), namespace={'submitted': lambda self: SubmittedRun(self.request, self.inputs), 'local_waiting': lambda self, owner=None: LocalWaitingRun(self.request, self.inputs, owner=owner)})
-LocalWaitingRun = declare_record('LocalWaitingRun', _bases=(LocalProcessRun, LocalAdmissionPending), namespace={'local_started': lambda self, owner=None: LocalRunningRun(self.request, self.inputs, owner=owner if owner is not None else self.owner)})
-LocalRunningRun = declare_record('LocalRunningRun', _bases=(LocalProcessRun,), namespace={'local_interrupted': lambda self, interruption: LocalInterruptedRun(self.request, self.inputs, owner=self.owner, interruption=interruption), 'local_cancelled': lambda self: LocalCancelledRun(self.request, self.inputs)})
-SubmittedRun = declare_record('SubmittedRun', _bases=(RunReceipt,))
+@dataclass(frozen=True)
+class PreparedRun(LocalAdmissionPending):
+    def submitted(self): return SubmittedRun(self.request, self.inputs)
+    def local_waiting(self, owner=None): return LocalWaitingRun(self.request, self.inputs, owner=owner)
+@dataclass(frozen=True)
+class LocalWaitingRun(LocalProcessRun, LocalAdmissionPending):
+    def local_started(self, owner=None): return LocalRunningRun(self.request, self.inputs, owner=owner if owner is not None else self.owner)
+@dataclass(frozen=True)
+class LocalRunningRun(LocalProcessRun):
+    def local_interrupted(self, interruption): return LocalInterruptedRun(self.request, self.inputs, owner=self.owner, interruption=interruption)
+    def local_cancelled(self): return LocalCancelledRun(self.request, self.inputs)
+@dataclass(frozen=True)
+class SubmittedRun(RunReceipt): pass
 
 class AdmittedExecution(RunReceipt, ABC):
     @abstractmethod
@@ -113,7 +126,8 @@ class AdmittedRun(SubmittedRun, AdmittedExecution):
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity: return read(self.execution_id)
     def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt: return cancel(self.execution_id)
     def summary(self) -> dict[str, object]: return {**super().summary(), 'execution_id': self.execution_id, 'progress': self.progress.summary()}
-AnsweredRun = declare_member('AnsweredRun', (RunReceipt,), wait_for_terminal=lambda self, wait: None)
+class AnsweredRun(RunReceipt):
+    def wait_for_terminal(self, wait): return None
 
 @dataclass(frozen=True)
 class TerminalRun(AnsweredRun, AdmittedExecution):
@@ -130,7 +144,10 @@ class TerminalRun(AnsweredRun, AdmittedExecution):
     def interrupted_outcome(self) -> HeavyOutcome: return HeavyOutcome.from_record(self, self.record)
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity: return OriginalCapacity.observed(self.request, self.record, None)
     def answer(self) -> HeavyAnswer: return HeavyAnswer.of(self.record)
-ReapedRun = declare_member('ReapedRun', (NoRemoteWork, TerminalRun), execution_reaped=ConstantProperty[bool](True), reaping_description=lambda self: 'reaped', require_reaped=lambda self: None)
+class ReapedRun(NoRemoteWork, TerminalRun):
+    execution_reaped = ConstantProperty[bool](True)
+    def reaping_description(self): return 'reaped'
+    def require_reaped(self): return None
 
 @dataclass(frozen=True)
 class LocalCancelledRun(AnsweredRun, NoRemoteWork):
@@ -165,7 +182,17 @@ def _recorded_link_target(path: Path) -> Path:
     try: return Path(os.readlink(path))
     except OSError: return path
 
-RecordedRuntime = declare_member('RecordedRuntime', (ABC,), needs_reexec=abstractmethod(lambda self: None), run_recovery_subprocess=abstractmethod(lambda self, module_name, entry_name, arguments: None), render_summary=abstractmethod(lambda self, journal, operation: None), render_completed_summary=abstractmethod(lambda self, journal, operation, observed: None), metadata_fields=abstractmethod(lambda self: None))
+class RecordedRuntime(ABC):
+    @abstractmethod
+    def needs_reexec(self): return None
+    @abstractmethod
+    def run_recovery_subprocess(self, module_name, entry_name, arguments): return None
+    @abstractmethod
+    def render_summary(self, journal, operation): return None
+    @abstractmethod
+    def render_completed_summary(self, journal, operation, observed): return None
+    @abstractmethod
+    def metadata_fields(self): return None
 
 @dataclass(frozen=True)
 class LiveRecordedRuntime(RecordedRuntime):
@@ -314,9 +341,18 @@ class InterruptedOutcome(HeavyOutcome):
     def result(self, own: Callable[[], int]) -> int:
         print(f'nra: {self.message()}', file=sys.stderr, flush=True)
         return self.exit_code
-ServerCancelled = declare_record('ServerCancelled', [('receipt', 'RunReceipt')], _bases=(InterruptedOutcome,), namespace={'message': lambda self: f'operation {self.receipt.request.operation.hex} cancelled; {self.receipt.reaping_description()}'})
-WaitInterrupted = declare_record('WaitInterrupted', [('request', 'HeavyRequest')], _bases=(InterruptedOutcome,), namespace={'message': lambda self: f'wait interrupted; original operation {self.request.operation.hex} has no retained terminal result; keep inputs unchanged and recover with nra operation {self.request.operation.hex}'})
-ServerAnswered = declare_record('ServerAnswered', [('answer', 'HeavyAnswer')], _bases=(HeavyOutcome,), namespace={'result': lambda self, own: self.answer.replay()})
+@dataclass(frozen=True)
+class ServerCancelled(InterruptedOutcome):
+    receipt: RunReceipt
+    def message(self): return f'operation {self.receipt.request.operation.hex} cancelled; {self.receipt.reaping_description()}'
+@dataclass(frozen=True)
+class WaitInterrupted(InterruptedOutcome):
+    request: HeavyRequest
+    def message(self): return f'wait interrupted; original operation {self.request.operation.hex} has no retained terminal result; keep inputs unchanged and recover with nra operation {self.request.operation.hex}'
+@dataclass(frozen=True)
+class ServerAnswered(HeavyOutcome):
+    answer: HeavyAnswer
+    def result(self, own): return self.answer.replay()
 
 def _sha256_text(text: str) -> str: return hashlib.sha256(text.encode('utf-8')).hexdigest()
 

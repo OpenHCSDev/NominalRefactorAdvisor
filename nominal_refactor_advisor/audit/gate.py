@@ -8,7 +8,6 @@ the sites of every grown measure.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
 import ast
 import dataclasses
@@ -27,7 +26,7 @@ from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import Path
 from metaclass_registry.mro_dispatch import MroDispatch, handles
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_object, json_report_property, JsonMappingKey, JsonReportValueProjection
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, NominalProof, UnprovedIdentity
@@ -43,8 +42,12 @@ class Side(Family, ABC, root=True, affix='Side'):
     @classmethod
     def sides(cls) -> tuple[type[Side], ...]: return cls.members()
 
-BaseSide = declare_member('BaseSide', (Side,), ref=staticmethod(lambda base, head: base))
-HeadSide = declare_member('HeadSide', (Side,), ref=staticmethod(lambda base, head: head))
+class BaseSide(Side):
+    @staticmethod
+    def ref(base, head): return base
+class HeadSide(Side):
+    @staticmethod
+    def ref(base, head): return head
 P = typing_extensions.TypeVar('P', bound=Project, contravariant=True, default=Project)
 
 """The project a measure reads. A measure of any project measures a narrower one too, so a
@@ -201,7 +204,11 @@ class CountedSource(Compared):
         before, after = SyntaxPasses.combine(results, repo, base, head, changed, root)
         return ({key: value for key, value in before.items() if cls.owns(key)}, {key: value for key, value in after.items() if cls.owns(key)})
 
-Site = declare_record('Site', [('path', 'str'), ('line', 'int')], _bases=(DataclassJsonReport,), namespace={'text': lambda self: f'{self.path}:{self.line}'})
+@dataclass(frozen=True)
+class Site(DataclassJsonReport):
+    path: str
+    line: int
+    def text(self): return f'{self.path}:{self.line}'
 
 class LocatedSource(CountedSource):
     @classmethod
@@ -251,9 +258,13 @@ class PerFileMeasure(CountedSource):
         identities = sorted(base.keys() | head.keys(), key=lambda identity: identity.text)
         return ({key: base.get(key, 0) for key in identities}, {key: head.get(key, 0) for key in identities})
 
-PerFileModuleMeasure = declare_member('PerFileModuleMeasure', (PerFileMeasure, WholeModule), count=classmethod(lambda cls, repo, source, filename: cls.module_occurrences(cls.tree(source, filename)) if cls.admits(repo, filename) else 0))
-OncePerSite = declare_member('OncePerSite', occurrences=staticmethod(lambda node: 1))
-PerFileOccurrenceMeasure = declare_member('PerFileOccurrenceMeasure', (PerFileMeasure, OccurrenceMeasure))
+class PerFileModuleMeasure(PerFileMeasure, WholeModule):
+    @classmethod
+    def count(cls, repo, source, filename): return cls.module_occurrences(cls.tree(source, filename)) if cls.admits(repo, filename) else 0
+class OncePerSite:
+    @staticmethod
+    def occurrences(node): return 1
+class PerFileOccurrenceMeasure(PerFileMeasure, OccurrenceMeasure): pass
 
 class SyntaxPasses(InventoryReading[dict[type[CountedSource], int]]):
     @staticmethod
@@ -274,8 +285,12 @@ class SyntaxPasses(InventoryReading[dict[type[CountedSource], int]]):
         for side, read in results: readings[side].update(read)
         return PerFileMeasure.align(*(cls.measured(repo, side.ref(base, head), base, head, dict(sorted(readings[side].items())), root) for side in Side.sides()))
 
-NonBlockingCompared = declare_member('NonBlockingCompared', (Compared,), blocks=classmethod(lambda cls, delta: False))
-Advisory = declare_member('Advisory', (NonBlockingCompared,), grew=classmethod(lambda cls, key, grown: key.warning(f'{cls.__name__} +{grown} (warns, never blocks)')))
+class NonBlockingCompared(Compared):
+    @classmethod
+    def blocks(cls, delta): return False
+class Advisory(NonBlockingCompared):
+    @classmethod
+    def grew(cls, key, grown): return key.warning(f'{cls.__name__} +{grown} (warns, never blocks)')
 
 @dataclass(frozen=True, eq=False)
 class DeclaredClass:
@@ -309,7 +324,12 @@ class DeclaredClass:
         binding = DecoratorBinding.named('.'.join(held.module.module), held.node.name, self.module).seen_from(self.module, self.node)
         return tuple((name for name, statement in self.fields.items() if name not in base.fields and binding.marks(statement.annotation)))
 
-Move = declare_record('Move', [('left', 'DeclaredClass | DeclaredDefinition'), ('gave', 'tuple[ast.AST, ...]'), ('reached', 'DeclaredClass | DeclaredDefinition'), ('took', 'tuple[ast.AST, ...]')])
+@dataclass(frozen=True)
+class Move:
+    left: DeclaredClass | DeclaredDefinition
+    gave: tuple[ast.AST, ...]
+    reached: DeclaredClass | DeclaredDefinition
+    took: tuple[ast.AST, ...]
 
 @dataclass(frozen=True)
 class DeclaredDefinition:
@@ -317,7 +337,7 @@ class DeclaredDefinition:
     node: ast.FunctionDef | ast.AsyncFunctionDef
     @classmethod
     def every(cls, module: ModuleScope) -> dict[str, DeclaredDefinition]:
-        found = list(FunctionDefinition.within(ast.walk(module.tree)))
+        found = list(ast_within(ast.walk(module.tree), FunctionDefinition))
         opened = Counter((module.scope(node) for node in found))
         return {module.scope(node): cls(module, node) for node in found if opened[module.scope(node)] == 1}
     @cached_property
@@ -329,7 +349,18 @@ class DeclaredDefinition:
     @cached_property
     def shapes(self) -> Counter[str]: return Counter((ast.dump(part) for part in self.parts))
 
-ChangedModules = declare_record('ChangedModules', [('sources', 'tuple[ChangedSource, ...]'), ('left', 'tuple[ChangedSource, ...]')], eq=False, namespace={'heads': cached_property(lambda self: {source.path: DeclaredClass.top(source.head) for source in self.sources}), 'bases': cached_property(lambda self: {source.path: DeclaredClass.top(source.base) for source in (*self.left, *self.sources)}), 'kept': cached_property(lambda self: tuple(((self.bases[path][name], classes[name]) for path, classes in self.heads.items() for name in sorted(self.bases[path].keys() & classes.keys())))), 'moves': cached_property(lambda self: tuple((move for member in ProvedMove.members() for move in member.moves(self))))})
+@dataclass(frozen=True, eq=False)
+class ChangedModules:
+    sources: tuple[ChangedSource, ...]
+    left: tuple[ChangedSource, ...]
+    @cached_property
+    def heads(self): return {source.path: DeclaredClass.top(source.head) for source in self.sources}
+    @cached_property
+    def bases(self): return {source.path: DeclaredClass.top(source.base) for source in (*self.left, *self.sources)}
+    @cached_property
+    def kept(self): return tuple(((self.bases[path][name], classes[name]) for path, classes in self.heads.items() for name in sorted(self.bases[path].keys() & classes.keys())))
+    @cached_property
+    def moves(self): return tuple((move for member in ProvedMove.members() for move in member.moves(self)))
 
 class ProvedMove(Family, ABC, root=True, affix='Move'):
     @classmethod
@@ -478,7 +509,20 @@ class CleanChangedLines(NonBlockingCompared, OccurrenceMeasure):
             sites.extend([min(source.lines.intersection(lines), default=lines.start)] * (arrived - moved - carried))
         return sites
 
-Comparison = declare_record('Comparison', [('root', 'str'), ('base_revision', 'str'), ('head_revision', 'str'), ('paths', 'tuple[str, ...]'), ('base', 'dict[MeasureCount, int]'), ('head', 'dict[MeasureCount, int]'), ('introduced', 'dict[FileCount, list[int]]'), ('found', 'dict[MeasureCount, list[Site]]')], _bases=(DataclassJsonReport,), namespace={'delta': json_report_property()(lambda self: {name: value - self.base[name] for name, value in self.head.items()}), 'missing': json_report_property()(lambda self: sorted((key for measure in Compared.members() for key in measure.missing(self.head, self.introduced)))), 'failed': property(lambda self: any((measure.blocks(self.delta) for measure in Compared.members())) or any(self.introduced.values()) or bool(self.missing))})
+@dataclass(frozen=True)
+class Comparison(DataclassJsonReport):
+    root: str
+    base_revision: str
+    head_revision: str
+    paths: tuple[str, ...]
+    base: dict[MeasureCount, int]
+    head: dict[MeasureCount, int]
+    introduced: dict[FileCount, list[int]]
+    found: dict[MeasureCount, list[Site]]
+    delta = json_report_property()(lambda self: {name: value - self.base[name] for name, value in self.head.items()})
+    missing = json_report_property()(lambda self: sorted((key for measure in Compared.members() for key in measure.missing(self.head, self.introduced))))
+    @property
+    def failed(self): return any((measure.blocks(self.delta) for measure in Compared.members())) or any(self.introduced.values()) or bool(self.missing)
 
 def compare(repo: Project, base: str, head: str, root: str, workers: int, measured: tuple[type[Compared], ...]) -> Comparison:
     if (source_root := Path(root)).is_absolute() or '..' in source_root.parts or (not source_root.parts): raise ValueError('--root must be a repository-relative source directory')

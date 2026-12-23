@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_public_exports
 from nominal_refactor_advisor.module_path_record import ModulePathRecord
@@ -13,46 +12,8 @@ from nominal_refactor_advisor.observation_graph import ObservationKind, Structur
 from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
-from typing import Any, ClassVar, Generic, TypeVar, cast
+from typing import Any, ClassVar, cast
 
-ConstructorValueT = TypeVar('ConstructorValueT')
-ConstructedRecordT = TypeVar('ConstructedRecordT')
-ConstructorParameterField = declare_record('ConstructorParameterField', [('field_name', 'str'), ('parameter_name', 'str | None', None)], namespace={'source_name': property(lambda self: self.parameter_name or self.field_name), 'from_assignment': classmethod(lambda cls, *, field_name, parameter_names, value_references: cls(field_name) if field_name in parameter_names else next((cls(field_name, parameter_name) for parameter_name in parameter_names if parameter_name in value_references), None))})
-ConstructorDerivedField = declare_record('ConstructorDerivedField', [('field_name', 'str'), ('resolver', 'Callable[[Mapping[str, ConstructorValueT]], ConstructorValueT]')], _bases=(Generic[ConstructorValueT],))
-ConstructorConstant = declare_record('ConstructorConstant', [('field_name', 'str'), ('value', 'ConstructorValueT')], _bases=(Generic[ConstructorValueT],))
-@dataclass(frozen=True)
-class ConstructorVariantSpec(Generic[ConstructorValueT]):
-    method_name: str
-    parameters: tuple[str, ...]
-    parameter_fields: tuple[ConstructorParameterField | str, ...] = ()
-    derived_fields: tuple[ConstructorDerivedField[ConstructorValueT], ...] = ()
-    constants: tuple[ConstructorConstant[ConstructorValueT], ...] = ()
-    @property
-    def projected_parameter_fields(self) -> tuple[ConstructorParameterField, ...]: return tuple((ConstructorParameterField(field) if isinstance(field, str) else field for field in self.parameter_fields or self.parameters))
-    def derived_method(self) -> classmethod:
-        def method(cls: type[ConstructedRecordT], *args: ConstructorValueT, **kwargs: ConstructorValueT) -> ConstructedRecordT:
-            method_name, parameter_names = (self.method_name, self.parameters)
-            if len(args) > len(parameter_names): raise TypeError(f'{method_name} received too many positional arguments')
-            bound: dict[str, ConstructorValueT] = dict(zip(parameter_names, args, strict=False))
-            if (unexpected := (set(kwargs) - set(parameter_names))):
-                names = ', '.join(sorted(unexpected))
-                raise TypeError(f'{method_name} received unexpected arguments: {names}')
-            if (duplicate := (set(bound) & set(kwargs))):
-                names = ', '.join(sorted(duplicate))
-                raise TypeError(f'{method_name} received duplicate arguments: {names}')
-            bound.update(kwargs)
-            if (missing := tuple((name for name in parameter_names if name not in bound))):
-                names = ', '.join(missing)
-                raise TypeError(f'{method_name} missing required arguments: {names}')
-            bound = bound
-            field_values = {field.field_name: bound[field.source_name] for field in self.projected_parameter_fields}
-            field_values.update({field.field_name: field.resolver(bound) for field in self.derived_fields})
-            field_values.update({constant.field_name: constant.value for constant in self.constants})
-            return cls(**field_values)
-        method.__name__ = self.method_name
-        method.__qualname__ = self.method_name
-        return classmethod(method)
-ConstructorVariantCatalog = declare_record('ConstructorVariantCatalog', [('variants', 'tuple[ConstructorVariantSpec[ConstructorValueT], ...]')], _bases=(Generic[ConstructorValueT],), namespace={'derived_methods': lambda self: tuple((variant.derived_method() for variant in self.variants))})
 class LiteralKind(AttributedStrEnum):
     literal_type: type[str] | type[int]
     STRING = ('string', str)
@@ -93,16 +54,24 @@ class StructuralObservationTemplate(StructuralObservationCarrier):
         return StructuralObservation(file_path=self.file_path, owner_symbol=self.owner_symbol, nominal_witness=self.nominal_witness, line=self.observation_line, observation_kind=self.observation_kind, execution_level=self.observation_execution_level, observed_name=self.observed_name, fiber_key=self.fiber_key)
     @property
     def source_location(self) -> SourceLocation: return SourceLocation(self.file_path, self.observation_line, self.owner_symbol)
-ExecutionLevelObservationMixin = declare_member('ExecutionLevelObservationMixin', (ABC,), _annotations={'execution_level': 'StructuralExecutionLevel'}, observation_execution_level=AliasProperty[StructuralExecutionLevel]('execution_level'))
-StaticExecutionLevelMixin = declare_member('StaticExecutionLevelMixin', (ABC,), _annotations={'OBSERVATION_EXECUTION_LEVEL': 'ClassVar[StructuralExecutionLevel]'}, observation_execution_level=property(lambda self: type(self).OBSERVATION_EXECUTION_LEVEL))
-FunctionBodyExecutionMixin = declare_member('FunctionBodyExecutionMixin', (StaticExecutionLevelMixin,), OBSERVATION_EXECUTION_LEVEL=StructuralExecutionLevel.FUNCTION_BODY)
-LineObservationMixin = declare_member('LineObservationMixin', (ABC,), _annotations={'line': 'int'}, observation_line=AliasProperty[int]('line'))
-LinenoObservationMixin = declare_member('LinenoObservationMixin', (ABC,), _annotations={'lineno': 'int'}, observation_line=AliasProperty[int]('lineno'))
-SymbolOwnerMixin = declare_member('SymbolOwnerMixin', (ABC,), _annotations={'symbol': 'str'}, owner_symbol=property(lambda self: cast(Any, self).symbol))
-LineSymbolObservationMixin = declare_member('LineSymbolObservationMixin', (LineObservationMixin, SymbolOwnerMixin), _annotations={'file_path': 'str'}, nominal_witness=property(lambda self: cast(Any, self).symbol))
-LinenoSymbolObservationMixin = declare_member('LinenoSymbolObservationMixin', (LinenoObservationMixin, SymbolOwnerMixin), _annotations={'file_path': 'str'})
+class LineSymbolObservationMixin(ABC):
+    file_path: str
+    line: int
+    symbol: str
+    observation_line = AliasProperty[int]('line')
+    @property
+    def owner_symbol(self): return cast(Any, self).symbol
+    @property
+    def nominal_witness(self): return cast(Any, self).symbol
+class LinenoSymbolObservationMixin(ABC):
+    file_path: str
+    lineno: int
+    symbol: str
+    observation_line = AliasProperty[int]('lineno')
+    @property
+    def owner_symbol(self): return cast(Any, self).symbol
 @dataclass(frozen=True)
-class BuilderCallShape(FunctionBodyExecutionMixin, LinenoSymbolObservationMixin, StructuralObservationTemplate):
+class BuilderCallShape(LinenoSymbolObservationMixin, StructuralObservationTemplate):
     class_name: str | None
     function_name: str | None
     lineno: int
@@ -115,6 +84,8 @@ class BuilderCallShape(FunctionBodyExecutionMixin, LinenoSymbolObservationMixin,
     OBSERVATION_KIND: ClassVar[ObservationKind] = ObservationKind.BUILDER_CALL
     observed_name: ClassVar[AliasProperty[str]] = AliasProperty('callee_name')
     @property
+    def observation_execution_level(self) -> StructuralExecutionLevel: return StructuralExecutionLevel.FUNCTION_BODY
+    @property
     def owner_prefix(self) -> str:
         owner = self.function_name or '<module>'
         return f'{self.class_name}.{owner}' if self.class_name else owner
@@ -126,30 +97,99 @@ class BuilderCallShape(FunctionBodyExecutionMixin, LinenoSymbolObservationMixin,
     def is_nominal_owner_projection(self) -> bool: return self.class_name == self.callee_name
     @property
     def fiber_key(self) -> str: return f'{self.callee_name}:{self.field_names}:{self.value_fingerprint}'
-FieldObservation = declare_record('FieldObservation', [('class_name', 'str'), ('field_name', 'str'), ('lineno', 'int'), ('execution_level', 'StructuralExecutionLevel'), ('origin_kind', 'FieldOriginKind'), ('is_dataclass_family', 'bool'), ('value_fingerprint', 'str | None', None), ('annotation_text', 'str | None', None), ('annotation_fingerprint', 'str | None', None), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('field_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('field_name')), ('nominal_witness', 'ClassVar[AliasProperty[str]]', AliasProperty('class_name'))], _bases=(ExecutionLevelObservationMixin, LinenoObservationMixin, SymbolOwnerMixin, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.FIELD, 'symbol': property(lambda self: f'{self.class_name}.{self.field_name}')})
-LiteralDispatchObservation = declare_record('LiteralDispatchObservation', [('line', 'int'), ('symbol', 'str'), ('axis_fingerprint', 'str'), ('literal_cases', 'tuple[str, ...]'), ('literal_kind', 'LiteralKind'), ('execution_level', 'StructuralExecutionLevel'), ('branch_lines', 'tuple[int, ...]', ()), ('scope_owner', 'str | None', None), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('dispatch_axis_expression'))], _bases=(ExecutionLevelObservationMixin, LineObservationMixin, SymbolOwnerMixin, DispatchAxisExpression, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.LITERAL_DISPATCH, 'nominal_witness': property(lambda self: self.scope_owner or self.symbol), 'fiber_key': property(lambda self: f'{self.literal_kind}:{self.axis_fingerprint}')})
-SentinelTypeObservation = declare_record('SentinelTypeObservation', [('line', 'int'), ('symbol', 'str'), ('sentinel_name', 'str'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('sentinel_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('sentinel_name'))], _bases=(StaticExecutionLevelMixin, LineSymbolObservationMixin, StructuralObservationTemplate), namespace={'OBSERVATION_EXECUTION_LEVEL': StructuralExecutionLevel.MODULE_BODY, 'OBSERVATION_KIND': ObservationKind.SENTINEL_TYPE})
-DynamicMethodInjectionObservation = declare_record('DynamicMethodInjectionObservation', [('line', 'int'), ('symbol', 'str'), ('mutator_name', 'str'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('mutator_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('mutator_name'))], _bases=(FunctionBodyExecutionMixin, LineSymbolObservationMixin, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.DYNAMIC_METHOD_INJECTION})
-ModuleExpressionShape = declare_record('ModuleExpressionShape', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('expression_key', 'str'), ('expression_text', 'str')], _bases=(LinenoSymbolObservationMixin,))
-RestatingSite = declare_record('RestatingSite', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('group', 'str'), ('detail', 'tuple[str, ...]')], _bases=(LinenoSymbolObservationMixin,), namespace={'location': property(lambda self: SourceLocation(self.file_path, self.lineno, self.symbol))})
+@dataclass(frozen=True)
+class FieldObservation(LinenoSymbolObservationMixin, StructuralObservationTemplate):
+    class_name: str
+    field_name: str
+    lineno: int
+    execution_level: StructuralExecutionLevel
+    origin_kind: FieldOriginKind
+    is_dataclass_family: bool
+    value_fingerprint: str | None = None
+    annotation_text: str | None = None
+    annotation_fingerprint: str | None = None
+    observation_execution_level = AliasProperty[StructuralExecutionLevel]('execution_level')
+    observed_name: ClassVar[AliasProperty[str]] = AliasProperty('field_name')
+    fiber_key: ClassVar[AliasProperty[str]] = AliasProperty('field_name')
+    nominal_witness: ClassVar[AliasProperty[str]] = AliasProperty('class_name')
+    OBSERVATION_KIND = ObservationKind.FIELD
+    @property
+    def symbol(self): return f'{self.class_name}.{self.field_name}'
+@dataclass(frozen=True)
+class LiteralDispatchObservation(LineSymbolObservationMixin, DispatchAxisExpression, StructuralObservationTemplate):
+    line: int
+    symbol: str
+    axis_fingerprint: str
+    literal_cases: tuple[str, ...]
+    literal_kind: LiteralKind
+    execution_level: StructuralExecutionLevel
+    branch_lines: tuple[int, ...] = ()
+    scope_owner: str | None = None
+    observation_execution_level = AliasProperty[StructuralExecutionLevel]('execution_level')
+    observed_name: ClassVar[AliasProperty[str]] = AliasProperty('dispatch_axis_expression')
+    OBSERVATION_KIND = ObservationKind.LITERAL_DISPATCH
+    @property
+    def nominal_witness(self): return self.scope_owner or self.symbol
+    @property
+    def fiber_key(self): return f'{self.literal_kind}:{self.axis_fingerprint}'
+@dataclass(frozen=True)
+class SentinelTypeObservation(LineSymbolObservationMixin, StructuralObservationTemplate):
+    line: int
+    symbol: str
+    sentinel_name: str
+    observed_name: ClassVar[AliasProperty[str]] = AliasProperty('sentinel_name')
+    fiber_key: ClassVar[AliasProperty[str]] = AliasProperty('sentinel_name')
+    OBSERVATION_EXECUTION_LEVEL = StructuralExecutionLevel.MODULE_BODY
+    OBSERVATION_KIND = ObservationKind.SENTINEL_TYPE
+    @property
+    def observation_execution_level(self) -> StructuralExecutionLevel: return StructuralExecutionLevel.MODULE_BODY
+@dataclass(frozen=True)
+class DynamicMethodInjectionObservation(LineSymbolObservationMixin, StructuralObservationTemplate):
+    line: int
+    symbol: str
+    mutator_name: str
+    observed_name: ClassVar[AliasProperty[str]] = AliasProperty('mutator_name')
+    fiber_key: ClassVar[AliasProperty[str]] = AliasProperty('mutator_name')
+    OBSERVATION_KIND = ObservationKind.DYNAMIC_METHOD_INJECTION
+    @property
+    def observation_execution_level(self) -> StructuralExecutionLevel: return StructuralExecutionLevel.FUNCTION_BODY
+@dataclass(frozen=True)
+class ModuleExpressionShape(LinenoSymbolObservationMixin):
+    file_path: str
+    lineno: int
+    symbol: str
+    expression_key: str
+    expression_text: str
+@dataclass(frozen=True)
+class RestatingSite(LinenoSymbolObservationMixin):
+    file_path: str
+    lineno: int
+    symbol: str
+    group: str
+    detail: tuple[str, ...]
+    @property
+    def location(self): return SourceLocation(self.file_path, self.lineno, self.symbol)
 class DetailNamedSite:
     detail: tuple[str, ...]
     @property
     def name(self) -> str: return self.detail[0]
-SubjectReading = declare_record('SubjectReading', namespace={'restated': lambda self, names, scope: names, 'or_imported_alias': lambda self, alias_name: self if alias_name is None else ImportedTypeAliasSubject(alias_name)})
-_NonRestatingSubject = declare_record('_NonRestatingSubject', _bases=(SubjectReading,), namespace={'restated': lambda self, names, scope: ()})
 @dataclass(frozen=True)
-class AssertedSubject(_NonRestatingSubject):
+class SubjectReading:
+    def restated(self, names, scope): return names
+    def or_imported_alias(self, alias_name): return self if alias_name is None else ImportedTypeAliasSubject(alias_name)
+@dataclass(frozen=True)
+class _NonRestatingSubject(SubjectReading):
+    def restated(self, names, scope): return ()
+@dataclass(frozen=True)
+class NoBranchSubject(_NonRestatingSubject):
     @staticmethod
     def asserts(ancestors: Sequence[ast.AST]) -> bool:
         for position in range(len(ancestors) - 1, -1, -1):
             if isinstance((statement := ancestors[position]), ast.stmt): return isinstance(statement, ast.Assert) and position + 1 < len(ancestors) and (ancestors[position + 1] is statement.test)
         return False
-@dataclass(frozen=True)
-class NoBranchSubject(AssertedSubject):
     @staticmethod
     def holds(ancestors: Sequence[ast.AST]) -> bool:
-        if AssertedSubject.asserts(ancestors): return True
+        if NoBranchSubject.asserts(ancestors): return True
         for position in range(len(ancestors) - 2, -1, -1):
             holder, held = (ancestors[position], ancestors[position + 1])
             match holder:
@@ -186,15 +226,40 @@ class ForeignSubject(_NonRestatingSubject):
                             case ast.Call(func=ast.Name(id='isinstance'), args=[first, ast.Name(id='type')]) if ast.dump(first) == tested: return True
                 case _: return False
         return False
-ForeignUnionSubject = declare_record('ForeignUnionSubject', [('members', 'tuple[str, ...]')], _bases=(ForeignSubject,), namespace={'restated': lambda self, names, scope: () if scope.union_has_foreign_member(self.members) else names})
-ForeignObjectProducerSubject = declare_record('ForeignObjectProducerSubject', _bases=(ForeignUnionSubject,))
-ImportedTypeAliasSubject = declare_record('ImportedTypeAliasSubject', [('alias_name', 'str')], _bases=(ForeignSubject,), namespace={'restated': lambda self, names, scope: () if (expanded := scope.expanded_union_members(self.alias_name)) is not None and scope.union_has_foreign_member(expanded) else names})
-DecodedOwnedClassSubject = declare_record('DecodedOwnedClassSubject', [('decoded', 'tuple[str, ...]')], _bases=(ForeignSubject,), namespace={'restated': lambda self, names, scope: tuple((name for name in names if name not in self.decoded))})
-BinaryOperandSubject = declare_record('BinaryOperandSubject', _bases=(DecodedOwnedClassSubject,))
-OwnClassBoundaryCoercerSubject = declare_record('OwnClassBoundaryCoercerSubject', _bases=(DecodedOwnedClassSubject,))
-TypeTestShape = declare_record('TypeTestShape', [('reading', 'SubjectReading', SubjectReading())], _bases=(RestatingSite,), namespace={'type_names': AliasProperty[tuple[str, ...]]('detail'), 'subject': AliasProperty[str]('group'), 'owners': property(lambda self: frozenset((name.rpartition('.')[0] for name in self.type_names))), 'declared_type_names': lambda self, scope: tuple((name for name in self.type_names if scope.declares_class(name))), 'own_type_names': lambda self, scope: self.reading.restated(self.declared_type_names(scope), scope), 'spelled_type_names': lambda self, scope: (), 'is_foreign_to': lambda self, scanned_module_names: not self.declared_type_names(scanned_module_names if isinstance(scanned_module_names, DeclaredClassScope) else DeclaredClassScope(tuple(scanned_module_names)))})
-ClassIdentityTestShape = declare_record('ClassIdentityTestShape', _bases=(TypeTestShape,), namespace={'declared_type_names': lambda self, scope: tuple((name for name in self.type_names if name in scope.family_class_symbols)), 'is_foreign_to': lambda self, scanned_module_names: False})
-DeclaredNameTestShape = declare_record('DeclaredNameTestShape', _bases=(ClassIdentityTestShape,), namespace={'spelled_type_names': lambda self, scope: self.declared_type_names(scope)})
+@dataclass(frozen=True)
+class ForeignUnionSubject(ForeignSubject):
+    members: tuple[str, ...]
+    def restated(self, names, scope): return () if scope.union_has_foreign_member(self.members) else names
+@dataclass(frozen=True)
+class ForeignObjectProducerSubject(ForeignUnionSubject): pass
+@dataclass(frozen=True)
+class ImportedTypeAliasSubject(ForeignSubject):
+    alias_name: str
+    def restated(self, names, scope): return () if (expanded := scope.expanded_union_members(self.alias_name)) is not None and scope.union_has_foreign_member(expanded) else names
+@dataclass(frozen=True)
+class DecodedOwnedClassSubject(ForeignSubject):
+    decoded: tuple[str, ...]
+    def restated(self, names, scope): return tuple((name for name in names if name not in self.decoded))
+@dataclass(frozen=True)
+class BinaryOperandSubject(DecodedOwnedClassSubject): pass
+@dataclass(frozen=True)
+class OwnClassBoundaryCoercerSubject(DecodedOwnedClassSubject): pass
+@dataclass(frozen=True)
+class TypeTestShape(RestatingSite):
+    reading: SubjectReading = SubjectReading()
+    type_names = AliasProperty[tuple[str, ...]]('detail')
+    subject = AliasProperty[str]('group')
+    @property
+    def owners(self): return frozenset((name.rpartition('.')[0] for name in self.type_names))
+    def declared_type_names(self, scope): return tuple((name for name in self.type_names if scope.declares_class(name)))
+    def own_type_names(self, scope): return self.reading.restated(self.declared_type_names(scope), scope)
+    def spelled_type_names(self, scope): return ()
+    def is_foreign_to(self, scanned_module_names): return not self.declared_type_names(scanned_module_names if isinstance(scanned_module_names, DeclaredClassScope) else DeclaredClassScope(tuple(scanned_module_names)))
+@dataclass(frozen=True)
+class DeclaredNameTestShape(TypeTestShape):
+    def spelled_type_names(self, scope): return self.declared_type_names(scope)
+    def declared_type_names(self, scope): return tuple((name for name in self.type_names if name in scope.family_class_symbols))
+    def is_foreign_to(self, scanned_module_names): return False
 @dataclass(frozen=True)
 class DeclaredClassScope:
     module_names: tuple[str, ...]
@@ -236,12 +301,23 @@ class DeclaredClassScope:
     def declares_class(self, name: str) -> bool:
         owner, _, short = name.rpartition('.')
         return (True if not self.declared_class_symbols or name in self.declared_class_symbols else any((self.declares_class(member) for member in expanded)) if (expanded := self.expanded_union_members(name)) is not None else short in self._declared_class_simple_names) if owner in self._module_name_set else not self.declared_class_symbols or short in self._declared_class_simple_names if owner in self._module_prefixes else not self.declared_class_symbols or name in self.declared_class_symbols if self._inside_scanned_module(owner) else False
-TypeTestModule = declare_record('TypeTestModule', [('module_name', 'str'), ('sites', 'tuple[TypeTestShape, ...]')])
-ForeignFamilySiteShape = declare_record('ForeignFamilySiteShape', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('family', 'str')], _bases=(LinenoSymbolObservationMixin,))
+@dataclass(frozen=True)
+class TypeTestModule:
+    module_name: str
+    sites: tuple[TypeTestShape, ...]
+@dataclass(frozen=True)
+class ForeignFamilySiteShape(LinenoSymbolObservationMixin):
+    file_path: str
+    lineno: int
+    symbol: str
+    family: str
 @dataclass(frozen=True)
 class StaticProjectionSiteShape(ForeignFamilySiteShape):
     projector: str
-ForeignFamilySiteModule = declare_record('ForeignFamilySiteModule', [('module_name', 'str'), ('sites', 'tuple[ForeignFamilySiteShape, ...]')])
+@dataclass(frozen=True)
+class ForeignFamilySiteModule:
+    module_name: str
+    sites: tuple[ForeignFamilySiteShape, ...]
 @dataclass(frozen=True)
 class RegistrationShape:
     file_path: str
@@ -250,12 +326,19 @@ class RegistrationShape:
     registered_class: str
     key_fingerprint: str
     key_expression: str
-    constructors: ClassVar[ConstructorVariantCatalog] = ConstructorVariantCatalog((ConstructorVariantSpec('from_registration_call', ('parsed_module', 'node', 'registry_name', 'registered_class', 'key_fingerprint'), parameter_fields=('registry_name', 'registered_class', 'key_fingerprint'), derived_fields=(ConstructorDerivedField('file_path', lambda bound: bound['parsed_module'].file_path), ConstructorDerivedField('lineno', lambda bound: bound['node'].lineno), ConstructorDerivedField('key_expression', lambda bound: ast.unparse(bound['node'].args[1] if len(bound['node'].args) >= 2 else bound['node'].args[0])))), ConstructorVariantSpec('from_decorator', ('parsed_module', 'node', 'decorator', 'registry_name', 'key_fingerprint'), parameter_fields=('registry_name', 'key_fingerprint'), derived_fields=(ConstructorDerivedField('file_path', lambda bound: bound['parsed_module'].file_path), ConstructorDerivedField('lineno', lambda bound: bound['node'].lineno), ConstructorDerivedField('registered_class', lambda bound: bound['node'].name), ConstructorDerivedField('key_expression', lambda bound: ast.unparse(bound['decorator'].args[1] if len(bound['decorator'].args) >= 2 else ast.Constant(value=bound['node'].name))))), ConstructorVariantSpec('from_factory_decorator', ('parsed_module', 'node', 'registry_name', 'key_expression', 'key_fingerprint'), parameter_fields=('registry_name', 'key_expression', 'key_fingerprint'), derived_fields=(ConstructorDerivedField('file_path', lambda bound: bound['parsed_module'].file_path), ConstructorDerivedField('lineno', lambda bound: bound['node'].lineno), ConstructorDerivedField('registered_class', lambda bound: bound['node'].name)))))
     @classmethod
     def from_assignment(cls, parsed_module: ModulePathRecord, node: ast.Assign, registry_name: str, key_fingerprint: str) -> RegistrationShape:
         if not isinstance(node.value, ast.Name): raise TypeError('Registration assignment value must be a class name')
         return cls(file_path=parsed_module.file_path, lineno=node.lineno, registry_name=registry_name, registered_class=node.value.id, key_fingerprint=key_fingerprint, key_expression=ast.unparse(node.targets[0].slice) if isinstance(node.targets[0], ast.Subscript) else '...')
-    from_registration_call, from_decorator, from_factory_decorator = constructors.derived_methods()
+    @classmethod
+    def from_registration_call(cls, parsed_module: ModulePathRecord, node: ast.Call, registry_name: str, registered_class: str, key_fingerprint: str) -> RegistrationShape:
+        return cls(file_path=parsed_module.file_path, lineno=node.lineno, registry_name=registry_name, registered_class=registered_class, key_fingerprint=key_fingerprint, key_expression=ast.unparse(node.args[1] if len(node.args) >= 2 else node.args[0]))
+    @classmethod
+    def from_decorator(cls, parsed_module: ModulePathRecord, node: ast.ClassDef, decorator: ast.Call, registry_name: str, key_fingerprint: str) -> RegistrationShape:
+        return cls(file_path=parsed_module.file_path, lineno=node.lineno, registry_name=registry_name, registered_class=node.name, key_fingerprint=key_fingerprint, key_expression=ast.unparse(decorator.args[1] if len(decorator.args) >= 2 else ast.Constant(value=node.name)))
+    @classmethod
+    def from_factory_decorator(cls, parsed_module: ModulePathRecord, node: ast.ClassDef, registry_name: str, key_expression: str, key_fingerprint: str) -> RegistrationShape:
+        return cls(file_path=parsed_module.file_path, lineno=node.lineno, registry_name=registry_name, registered_class=node.name, key_fingerprint=key_fingerprint, key_expression=key_expression)
     @property
     def symbol(self) -> str: return f'{self.registry_name}[...] = {self.registered_class}'
 _PUBLIC_EXPORT_POLICY = PublicExportPolicy(module_name=__name__, include_enums=True, exclude_abstract=True, root_types=(StructuralObservationCarrier,))

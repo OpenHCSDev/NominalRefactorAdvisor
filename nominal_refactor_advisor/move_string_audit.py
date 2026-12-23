@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from collections.abc import Mapping, Sequence
@@ -10,7 +9,14 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import PresentFileText, TextFileRewrite
 _CONFIG_SUFFIXES: frozenset[str] = frozenset({'.toml', '.yaml', '.yml', '.json', '.ini', '.cfg'})
 _IGNORED_DIR_NAMES: frozenset[str] = frozenset({'.git', '.venv', 'venv', '__pycache__', '.mypy_cache', '.pytest_cache', '.ruff_cache', 'node_modules', 'build', 'dist'})
-StringModuleReference = declare_record('StringModuleReference', [('file_path', 'str'), ('line', 'int'), ('kind', 'str'), ('old_module', 'str'), ('snippet', 'str')], namespace={'to_dict': lambda self: asdict(self)})
+@dataclass(frozen=True)
+class StringModuleReference:
+    file_path: str
+    line: int
+    kind: str
+    old_module: str
+    snippet: str
+    def to_dict(self): return asdict(self)
 
 @dataclass(frozen=True)
 class StringRewriteOutcome:
@@ -29,7 +35,14 @@ class StringRewriteOutcome:
         for rewrite in self.rewrites:
             path = Path(rewrite.file_path)
             path.write_text(rewrite.after.required_text(path), encoding='utf-8')
-_CollectedStringLiteral = declare_record('_CollectedStringLiteral', [('lineno', 'int'), ('col_offset', 'int'), ('end_lineno', 'int'), ('end_col_offset', 'int'), ('value', 'str'), ('in_joined_str', 'bool')])
+@dataclass(frozen=True)
+class _CollectedStringLiteral:
+    lineno: int
+    col_offset: int
+    end_lineno: int
+    end_col_offset: int
+    value: str
+    in_joined_str: bool
 
 def moved_module_names_for_result(snapshot: CodemodSourceSnapshot, deleted_file_paths: Sequence[str]) -> tuple[str, ...]:
     deleted_resolved = {Path(p).resolve().as_posix() for p in deleted_file_paths}

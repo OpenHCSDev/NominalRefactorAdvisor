@@ -1,17 +1,37 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
 from enum import StrEnum
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode
 from nominal_refactor_advisor.codemod_import_bindings import ModuleImportBinding as ModuleImportBinding, ModuleImportBindingIdentity as ModuleImportBindingIdentity
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph as SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope as ModuleImportScope
-from nominal_refactor_advisor.codemod_module_declarations import ModuleLoggerDeclaration, ModuleOptionalImportBlock, SourceTopLevelSymbolMoveSelection
+from nominal_refactor_advisor.codemod_module_declarations import ModuleLoggerDeclaration, ModuleOptionalImportBlock, WholeModuleSymbolMoveSelection
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_property
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-ModuleMoveImportDependency = declare_record('ModuleMoveImportDependency', [('binding', 'ModuleImportBinding', json_report_field(included=False)), ('identity', 'ModuleImportBindingIdentity', json_report_field(flattened=True)), ('destination_import_required', 'bool'), ('source_removal_required', 'bool'), ('source_scopes', 'tuple[ModuleImportScope, ...]', json_report_field(included=False))], _bases=(DataclassJsonReport,), namespace={'name': json_report_property()(lambda self: self.binding.name), 'source': json_report_property()(lambda self: self.binding.request.one_name_source), 'scope': json_report_property()(lambda self: self.binding.request.scope), 'destination_source': lambda self, import_graph, destination_path, moved_modules: self.identity.moved(moved_modules, self.name).source_for(import_graph, importing_file_path=destination_path, scope=self.scope, bound_name=self.name)})
-ModuleMoveSourceLocalDependency = declare_record('ModuleMoveSourceLocalDependency', [('name', 'str'), ('destination_import_source', 'str')], _bases=(DataclassJsonReport,), namespace={'from_source_declaration': classmethod(lambda cls, import_graph, *, source_path, destination_path, name: cls(name=name, destination_import_source=import_graph.required_import_source(importing_file_path=destination_path, imported_file_path=source_path, imported_name=name)))})
-ModuleMoveSourceLocalDependencyResolution = declare_record('ModuleMoveSourceLocalDependencyResolution', [('import_dependencies', 'tuple[ModuleMoveSourceLocalDependency, ...]', ()), ('unresolved_names', 'tuple[str, ...]', ()), ('destination_conflict_names', 'tuple[str, ...]', ())], namespace={'blocked': classmethod(lambda cls, names: cls(unresolved_names=names))})
+@dataclass(frozen=True)
+class ModuleMoveImportDependency(DataclassJsonReport):
+    binding: ModuleImportBinding = json_report_field(included=False)
+    identity: ModuleImportBindingIdentity = json_report_field(flattened=True)
+    destination_import_required: bool
+    source_removal_required: bool
+    source_scopes: tuple[ModuleImportScope, ...] = json_report_field(included=False)
+    name = json_report_property()(lambda self: self.binding.name)
+    source = json_report_property()(lambda self: self.binding.request.one_name_source)
+    scope = json_report_property()(lambda self: self.binding.request.scope)
+    def destination_source(self, import_graph, destination_path, moved_modules): return self.identity.moved(moved_modules, self.name).source_for(import_graph, importing_file_path=destination_path, scope=self.scope, bound_name=self.name)
+@dataclass(frozen=True)
+class ModuleMoveSourceLocalDependency(DataclassJsonReport):
+    name: str
+    destination_import_source: str
+    @classmethod
+    def from_source_declaration(cls, import_graph, *, source_path, destination_path, name): return cls(name=name, destination_import_source=import_graph.required_import_source(importing_file_path=destination_path, imported_file_path=source_path, imported_name=name))
+@dataclass(frozen=True)
+class ModuleMoveSourceLocalDependencyResolution:
+    import_dependencies: tuple[ModuleMoveSourceLocalDependency, ...] = ()
+    unresolved_names: tuple[str, ...] = ()
+    destination_conflict_names: tuple[str, ...] = ()
+    @classmethod
+    def blocked(cls, names): return cls(unresolved_names=names)
 
 class ModuleMoveObstacleKind(StrEnum):
     SOURCE_LOCAL_DEPENDENCY = ('source_local_dependency_names', 'source-local dependencies not included in symbol_qualnames')
@@ -33,11 +53,20 @@ class ModuleMoveObstacleKind(StrEnum):
         return member
     def message(self, details: tuple[str, ...]) -> str: return f'{self._message_label}={details!r}'
 
-ModuleMoveObstacle = declare_record('ModuleMoveObstacle', [('kind', 'ModuleMoveObstacleKind'), ('details', 'tuple[str, ...]')], namespace={'is_present': property(lambda self: bool(self.details)), 'message': property(lambda self: self.kind.message(self.details)), 'for_annotation_evaluation': classmethod(lambda cls, *, source_mode, destination_mode, annotation_count: cls(kind=ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE, details=() if annotation_count == 0 or source_mode is destination_mode else (source_mode.value, destination_mode.value)))})
+@dataclass(frozen=True)
+class ModuleMoveObstacle:
+    kind: ModuleMoveObstacleKind
+    details: tuple[str, ...]
+    @property
+    def is_present(self): return bool(self.details)
+    @property
+    def message(self): return self.kind.message(self.details)
+    @classmethod
+    def for_annotation_evaluation(cls, *, source_mode, destination_mode, annotation_count): return cls(kind=ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE, details=() if annotation_count == 0 or source_mode is destination_mode else (source_mode.value, destination_mode.value))
 
 @dataclass(frozen=True)
 class ModuleMoveDependencyReport(DataclassJsonReport):
-    selection: SourceTopLevelSymbolMoveSelection = json_report_field(included=False)
+    selection: WholeModuleSymbolMoveSelection = json_report_field(included=False)
     destination_path: str
     maximum_moved_symbol_count: int | None = json_report_field(omit_none=True)
     import_dependencies: tuple[ModuleMoveImportDependency, ...]

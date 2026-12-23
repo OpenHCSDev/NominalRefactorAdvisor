@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -154,8 +153,7 @@ def _pair_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Cal
     for base_symbol in sorted(classes):
         if len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base(classes[base_symbol]) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS:
             continue
-        listed = frozenset((listed_base for symbol in descendants if symbol in classes for listed_base in classes[symbol].resolved_base_symbols))
-        yield from _candidates_for_base(base_symbol, members, listed)
+        yield from _candidates_for_base(base_symbol, members, frozenset((listed_base for symbol in descendants if symbol in classes for listed_base in classes[symbol].resolved_base_symbols)))
 
 def forgotten_capability_candidates(class_index: CompactClassFamilyIndex, *, projections: Iterable[CompactModuleClassProjection] | None=None, includes_path: Callable[[Path], bool] | None=None, focused_symbols: frozenset[str] | None=None, is_discriminated: Callable[[str], bool] | None=None) -> tuple[ForgottenCapabilityCandidate, ...]:
     if is_discriminated is None and projections is not None: is_discriminated = _identity_discriminated_names(projections).__contains__
@@ -169,6 +167,9 @@ def forgotten_capability_candidates(class_index: CompactClassFamilyIndex, *, pro
                 continue
             kept.append(candidate)
     return tuple(sorted(kept, key=lambda item: (item.base.file_path, item.base.line, item.mixin.qualname)))
-ForgottenCapabilityHoistProof = declare_member('ForgottenCapabilityHoistProof', (RepeatedLeafMixinHoistProof,), require_uncovered_members_kept=classmethod(lambda cls, index, base, mixin, covered_symbols: None))
-HoistForgottenCapabilityOperation = declare_member('HoistForgottenCapabilityOperation', (HoistRepeatedLeafMixinOperation,), proof_type=ForgottenCapabilityHoistProof)
+class ForgottenCapabilityHoistProof(RepeatedLeafMixinHoistProof):
+    @classmethod
+    def require_uncovered_members_kept(cls, index, base, mixin, covered_symbols): return None
+class HoistForgottenCapabilityOperation(HoistRepeatedLeafMixinOperation):
+    proof_type = ForgottenCapabilityHoistProof
 __all__ = ('CapabilityRefusal', 'ForgottenCapabilityCandidate', 'ForgottenCapabilityFindingRecipeSynthesizer', 'ForgottenCapabilityHoistProof', 'HoistForgottenCapabilityOperation', 'forgotten_capability_candidates')

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import ClassVar
 from abc import ABC, abstractmethod
 import ast
 import builtins
@@ -9,7 +10,6 @@ from pathlib import Path
 import re
 from nominal_refactor_advisor.ast_field_decoders import PositionedAstNode, alias_names, declared_annotations, end_column_offsets, end_line_numbers, kwarg_parameters, optional_values, statement_start_line, vararg_parameters, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords, visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.class_index import PROPERTY_DECORATOR
 from nominal_refactor_advisor.codemod_module_declarations import is_script_guard
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -42,15 +42,61 @@ _MUTATING_CONTAINER_METHODS: frozenset[str] = frozenset({'add', 'append', 'appen
 _CAMEL_BOUNDARY_1 = re.compile('([A-Z]+)([A-Z][a-z])')
 _CAMEL_BOUNDARY_2 = re.compile('([a-z0-9])([A-Z])')
 
-WrapperCollapseMode = declare_member('WrapperCollapseMode', (ABC,), _annotations={'mode_name': 'ClassVar[str]'}, confidence_bonus=abstractmethod(lambda self, *, same_file: None), external_attr_needle=abstractmethod(lambda self: None), summary_label=abstractmethod(lambda self, caller_scope: None))
-OwnerDelegateCollapseMode = declare_record('OwnerDelegateCollapseMode', [('mode_name', 'ClassVar[str]', 'owner_delegate'), ('attr_name', 'str')], _bases=(WrapperCollapseMode,), namespace={'confidence_bonus': lambda self, *, same_file: (10 if same_file else 4) + 4, 'external_attr_needle': lambda self: self.attr_name, 'summary_label': lambda self, caller_scope: f'owner delegate `self.{self.attr_name}` in `{caller_scope}`'})
-EphemeralHelperCollapseMode = declare_record('EphemeralHelperCollapseMode', [('mode_name', 'ClassVar[str]', 'ephemeral_helper'), ('binding_label', 'str')], _bases=(WrapperCollapseMode,), namespace={'confidence_bonus': lambda self, *, same_file: 10 if same_file else 4, 'external_attr_needle': lambda self: '', 'summary_label': lambda self, caller_scope: f'ephemeral helper `{self.binding_label}` in `{caller_scope}`'})
+class WrapperCollapseMode(ABC):
+    mode_name: ClassVar[str]
+    @abstractmethod
+    def confidence_bonus(self, *, same_file): return None
+    @abstractmethod
+    def external_attr_needle(self): return None
+    @abstractmethod
+    def summary_label(self, caller_scope): return None
+@dataclass(frozen=True)
+class OwnerDelegateCollapseMode(WrapperCollapseMode):
+    mode_name: ClassVar[str] = 'owner_delegate'
+    attr_name: str
+    def confidence_bonus(self, *, same_file): return (10 if same_file else 4) + 4
+    def external_attr_needle(self): return self.attr_name
+    def summary_label(self, caller_scope): return f'owner delegate `self.{self.attr_name}` in `{caller_scope}`'
+@dataclass(frozen=True)
+class EphemeralHelperCollapseMode(WrapperCollapseMode):
+    mode_name: ClassVar[str] = 'ephemeral_helper'
+    binding_label: str
+    def confidence_bonus(self, *, same_file): return 10 if same_file else 4
+    def external_attr_needle(self): return ''
+    def summary_label(self, caller_scope): return f'ephemeral helper `{self.binding_label}` in `{caller_scope}`'
 
-_SpanReplacement = declare_record('_SpanReplacement', [('start_line', 'int'), ('start_col', 'int'), ('end_line', 'int'), ('end_col', 'int'), ('text', 'str')], namespace={'for_node': classmethod(lambda cls, node, text: cls(start_line=node.lineno, start_col=node.col_offset, end_line=_node_end_line(node), end_col=_node_end_col(node), text=text))})
-_WrapperMemberCatalog = declare_record('_WrapperMemberCatalog', [('methods', 'Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef]'), ('property_names', 'frozenset[str]'), ('static_names', 'frozenset[str]'), ('classmethod_names', 'frozenset[str]'), ('classvar_names', 'frozenset[str]')], namespace={'is_callable_method': lambda self, member_name: member_name in self.methods and member_name not in self.property_names})
-_WrapperBodyFacts = declare_record('_WrapperBodyFacts', [('has_blocking', 'bool'), ('init_self_writes', 'frozenset[str]'), ('method_self_writes', 'frozenset[str]'), ('mutable_default_factory_fields', 'frozenset[str]'), ('all_self_attrs', 'frozenset[str]')], namespace={'has_ephemeral_blocking_state': lambda self: bool(self.method_self_writes or self.mutable_default_factory_fields)})
-_LocalBindings = declare_record('_LocalBindings', [('param_names', 'frozenset[str]'), ('written_names', 'Mapping[str, int]'), ('nonlocal_or_global', 'frozenset[str]'), ('all_names', 'frozenset[str]')], namespace={'is_unsafe_single_binding': lambda self, var_name: var_name in self.param_names or var_name in self.nonlocal_or_global or self.written_names.get(var_name, 0) != 1})
-
+@dataclass(frozen=True)
+class _SpanReplacement:
+    start_line: int
+    start_col: int
+    end_line: int
+    end_col: int
+    text: str
+    @classmethod
+    def for_node(cls, node, text): return cls(start_line=node.lineno, start_col=node.col_offset, end_line=_node_end_line(node), end_col=_node_end_col(node), text=text)
+@dataclass(frozen=True)
+class _WrapperMemberCatalog:
+    methods: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef]
+    property_names: frozenset[str]
+    static_names: frozenset[str]
+    classmethod_names: frozenset[str]
+    classvar_names: frozenset[str]
+    def is_callable_method(self, member_name): return member_name in self.methods and member_name not in self.property_names
+@dataclass(frozen=True)
+class _WrapperBodyFacts:
+    has_blocking: bool
+    init_self_writes: frozenset[str]
+    method_self_writes: frozenset[str]
+    mutable_default_factory_fields: frozenset[str]
+    all_self_attrs: frozenset[str]
+    def has_ephemeral_blocking_state(self): return bool(self.method_self_writes or self.mutable_default_factory_fields)
+@dataclass(frozen=True)
+class _LocalBindings:
+    param_names: frozenset[str]
+    written_names: Mapping[str, int]
+    nonlocal_or_global: frozenset[str]
+    all_names: frozenset[str]
+    def is_unsafe_single_binding(self, var_name): return var_name in self.param_names or var_name in self.nonlocal_or_global or self.written_names.get(var_name, 0) != 1
 
 def _node_end_line(node: PositionedAstNode) -> int: return ends[0] if (ends := end_line_numbers(node)) else node.lineno
 def _node_end_col(node: PositionedAstNode) -> int: return ends[0] if (ends := end_column_offsets(node)) else node.col_offset
@@ -64,12 +110,10 @@ def _node_is_inside(child: ast.AST, ancestor: ast.AST) -> bool: return any(n is 
 def _parent_call(parents: Mapping[ast.AST, ast.AST], target: ast.AST) -> ast.Call | None: return c if (c := as_ast(parents.get(target), ast.Call)) is not None and c.func is target else None
 def _parent_attr(parents: Mapping[ast.AST, ast.AST], target: ast.AST) -> ast.Attribute | None: return a if (a := as_ast(parents.get(target), ast.Attribute)) is not None and a.value is target else None
 
-
 def _module_bindings(parsed) -> _TopLevelBindingsCollector:
     bindings = _TopLevelBindingsCollector(parsed.module_name)
     bindings.collect_module(parsed.module)
     return bindings
-
 
 def _wrapper_annotation_tag(annotation: ast.expr) -> str:
     cur: ast.expr = annotation
@@ -77,14 +121,12 @@ def _wrapper_annotation_tag(annotation: ast.expr) -> str:
         cur = sub.value
     return bare if (bare := name_id(cur)) is not None else attr.attr if (attr := as_ast(cur, ast.Attribute)) is not None else raw.split('[', 1)[0].strip() if (raw := constant_str(cur)) is not None else ''
 
-
 def _wrapper_stmt_blocks(node: ast.AST) -> tuple[list[ast.stmt], ...]:
     match node:
         case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.With() | ast.AsyncWith() | ast.ExceptHandler() | ast.match_case(): return (node.body,)
         case ast.If() | ast.For() | ast.AsyncFor() | ast.While(): return (node.body, node.orelse)
         case ast.Try() | ast.TryStar(): return (node.body, node.orelse, node.finalbody)
     return ()
-
 
 def _wrapper_is_runtime_executable_stmt(stmt: ast.stmt) -> bool:
     match stmt:
@@ -94,7 +136,6 @@ def _wrapper_is_runtime_executable_stmt(stmt: ast.stmt) -> bool:
         case ast.Assign(value=val): return any(as_ast(n, ast.Call) is not None for n in ast.walk(val))
         case ast.AnnAssign(value=val): return bool(val and any(as_ast(n, ast.Call) is not None for n in ast.walk(val)))
     return True
-
 
 def _apply_span_replacements_to_block(lines: Sequence[str], base_lineno: int, replacements: Sequence[_SpanReplacement]) -> list[str]:
     normalized = [line if line.endswith('\n') else f'{line}\n' for line in lines]
@@ -116,7 +157,6 @@ def _apply_span_replacements_to_block(lines: Sequence[str], base_lineno: int, re
         full_text = f'{full_text[:c_start]}{text}{full_text[c_end:]}'
     return full_text.splitlines(keepends=True)
 
-
 def _node_source_text(source_lines: Sequence[str], node: PositionedAstNode) -> str:
     start_line, start_col, end_line, end_col = node.lineno, node.col_offset, _node_end_line(node), _node_end_col(node)
     if start_line == end_line:
@@ -125,18 +165,15 @@ def _node_source_text(source_lines: Sequence[str], node: PositionedAstNode) -> s
     first, last = source_lines[start_line - 1], source_lines[end_line - 1]
     return ''.join([first[_byte_col_to_char_col(first, start_col):], *(source_lines[ln - 1] for ln in range(start_line + 1, end_line)), last[:_byte_col_to_char_col(last, end_col)]])
 
-
 def _single_var_assign(stmt: ast.stmt) -> tuple[str, ast.expr] | None:
     if (assign := as_ast(stmt, ast.Assign)) is not None and len(assign.targets) == 1 and (var_name := name_id(assign.targets[0])): return (var_name, assign.value)
     if (ann := as_ast(stmt, ast.AnnAssign)) is not None and (var_name := name_id(ann.target)) and (vals := optional_values(ann)): return (var_name, vals[0])
     return None
 
-
 def _single_self_attr_assign(stmt: ast.stmt, recv_name: str) -> tuple[str, ast.expr, ast.expr | None] | None:
     if (assign := as_ast(stmt, ast.Assign)) is not None and len(assign.targets) == 1 and (pair := _wrapper_simple_attr(assign.targets[0])) is not None and pair[0] == recv_name: return (pair[1], assign.value, None)
     if (ann := as_ast(stmt, ast.AnnAssign)) is not None and (pair := _wrapper_simple_attr(ann.target)) is not None and pair[0] == recv_name and (vals := optional_values(ann)): return (pair[1], vals[0], ann.annotation)
     return None
-
 
 def _root_self_attr_name(expr: ast.expr, self_name: str) -> str | None:
     cur: ast.expr = expr
@@ -146,7 +183,6 @@ def _root_self_attr_name(expr: ast.expr, self_name: str) -> str | None:
             cur = attr.value
         elif isinstance(cur, ast.Subscript): cur = cur.value
         else: return None
-
 
 def _inspect_wrapper_body(cls_node: ast.ClassDef, wrapper_name: str) -> _WrapperBodyFacts:
     has_blocking = False
@@ -192,7 +228,6 @@ def _inspect_wrapper_body(cls_node: ast.ClassDef, wrapper_name: str) -> _Wrapper
             _scan(stmt, in_init=False, self_name='self', cls_name='')
     return _WrapperBodyFacts(has_blocking=has_blocking, init_self_writes=frozenset(init_writes), method_self_writes=frozenset(method_writes), mutable_default_factory_fields=frozenset(mutable_df), all_self_attrs=frozenset(all_self_attrs))
 
-
 def _collect_local_bindings(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> _LocalBindings:
     params = frozenset(a.arg for a in (*fn_node.args.posonlyargs, *fn_node.args.args, *fn_node.args.kwonlyargs, *variadic_parameters(fn_node.args)))
     written: dict[str, int] = {}
@@ -214,7 +249,6 @@ def _collect_local_bindings(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> 
             case _: visit_children(node, _visit)
     for st in fn_node.body: _visit(st)
     return _LocalBindings(param_names=params, written_names=written, nonlocal_or_global=frozenset(nonlocal_or_global), all_names=frozenset(all_names))
-
 
 def _collect_scoped_name_refs(tree: ast.AST, target_name: str, imported_aliases: frozenset[str], wrapper_node: ast.ClassDef | None) -> list[tuple[PositionedAstNode, ast.ClassDef | None, ast.FunctionDef | ast.AsyncFunctionDef | None, ast.AST | None]]:
     occurrences: list[tuple[PositionedAstNode, ast.ClassDef | None, ast.FunctionDef | ast.AsyncFunctionDef | None, ast.AST | None]] = []
@@ -245,7 +279,6 @@ def _collect_scoped_name_refs(tree: ast.AST, target_name: str, imported_aliases:
     _visit(tree, None)
     return occurrences
 
-
 @dataclass(frozen=True)
 class _WrapperFieldSpec:
     name: str
@@ -259,9 +292,14 @@ class _WrapperFieldSpec:
         if self.default_expr is not None: return _BoundFieldValue(spec=self, expr=self.default_expr, expr_text=_node_source_text(wrapper_source_lines, self.default_expr))
         raise NeedsInput(f'`{wrapper_name}(...)` is missing required field `{self.name}`.', NeededInput.PROOF)
 
-
-_BoundFieldValue = declare_record('_BoundFieldValue', [('spec', '_WrapperFieldSpec'), ('expr', 'ast.expr | None'), ('expr_text', 'str'), ('from_factory', 'bool', False)], namespace={'owner_passthrough_target': lambda self: _owner_passthrough_target(self.expr) if self.expr is not None else None, 'can_inline_direct': lambda self, local_info: False if self.from_factory or self.expr is None else True if is_ast(self.expr, ast.Constant) else False if not (nid := name_id(self.expr)) else local_info.written_names.get(nid, 0) <= 1 and nid not in local_info.nonlocal_or_global})
-
+@dataclass(frozen=True)
+class _BoundFieldValue:
+    spec: _WrapperFieldSpec
+    expr: ast.expr | None
+    expr_text: str
+    from_factory: bool = False
+    def owner_passthrough_target(self): return _owner_passthrough_target(self.expr) if self.expr is not None else None
+    def can_inline_direct(self, local_info): return False if self.from_factory or self.expr is None else True if is_ast(self.expr, ast.Constant) else False if not (nid := name_id(self.expr)) else local_info.written_names.get(nid, 0) <= 1 and nid not in local_info.nonlocal_or_global
 
 def _extract_dataclass_fields(cls_node: ast.ClassDef, source_lines: Sequence[str]) -> tuple[_WrapperFieldSpec, ...]:
     kw_only_mode = any(kw.name == _KwOnlyFieldKeyword.family_name and constant_bool(kw.value) is True for dec in cls_node.decorator_list if _is_dataclass_decorator(dec) and (call := as_ast(dec, ast.Call)) is not None for kw in CallKeywords.of(call.keywords).named)
@@ -295,12 +333,10 @@ def _extract_dataclass_fields(cls_node: ast.ClassDef, source_lines: Sequence[str
             fields.append(_WrapperFieldSpec(name=fname, annotation_text=ann_text, default_expr=val, kw_only=kw_only_mode))
     return tuple(fields)
 
-
 def _reject_call_unpacking(call: ast.Call, wrapper_name: str) -> CallKeywords:
     for arg in call.args: NeedsInput.fail_if(is_ast(arg, ast.Starred), f'`{wrapper_name}(...)` uses `*args` unpacking at line {call.lineno}.', NeededInput.PROOF)
     NeedsInput.fail_if((kw_split := CallKeywords.of(call.keywords)).splats, f'`{wrapper_name}(...)` uses `**kwargs` unpacking at line {call.lineno}.', NeededInput.PROOF)
     return kw_split
-
 
 def _bind_dataclass_call(fields: Sequence[_WrapperFieldSpec], call: ast.Call, caller_lines: Sequence[str], wrapper_lines: Sequence[str], wrapper_name: str) -> tuple[_BoundFieldValue, ...]:
     kw_split = _reject_call_unpacking(call, wrapper_name)
@@ -313,7 +349,6 @@ def _bind_dataclass_call(fields: Sequence[_WrapperFieldSpec], call: ast.Call, ca
         NeedsInput.fail_if(kw.name not in init_by_name or kw.name in bound_exprs, f'`{wrapper_name}(...)` keyword `{kw.name}` does not match dataclass fields.', NeededInput.PROOF)
         bound_exprs[kw.name] = (kw.value, _node_source_text(caller_lines, kw.value))
     return tuple(_BoundFieldValue(spec=f, expr=bound_exprs[f.name][0], expr_text=bound_exprs[f.name][1]) if f.name in bound_exprs else f.bind_default(wrapper_lines, wrapper_name) for f in fields)
-
 
 def _bind_init_call(init_fn: ast.FunctionDef, call: ast.Call, caller_lines: Sequence[str], wrapper_lines: Sequence[str], wrapper_name: str) -> tuple[str, dict[str, tuple[ast.expr, str, str]]]:
     args = init_fn.args
@@ -337,7 +372,6 @@ def _bind_init_call(init_fn: ast.FunctionDef, call: ast.Call, caller_lines: Sequ
             bound[p.arg] = (d_node, _node_source_text(wrapper_lines, d_node), ann_by_param[p.arg])
     return (all_pos[0].arg, bound)
 
-
 def _lifted_insertion_line_before_top_level_exec(caller_mod: ast.Module, caller_edit_end_line: int) -> int | None:
     caller_top_end, caller_exec_start = caller_edit_end_line, None
     for stmt in caller_mod.body:
@@ -352,10 +386,8 @@ def _lifted_insertion_line_before_top_level_exec(caller_mod: ast.Module, caller_
         if s_ln > caller_top_end and _wrapper_is_runtime_executable_stmt(stmt): return s_ln
     return None
 
-
 def _module_declares_all_export(tree: ast.Module, symbol_name: str) -> bool:
     return any(_string_constant(elt) == symbol_name for stmt in tree.body if (pair := _single_var_assign(stmt)) is not None and pair[0] == '__all__' for elt in (tuple_or_list_elts(pair[1]) or ()))
-
 
 def _statement_enclosing_node(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, target_node: ast.AST) -> ast.stmt | None:
     best: ast.stmt | None = None
@@ -367,7 +399,6 @@ def _statement_enclosing_node(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, t
             for sub in _wrapper_stmt_blocks(st): _scan(sub)
     _scan(fn_node.body)
     return best
-
 
 def _receiver_usage_collector(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, receiver_name: str) -> tuple[bool, list[ast.Attribute], dict[ast.AST, ast.AST]]:
     parents = _find_parent_map(fn_node)
@@ -386,7 +417,6 @@ def _receiver_usage_collector(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, r
     for stmt in fn_node.body: _visit(stmt)
     return (bare_escape, attr_nodes, parents)
 
-
 def _validate_init_body(stmts: Iterable[ast.AST], wrapper_qualname: str, method_label: str, caller_locals: frozenset[str], caller_fn_name: str) -> None:
     local_writes: set[str] = set()
     for root in stmts:
@@ -396,7 +426,6 @@ def _validate_init_body(stmts: Iterable[ast.AST], wrapper_qualname: str, method_
                 case ast.FunctionDef() | ast.AsyncFunctionDef(): local_writes.add(node.name)
                 case ast.Name() if is_write_context(node.ctx): local_writes.add(node.id)
     NeedsInput.fail_if(local_writes & caller_locals, f'`{wrapper_qualname}.{method_label}` local variables collide with `{caller_fn_name}`.', NeededInput.PROOF)
-
 
 def _owner_family_attrs_and_members(snapshot: CodemodSourceSnapshot, owner: OverlapClass) -> tuple[frozenset[str], frozenset[str], tuple[str, ...]]:
     index, verdicts = snapshot.overlap_class_index, snapshot.class_overlap_verdicts
@@ -408,8 +437,7 @@ def _owner_family_attrs_and_members(snapshot: CodemodSourceSnapshot, owner: Over
             seen_unresolved.add(label)
             unresolved_bases.append(label)
     family_symbols = (owner.symbol, *index.descendant_symbols(owner.symbol))
-    related_symbols = set(family_symbols) | set(index.ancestor_symbols(owner.symbol)) | set(_ancestor_closure_for_symbols(snapshot, family_symbols))
-    for sym in sorted(related_symbols):
+    for sym in sorted((set(family_symbols) | set(index.ancestor_symbols(owner.symbol)) | set(_ancestor_closure_for_symbols(snapshot, family_symbols)))):
         if (cls_info := index.classes_by_symbol.get(sym)) is not None:
             taken_members.update(cls_info.direct_declared_member_names)
             taken_attrs.update(cls_info.direct_declared_member_names)
@@ -428,7 +456,6 @@ def _owner_family_attrs_and_members(snapshot: CodemodSourceSnapshot, owner: Over
             else: _record_unresolved(sym)
     return (frozenset(taken_members), frozenset(taken_attrs), tuple(unresolved_bases))
 
-
 def _external_attribute_access_exists(snapshot: CodemodSourceSnapshot, attr_name: str, owner_ranges: Mapping[str, tuple[tuple[int, int], ...]]) -> str:
     for parsed in snapshot.parsed_modules:
         if f'.{attr_name}' not in snapshot.sources_by_file_path.get(parsed.file_path, ''): continue
@@ -437,7 +464,6 @@ def _external_attribute_access_exists(snapshot: CodemodSourceSnapshot, attr_name
             if node.attr == attr_name and not any(lo <= node.lineno <= hi for lo, hi in ranges) and not (attr_name.startswith('_') and (name_id(node.value) or '') == 'self'):
                 return f'{parsed.file_path}:{node.lineno}'
     return ''
-
 
 def _wrapper_member_catalog(cls_node: ast.ClassDef) -> _WrapperMemberCatalog:
     methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
@@ -460,7 +486,6 @@ def _wrapper_member_catalog(cls_node: ast.ClassDef) -> _WrapperMemberCatalog:
             classvars.add(target_name)
     return _WrapperMemberCatalog(methods=methods, property_names=frozenset(props), static_names=frozenset(statics), classmethod_names=frozenset(classmethods), classvar_names=frozenset(classvars))
 
-
 def _collect_folded_rewrites(root: ast.AST, *, self_name: str, wrapper_simple: str, owner_simple: str, owner_passthrough_map: Mapping[str, str], member_rename_map: Mapping[str, str], param_subst: Mapping[str, str] = (), include_decl_rename: bool = False) -> list[_SpanReplacement]:
     reps: list[_SpanReplacement] = []
     if include_decl_rename:
@@ -477,8 +502,7 @@ def _collect_folded_rewrites(root: ast.AST, *, self_name: str, wrapper_simple: s
     def _visit(node: ast.AST) -> None:
         match node:
             case ast.Attribute():
-                base_id = name_id(node.value) or ''
-                if base_id == self_name:
+                if (base_id := (name_id(node.value) or '')) == self_name:
                     if node.attr in owner_passthrough_map:
                         reps.append(_SpanReplacement.for_node(node, owner_passthrough_map[node.attr]))
                         return
@@ -496,7 +520,6 @@ def _collect_folded_rewrites(root: ast.AST, *, self_name: str, wrapper_simple: s
     _visit(root)
     return reps
 
-
 @dataclass(frozen=True)
 class _EphemeralUse:
     attr_node: ast.Attribute
@@ -513,7 +536,6 @@ class _EphemeralUse:
         if self.member_name in caller_field_expr: return (_SpanReplacement.for_node(self.attr_node, caller_field_expr[self.member_name]), '')
         raise NeedsInput(f'unrecognized wrapper member `{self.member_name}` at line {self.attr_node.lineno}.', NeededInput.PROOF)
 
-
 def _build_call_prefix_replacement(fn_name: str, leading_args: Sequence[str], attr_node: ast.Attribute, call_node: ast.Call, source_lines: Sequence[str]) -> _SpanReplacement:
     if not leading_args: return _SpanReplacement.for_node(attr_node, fn_name)
     cur_line, cur_col, end_bound = _node_end_line(attr_node), _node_end_col(attr_node), _node_end_line(call_node)
@@ -522,7 +544,6 @@ def _build_call_prefix_replacement(fn_name: str, leading_args: Sequence[str], at
             args_str = ', '.join(leading_args)
             return _SpanReplacement(start_line=attr_node.lineno, start_col=attr_node.col_offset, end_line=ln, end_col=idx + 1, text=f'{fn_name}({args_str}, ' if (call_node.args or call_node.keywords) else f'{fn_name}({args_str}')
     raise NeedsInput(f'cannot locate opening parenthesis for call at line {call_node.lineno}.', NeededInput.OPERATION)
-
 
 def _render_lifted_classvar_stmt(const_stmt: ast.stmt, *, orig_const: str, new_const: str, wrapper_lines: Sequence[str]) -> list[str]:
     s_ln = statement_start_line(const_stmt)
@@ -534,7 +555,6 @@ def _render_lifted_classvar_stmt(const_stmt: ast.stmt, *, orig_const: str, new_c
     reindented = reindent_source_lines(raw_slice, '')
     if new_const != orig_const: reindented[0] = reindented[0].replace(orig_const, new_const, 1)
     return reindented
-
 
 def _render_remaining_method_params(args: ast.arguments, source_lines: Sequence[str], *, drop_first: bool) -> list[str]:
     posonly, regular = list(args.posonlyargs), list(args.args)
@@ -556,7 +576,6 @@ def _render_remaining_method_params(args: ast.arguments, source_lines: Sequence[
     parts.extend(_fmt(kw_arg, kw_def) for kw_arg, kw_def in zip(args.kwonlyargs, args.kw_defaults))
     if (kwargs := kwarg_parameters(args)): parts.append(_fmt(kwargs[0], prefix='**'))
     return parts
-
 
 def _render_lifted_ephemeral_function(method: ast.FunctionDef | ast.AsyncFunctionDef, *, wrapper_lines: Sequence[str], wrapper_simple: str, field_specs: Mapping[str, _WrapperFieldSpec], needed_fields: tuple[str, ...], fn_name_map: Mapping[str, str], const_name_map: Mapping[str, str], needed_fields_by_method: Mapping[str, tuple[str, ...]], catalog: _WrapperMemberCatalog) -> list[str]:
     is_static, is_classmethod = method.name in catalog.static_names, method.name in catalog.classmethod_names
@@ -597,20 +616,16 @@ def _render_lifted_ephemeral_function(method: ast.FunctionDef | ast.AsyncFunctio
     ret_anns = declared_annotations(method)
     return [f"{header_prefix} {fn_name_map[method.name]}({', '.join(all_params)}){(f' -> {_node_source_text(wrapper_lines, ret_anns[0])}' if ret_anns else '')}:\n", *reindent_source_lines(_apply_span_replacements_to_block(wrapper_lines[body_start_line - 1:method_end_line], body_start_line, reps), '    ')]
 
-
 def _find_init_lifecycle_methods(cls_node: ast.ClassDef, wrapper_qualname: str) -> tuple[ast.FunctionDef | None, ast.FunctionDef | None]:
     init_fn = post_init_fn = None
     for stmt in cls_node.body:
         if (fn := as_ast(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))) is None or fn.name not in _INIT_LIFECYCLE_METHODS: continue
-        sync_fn = NeedsInput.require_some(as_ast(fn, ast.FunctionDef), f'`{wrapper_qualname}` defines async `{fn.name}`.', NeededInput.PROOF)
-        if sync_fn.name == _INIT_METHOD_NAME: init_fn = sync_fn
+        if (sync_fn := NeedsInput.require_some(as_ast(fn, ast.FunctionDef), f'`{wrapper_qualname}` defines async `{fn.name}`.', NeededInput.PROOF)).name == _INIT_METHOD_NAME: init_fn = sync_fn
         else: post_init_fn = sync_fn
     return (init_fn, post_init_fn)
 
-
 def _removing_stmt_empties_block(parent_fn: ast.FunctionDef | ast.AsyncFunctionDef, target_stmt: ast.stmt) -> bool:
     return any(len(stmts) == 1 for node in ast.walk(parent_fn) for stmts in _wrapper_stmt_blocks(node) if target_stmt in stmts)
-
 
 def _compute_needed_fields_by_method(wrapper_simple: str, catalog: _WrapperMemberCatalog, field_order: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
     field_set = frozenset(field_order)
@@ -648,7 +663,6 @@ def _compute_needed_fields_by_method(wrapper_simple: str, catalog: _WrapperMembe
         result[mname] = ordered
     return result
 
-
 def _collect_local_var_uses(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, *, var_name: str, ctor_stmt: ast.stmt, fn_parents: Mapping[ast.AST, ast.AST], valid_wrapper_attrs: frozenset[str], catalog: _WrapperMemberCatalog, needed_fields_by_method: Mapping[str, tuple[str, ...]], field_names: frozenset[str]) -> tuple[list[_EphemeralUse], set[str]]:
     uses: list[_EphemeralUse] = []
     used_fields: set[str] = set()
@@ -665,7 +679,6 @@ def _collect_local_var_uses(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, *, 
         if member_name in needed_fields_by_method: used_fields.update(needed_fields_by_method[member_name])
         elif member_name in field_names: used_fields.add(member_name)
     return (uses, used_fields)
-
 
 def _build_owner_delegate_edits(snapshot: CodemodSourceSnapshot, wrapper: OverlapClass, owner: OverlapClass, attr_name: str, ctor_stmt: ast.stmt, ctor_call: ast.Call, caller_fn: ast.FunctionDef | ast.AsyncFunctionDef, facts: _WrapperBodyFacts, rationale: str) -> tuple[NominalSourceEdit, ...]:
     wrapper_lines = snapshot.sources_by_file_path[wrapper.file_path].splitlines(keepends=True)
@@ -802,7 +815,6 @@ def _build_owner_delegate_edits(snapshot: CodemodSourceSnapshot, wrapper: Overla
             imports_to_add = _collect_cross_file_imports(mixin_node=wrapper.node, mixin_module_name=wrapper_parsed.module_name, mixin_bindings=wrapper_bindings, owner_module_name=owner_parsed.module_name, owner_bindings=owner_bindings, mixin_name=wrapper_simple, owner_name=owner_simple, include_decorators=False)
             _apply_cross_file_import_edits(edits=edits, mixin_module_name=wrapper_parsed.module_name, owner_file_path=owner.file_path, owner_source=owner_source, owner_mod=owner_mod, owner_bindings=owner_bindings, mixin_name=wrapper_simple, imports_to_add=imports_to_add, rationale=rationale)
     return tuple(edits)
-
 
 def _build_ephemeral_helper_edits(snapshot: CodemodSourceSnapshot, wrapper: OverlapClass, caller_file_path: str, caller_module_name: str, caller_fn: ast.FunctionDef | ast.AsyncFunctionDef, raw_sites: Sequence[tuple[ast.stmt, ast.Call]], class_attr_uses: Sequence[_EphemeralUse], facts: _WrapperBodyFacts, rationale: str) -> tuple[NominalSourceEdit, ...]:
     wrapper_simple = wrapper.facts.simple_name
@@ -945,8 +957,7 @@ def _build_ephemeral_helper_edits(snapshot: CodemodSourceSnapshot, wrapper: Over
     lifted_prefix: tuple[str, ...] = ()
     if pending_insert_line is not None:
         leading_sep = ('\n', '\n') if pending_insert_line > 1 and caller_lines[pending_insert_line - 2].strip() else ()
-        lb = list(combined_lifted)
-        if lb and not lb[-1].endswith('\n'): lb[-1] = f'{lb[-1]}\n'
+        if (lb := list(combined_lifted)) and (not lb[-1].endswith('\n')): lb[-1] = f'{lb[-1]}\n'
         lifted_prefix = (*leading_sep, *lb, '\n', '\n')
     for s_ln, e_ln, reps in merged_ranges:
         updated = _apply_span_replacements_to_block(caller_lines[s_ln - 1:e_ln], s_ln, reps)
@@ -961,15 +972,13 @@ def _build_ephemeral_helper_edits(snapshot: CodemodSourceSnapshot, wrapper: Over
     if pending_insert_line is not None:
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=caller_file_path, start_line=pending_insert_line, end_line=pending_insert_line, replacement_lines=(*lifted_prefix, caller_lines[pending_insert_line - 1]), rationale=rationale))
     elif append_at_eof and not eof_handled:
-        tail = caller_lines[-1] if caller_lines else ''
-        if tail and not tail.endswith('\n'): tail = f'{tail}\n'
+        if (tail := (caller_lines[-1] if caller_lines else '')) and (not tail.endswith('\n')): tail = f'{tail}\n'
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=caller_file_path, start_line=eof_line, end_line=eof_line, replacement_lines=(tail, '\n', '\n', *combined_lifted), rationale=rationale))
     if caller_file_path != wrapper.file_path and (caller_mod := as_ast(caller_parsed.module, ast.Module)) is not None:
         caller_bindings = _module_bindings(caller_parsed)
         imports_to_add = _collect_cross_file_imports(mixin_node=wrapper.node, mixin_module_name=wrapper_parsed.module_name, mixin_bindings=_module_bindings(wrapper_parsed), owner_module_name=caller_parsed.module_name, owner_bindings=caller_bindings, mixin_name=wrapper_simple, owner_name='', include_decorators=False) if dest_file_path == caller_file_path else ((f"from {wrapper_parsed.module_name} import {', '.join(sorted(called_top_names))}",) if called_top_names else ())
         _apply_cross_file_import_edits(edits=edits, mixin_module_name=wrapper_parsed.module_name, owner_file_path=caller_file_path, owner_source=caller_source, owner_mod=caller_mod, owner_bindings=caller_bindings, mixin_name=wrapper_simple, imports_to_add=imports_to_add, rationale=rationale)
     return tuple(edits)
-
 
 def _discover_single_caller_edits(snapshot: CodemodSourceSnapshot, wrapper: OverlapClass, rationale: str) -> tuple[NominalSourceEdit, ...]:
     NeedsInput.fail_if((r := _registered_family_refusal_reason(snapshot, wrapper)), r, NeededInput.PROOF)
@@ -999,8 +1008,7 @@ def _discover_single_caller_edits(snapshot: CodemodSourceSnapshot, wrapper: Over
             aliases: set[str] = set()
             for imp in bindings.import_nodes:
                 if (imp_from := as_ast(imp, ast.ImportFrom)) is not None:
-                    resolved = bindings._resolve_import_from_module(imp_from)
-                    if resolved == wrapper_parsed.module_name or resolved.endswith(f'.{wrapper_parsed.module_name}'):
+                    if (resolved := bindings._resolve_import_from_module(imp_from)) == wrapper_parsed.module_name or resolved.endswith(f'.{wrapper_parsed.module_name}'):
                         for alias in imp_from.names:
                             if alias.name == wrapper_simple:
                                 imports_any = True
@@ -1048,7 +1056,6 @@ def _discover_single_caller_edits(snapshot: CodemodSourceSnapshot, wrapper: Over
         return _build_owner_delegate_edits(snapshot, wrapper, OverlapClass.for_symbol(snapshot, f'{caller_mod}.{enc_cls.name}'), assigned[0], first_stmt, first_call, caller_fn, facts, rationale)
     return _build_ephemeral_helper_edits(snapshot, wrapper, caller_file, caller_mod, caller_fn, tuple((st, c) for _cf, _cm, _ec, _fn, st, c in ctor_sites), tuple(class_attr_uses), facts, rationale)
 
-
 def screen_single_caller_wrapper_candidate(wrapper_node: ast.ClassDef, wrapper_module_tree: ast.Module, caller_tree: ast.Module, caller_lines_of_calls: Sequence[int], wrapper_simple: str) -> WrapperCollapseMode | None:
     if not caller_lines_of_calls or wrapper_node.keywords or any(_base_simple_name(b) not in _TRIVIAL_WRAPPER_BASES for b in wrapper_node.bases) or any(not _is_dataclass_decorator(d) for d in wrapper_node.decorator_list) or _module_declares_all_export(wrapper_module_tree, wrapper_simple):
         return None
@@ -1091,8 +1098,7 @@ def screen_single_caller_wrapper_candidate(wrapper_node: ast.ClassDef, wrapper_m
     for c_call in ctor_calls:
         if (stmt := _statement_enclosing_node(enclosing_fn, c_call)) is None: return None
         if (var_assign := _single_var_assign(stmt)) is not None and var_assign[1] is c_call:
-            var_name = var_assign[0]
-            if local_info.is_unsafe_single_binding(var_name): return None
+            if local_info.is_unsafe_single_binding((var_name := var_assign[0])): return None
             try: uses, _uf = _collect_local_var_uses(enclosing_fn, var_name=var_name, ctor_stmt=stmt, fn_parents=fn_parents, valid_wrapper_attrs=frozenset(allowed_chained), catalog=catalog, needed_fields_by_method=needed, field_names=frozenset(field_order))
             except NeedsInput: return None
             if not uses: return None
@@ -1102,24 +1108,19 @@ def screen_single_caller_wrapper_candidate(wrapper_node: ast.ClassDef, wrapper_m
             label = label or oattr.attr
     return EphemeralHelperCollapseMode(binding_label=label or wrapper_simple)
 
-
 @dataclass(frozen=True, kw_only=True)
 class CollapseSingleCallerWrapperOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         wrapper = OverlapClass.require(snapshot, self.target)
         return _discover_single_caller_edits(snapshot, wrapper, self.rationale_text(f'Collapses single-caller wrapper `{wrapper.qualname}` onto its sole owner / module functions and deletes `{wrapper.qualname}` (Paper 1 Thm 4.6).'))
 
-
 def _strip_leading_docstring(owner: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
     return owner.body[1:] if ast.get_docstring(owner, clean=False) is not None else list(owner.body)
 
-
 def _forwarded_attr_if_pure_forwarder(node: ast.FunctionDef | ast.AsyncFunctionDef, provider_methods: frozenset[str]) -> str | None:
     if node.name not in provider_methods or node.decorator_list or len((body := _strip_leading_docstring(node))) != 1: return None
-    val = body[0].value if isinstance(body[0], (ast.Return, ast.Expr)) else None
-    if (call := as_ast(val, ast.Call)) is None or (fa := as_ast(call.func, ast.Attribute)) is None or fa.attr != node.name: return None
+    if (call := as_ast((body[0].value if isinstance(body[0], (ast.Return, ast.Expr)) else None), ast.Call)) is None or (fa := as_ast(call.func, ast.Attribute)) is None or fa.attr != node.name: return None
     return pair[1] if (pair := _wrapper_simple_attr(fa.value)) is not None and pair[0] == 'self' else None
-
 
 def _is_zero_arg_provider_init(node: ast.FunctionDef | ast.AsyncFunctionDef, provider_names: frozenset[str], forwarded_attrs: frozenset[str]) -> bool:
     if node.name != '__init__' or node.decorator_list or len(node.args.posonlyargs) + len(node.args.args) != 1 or any((node.args.vararg, node.args.kwonlyargs, node.args.kwarg)) or not (body := _strip_leading_docstring(node)):
@@ -1133,7 +1134,6 @@ def _is_zero_arg_provider_init(node: ast.FunctionDef | ast.AsyncFunctionDef, pro
             continue
         return False
     return saw_assign
-
 
 class CollapseWrapperTowerOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
@@ -1193,8 +1193,7 @@ class CollapseWrapperTowerOperation(RepositorySourceReprovedOperation):
                     end_idx += 1
                     if header_chunk.rstrip().endswith(':'): break
                 indent = header_chunk[:len(header_chunk) - len(header_chunk.lstrip())]
-                h_text = f"{indent}class {leaf_node.name}({', '.join(flat_base_names)}):\n{f'{indent}    pass\n' if not final_kept else ''}"
-                replacements.append((start_idx, end_idx, h_text))
+                replacements.append((start_idx, end_idx, (f"{indent}class {leaf_node.name}({', '.join(flat_base_names)}):\n{f'{indent}    pass\n' if not final_kept else ''}")))
                 if missing_imports:
                     has_doc = ast.get_docstring(leaf_tree, clean=False) is not None
                     ins = 0

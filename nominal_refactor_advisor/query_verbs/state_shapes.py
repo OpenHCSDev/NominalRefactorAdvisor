@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import hashlib
 import sqlite3
@@ -38,7 +37,12 @@ def _by_leading_word(names: Iterable[str]) -> dict[str, frozenset[str]]:
     for name in names:
         if len((words := _slot_words(name))) >= 2: groups[words[0]].add(name)
     return {token: frozenset(slots) for token, slots in groups.items() if len(token) >= _MIN_ROLE_WORD and len(slots) >= 2}
-_RoleBuckets = declare_record('_RoleBuckets', [('holders', 'list[StateSlotGroup]', field(default_factory=list)), ('declared', 'list[StateSlotGroup]', field(default_factory=list)), ('owners', 'list[StateSlotGroup]', field(default_factory=list)), ('copies', 'list[StateSlotGroup]', field(default_factory=list))], frozen=False)
+@dataclass
+class _RoleBuckets:
+    holders: list[StateSlotGroup] = field(default_factory=list)
+    declared: list[StateSlotGroup] = field(default_factory=list)
+    owners: list[StateSlotGroup] = field(default_factory=list)
+    copies: list[StateSlotGroup] = field(default_factory=list)
 
 class _StateOwnerForm(ABC, metaclass=AutoRegisterMeta):
     __registry_key__ = 'form_name'
@@ -53,11 +57,29 @@ class _StateOwnerForm(ABC, metaclass=AutoRegisterMeta):
     def place_by_ownership(cls, group: StateSlotGroup, buckets: _RoleBuckets) -> None: buckets.copies.append(group)
     @classmethod
     def spelled_out_fields(cls, group: StateSlotGroup) -> tuple[StateSlotGroup, ...]: return (group,)
-_RoleOwnerForm = declare_member('_RoleOwnerForm', (_StateOwnerForm,), place_by_ownership=classmethod(lambda cls, group, buckets: (buckets.owners.append(group), None)[1]))
-_DeclaredStateClass = declare_member('_DeclaredStateClass', (_RoleOwnerForm,), form_name='declared class', spelled_out_fields=classmethod(lambda cls, group: ()), describe=classmethod(lambda cls, group: f"class {group.owner_name} declares {', '.join(group.slots)}"), place_for_clustering=classmethod(lambda cls, group, buckets: (buckets.declared.append(group), None)[1]))
-_InheritedFields = declare_member('_InheritedFields', (_RoleOwnerForm,), form_name='base-class fields', describe=classmethod(lambda cls, group: f"base {group.owner_name} already declares {', '.join(group.slots)} for its subclasses"))
-_LooseInstanceFields = declare_member('_LooseInstanceFields', (_StateOwnerForm,), form_name='loose fields', describe=classmethod(lambda cls, group: f"{group.owner_name} keeps loose fields {', '.join(group.slots)}"))
-_ClosureState = declare_member('_ClosureState', (_StateOwnerForm,), form_name='closure', describe=classmethod(lambda cls, group: f"{group.owner_name} rebinds nonlocal {', '.join(group.slots)}"))
+class _RoleOwnerForm(_StateOwnerForm):
+    @classmethod
+    def place_by_ownership(cls, group, buckets): return (buckets.owners.append(group), None)[1]
+class _DeclaredStateClass(_RoleOwnerForm):
+    form_name = 'declared class'
+    @classmethod
+    def spelled_out_fields(cls, group): return ()
+    @classmethod
+    def describe(cls, group): return f"class {group.owner_name} declares {', '.join(group.slots)}"
+    @classmethod
+    def place_for_clustering(cls, group, buckets): return (buckets.declared.append(group), None)[1]
+class _InheritedFields(_RoleOwnerForm):
+    form_name = 'base-class fields'
+    @classmethod
+    def describe(cls, group): return f"base {group.owner_name} already declares {', '.join(group.slots)} for its subclasses"
+class _LooseInstanceFields(_StateOwnerForm):
+    form_name = 'loose fields'
+    @classmethod
+    def describe(cls, group): return f"{group.owner_name} keeps loose fields {', '.join(group.slots)}"
+class _ClosureState(_StateOwnerForm):
+    form_name = 'closure'
+    @classmethod
+    def describe(cls, group): return f"{group.owner_name} rebinds nonlocal {', '.join(group.slots)}"
 
 @dataclass(frozen=True)
 class StateSlotGroup:
@@ -90,7 +112,15 @@ class StateSlotGroup:
         if self.writers: lifecycle += f"; written in {', '.join(self.writers[:4])}"
         if self.readers: lifecycle += f"; read in {', '.join(self.readers[:4])}"
         return f"    {('+' if self.key in new_keys else '-')} [{self.form.form_name}] {self.form.describe(self)} ({self.location}){lifecycle}"
-StateShapeCluster = declare_record('StateShapeCluster', [('token', 'str'), ('shared_words', 'tuple[str, ...]'), ('declared_owners', 'tuple[str, ...]'), ('owner_count', 'int'), ('members', 'tuple[str, ...]'), ('codemod_hint', 'str')], _bases=(QueryReportRow,), namespace={'slot_lines': lambda self, groups, new_keys=frozenset(): [f"""  [{self.token}_*] {self.owner_count} owners restate one state role; shared fields: {', '.join(self.shared_words)} |{(f"  existing owner: {', '.join(self.declared_owners)}" if self.declared_owners else '  no declared owner yet')}""", *(group.line_text(new_keys) for group in groups), f'    Next: {self.codemod_hint}']})
+@dataclass(frozen=True)
+class StateShapeCluster(QueryReportRow):
+    token: str
+    shared_words: tuple[str, ...]
+    declared_owners: tuple[str, ...]
+    owner_count: int
+    members: tuple[str, ...]
+    codemod_hint: str
+    def slot_lines(self, groups, new_keys=frozenset()): return [f"""  [{self.token}_*] {self.owner_count} owners restate one state role; shared fields: {', '.join(self.shared_words)} |{(f"  existing owner: {', '.join(self.declared_owners)}" if self.declared_owners else '  no declared owner yet')}""", *(group.line_text(new_keys) for group in groups), f'    Next: {self.codemod_hint}']
 
 @dataclass
 class _SlotLedger:
@@ -779,8 +809,7 @@ def dto_overlap_hoist_steps(index: RepositoryQueryIndex, dto_overlaps: Sequence[
             claimed_classes.update(group_tuple)
             continue
         if any(index.classes_by_fqn[f].is_dynamic_factory for f in group_tuple):
-            regular = tuple(f for f in group_tuple if not index.classes_by_fqn[f].is_dynamic_factory)
-            if len(regular) < 2: continue
+            if len((regular := tuple((f for f in group_tuple if not index.classes_by_fqn[f].is_dynamic_factory)))) < 2: continue
             group_tuple = regular
         stem = ''.join((_pascal_token(n) for n in shared_names[:2])) or 'SharedDto'
         base_name = stem if stem.endswith('Fields') else f'{stem}Fields'

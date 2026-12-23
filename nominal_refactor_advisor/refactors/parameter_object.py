@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ExpressionReference
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import io
 import tokenize
@@ -16,7 +15,7 @@ from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import BooleanPayloadValueCodec, RequiredStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.foreign_family import CallExpression
+from nominal_refactor_advisor.foreign_family import ast_within
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.local_dataflow import FunctionNode
@@ -43,8 +42,7 @@ def _collect_symbol_references(tree: ast.AST, authority: ModuleNominalBindingAut
     attr_refs: list[ast.Attribute] = []
     stack: list[ast.AST] = [tree]
     while stack:
-        node = stack.pop()
-        if isinstance(node, ast.Attribute):
+        if isinstance((node := stack.pop()), ast.Attribute):
             if authority.qualified_name_at(node, line=node.lineno) == target_symbol:
                 attr_refs.append(node)
                 continue
@@ -69,8 +67,17 @@ class _ExtractedParameter(ABC):
     def field_declaration(self) -> str: return f"{self.name}: {self.annotation_source or 'object'}{self.default_suffix()}"
     def method_parameter(self) -> str: return f"{(f'{self.name}: {self.annotation_source}' if self.annotation_source is not None else self.name)}{self.default_suffix()}"
 
-_RequiredParameter = declare_record('_RequiredParameter', _bases=(_ExtractedParameter,), namespace={'default_suffix': lambda self: '', 'advance_default_order': lambda self, seen_default: (seen_default, seen_default), 'require_bound': lambda self, bound, file_path, line, qualname: (NeedsInput.fail_if(self.name not in bound, f'{file_path}:{line} omits required parameter {self.name!r} in call to `{qualname}`', NeededInput.PROOF), None)[1]})
-_DefaultedParameter = declare_record('_DefaultedParameter', [('default_source', 'str')], _bases=(_ExtractedParameter,), namespace={'default_suffix': lambda self: f' = {self.default_source}', 'advance_default_order': lambda self, seen_default: (True, False), 'require_bound': lambda self, bound, file_path, line, qualname: None})
+@dataclass(frozen=True)
+class _RequiredParameter(_ExtractedParameter):
+    def default_suffix(self): return ''
+    def advance_default_order(self, seen_default): return (seen_default, seen_default)
+    def require_bound(self, bound, file_path, line, qualname): return (NeedsInput.fail_if(self.name not in bound, f'{file_path}:{line} omits required parameter {self.name!r} in call to `{qualname}`', NeededInput.PROOF), None)[1]
+@dataclass(frozen=True)
+class _DefaultedParameter(_ExtractedParameter):
+    default_source: str
+    def default_suffix(self): return f' = {self.default_source}'
+    def advance_default_order(self, seen_default): return (True, False)
+    def require_bound(self, bound, file_path, line, qualname): return None
 
 class _CallWrapStrategy(ABC):
     @abstractmethod
@@ -86,8 +93,14 @@ class _MethodCallWrap(_CallWrapStrategy):
                 if param.posonly: rem_items.append(bound[param.name])
                 else: rem_items.append(f'{param.name}={bound[param.name]}')
         return f"{ctor_source}.{self.method_name}({', '.join(rem_items)})"
-_DotConsumerWrap = declare_record('_DotConsumerWrap', [('dotted_method', 'str')], _bases=(_CallWrapStrategy,), namespace={'wrap': lambda self, ctor_source, remaining, bound: f'{ctor_source}{self.dotted_method}()'})
-_FunctionConsumerWrap = declare_record('_FunctionConsumerWrap', [('consumer', 'str')], _bases=(_CallWrapStrategy,), namespace={'wrap': lambda self, ctor_source, remaining, bound: f'{self.consumer}({ctor_source})'})
+@dataclass(frozen=True)
+class _DotConsumerWrap(_CallWrapStrategy):
+    dotted_method: str
+    def wrap(self, ctor_source, remaining, bound): return f'{ctor_source}{self.dotted_method}()'
+@dataclass(frozen=True)
+class _FunctionConsumerWrap(_CallWrapStrategy):
+    consumer: str
+    def wrap(self, ctor_source, remaining, bound): return f'{self.consumer}({ctor_source})'
 
 def _validate_identifier(value: str, label: str) -> str:
     NeedsInput.fail_if(not (stripped := value.strip()).isidentifier() or keyword_module.iskeyword(stripped), f'{label} must be a valid Python identifier, not {value!r}', NeededInput.SOURCE_CHANGE)
@@ -182,7 +195,7 @@ def _render_dataclass_source(fn: FunctionNode, geometry: SourceTextGeometry, cla
         indented_body_lines = [f'    {line}' if line.strip() else '' for line in geometry.source_with_replacements_in_span(*geometry.line_span_offsets(body_start_line, fn_end_line), body_replacements).splitlines()]
     return '\n'.join([*_render_dataclass_header_and_fields(class_header, frozen, promoted), '', method_header, *indented_body_lines])
 
-def _bind_call_arguments(call: ast.Call | CallExpression, geometry: SourceTextGeometry, file_path: str, qualname: str, all_params: Sequence[_ExtractedParameter]) -> dict[str, str]:
+def _bind_call_arguments(call: ast.Call | ast.Call, geometry: SourceTextGeometry, file_path: str, qualname: str, all_params: Sequence[_ExtractedParameter]) -> dict[str, str]:
     pos_params = tuple((param for param in all_params if not param.kwonly))
     by_name = {param.name: param for param in all_params}
     bound: dict[str, str] = {}
@@ -238,8 +251,7 @@ def _param_list_offsets(geom: SourceTextGeometry, decl_fn: FunctionNode) -> tupl
 
 def _physical_edits_without_overlap(snapshot: CodemodSourceSnapshot, geometries: dict[str, SourceTextGeometry], replacements_by_file: Mapping[str, list[SourceTextSpanReplacement]], rationale: str, overlap_detail: str, *, sort_files: bool = False) -> list[NominalSourceEdit]:
     edits: list[NominalSourceEdit] = []
-    items = sorted(replacements_by_file.items()) if sort_files else replacements_by_file.items()
-    for file_path, raw_reps in items:
+    for file_path, raw_reps in (sorted(replacements_by_file.items()) if sort_files else replacements_by_file.items()):
         ordered = tuple(sorted(raw_reps, key=lambda r: (r.start_offset, r.end_offset)))
         for prev, curr in zip(ordered, ordered[1:], strict=False):
             NeedsInput.fail_if(curr.start_offset < prev.end_offset, f'{file_path} {overlap_detail}', NeededInput.SOURCE_CHANGE)
@@ -327,7 +339,7 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
                 for call in answered_calls:
                     if call.file_path != decl_path: continue
                     c_start, c_end = geom.required_node_offsets(call.node)
-                    if not (fn_start <= c_start and c_end <= fn_end) or (call_node := next(CallExpression.within((call.node,)), None)) is None: continue
+                    if not (fn_start <= c_start and c_end <= fn_end) or (call_node := next(ast_within((call.node,), ast.Call), None)) is None: continue
                     internal_call_spans.append((c_start, c_end))
                     handled_call_nodes.add((call.file_path, c_start, c_end))
                     bound = _bind_call_arguments(call_node, geom, decl_path, target.qualname, all_params)
@@ -350,7 +362,7 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
             for call in answered_calls:
                 geom = geometry_for(snapshot, geometries, call.file_path)
                 c_start, c_end = geom.required_node_offsets(call.node)
-                if (call.file_path, c_start, c_end) in handled_call_nodes or (call_node := next(CallExpression.within((call.node,)), None)) is None: continue
+                if (call.file_path, c_start, c_end) in handled_call_nodes or (call_node := next(ast_within((call.node,), ast.Call), None)) is None: continue
                 if call.file_path != target.file_path: needs_class_import_files.add(call.file_path)
                 bound = _bind_call_arguments(call_node, geom, call.file_path, target.qualname, all_params)
                 callee_src = geom.source[slice(*geom.required_node_offsets(call_node.func))]

@@ -1,4 +1,6 @@
 from __future__ import annotations
+from nominal_refactor_advisor.relocation_escape_observations import scan_site_family
+from nominal_refactor_advisor.restated_fact_observations import restating_site
 import ast
 import re
 from abc import ABC
@@ -8,8 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Generic, Protocol
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
-from nominal_refactor_advisor.class_families.declarative import declare_record
-from nominal_refactor_advisor.class_index import CompactModuleClassHeader
+from nominal_refactor_advisor.class_index import CompactModuleClassProjection
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -24,13 +25,20 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.refactors.class_base import CollapseIntermediateClassAuthorityOperation, DeleteUnusedBaseOperation, _INERT_EXTERNAL_BASES
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
-from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily, base_names, statements_after_docstring
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule, base_names, statements_after_docstring
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-ClassHeader = declare_record('ClassHeader', [('name', 'str'), ('bases', 'tuple[str, ...]')])
-ModuleNameUses = declare_record('ModuleNameUses', [('headers', 'tuple[ClassHeader, ...]'), ('read', 'tuple[str, ...]')])
-MarkerNamesModule = declare_record('MarkerNamesModule', _bases=(ScanModule[RestatingSite, ModuleNameUses],))
+@dataclass(frozen=True)
+class ClassHeader:
+    name: str
+    bases: tuple[str, ...]
+@dataclass(frozen=True)
+class ModuleNameUses:
+    headers: tuple[ClassHeader, ...]
+    read: tuple[str, ...]
+@dataclass(frozen=True)
+class MarkerNamesModule(ScanModule[RestatingSite, ModuleNameUses]): pass
 _SKIP_READ_WALK_TYPES: tuple[type[ast.AST], ...] = (ast.Load, ast.Store, ast.Del, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.And, ast.Or, ast.Not, ast.UAdd, ast.USub, ast.Invert)
 _STMT_CONTAINER_TYPES: tuple[type[ast.AST], ...] = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.Match, ast.FunctionDef, ast.AsyncFunctionDef)
 _INDENTED_CLASS_RE = re.compile('^[ \\t]+class ', re.MULTILINE)
@@ -47,43 +55,45 @@ def collect_module_class_headers(parsed_module: ParsedModule) -> tuple[ClassHead
         elif node_type in _STMT_CONTAINER_TYPES: stack.extend(ast.iter_child_nodes(node))
     return tuple(headers)
 
-class MemberlessClassSiteFamily(ScanSiteFamily[RestatingSite, ModuleNameUses]):
-    item_type = MarkerNamesModule
-    @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> ModuleNameUses:
-        headers: list[ClassHeader] = []
-        names: set[str] = set()
-        stack: list[ast.AST] = list(parsed_module.module.body)
-        while stack:
-            if (node_type := type((node := stack.pop()))) in _SKIP_READ_WALK_TYPES: continue
-            if node_type is ast.Name:
-                assert isinstance(node, ast.Name)
-                names.add(node.id)
+def _memberless_class_site_family_facts(parsed_module: ParsedModule) -> ModuleNameUses:
+    headers: list[ClassHeader] = []
+    names: set[str] = set()
+    stack: list[ast.AST] = list(parsed_module.module.body)
+    while stack:
+        if (node_type := type((node := stack.pop()))) in _SKIP_READ_WALK_TYPES:
+            continue
+        if node_type is ast.Name:
+            assert isinstance(node, ast.Name)
+            names.add(node.id)
+            continue
+        if node_type is ast.Attribute:
+            assert isinstance(node, ast.Attribute)
+            names.add(node.attr)
+            stack.append(node.value)
+            continue
+        if node_type is ast.Constant:
+            assert isinstance(node, ast.Constant)
+            if type((value := node.value)) is str and value.isidentifier():
+                names.add(value)
+            continue
+        if node_type is ast.ClassDef:
+            assert isinstance(node, ast.ClassDef)
+            headers.append(ClassHeader(node.name, base_names(node)))
+            stack.extend(node.body)
+            stack.extend((kw.value for kw in node.keywords))
+            stack.extend(node.decorator_list)
+            continue
+        if node_type is ast.Assign:
+            assert isinstance(node, ast.Assign)
+            if len(node.targets) == 1 and type((t := node.targets[0])) is ast.Name and (t.id == '__all__'):
                 continue
-            if node_type is ast.Attribute:
-                assert isinstance(node, ast.Attribute)
-                names.add(node.attr)
-                stack.append(node.value)
-                continue
-            if node_type is ast.Constant:
-                assert isinstance(node, ast.Constant)
-                if type((value := node.value)) is str and value.isidentifier(): names.add(value)
-                continue
-            if node_type is ast.ClassDef:
-                assert isinstance(node, ast.ClassDef)
-                headers.append(ClassHeader(node.name, base_names(node)))
-                stack.extend(node.body); stack.extend((kw.value for kw in node.keywords)); stack.extend(node.decorator_list)
-                continue
-            if node_type is ast.Assign:
-                assert isinstance(node, ast.Assign)
-                if len(node.targets) == 1 and type((t := node.targets[0])) is ast.Name and t.id == '__all__': continue
-            stack.extend(ast.iter_child_nodes(node))
-        return ModuleNameUses(headers=tuple(headers), read=tuple(sorted(names)))
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        for node in parsed_module.module.body:
-            if isinstance(node, ast.ClassDef) and not node.keywords and not node.decorator_list and len(node.bases) <= 1 and all((isinstance(base, ast.Name | ast.Attribute) for base in node.bases)) and all((isinstance(s, ast.Pass) for s in statements_after_docstring(node.body))):
-                yield cls.site(parsed_module, node, node.name, node.name, base_names(node))
+        stack.extend(ast.iter_child_nodes(node))
+    return ModuleNameUses(headers=tuple(headers), read=tuple(sorted(names)))
+def _memberless_class_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    for node in parsed_module.module.body:
+        if isinstance(node, ast.ClassDef) and (not node.keywords) and (not node.decorator_list) and (len(node.bases) <= 1) and all((isinstance(base, ast.Name | ast.Attribute) for base in node.bases)) and all((isinstance(s, ast.Pass) for s in statements_after_docstring(node.body))):
+            yield restating_site(parsed_module, node, node.name, node.name, base_names(node))
+MemberlessClassSiteFamily = scan_site_family('MemberlessClassSiteFamily', _memberless_class_site_family_sites, _memberless_class_site_family_facts, item_type=MarkerNamesModule)
 
 @dataclass(frozen=True)
 class ClassNameUses:
@@ -107,9 +117,9 @@ class UnreadCapabilityMarkerDetector(ScanJoinedEscapeDetector[RestatingSite, Mod
     module_projection_family = MemberlessClassSiteFamily
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not (target_modules := [m for m in modules if includes_path(m.path)]) or not (target_sites := tuple((site for m in target_modules for site in MemberlessClassSiteFamily.sites(m)))): return []
-        compact_headers = CompactModuleClassHeader.from_modules(modules.modules)
+        compact_headers = CompactModuleClassProjection.from_modules(modules.modules)
         headers_list: list[ClassHeader] = []
-        indented_candidates: list[tuple[ParsedModule, CompactModuleClassHeader]] = []
+        indented_candidates: list[tuple[ParsedModule, CompactModuleClassProjection]] = []
         for module, ch in zip(modules.modules, compact_headers):
             if _INDENTED_CLASS_RE.search(module.source) is not None: indented_candidates.append((module, ch))
             else: headers_list.extend((ClassHeader(c.simple_name, tuple((b.rsplit('.', 1)[-1] for b in c.declared_base_names))) for c in ch.classes))

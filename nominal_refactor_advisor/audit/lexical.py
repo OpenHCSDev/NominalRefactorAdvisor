@@ -7,10 +7,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 type Scope = ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-
 
 class ScopeNames:
     def __init__(self) -> None:
@@ -64,11 +62,23 @@ class ScopeNames:
 
     def bindings(self, scope: str) -> dict[str, list[ast.AST]]: return self.scoped.get(scope, {})
 
-
-NominalProof = declare_member('NominalProof', (ABC,), same=abstractmethod(lambda self, other: None), matches=abstractmethod(lambda self, key: None), keys=abstractmethod(lambda self: None))
-UnprovedIdentity = declare_member('UnprovedIdentity', (NominalProof,), same=lambda self, other: False, matches=lambda self, key: False, keys=lambda self: ())
-ProvedIdentity = declare_record('ProvedIdentity', [('key', 'str')], _bases=(NominalProof,), namespace={'same': lambda self, other: other.matches(self.key), 'matches': lambda self, key: key == self.key, 'keys': lambda self: (self.key,)})
-
+class NominalProof(ABC):
+    @abstractmethod
+    def same(self, other): return None
+    @abstractmethod
+    def matches(self, key): return None
+    @abstractmethod
+    def keys(self): return None
+class UnprovedIdentity(NominalProof):
+    def same(self, other): return False
+    def matches(self, key): return False
+    def keys(self): return ()
+@dataclass(frozen=True)
+class ProvedIdentity(NominalProof):
+    key: str
+    def same(self, other): return other.matches(self.key)
+    def matches(self, key): return key == self.key
+    def keys(self): return (self.key,)
 
 @dataclass(frozen=True, eq=False)
 class ModuleScope:
@@ -117,7 +127,6 @@ class ModuleScope:
             return node
         rewritten = rewrite(copy.deepcopy(expression))
         return UnprovedIdentity() if unresolved else ProvedIdentity(ast.dump(rewritten))
-
 
 @dataclass(frozen=True)
 class DecoratorBinding:

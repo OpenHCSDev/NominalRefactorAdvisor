@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from collections.abc import Hashable, Mapping
@@ -83,4 +82,7 @@ class AutoRegisterClassAuthority:
     @staticmethod
     def registry_key_value(value: ast.AST) -> str | None: return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else DEFAULT_REGISTRY_KEY_ATTRIBUTE if isinstance(value, ast.Name) and value.id == 'DEFAULT_REGISTRY_KEY_ATTRIBUTE' else None
 
-KeyedMetaclassFamily = declare_record('KeyedMetaclassFamily', [('key_attribute', 'str')], _bases=(AutoRegisterClassAuthority,), namespace={'keyed_family': lambda self: self})
+@dataclass(frozen=True)
+class KeyedMetaclassFamily(AutoRegisterClassAuthority):
+    key_attribute: str
+    def keyed_family(self): return self

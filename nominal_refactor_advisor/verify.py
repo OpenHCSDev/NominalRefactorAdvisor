@@ -19,7 +19,6 @@ The base tree's own path in its output is read as the working tree's, so a path 
 is not counted as a difference.
 """
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 import difflib
 import json
@@ -40,7 +39,10 @@ _BUILD_ARTIFACT_GLOBS = ('*.so', '*.pyd')
 
 def _git(root: Path, *args: str) -> str: return subprocess.run(('git', '-C', str(root), *args), capture_output=True, text=True, check=True).stdout.strip()
 _ORIGIN_HOOK_SOURCE = 'import atexit, json, os, sys\nfrom pathlib import Path\n\ndef _record_origins() -> None:\n    out_path = os.environ.get("NRA_VERIFY_ORIGINS_FILE", "")\n    tracked_raw = os.environ.get("NRA_VERIFY_TRACKED_MODULES", "")\n    if not out_path or not tracked_raw:\n        return\n    tracked = set(json.loads(tracked_raw))\n    origins: dict[str, str] = {}\n    for name, module in list(sys.modules.items()):\n        if name not in tracked or module is None:\n            continue\n        mod_file = module.__dict__.get("__file__")\n        if mod_file and str(mod_file):\n            origins[name] = str(Path(str(mod_file)).resolve())\n    Path(out_path).write_text(json.dumps(origins), encoding="utf-8")\n\natexit.register(_record_origins)\n'
-ImportedModuleOrigin = declare_record('ImportedModuleOrigin', [('module_name', 'str'), ('origin', 'Path')])
+@dataclass(frozen=True)
+class ImportedModuleOrigin:
+    module_name: str
+    origin: Path
 
 def _edited_module_names(repo_root: Path, base_commit: str) -> frozenset[str]:
     if not (diff_out := _git(repo_root, 'diff', '--name-only', base_commit, '--', '*.py')): return frozenset()

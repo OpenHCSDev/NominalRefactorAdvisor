@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import copy
 from abc import ABC, abstractmethod
@@ -197,7 +196,13 @@ class OwnAnnotationKeys:
     @staticmethod
     def inside(statements: list[ast.stmt] | list[ast.AST], node: ast.AST) -> bool: return any((inner is node for statement in statements for inner in ast.walk(statement)))
 
-AttributeWrite = declare_record('AttributeWrite', [('module', 'ParsedModule'), ('enclosing_class', 'ast.ClassDef | None'), ('receiver', 'ast.expr | None'), ('value', 'ast.expr | None'), ('is_self_write', 'bool')])
+@dataclass(frozen=True)
+class AttributeWrite:
+    module: ParsedModule
+    enclosing_class: ast.ClassDef | None
+    receiver: ast.expr | None
+    value: ast.expr | None
+    is_self_write: bool
 
 @dataclass(frozen=True)
 class AttributeWriteIndex(ParsedModuleSetFact):
@@ -583,7 +588,7 @@ class NamespaceReaders(ClassAttributeReaders):
             nested_scopes: list[ast.AST] = []
             stack: list[ast.AST] = list(fn.body)
             while stack:
-                if isinstance((node := stack.pop()), NestedScope.members):
+                if isinstance((node := stack.pop()), NestedScope.__args__):
                     nested_scopes.append(node)
                     continue
                 own_nodes.append(node)
@@ -1008,7 +1013,14 @@ class NamespaceReaders(ClassAttributeReaders):
     @staticmethod
     def text_avoids(value: ast.expr, deleted: frozenset[str]) -> bool: return CreationReads.joined_str_avoids(value, deleted)
 
-MemberDeletionCreationProof = declare_record('MemberDeletionCreationProof', [('bases_modified', 'bool', False), ('changed_direct_bases', 'frozenset[str]', frozenset()), ('bases_only_replaced_in_place', 'bool', False)], _bases=(ClassCreationProof,), namespace={'reads': lambda self, code, roles: MemberDeletionReads(self, code, roles), 'bases_unchanged': lambda self: not self.bases_modified, 'changed_direct_bases_for_membership': lambda self: self.changed_direct_bases})
+@dataclass(frozen=True)
+class MemberDeletionCreationProof(ClassCreationProof):
+    bases_modified: bool = False
+    changed_direct_bases: frozenset[str] = frozenset()
+    bases_only_replaced_in_place: bool = False
+    def reads(self, code, roles): return MemberDeletionReads(self, code, roles)
+    def bases_unchanged(self): return not self.bases_modified
+    def changed_direct_bases_for_membership(self): return self.changed_direct_bases
 
 @dataclass
 class MemberDeletionReads(OrderPreservingReads):
@@ -1035,14 +1047,6 @@ class MemberDeletionReads(OrderPreservingReads):
                         return
         super().require_base(node, parent)
 
-class HeaderSlotAligner(ABC):
-    @abstractmethod
-    def align_return(self, slot: ReturnAnnotationSlot) -> None: raise NotImplementedError
-    @abstractmethod
-    def align_named_param(self, slot: HeaderAnnotationSlot) -> None: raise NotImplementedError
-    @abstractmethod
-    def require_uniform(self, slot: HeaderAnnotationSlot) -> None: raise NotImplementedError
-
 class HeaderAnnotationSlot(ABC):
     @abstractmethod
     def __str__(self) -> str: raise NotImplementedError
@@ -1050,7 +1054,7 @@ class HeaderAnnotationSlot(ABC):
     def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None: raise NotImplementedError
     @abstractmethod
     def set_annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef, replacement: ast.expr | None) -> None: raise NotImplementedError
-    def align_sibling_slot(self, aligner: HeaderSlotAligner) -> None: aligner.align_named_param(self)
+    def align_sibling_slot(self, aligner: object) -> None: aligner.align_named_param(self)
     def preserves_self_return_for(self, inherited_value: str, child_value: str, child_class_name: str) -> bool: return False
     def strips_typing_self_for(self, replacement: str) -> bool: return False
 
@@ -1059,7 +1063,7 @@ class ReturnAnnotationSlot(HeaderAnnotationSlot):
     def __str__(self) -> str: return 'return'
     def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None: return annotations[0] if (annotations := declared_annotations(statement)) else None
     def set_annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef, replacement: ast.expr | None) -> None: statement.returns = replacement
-    def align_sibling_slot(self, aligner: HeaderSlotAligner) -> None: aligner.align_return(self)
+    def align_sibling_slot(self, aligner: object) -> None: aligner.align_return(self)
     def preserves_self_return_for(self, inherited_value: str, child_value: str, child_class_name: str) -> bool: return inherited_value in ('Self', 'typing.Self') and child_value == child_class_name
     def strips_typing_self_for(self, replacement: str) -> bool: return replacement in ('Self', 'Self | None')
 
@@ -1096,7 +1100,7 @@ class ArgAnnotationSlot(_IndexedParamAnnotationSlot):
 class _OptionalSingleArgSlot(HeaderAnnotationSlot):
     _label: ClassVar[str]
     def __str__(self) -> str: return self._label
-    def align_sibling_slot(self, aligner: HeaderSlotAligner) -> None: aligner.require_uniform(self)
+    def align_sibling_slot(self, aligner: object) -> None: aligner.require_uniform(self)
     @abstractmethod
     def _single_arg(self, args: ast.arguments) -> ast.arg | None: raise NotImplementedError
     @abstractmethod
@@ -1212,7 +1216,9 @@ class RestatedOverrideDeletion:
         return (*deletion.physical_edits(file_path=self.overlap.file_path, replacements=deletion.replacements_for_statements(tuple((statement for restatement, _inherited in self.restated for statement in restatement.written_statements))), rationale=rationale), *obsolete_import_edits(snapshot, self.overlap.file_path, tuple((statement for restatement, _inherited in self.restated for statement in restatement.statements)), rationale))
     def rationale(self) -> str: return ' '.join((f"Deletes `{self.overlap.qualname}.{name}`: `{inherited.rpartition('.')[2]}` declares it the same way." for restatement, inherited in self.restated for name in restatement.names))
 
-DeleteRestatedOverridesOperation = declare_record('DeleteRestatedOverridesOperation', _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (deletion := RestatedOverrideDeletion.proved(snapshot, OverlapClass.require(snapshot, self.target))).edits(snapshot, self.rationale_text(deletion.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class DeleteRestatedOverridesOperation(RepositorySourceReprovedOperation):
+    def source_edits_from_snapshot(self, snapshot): return (deletion := RestatedOverrideDeletion.proved(snapshot, OverlapClass.require(snapshot, self.target))).edits(snapshot, self.rationale_text(deletion.rationale()))
 
 def _generic_params_of_class(node: ast.ClassDef) -> tuple[str, ...]:
     params: list[str] = []

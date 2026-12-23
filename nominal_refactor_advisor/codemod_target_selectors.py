@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import abstractmethod
 from collections.abc import Iterable
@@ -25,7 +24,12 @@ class CodemodTargetSelector(ClassNamedDiscriminatorMixin, DiscriminatedPayloadRe
     def select(self, context: CodemodSelectorContext) -> CodemodTargetSelection: return CodemodTargetSelection(self.target_ids(context))
     @abstractmethod
     def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]: raise NotImplementedError
-FindingEvidenceTargetSelector = declare_record('FindingEvidenceTargetSelector', [('finding_ids', 'tuple[str, ...]', codemod_payload_field(OptionalStringArrayPayloadValueCodec()))], _bases=(CodemodTargetSelector,), namespace={'from_findings': classmethod(lambda cls, findings: cls(tuple((finding.stable_id for finding in findings)))), 'target_ids': lambda self, context: context.source_index.target_ids_for_finding_ids(self.finding_ids)})
+@dataclass(frozen=True)
+class FindingEvidenceTargetSelector(CodemodTargetSelector):
+    finding_ids: tuple[str, ...] = codemod_payload_field(OptionalStringArrayPayloadValueCodec())
+    @classmethod
+    def from_findings(cls, findings): return cls(tuple((finding.stable_id for finding in findings)))
+    def target_ids(self, context): return context.source_index.target_ids_for_finding_ids(self.finding_ids)
 
 @dataclass(frozen=True)
 class TargetSetExpressionSelector(CodemodTargetSelector):
@@ -107,7 +111,10 @@ class CallSiteSelector:
     def call_sites(self, context: CodemodSelectorContext) -> tuple[CallSiteDigest, ...]:
         allowed_names = frozenset(self.callee_names)
         return sorted_tuple([_ext_item for file_path, source in context.sources_by_file_path.items() for _ext_item in _call_site_selector_visitor(ast.parse(source, filename=file_path), file_path=file_path, source_index=context.source_index, allowed_names=allowed_names)], key=lambda item: (item.file_path, item.line, item.symbol))
-CallSiteTargetSelector = declare_record('CallSiteTargetSelector', [('callee_names', 'tuple[str, ...]', codemod_payload_field(OptionalStringArrayPayloadValueCodec()))], _bases=(CodemodTargetSelector,), namespace={'target_ids': lambda self, context: sorted_tuple({site.enclosing_target_id for site in CallSiteSelector(self.callee_names).call_sites(context) if site.enclosing_target_id is not None})})
+@dataclass(frozen=True)
+class CallSiteTargetSelector(CodemodTargetSelector):
+    callee_names: tuple[str, ...] = codemod_payload_field(OptionalStringArrayPayloadValueCodec())
+    def target_ids(self, context): return sorted_tuple({site.enclosing_target_id for site in CallSiteSelector(self.callee_names).call_sites(context) if site.enclosing_target_id is not None})
 
 @dataclass(frozen=True)
 class CodemodSelectorResolutionReport(DataclassJsonReport):
@@ -121,8 +128,23 @@ class CodemodSelectorResolutionReport(DataclassJsonReport):
     def from_selector_context(cls, selector: CodemodTargetSelector, context: CodemodSelectorContext) -> CodemodSelectorResolutionReport:
         selected_target_ids = selector.target_ids(context)
         return cls(selector=selector, selected_target_ids=selected_target_ids, selected_targets=tuple((context.source_index.target_by_id[target_id] for target_id in selected_target_ids if target_id in context.source_index.target_by_id)), missing_target_ids=tuple((target_id for target_id in selected_target_ids if target_id not in context.source_index.target_by_id)))
-CodemodTargetSourceRecord = declare_record('CodemodTargetSourceRecord', [('target', 'AstTargetDigest'), ('source', 'str')], _bases=(DataclassJsonReport,), namespace={'from_context': classmethod(lambda cls, target, context: cls(target=target, source=''.join(SourceTargetEditor(context.sources_by_file_path, target).target_lines))), 'line_count': json_report_property()(lambda self: self.target.end_line - self.target.line + 1)})
-CodemodTargetSourceReport = declare_record('CodemodTargetSourceReport', [('selector_resolution', 'CodemodSelectorResolutionReport', json_report_field(included=False)), ('records', 'tuple[CodemodTargetSourceRecord, ...]', json_report_field(field_name='targets'))], _bases=(DataclassJsonReport,), namespace={'selector': json_report_property()(lambda self: self.selector_resolution.selector), 'selected_count': json_report_property()(lambda self: len(self.records)), 'selected_target_ids': json_report_property()(lambda self: self.selector_resolution.selected_target_ids), 'missing_target_ids': json_report_property()(lambda self: self.selector_resolution.missing_target_ids), 'from_selector_context': classmethod(lambda cls, selector, context: cls(selector_resolution=(selector_resolution := CodemodSelectorResolutionReport.from_selector_context(selector, context)), records=tuple((CodemodTargetSourceRecord.from_context(target, context) for target in selector_resolution.selected_targets))))})
+@dataclass(frozen=True)
+class CodemodTargetSourceRecord(DataclassJsonReport):
+    target: AstTargetDigest
+    source: str
+    @classmethod
+    def from_context(cls, target, context): return cls(target=target, source=''.join(SourceTargetEditor(context.sources_by_file_path, target).target_lines))
+    line_count = json_report_property()(lambda self: self.target.end_line - self.target.line + 1)
+@dataclass(frozen=True)
+class CodemodTargetSourceReport(DataclassJsonReport):
+    selector_resolution: CodemodSelectorResolutionReport = json_report_field(included=False)
+    records: tuple[CodemodTargetSourceRecord, ...] = json_report_field(field_name='targets')
+    selector = json_report_property()(lambda self: self.selector_resolution.selector)
+    selected_count = json_report_property()(lambda self: len(self.records))
+    selected_target_ids = json_report_property()(lambda self: self.selector_resolution.selected_target_ids)
+    missing_target_ids = json_report_property()(lambda self: self.selector_resolution.missing_target_ids)
+    @classmethod
+    def from_selector_context(cls, selector, context): return cls(selector_resolution=(selector_resolution := CodemodSelectorResolutionReport.from_selector_context(selector, context)), records=tuple((CodemodTargetSourceRecord.from_context(target, context) for target in selector_resolution.selected_targets)))
 
 def _call_site_selector_visitor(_root, *, file_path: str, source_index: SourceIndex, allowed_names: frozenset[str]):
     _s_file_path = file_path

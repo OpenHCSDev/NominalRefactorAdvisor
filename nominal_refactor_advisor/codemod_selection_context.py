@@ -11,7 +11,7 @@ from nominal_refactor_advisor.ast_projection import CallKeyword
 from nominal_refactor_advisor.ast_tools import ParsedModule, SourceModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, ModuleClassReferenceResolver
-from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, InstalledDeclaredIdentityFamily
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
@@ -49,8 +49,7 @@ class _LazyAstTargetNodeMapping(Mapping[str, AstTargetNode]):
         if (node := self._nodes.get(target_id)) is not None: return node
         if (digest := self._declaration_ids[target_id]).file_path not in self._indexed_files:
             self._indexed_files.add(digest.file_path)
-            parsed = self._context.parsed_module_for_source_path(digest.file_path)
-            self._nodes.update(AstTargetNodeIndex.from_modules(self._source_index, (parsed,)).nodes_by_target_id)
+            self._nodes.update(AstTargetNodeIndex.from_modules(self._source_index, (self._context.parsed_module_for_source_path(digest.file_path),)).nodes_by_target_id)
         return self._nodes[target_id]
     def __iter__(self) -> Iterator[str]: return iter(self._declaration_ids)
     def __len__(self) -> int: return len(self._declaration_ids)
@@ -99,7 +98,7 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
     @cached_property
     def module_import_graph(self) -> SourceModuleImportGraph: return self.module_import_graph_cache if self.module_import_graph_cache is not None else SourceModuleImportGraph(source_index=self.source_index, module_nodes_by_file_path=self.module_nodes_by_file_path)
     @cached_property
-    def declared_identities(self) -> DeclaredIdentities: return DeclaredIdentities.from_modules((declared for file_path in self.source_file_paths for declared in self.parsed_module_for_source_path(file_path).family_batch(DeclaredIdentityFamily).items))
+    def declared_identities(self) -> DeclaredIdentities: return DeclaredIdentities.from_modules((declared for file_path in self.source_file_paths for declared in self.parsed_module_for_source_path(file_path).family_batch(InstalledDeclaredIdentityFamily).items))
     @cached_property
     def _source_path_candidates(self) -> SourcePathCandidateSet: return SourcePathCandidateSet.from_paths(tuple(self.source_index.file_by_path))
     def source_file_for_path(self, source_path: str) -> SourceFileDigest | None:

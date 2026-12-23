@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import hashlib
 import importlib.metadata
@@ -13,7 +12,7 @@ from itertools import chain
 from pathlib import Path
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nra_introspection_trace import IntrospectionTrace
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_paths import atomic_dump_pickle, load_pickle_or_none
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.implementation_identity import ImplementationSource, declaration_implementation_module_names
@@ -21,8 +20,22 @@ from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_pr
 from nominal_refactor_advisor.probe_owner import ScannedClasses
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import ReceiverType, TypeCheckerSession
-InheritedMethodOwner = declare_record('InheritedMethodOwner', [('owner', 'str'), ('derived_pairs', 'int'), ('members', 'int'), ('consumers', 'int')], _bases=(SemanticRecord,))
-InheritanceAmortization = declare_record('InheritanceAmortization', [('scanned_line_count', 'int'), ('type_checker', 'str'), ('attribute_calls', 'int'), ('receiver_typed_calls', 'int'), ('calls_reaching_inherited', 'int'), ('owners', 'tuple[InheritedMethodOwner, ...]')], _bases=(SemanticRecord,), namespace={'derived_pairs': json_report_property()(lambda self: sum((owner.derived_pairs for owner in self.owners))), 'derived_pairs_per_kloc': json_report_property()(lambda self: 1000 * self.derived_pairs / max(self.scanned_line_count, 1))})
+@dataclass(frozen=True)
+class InheritedMethodOwner(SemanticRecord):
+    owner: str
+    derived_pairs: int
+    members: int
+    consumers: int
+@dataclass(frozen=True)
+class InheritanceAmortization(SemanticRecord):
+    scanned_line_count: int
+    type_checker: str
+    attribute_calls: int
+    receiver_typed_calls: int
+    calls_reaching_inherited: int
+    owners: tuple[InheritedMethodOwner, ...]
+    derived_pairs = json_report_property()(lambda self: sum((owner.derived_pairs for owner in self.owners)))
+    derived_pairs_per_kloc = json_report_property()(lambda self: 1000 * self.derived_pairs / max(self.scanned_line_count, 1))
 
 @ScanCache.cached
 def _amortization_implementation_digest() -> str:
@@ -83,26 +96,57 @@ class InheritedMethods:
             self._reached_cache[symbol] = cached
         return cached
 
+def _module_method_calls_fact_fact(parsed_module: ParsedModule) -> tuple[MethodCall, ...]:
+    index = parsed_module.syntax_index
+    file_path = parsed_module.file_path
+    module_name = parsed_module.module_name
+    calls: list[MethodCall] = []
+    for node_index, call in index.indexed_nodes_of_type(ast.Call):
+        match call.func:
+            case ast.Attribute(value=receiver, attr=method):
+                calls.append(MethodCall(ReceiverSpan.of(file_path, receiver), method, f'{module_name}.{index.lexical_symbol(node_index)}'))
+    return tuple(calls)
 @dataclass(frozen=True)
-class _ModuleMethodCallsFact(ParsedModuleFact):
-    calls: tuple[MethodCall, ...]
+class MethodCall:
+    span: ReceiverSpan
+    method: str
+    consumer: str
     @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> _ModuleMethodCallsFact:
-        index = parsed_module.syntax_index
-        file_path = parsed_module.file_path
-        module_name = parsed_module.module_name
-        calls: list[MethodCall] = []
-        for node_index, call in index.indexed_nodes_of_type(ast.Call):
-            match call.func:
-                case ast.Attribute(value=receiver, attr=method): calls.append(MethodCall(ReceiverSpan.of(file_path, receiver), method, f'{module_name}.{index.lexical_symbol(node_index)}'))
-        return cls(tuple(calls))
-MethodCall = declare_record('MethodCall', [('span', 'ReceiverSpan'), ('method', 'str'), ('consumer', 'str')], namespace={'in_module': classmethod(lambda cls, module: iter(module.fact(_ModuleMethodCallsFact).calls)), 'in_modules': classmethod(lambda cls, modules: tuple(chain.from_iterable((module.fact(_ModuleMethodCallsFact).calls for module in modules))))})
-
+    def in_module(cls, module): return iter(module.fact(_module_method_calls_fact_fact))
+    @classmethod
+    def in_modules(cls, modules): return tuple(chain.from_iterable((module.fact(_module_method_calls_fact_fact) for module in modules)))
 
 @ScanCache.cached
 def _amortization_file_cache() -> dict[tuple[int, str], tuple[int, int, int, int, tuple[tuple[ReceiverType, str, int, frozenset[str]], ...]]]: return {}
-_AmortizationFileAggregate = declare_record('_AmortizationFileAggregate', [('module_id', 'int'), ('version', 'int'), ('line_count', 'int'), ('call_count', 'int'), ('typed', 'int'), ('reaching', 'int'), ('pairs_by_owner', 'Mapping[str, frozenset[tuple[str, str]]]'), ('consumers_by_owner', 'Mapping[str, frozenset[str]]'), ('candidate_symbols', 'frozenset[str]'), ('summary', 'tuple[tuple[ReceiverType, str, int, frozenset[str]], ...]', ())])
-_AmortizationBaseline = declare_record('_AmortizationBaseline', [('session_id', 'int'), ('index', 'CompactClassFamilyIndex'), ('own_by_symbol', 'dict[str, frozenset[str]]'), ('symbols', 'frozenset[str]'), ('per_file', 'dict[str, _AmortizationFileAggregate]'), ('owner_cache', 'Mapping[tuple[str, str], str | None]', field(default_factory=dict)), ('total_lines', 'int', 0), ('total_calls', 'int', 0), ('typed', 'int', 0), ('reaching', 'int', 0), ('owners_by_name', 'Mapping[str, InheritedMethodOwner]', field(default_factory=dict)), ('call_key_cache', 'Mapping[tuple[tuple[str, ...], str], tuple[tuple[str, ...], tuple[tuple[str, frozenset[tuple[str, str]]], ...]]]', field(default_factory=dict)), ('pair_counts_by_owner', 'Mapping[str, Mapping[tuple[str, str], int]]', field(default_factory=dict)), ('consumer_counts_by_owner', 'Mapping[str, Mapping[str, int]]', field(default_factory=dict)), ('member_pair_counts_by_owner', 'Mapping[str, Mapping[str, int]]', field(default_factory=dict))])
+@dataclass(frozen=True)
+class _AmortizationFileAggregate:
+    module_id: int
+    version: int
+    line_count: int
+    call_count: int
+    typed: int
+    reaching: int
+    pairs_by_owner: Mapping[str, frozenset[tuple[str, str]]]
+    consumers_by_owner: Mapping[str, frozenset[str]]
+    candidate_symbols: frozenset[str]
+    summary: tuple[tuple[ReceiverType, str, int, frozenset[str]], ...] = ()
+@dataclass(frozen=True)
+class _AmortizationBaseline:
+    session_id: int
+    index: CompactClassFamilyIndex
+    own_by_symbol: dict[str, frozenset[str]]
+    symbols: frozenset[str]
+    per_file: dict[str, _AmortizationFileAggregate]
+    owner_cache: Mapping[tuple[str, str], str | None] = field(default_factory=dict)
+    total_lines: int = 0
+    total_calls: int = 0
+    typed: int = 0
+    reaching: int = 0
+    owners_by_name: Mapping[str, InheritedMethodOwner] = field(default_factory=dict)
+    call_key_cache: Mapping[tuple[tuple[str, ...], str], tuple[tuple[str, ...], tuple[tuple[str, frozenset[tuple[str, str]]], ...]]] = field(default_factory=dict)
+    pair_counts_by_owner: Mapping[str, Mapping[tuple[str, str], int]] = field(default_factory=dict)
+    consumer_counts_by_owner: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    member_pair_counts_by_owner: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
 
 @ScanCache.cached
 def _base_amortization_slot() -> list[_AmortizationBaseline | None]: return [None]
@@ -153,7 +197,7 @@ def _inheritance_amortization_incremental(modules: tuple[ParsedModule, ...], ind
             continue
         recompute_indices.append((idx, module, version))
         if (cached := cache.get((session_id, module.file_path))) is not None and cached[0] == id(module) and (cached[1] == version): file_entries[idx] = (cached[2], cached[3], cached[4])
-        else: missed_modules.append((idx, module, version, module.fact(_ModuleMethodCallsFact).calls))
+        else: missed_modules.append((idx, module, version, module.fact(_module_method_calls_fact_fact)))
     if missed_modules:
         missed_spans = tuple((call.span for _idx, _mod, _ver, mod_calls in missed_modules for call in mod_calls))
         missed_answers = session.receiver_types(missed_spans) if missed_spans else {}
@@ -336,7 +380,7 @@ def _inheritance_amortization_incremental(modules: tuple[ParsedModule, ...], ind
     return InheritanceAmortization(scanned_line_count=total_lines, type_checker=session.status, attribute_calls=total_calls, receiver_typed_calls=typed, calls_reaching_inherited=reaching, owners=owners_tuple)
 
 def inheritance_amortization_for_calls(modules: tuple[ParsedModule, ...], calls: tuple[MethodCall, ...], index: CompactClassFamilyIndex, session: TypeCheckerSession) -> InheritanceAmortization:
-    if ScanCache.active() is not None and modules and (session.file_version(modules[0].file_path) is not None) and (len(calls) == sum((len(module.fact(_ModuleMethodCallsFact).calls) for module in modules))):
+    if ScanCache.active() is not None and modules and (session.file_version(modules[0].file_path) is not None) and (len(calls) == sum((len(module.fact(_module_method_calls_fact_fact)) for module in modules))):
         return _inheritance_amortization_incremental(modules, index, session)
     answers = session.receiver_types((call.span for call in calls))
     classes = ScannedClasses(index.classes_by_symbol)
@@ -366,17 +410,28 @@ def inheritance_amortization_for_calls(modules: tuple[ParsedModule, ...], calls:
             consumer = call.consumer
             for owner in hit_owners: consumers[owner].add(consumer)
     return InheritanceAmortization(scanned_line_count=sum((len(module.source.splitlines()) for module in modules)), type_checker=session.status, attribute_calls=len(calls), receiver_typed_calls=typed, calls_reaching_inherited=reaching, owners=tuple(sorted((InheritedMethodOwner(owner=owner, derived_pairs=len(found), members=len({member for member, _ in found}), consumers=len(consumers[owner])) for owner, found in pairs.items()), key=lambda item: (-item.derived_pairs, item.owner))))
-GenericIntrospector = declare_record('GenericIntrospector', [('consumer', 'str'), ('classes', 'int'), ('fields', 'int')], _bases=(SemanticRecord,))
-IntrospectionAmortization = declare_record('IntrospectionAmortization', [('trace', 'str'), ('consumers', 'int'), ('classes', 'int'), ('generic', 'tuple[GenericIntrospector, ...]')], _bases=(SemanticRecord,), namespace={'derived_field_uses': json_report_property()(lambda self: sum((item.fields for item in self.generic)))})
+@dataclass(frozen=True)
+class GenericIntrospector(SemanticRecord):
+    consumer: str
+    classes: int
+    fields: int
+@dataclass(frozen=True)
+class IntrospectionAmortization(SemanticRecord):
+    trace: str
+    consumers: int
+    classes: int
+    generic: tuple[GenericIntrospector, ...]
+    derived_field_uses = json_report_property()(lambda self: sum((item.fields for item in self.generic)))
 
 class IntrospectionSource(ABC):
     @abstractmethod
     def amortization(self) -> IntrospectionAmortization: raise NotImplementedError
     @staticmethod
     def from_argument(path: Path | None) -> IntrospectionSource:
-        if isinstance(path, Path): return RecordedTrace(path)
-        return NoTrace()
-NoTrace = declare_record('NoTrace', _bases=(IntrospectionSource,), namespace={'amortization': lambda self: IntrospectionAmortization(trace='not measured: record a run with `pytest -p nra_introspection_trace` and pass --introspection-trace', consumers=0, classes=0, generic=())})
+        return RecordedTrace(path) if isinstance(path, Path) else NoTrace()
+@dataclass(frozen=True)
+class NoTrace(IntrospectionSource):
+    def amortization(self): return IntrospectionAmortization(trace='not measured: record a run with `pytest -p nra_introspection_trace` and pass --introspection-trace', consumers=0, classes=0, generic=())
 
 @dataclass(frozen=True)
 class RecordedTrace(IntrospectionSource):

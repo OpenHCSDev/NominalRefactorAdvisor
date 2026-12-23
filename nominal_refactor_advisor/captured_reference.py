@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import inspect
 import sys
@@ -178,7 +177,12 @@ class OpenCapturedReference(OpaqueCapturedObjectOperations):
     def open_reference(self) -> OpenCapturedReference: return self
     def resolve_annotation_mutation(self, context, mutation, owner, occurrence, query): return owner._item_mutation_resolution(context, mutation)
 
-NativeTypePremise = declare_record('NativeTypePremise', [('declared_type', 'type')], _bases=(NativeTypeCapture, OpaqueCapturedObjectOperations), eq=False, namespace={'native_type': AliasProperty[type]('declared_type'), 'violation': CapturedReferenceViolation.UNPROVED_ACCESS, 'require_closed': lambda self: None})
+@dataclass(frozen=True, eq=False)
+class NativeTypePremise(NativeTypeCapture, OpaqueCapturedObjectOperations):
+    declared_type: type
+    native_type = AliasProperty[type]('declared_type')
+    violation = CapturedReferenceViolation.UNPROVED_ACCESS
+    def require_closed(self): return None
 
 @dataclass(frozen=True, eq=False)
 class CapturedNativeObject(NativeTypeCapture):
@@ -274,9 +278,6 @@ class NamespaceEvidenceABC(ClassArgumentTransportABC):
         self.require_key(key)
         return self._member(key)
     def _require_current_dictionary_contents(self) -> None: raise ValueError('Native dictionary contents remain unproved')
-    def require_dictionary_contents_current(self, initial: InitialNativeIsland) -> None:
-        self.require_admitted(initial)
-        self._require_current_dictionary_contents()
     @abstractmethod
     def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None: raise NotImplementedError
     @abstractmethod
@@ -285,7 +286,10 @@ class NamespaceEvidenceABC(ClassArgumentTransportABC):
     def is_initial_storage(self, storage: object) -> bool: raise NotImplementedError
     def resolve_annotation_mutation(self, context, mutation, owner, occurrence, query): return query.matching_item_write(owner, occurrence) if query.namespace is self and query.key == mutation.target.annotation_name else None
 
-RecordedNamespace = declare_member('RecordedNamespace', (NamespaceEvidenceABC, ABC), _annotations={'initial_entries': 'Mapping[NativeDictionaryKey, object]'}, initial_names=cached_property(lambda self: frozenset(self.initial_entries)))
+class RecordedNamespace(NamespaceEvidenceABC, ABC):
+    initial_entries: Mapping[NativeDictionaryKey, object]
+    @cached_property
+    def initial_names(self): return frozenset(self.initial_entries)
 
 class NamespaceCreationEvidenceABC(NamespaceEvidenceABC):
     def _require_available_in_prefix(self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC) -> None:
@@ -356,9 +360,6 @@ class NativeNamespace(RecordedNamespace):
     def current_entries(self) -> Mapping[NativeDictionaryKey, object]:
         try: return self.capture_initial_entries(self.storage)
         except TypeError as error: raise ValueError('Native dictionary acquired an unproved key protocol') from error
-    def require_current_binding(self, key: NativeDictionaryKey) -> None:
-        if (key in (current := self.current_entries())) != (key in (original := self.initial_entries)) or (key in original and current[key] is not original[key]):
-            raise ValueError('Native dictionary binding changed after source entry')
     def _require_current_dictionary_contents(self) -> None:
         if len((current := self.current_entries())) != len(self.initial_entries) or any((key not in self.initial_entries or value is not self.initial_entries[key] for key, value in current.items())):
             raise ValueError('Native dictionary contents changed after source entry')
@@ -552,7 +553,9 @@ class SingleFlowPrefix(AdmittedExecutionPrefixABC):
     def require_initial_interval(self) -> None:
         if self.after is not None: raise ValueError("A prefix cannot omit its activation's earlier interval")
 
-CapturedFlowPrefix = declare_record('CapturedFlowPrefix', [('kernel', 'CapturedReferenceKernel', field(kw_only=True))], _bases=(SingleFlowPrefix,), eq=False, namespace={'_capture_kernel': lambda self, observer: self.kernel})
+@dataclass(frozen=True, eq=False)
+class CapturedFlowPrefix(SingleFlowPrefix):
+    kernel: CapturedReferenceKernel = field(kw_only=True)
 
 @dataclass(frozen=True, eq=False)
 class SequentialExecutionPrefix(AdmittedExecutionPrefixABC):
@@ -625,17 +628,11 @@ class DefinitionApplicationPrefix(AdmittedExecutionPrefixABC):
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]: return (self.application.application_prefix, self.child)
 
-ContextualMutation = declare_record('ContextualMutation', [('source', 'SingleFlowPrefix'), ('mutation', 'CompactMutation')], namespace={'same_installation': lambda self, other: self.source.context is other.source.context and self.source.frame is other.source.frame and (self.mutation is other.mutation)})
-
-class CapturedReferenceEffectsABC(ABC):
-    def entry_contents(self, kernel: CapturedReferenceKernel, namespace: NamespaceEvidenceABC, prefix: AdmittedExecutionPrefixABC) -> NamespaceContentsABC: return namespace.entry_contents(kernel, prefix)
-    def require_interval_effects(self, interval: SingleFlowPrefix) -> None: raise ValueError('Original interval effects remain unproved')
-    def require_native_behavior(self, authority: SourceActivationAuthorityABC) -> None: raise ValueError('Native operation behavior needs an explicit entry condition')
-    def require_operation_completion(self, authority: SourceActivationAuthorityABC) -> None: raise ValueError('Native operation completion needs an explicit entry condition')
-    def item_installation_value(self, occurrence: ContextualMutation) -> CapturedReferenceResolution: raise ValueError('Native item installation remains unproved')
-    def call_result(self, context: CompactFlowContext, call: CompactFunctionCall) -> CapturedReferenceResolution: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS)
-    @abstractmethod
-    def admit(self, context: CompactFlowContext, position: CompactFlowPosition | None) -> AdmittedExecutionPrefixABC | OpenCapturedReference: raise NotImplementedError
+@dataclass(frozen=True)
+class ContextualMutation:
+    source: SingleFlowPrefix
+    mutation: CompactMutation
+    def same_installation(self, other): return self.source.context is other.source.context and self.source.frame is other.source.frame and (self.mutation is other.mutation)
 
 @dataclass(frozen=True, eq=False)
 class InitialNativeIsland:
@@ -769,8 +766,16 @@ class NamespaceContentsABC(ABC):
             right.require_closed()
             if not left.proves_same_object(right): raise ValueError('Mapping value identity remains unproved')
 
-InitialNamespaceContents = declare_member('InitialNamespaceContents', (NamespaceContentsABC,), _annotations={'kernel': 'CapturedReferenceKernel', 'namespace': 'NamespaceEvidenceABC'}, require_closed=lambda self: (self.namespace.require_admitted(self.kernel.initial), None)[1], _content_names=lambda self: self.namespace.initial_names, _content_member=lambda self, key: self.namespace.member(key))
-CapturedEntryContents = declare_record('CapturedEntryContents', [('kernel', 'CapturedReferenceKernel'), ('namespace', 'NamespaceEvidenceABC')], _bases=(InitialNamespaceContents,))
+class InitialNamespaceContents(NamespaceContentsABC):
+    kernel: CapturedReferenceKernel
+    namespace: NamespaceEvidenceABC
+    def require_closed(self): return (self.namespace.require_admitted(self.kernel.initial), None)[1]
+    def _content_names(self): return self.namespace.initial_names
+    def _content_member(self, key): return self.namespace.member(key)
+@dataclass(frozen=True)
+class CapturedEntryContents(InitialNamespaceContents):
+    kernel: CapturedReferenceKernel
+    namespace: NamespaceEvidenceABC
 
 @dataclass(frozen=True)
 class NamespaceMemberInventory(CompactMutationResolverABC[NamespaceMembershipContext, None], NamespaceContentsABC):
@@ -823,7 +828,7 @@ class CapturedReferenceKernel(
     ],
 ):
     initial: InitialNativeIsland
-    effects: CapturedReferenceEffectsABC
+    effects: object
     def _compiler_stored_value_resolution(self, value: CompilerStoredValue, context: ValueQuery) -> CapturedReferenceResolution: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
     def _forwarded_result_value_resolution(self, value: ForwardedResultValue, context: ValueQuery) -> CapturedReferenceResolution: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
     def _deleted_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> None: return None

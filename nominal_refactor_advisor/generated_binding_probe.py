@@ -4,7 +4,6 @@ Executable by file path; importing NRA is deliberately unnecessary in the
 selected application runtime. This is observation, not a provider sandbox.
 """
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 import __future__
 import csv
@@ -45,8 +44,20 @@ class ImportedModuleSource:
             if not callable(target): raise TypeError(f'Recorded initializer {qualname!r} is not callable')
             inspect.signature(target).bind()
             target()
-GenerationIdentity = declare_record('GenerationIdentity', [('module_name', 'str'), ('generator_qualname', 'str'), ('generator_sha256', 'str')], kw_only=True)
-BindingProbeInputs = declare_record('BindingProbeInputs', [('module_source', 'str'), ('module_sha256', 'str'), ('generator_module', 'str'), ('generator_source', 'str'), ('output_path', 'str'), ('import_roots', 'tuple[str, ...]', field(metadata={'nargs': '+'})), ('support_sources', 'tuple[str, ...]', field(metadata={'nargs': '*'}))], _bases=(GenerationIdentity,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class GenerationIdentity:
+    module_name: str
+    generator_qualname: str
+    generator_sha256: str
+@dataclass(frozen=True, kw_only=True)
+class BindingProbeInputs(GenerationIdentity):
+    module_source: str
+    module_sha256: str
+    generator_module: str
+    generator_source: str
+    output_path: str
+    import_roots: tuple[str, ...] = field(metadata={'nargs': '+'})
+    support_sources: tuple[str, ...] = field(metadata={'nargs': '*'})
 
 @dataclass(frozen=True, kw_only=True)
 class BindingProbeRequest(BindingProbeInputs, ABC):
@@ -69,12 +80,42 @@ class BindingProbeRequest(BindingProbeInputs, ABC):
         return member(**values)
     @abstractmethod
     def execute(self) -> tuple[GeneratedBindingObservation, ...]: ...
-FrameProjection = declare_record('FrameProjection', kw_only=True)
-ClassFrameProjection = declare_record('ClassFrameProjection', [('producer_local', 'str'), ('export_local', 'str'), ('registration_local', 'str')], _bases=(FrameProjection,), kw_only=True)
-GeneratedBindingProbeRequest = declare_record('GeneratedBindingProbeRequest', [('registration_module', 'str'), ('registration_name', 'str'), ('registration_source', 'str'), ('registration_sha256', 'str'), ('producer_module', 'str'), ('producer_source', 'str'), ('producer_sha256', 'str')], _bases=(BindingProbeRequest, ClassFrameProjection), kw_only=True, namespace={'execute': lambda self: GeneratedBindingProbe(self).run()})
-FactoryReturnProbeRequest = declare_record('FactoryReturnProbeRequest', _bases=(BindingProbeRequest,), kw_only=True, namespace={'execute': lambda self: FactoryReturnProbe(request=self).run()})
-LoadedSourceFrameProjection = declare_record('LoadedSourceFrameProjection', [('source_local', 'str'), ('namespace_local', 'str'), ('return_attribute', 'str'), ('directory_attribute', 'str')], _bases=(FrameProjection,), kw_only=True)
-LoadedSourceProbeRequest = declare_record('LoadedSourceProbeRequest', [('source_file', 'str'), ('source_sha256', 'str'), ('source_name', 'str'), ('directory_module', 'str'), ('directory_factory', 'str'), ('directory_source', 'str'), ('directory_sha256', 'str')], _bases=(BindingProbeRequest, LoadedSourceFrameProjection), kw_only=True, namespace={'execute': lambda self: LoadedSourceProbe(request=self).run()})
+@dataclass(frozen=True, kw_only=True)
+class FrameProjection: pass
+@dataclass(frozen=True, kw_only=True)
+class ClassFrameProjection(FrameProjection):
+    producer_local: str
+    export_local: str
+    registration_local: str
+@dataclass(frozen=True, kw_only=True)
+class GeneratedBindingProbeRequest(BindingProbeRequest, ClassFrameProjection):
+    registration_module: str
+    registration_name: str
+    registration_source: str
+    registration_sha256: str
+    producer_module: str
+    producer_source: str
+    producer_sha256: str
+    def execute(self): return GeneratedBindingProbe(self).run()
+@dataclass(frozen=True, kw_only=True)
+class FactoryReturnProbeRequest(BindingProbeRequest):
+    def execute(self): return FactoryReturnProbe(request=self).run()
+@dataclass(frozen=True, kw_only=True)
+class LoadedSourceFrameProjection(FrameProjection):
+    source_local: str
+    namespace_local: str
+    return_attribute: str
+    directory_attribute: str
+@dataclass(frozen=True, kw_only=True)
+class LoadedSourceProbeRequest(BindingProbeRequest, LoadedSourceFrameProjection):
+    source_file: str
+    source_sha256: str
+    source_name: str
+    directory_module: str
+    directory_factory: str
+    directory_source: str
+    directory_sha256: str
+    def execute(self): return LoadedSourceProbe(request=self).run()
 
 @dataclass(frozen=True, kw_only=True)
 class GeneratedBindingObservation(GenerationIdentity):
@@ -139,7 +180,12 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
         if not (observations := self.observations(module)): raise ValueError('No final namespace exports have the recorded generation witness')
         return observations
 
-_CapturedClassExport = declare_record('_CapturedClassExport', [('producer', 'type'), ('exported', 'type'), ('registration', 'type')], namespace={'belongs_to': lambda self, request: self.producer.__module__ == request.producer_module and self.registration.__module__ == request.registration_module and (self.registration.__qualname__ == request.registration_name) and (vars(sys.modules[request.producer_module]).get(self.producer.__name__) is self.producer)})
+@dataclass(frozen=True)
+class _CapturedClassExport:
+    producer: type
+    exported: type
+    registration: type
+    def belongs_to(self, request): return self.producer.__module__ == request.producer_module and self.registration.__module__ == request.registration_module and (self.registration.__qualname__ == request.registration_name) and (vars(sys.modules[request.producer_module]).get(self.producer.__name__) is self.producer)
 
 @dataclass
 class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):

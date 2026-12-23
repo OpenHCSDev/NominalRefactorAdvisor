@@ -1,6 +1,5 @@
 """A method of a class family and the calls it answers, each receiver typed by its binding, the declarations or the type checker."""
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
 from abc import ABC, abstractmethod
@@ -22,7 +21,7 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.declared_receivers import DeclaredInstance
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.expression_span import ReceiverSpan
-from nominal_refactor_advisor.foreign_family import AssignmentStatement, ElementComprehension, LoopIteration, NestedScope, StatementBlock
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, ElementComprehension, LoopIteration, NestedScope, StatementBlock, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector
 from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets, ModuleImportStatements, ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -40,7 +39,7 @@ _MODULE_BUILTIN_DUNDERS: frozenset[str] = frozenset({'__doc__', '__name__', '__f
 _REPLACE_FUNCTIONS: frozenset[tuple[str, ...]] = frozenset({('replace',), ('dataclasses', 'replace'), ('copy', 'replace')})
 _DYNAMIC_SCOPE_CALLS: frozenset[str] = frozenset({'locals', 'vars', 'globals'})
 _INDENTED_IMPORT_RE = re.compile('^[ \\t]+(?:from|import)\\s', re.MULTILINE)
-_NESTED_SCOPES = NestedScope.members
+_NESTED_SCOPES = NestedScope.__args__
 _FUNC_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
@@ -945,15 +944,44 @@ class _ClassQualnameWalk(_LookupNames):
         return True
 
 
-_OpenNames = declare_member('_OpenNames', (_LookupNames,), spells=lambda self, method: False, or_attribute=lambda self, names: _AttributeName(names[0].attr) if len(names) == 1 and isinstance(names[0], ast.Attribute) else self, judged_without_receiver=lambda self, site: None, reaches=lambda self, method: True)
-_ClosedNames = declare_record('_ClosedNames', [('names', 'frozenset[str]')], _bases=(_LookupNames,), namespace={'reaches': lambda self, method: method.name in self.names})
-_FieldNames = declare_record('_FieldNames', [('source', 'tuple[str, str]')], _bases=(_LookupNames,), namespace={'reaches': lambda self, method: method.attribute_may_spell(self.source[1]) if (given := method._field_literal_names(self.source)) is None else method.name in given, 'spells': lambda self, method: (given := method._field_literal_names(self.source)) is not None and method.name in given})
-_PassedName = declare_record('_PassedName', [('file_path', 'str'), ('expression', 'ast.expr')], _bases=(_LookupNames,), namespace={'reaches': lambda self, method: (given := self._given(method)) is None or method.name in given, 'spells': lambda self, method: (given := self._given(method)) is not None and method.name in given, '_given': lambda self, method: method.snapshot.derived((_PassedName, self.file_path, self.expression.lineno, self.expression.col_offset), lambda: passed_parameter_literals(method.snapshot, method.snapshot.parsed_module_for_source_path(self.file_path), self.expression))})
-_AttributeName = declare_record('_AttributeName', [('attribute', 'str')], _bases=(_LookupNames,), namespace={'spells': lambda self, method: False, 'reaches': lambda self, method: method.attribute_may_spell(self.attribute)})
-_ConstantName = declare_record('_ConstantName', [('file_path', 'str'), ('expressions', 'tuple[ast.expr, ...]')], _bases=(_LookupNames,), namespace={'reaches': lambda self, method: any((val := bound_constant_string(method.snapshot, self.file_path, e)) is None or val == method.name for e in self.expressions), 'spells': lambda self, method: any(bound_constant_string(method.snapshot, self.file_path, e) == method.name for e in self.expressions)})
-_DeclaredFieldName = declare_member('_DeclaredFieldName', (_LookupNames,), reaches=lambda self, method: method.is_dataclass_field)
-_EnumeratedFieldName = declare_member('_EnumeratedFieldName', (_DeclaredFieldName,), collect_receiver=lambda self, method, receiver, receivers, unbounded: method.collect_enumerated_lookup(receiver, unbounded) if self.reaches(method) else None)
-_ParsedStringName = declare_member('_ParsedStringName', (_LookupNames,), reaches=lambda self, method: bool(method.spelled_in_strings))
+class _OpenNames(_LookupNames):
+    def spells(self, method): return False
+    def or_attribute(self, names): return _AttributeName(names[0].attr) if len(names) == 1 and isinstance(names[0], ast.Attribute) else self
+    def judged_without_receiver(self, site): return None
+    def reaches(self, method): return True
+@dataclass(frozen=True)
+class _ClosedNames(_LookupNames):
+    names: frozenset[str]
+    def reaches(self, method): return method.name in self.names
+@dataclass(frozen=True)
+class _FieldNames(_LookupNames):
+    source: tuple[str, str]
+    def reaches(self, method): return method.attribute_may_spell(self.source[1]) if (given := method._field_literal_names(self.source)) is None else method.name in given
+    def spells(self, method): return (given := method._field_literal_names(self.source)) is not None and method.name in given
+@dataclass(frozen=True)
+class _PassedName(_LookupNames):
+    file_path: str
+    expression: ast.expr
+    def reaches(self, method): return (given := self._given(method)) is None or method.name in given
+    def spells(self, method): return (given := self._given(method)) is not None and method.name in given
+    def _given(self, method): return method.snapshot.derived((_PassedName, self.file_path, self.expression.lineno, self.expression.col_offset), lambda: passed_parameter_literals(method.snapshot, method.snapshot.parsed_module_for_source_path(self.file_path), self.expression))
+@dataclass(frozen=True)
+class _AttributeName(_LookupNames):
+    attribute: str
+    def spells(self, method): return False
+    def reaches(self, method): return method.attribute_may_spell(self.attribute)
+@dataclass(frozen=True)
+class _ConstantName(_LookupNames):
+    file_path: str
+    expressions: tuple[ast.expr, ...]
+    def reaches(self, method): return any(((val := bound_constant_string(method.snapshot, self.file_path, e)) is None or val == method.name for e in self.expressions))
+    def spells(self, method): return any((bound_constant_string(method.snapshot, self.file_path, e) == method.name for e in self.expressions))
+class _DeclaredFieldName(_LookupNames):
+    def reaches(self, method): return method.is_dataclass_field
+class _EnumeratedFieldName(_DeclaredFieldName):
+    def collect_receiver(self, method, receiver, receivers, unbounded): return method.collect_enumerated_lookup(receiver, unbounded) if self.reaches(method) else None
+class _ParsedStringName(_LookupNames):
+    def reaches(self, method): return bool(method.spelled_in_strings)
 
 
 def _value_spells_name(value: ast.expr, target_name: str) -> bool:
@@ -1300,7 +1328,7 @@ def _bound_string(body: Sequence[ast.stmt], name: str) -> str | None:
 
 def _is_docstring(constant: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:
     stmt = parents.get(constant)
-    return (owner := next(StatementBlock.within((parents.get(stmt) if stmt is not None else None,)), None)) is not None and bool(owner.body) and owner.body[0] is stmt
+    return (owner := next(ast_within((parents.get(stmt) if stmt is not None else None,), StatementBlock), None)) is not None and bool(owner.body) and owner.body[0] is stmt
 
 
 def _first_parameter(scope: ast.AST | None) -> str | None:
@@ -1383,7 +1411,11 @@ class _ModuleSingleBoundNamesFact(ParsedModuleFact):
         return cls(frozenset(n for n, bs in collector.binding_nodes.items() if len(bs) == 1 and n not in globals_written))
 
 
-_ModuleMutatedAttributesFact = declare_record('_ModuleMutatedAttributesFact', [('names', 'frozenset[str]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(frozenset(n.attr for n in ast.walk(module.module) if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)))))})
+@dataclass(frozen=True)
+class _ModuleMutatedAttributesFact(ParsedModuleFact):
+    names: frozenset[str]
+    @classmethod
+    def derive(cls, module): return cls(frozenset((n.attr for n in ast.walk(module.module) if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)))))
 
 
 @dataclass(frozen=True)
@@ -1412,10 +1444,16 @@ class ClassBinding(ReceiverBinding):
         reached.append((receiver, self))
 
 
-ForeignClass = declare_record('ForeignClass', _bases=(ClassBinding,), namespace={'reaches_family': lambda self: False, 'record_if_reaching': lambda self, reached, receiver: None})
-OutsideScan = declare_record('OutsideScan', _bases=(ForeignClass,))
-OtherClass = declare_record('OtherClass', _bases=(ForeignClass,))
-OtherModule = declare_record('OtherModule', _bases=(ForeignClass,))
+@dataclass(frozen=True)
+class ForeignClass(ClassBinding):
+    def reaches_family(self): return False
+    def record_if_reaching(self, reached, receiver): return None
+@dataclass(frozen=True)
+class OutsideScan(ForeignClass): pass
+@dataclass(frozen=True)
+class OtherClass(ForeignClass): pass
+@dataclass(frozen=True)
+class OtherModule(ForeignClass): pass
 
 
 @dataclass(frozen=True)
@@ -1436,7 +1474,9 @@ def _class_body_bound_names(snapshot: CodemodSourceSnapshot, symbol: str) -> fro
     return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(scope.body)
 
 
-NameBinding = declare_record('NameBinding', namespace={'class_binding': lambda self, moved, file_path, scope, resolving: None})
+@dataclass(frozen=True)
+class NameBinding:
+    def class_binding(self, moved, file_path, scope, resolving): return None
 
 
 @dataclass(frozen=True)
@@ -1455,9 +1495,18 @@ class ImportedName(NameBinding):
         return OtherModule(submodule) if declared is None and graph.unique_source_file_for_module_name(submodule) is not None else declared
 
 
-ImportedModule = declare_record('ImportedModule', [('alias', 'ast.alias')], _bases=(NameBinding,), namespace={'class_binding': lambda self, moved, file_path, scope, resolving: OtherModule(self.alias.name)})
-DeclaredClass = declare_record('DeclaredClass', [('node', 'ast.ClassDef')], _bases=(NameBinding,), namespace={'class_binding': lambda self, moved, file_path, scope, resolving: moved.declared_class(file_path, self.node.name) if isinstance(scope, ast.Module) else None})
-AliasBinding = declare_record('AliasBinding', [('value', 'ast.Name')], _bases=(NameBinding,), namespace={'class_binding': lambda self, moved, file_path, scope, resolving: moved.named_class(file_path, self.value.id, (scope,), resolving)})
+@dataclass(frozen=True)
+class ImportedModule(NameBinding):
+    alias: ast.alias
+    def class_binding(self, moved, file_path, scope, resolving): return OtherModule(self.alias.name)
+@dataclass(frozen=True)
+class DeclaredClass(NameBinding):
+    node: ast.ClassDef
+    def class_binding(self, moved, file_path, scope, resolving): return moved.declared_class(file_path, self.node.name) if isinstance(scope, ast.Module) else None
+@dataclass(frozen=True)
+class AliasBinding(NameBinding):
+    value: ast.Name
+    def class_binding(self, moved, file_path, scope, resolving): return moved.named_class(file_path, self.value.id, (scope,), resolving)
 
 
 def _scope_nodes(scope: ast.AST) -> list[ast.AST]:
@@ -1644,7 +1693,7 @@ def _name_origin_field_name(node_index: ModuleNodeIndex, expression: ast.expr, d
 def _name_origin_field_names_collection(node_index: ModuleNodeIndex, expression: ast.expr, depth: int) -> bool:
     if (ref := ExpressionReference.decoded(expression)).callee.attribute_chain in COLLECTIONS:
         return len(ref.arguments) == 1 and _name_origin_field_names_collection(node_index, ref.arguments[0], depth)
-    if (coll := next(ElementComprehension.within((expression,)), None)) is not None:
+    if (coll := next(ast_within((expression,), ElementComprehension), None)) is not None:
         return _name_origin_field_name(node_index, coll.elt, depth + 1)
     return bool((values := (None if (name := ref.identifier) is None else _name_origin_bindings(node_index, expression, name)))) and all(_name_origin_field_names_collection(node_index, v, depth + 1) for v in values)
 
@@ -1773,7 +1822,16 @@ def _enclosing_class(snapshot: CodemodSourceSnapshot, file_path: str, node: ast.
     return None if not names else snapshot.compact_class_index.symbol_for(file_path=file_path, qualname='.'.join(reversed(names)))
 
 
-TypedReceiver = declare_record('TypedReceiver', [('parsed', 'ParsedModule'), ('expression', 'ast.expr'), ('anchor', 'ast.AST'), ('where', 'str'), ('site', 'MethodReference | None')], namespace={'member_name': lambda self, default: default if self.site is None else self.site.attribute.attr, 'may_pass_keyword': lambda self, name: self.site is None or self.site.may_pass_keyword(name), 'may_bind_signatures': lambda self, signatures: self.site is None or self.site.may_bind_signatures(signatures)})
+@dataclass(frozen=True)
+class TypedReceiver:
+    parsed: ParsedModule
+    expression: ast.expr
+    anchor: ast.AST
+    where: str
+    site: MethodReference | None
+    def member_name(self, default): return default if self.site is None else self.site.attribute.attr
+    def may_pass_keyword(self, name): return self.site is None or self.site.may_pass_keyword(name)
+    def may_bind_signatures(self, signatures): return self.site is None or self.site.may_bind_signatures(signatures)
 
 
 @dataclass(frozen=True)
@@ -1815,8 +1873,17 @@ class CalledMethodReference(MethodReference):
         return MethodCall(self.file_path, self.attribute, self.call)
 
 
-AnsweredUse = declare_record('AnsweredUse', [('file_path', 'str'), ('attribute', 'ast.Attribute')], namespace={'node': AliasProperty[ast.expr]('attribute'), 'where': property(lambda self: f'{self.file_path}:{self.node.lineno}')})
-MethodCall = declare_record('MethodCall', [('call', 'ast.Call')], _bases=(AnsweredUse,), namespace={'node': AliasProperty[ast.expr]('call')})
+@dataclass(frozen=True)
+class AnsweredUse:
+    file_path: str
+    attribute: ast.Attribute
+    node = AliasProperty[ast.expr]('attribute')
+    @property
+    def where(self): return f'{self.file_path}:{self.node.lineno}'
+@dataclass(frozen=True)
+class MethodCall(AnsweredUse):
+    call: ast.Call
+    node = AliasProperty[ast.expr]('call')
 
 
 class FamilySuperReads(AnsweredMethod):
@@ -1826,7 +1893,10 @@ class FamilySuperReads(AnsweredMethod):
         return receiver
 
 
-NamedFamilyMember = declare_record('NamedFamilyMember', [('member_name', 'str')], _bases=(FamilySuperReads,), namespace={'name': AliasProperty[str]('member_name')})
+@dataclass(frozen=True)
+class NamedFamilyMember(FamilySuperReads):
+    member_name: str
+    name = AliasProperty[str]('member_name')
 
 
 @dataclass(frozen=True)

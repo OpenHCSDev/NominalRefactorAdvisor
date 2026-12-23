@@ -15,7 +15,6 @@ def _loaded_names(node: ast.AST) -> set[str]:
 def _target_names(node: ast.AST) -> set[str]:
     return {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
 
-
 def _walk_generators(generators: Sequence[ast.comprehension], active: frozenset[str], out: list[_IndexHit]) -> frozenset[str]:
     cur = active
     for gen in generators:

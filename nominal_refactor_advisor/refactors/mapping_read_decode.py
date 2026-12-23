@@ -37,7 +37,7 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceFileCreation, SourceInsertion, SourceTargetEditor, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.foreign_family import AssignmentStatement, AttributeAccess, CallExpression, FunctionDefinition, ReturnStatement
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition, ast_within
 from nominal_refactor_advisor.json_reports import JsonObject
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
@@ -1009,8 +1009,7 @@ def _prove_mapping_read_site(snapshot: CodemodSourceSnapshot, spec: MappingReadS
     proved_scopes: list[_ScopedDecodePlan] = []
     for group_occs in scope_groups.values():
         used_names, subject_expr = (frozenset(taken_names), canonical_subject)
-        parts = [part.lower() for part in _NON_IDENT_RE.split(subject_expr) if part]
-        slug = 'record' if not (slug := '_'.join(parts)) or not slug[0].isalpha() else slug
+        slug = 'record' if not (slug := '_'.join([part.lower() for part in _NON_IDENT_RE.split(subject_expr) if part])) or not slug[0].isalpha() else slug
         decoded_var = require_fresh_declaration_name(f'_decoded_{slug}', used_names, kind='local variable', alternatives=(f'_{slug}_record', '_decoded_record', '_decoded_payload'))
         taken_names.add(decoded_var)
         proved_scopes.append(_prove_single_decode_scope(spec=spec, function_node=function_node, scope_occurrences=tuple(group_occs), canonical_subject=canonical_subject, prefixes=prefixes, root_name=root_name, can_use_conditional_required=can_use_conditional_required, decoded_var=decoded_var))
@@ -1196,7 +1195,7 @@ def _unify_multi_site_schema(site_proofs: Sequence[_MappingReadSiteProof]) -> tu
     return (*no_default_specs, *defaulted_specs)
 
 def _object_sentinel_name(stmt: ast.stmt) -> str | None:
-    return None if (assignment := AssignmentStatement.decoded(stmt)) is None or not any((ExpressionReference.decoded(call).callee.identifier == 'object' and (not ExpressionReference.decoded(call).arguments) for call in CallExpression.within(assignment.values))) else assignment.single_name
+    return None if (assignment := AssignmentStatement.decoded(stmt)) is None or not any((ExpressionReference.decoded(call).callee.identifier == 'object' and (not ExpressionReference.decoded(call).arguments) for call in ast_within(assignment.values, ast.Call))) else assignment.single_name
 _DECODE_PARAMETER_NAMES: frozenset[str | None] = frozenset({None, *_MAPPING_ANNOTATION_NAMES})
 "What a decode classmethod's parameter may be annotated as: a mapping, or nothing it names."
 
@@ -1207,12 +1206,12 @@ def _takes_one_parameter(function: FunctionDefinition) -> bool: return len(funct
 def _is_mapping_decode_classmethod(function: FunctionDefinition) -> bool:
     if tuple((ExpressionReference.decoded(decorator).terminal_name or '' for decorator in function.decorator_list)) != ('classmethod',) or not _takes_one_parameter(function): return False
     owner, raw = function.args.args
-    return False if ExpressionReference.decoded(raw.annotation).terminal_name not in _DECODE_PARAMETER_NAMES else any((ExpressionReference.decoded(call).callee.identifier == owner.arg for returned in ReturnStatement.within(_body_nodes(function)) for call in CallExpression.within((returned.value,))))
+    return False if ExpressionReference.decoded(raw.annotation).terminal_name not in _DECODE_PARAMETER_NAMES else any((ExpressionReference.decoded(call).callee.identifier == owner.arg for returned in ast_within(_body_nodes(function), ast.Return) for call in ast_within((returned.value,), ast.Call)))
 
 def _is_required_accessor(function: FunctionDefinition, sentinel_attr: str) -> bool:
     if function.decorator_list or not _takes_one_parameter(function): return False
     nodes = tuple(_body_nodes(function))
-    return any((ExpressionReference.decoded(call).called_name == 'KeyError' for call in CallExpression.within(nodes))) and any((attribute.attr == sentinel_attr for attribute in AttributeAccess.within(nodes)))
+    return any((ExpressionReference.decoded(call).called_name == 'KeyError' for call in ast_within(nodes, ast.Call))) and any((attribute.attr == sentinel_attr for attribute in ast_within(nodes, ast.Attribute)))
 
 @dataclass(frozen=True)
 class _MappingRecordBase:
@@ -1228,7 +1227,7 @@ class _MappingRecordBase:
         if '.' in indexed.qualname or DataclassPayloadAuthorityTarget.node_is_dataclass((node := indexed.node)): return None
         sentinels = [name for stmt in node.body if (name := _object_sentinel_name(stmt))]
         if len(sentinels) != 1: return None
-        methods = tuple(FunctionDefinition.within(node.body))
+        methods = tuple(ast_within(node.body, FunctionDefinition))
         decoders = [method.name for method in methods if _is_mapping_decode_classmethod(method)]
         accessors = [method.name for method in methods if _is_required_accessor(method, sentinels[0])]
         return None if len(decoders) != 1 or len(accessors) != 1 else cls(file_path=indexed.file_path, class_name=indexed.simple_name, decode_method=decoders[0], sentinel_attr=sentinels[0], require_method=accessors[0], member_names=indexed.member_binding_names)

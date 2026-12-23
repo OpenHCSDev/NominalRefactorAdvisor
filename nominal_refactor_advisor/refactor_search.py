@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from contextlib import contextmanager
 from contextvars import ContextVar
 from ctypes import c_int
@@ -23,7 +22,7 @@ from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGua
 from nominal_refactor_advisor.codemod_source_edits import FileText
 from nominal_refactor_advisor.codemod_workflow import CodemodRefactorGoalRunner, CodemodRefactorTrajectoryBudget, CodemodWorkflowScan, CodemodWorkflowStopReason, FindingCoverage, ProvedWorkflowScan, _enlarge_pipe
 from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily, register_base_modules_for_class_digests
-from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily, IdentitySpellingFamily
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, IdentitySpellingFamily, InstalledDeclaredIdentityFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.false_distinction_observations import EmptySubclassSiteFamily, _EmptySubclassBaseline, _base_empty_subclass_slot, _build_empty_subclass_baseline
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily, ProjectEntryPoints, ReferenceIndex, _base_reference_index_slot
@@ -46,7 +45,11 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.package_walks import ModuleWalks
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
-StateScore = declare_record('StateScore', [('findings', 'int'), ('derived', 'int'), ('add_member_edits', 'int')], _bases=(SemanticRecord,))
+@dataclass(frozen=True)
+class StateScore(SemanticRecord):
+    findings: int
+    derived: int
+    add_member_edits: int
 # Characters per token of Python source, for the token cost of a diff: a stated
 # approximation of tokenizer output, not a measurement of any one tokenizer.
 CHARACTERS_PER_TOKEN = 4
@@ -89,9 +92,43 @@ class SearchMove(SemanticRecord, ABC):
     def reused_for_subconcept(self, concept_key: str) -> SearchMove | None: return None
     def encode_for_worker(self, scan): return self
 
-UnscoredMove = declare_record('UnscoredMove', [('reason', 'str')], _bases=(SearchMove,), namespace={'dominates': lambda self, other: False, 'front_member': lambda self, moves: (), 'looked_past': lambda self, search, scan, widened, depth: self, 'off_front': lambda self, front: (f'not played {self.concept}: {self.reason}',)})
-CappedMove = declare_record('CappedMove', [('target_count', 'int'), ('max_targets', 'int')], _bases=(UnscoredMove,), namespace={'capped_entry': lambda self: (self,)})
-ScoredMove = declare_record('ScoredMove', [('stages', 'int'), ('tokens', 'int'), ('before', 'StateScore'), ('after', 'StateScore'), ('following', 'tuple[ScoredMove, ...]', ())], _bases=(SearchMove,), namespace={'findings_removed': json_report_property()(lambda self: self.before.findings - self.after.findings), 'derived_gained': json_report_property()(lambda self: self.after.derived - self.before.derived), 'add_member_edits_removed': json_report_property()(lambda self: self.before.add_member_edits - self.after.add_member_edits), 'line': property(lambda self: (self, *(self.following[0].line if self.following else ()))), 'line_findings_removed': json_report_property()(lambda self: sum((move.findings_removed for move in self.line))), 'line_tokens': json_report_property()(lambda self: sum((move.tokens for move in self.line))), 'line_add_member_edits_removed': json_report_property()(lambda self: sum((move.add_member_edits_removed for move in self.line))), 'line_derived_gained': json_report_property()(lambda self: sum((move.derived_gained for move in self.line))), 'slop_per_kilotoken': json_report_property()(lambda self: 1000 * self.line_findings_removed / max(self.line_tokens, 1)), 'axes': property(lambda self: (self.slop_per_kilotoken, self.line_add_member_edits_removed, self.line_derived_gained)), 'front_order': property(lambda self: (-self.slop_per_kilotoken, -self.line_add_member_edits_removed, -self.line_derived_gained, self.concept)), 'dominates': lambda self, other: self.axes != other.axes and all((mine >= theirs for mine, theirs in zip(self.axes, other.axes))), 'front_member': lambda self, moves: () if any((move.dominates(self) for move in moves)) else (self,), 'looked_past': lambda self, search, scan, widened, depth: self, 'off_front': lambda self, front: () if self in front else (f'dominated {self.concept}: -{self.findings_removed} finding(s) for {self.tokens} token(s), -{self.add_member_edits_removed} add-member edit(s), +{self.derived_gained} derived',)})
+@dataclass(frozen=True)
+class UnscoredMove(SearchMove):
+    reason: str
+    def dominates(self, other): return False
+    def front_member(self, moves): return ()
+    def looked_past(self, search, scan, widened, depth): return self
+    def off_front(self, front): return (f'not played {self.concept}: {self.reason}',)
+@dataclass(frozen=True)
+class CappedMove(UnscoredMove):
+    target_count: int
+    max_targets: int
+    def capped_entry(self): return (self,)
+@dataclass(frozen=True)
+class ScoredMove(SearchMove):
+    stages: int
+    tokens: int
+    before: StateScore
+    after: StateScore
+    following: tuple[ScoredMove, ...] = ()
+    findings_removed = json_report_property()(lambda self: self.before.findings - self.after.findings)
+    derived_gained = json_report_property()(lambda self: self.after.derived - self.before.derived)
+    add_member_edits_removed = json_report_property()(lambda self: self.before.add_member_edits - self.after.add_member_edits)
+    @property
+    def line(self): return (self, *(self.following[0].line if self.following else ()))
+    line_findings_removed = json_report_property()(lambda self: sum((move.findings_removed for move in self.line)))
+    line_tokens = json_report_property()(lambda self: sum((move.tokens for move in self.line)))
+    line_add_member_edits_removed = json_report_property()(lambda self: sum((move.add_member_edits_removed for move in self.line)))
+    line_derived_gained = json_report_property()(lambda self: sum((move.derived_gained for move in self.line)))
+    slop_per_kilotoken = json_report_property()(lambda self: 1000 * self.line_findings_removed / max(self.line_tokens, 1))
+    @property
+    def axes(self): return (self.slop_per_kilotoken, self.line_add_member_edits_removed, self.line_derived_gained)
+    @property
+    def front_order(self): return (-self.slop_per_kilotoken, -self.line_add_member_edits_removed, -self.line_derived_gained, self.concept)
+    def dominates(self, other): return self.axes != other.axes and all((mine >= theirs for mine, theirs in zip(self.axes, other.axes)))
+    def front_member(self, moves): return () if any((move.dominates(self) for move in moves)) else (self,)
+    def looked_past(self, search, scan, widened, depth): return self
+    def off_front(self, front): return () if self in front else (f'dominated {self.concept}: -{self.findings_removed} finding(s) for {self.tokens} token(s), -{self.add_member_edits_removed} add-member edit(s), +{self.derived_gained} derived',)
 
 @dataclass(frozen=True)
 class EndState:
@@ -106,16 +143,26 @@ class EndState:
     def scan_from(self, start: CodemodWorkflowScan) -> CodemodWorkflowScan: return ProvedWorkflowScan(findings=list(self.findings), coverage=self.coverage, proved=start.source_snapshot.with_virtual_sources(self.sources).with_text_files(self.text_files))
 
 @dataclass(frozen=True, kw_only=True)
-class PlayableMove(ScoredMove):
+class AchievedOneStagePlayableMove(ScoredMove):
     end: EndState = json_report_field(included=False, compare=False, repr=False)
+    def reused_for_subconcept(self, concept_key): return replace(self, concept=concept_key)
     def looked_past(self, search: RefactorSearch, scan: CodemodWorkflowScan, widened: frozenset[str], depth: int) -> SearchMove:
         played = ScoredMove(concept=self.concept, stages=self.stages, tokens=self.tokens, before=self.before, after=self.after)
         return played if self.concept not in widened else replace(played, following=search.turn(self.end.scan_from(scan), self.after, depth).front)
     def encode_for_worker(self, scan): return (type(self), self.concept, self.stages, self.tokens, self.before, self.after, _DeltaEndState.encode(scan, self.end))
-
-AchievedOneStagePlayableMove = declare_record('AchievedOneStagePlayableMove', _bases=(PlayableMove,), kw_only=True, namespace={'reused_for_subconcept': lambda self, concept_key: replace(self, concept=concept_key)})
-SearchTurn = declare_record('SearchTurn', [('start', 'StateScore'), ('moves', 'tuple[SearchMove, ...]')], _bases=(SemanticRecord,), namespace={'front': json_report_property()(lambda self: tuple(sorted((member for move in self.moves for member in move.front_member(self.moves)), key=lambda move: move.front_order))), 'capped_concepts': json_report_property()(lambda self: tuple((capped for move in self.moves for capped in move.capped_entry()))), 'frontier_status': json_report_property()(lambda self: 'moves_available' if self.front else 'capped_unexplored' if self.capped_concepts else 'exhausted')})
-SearchBudget = declare_record('SearchBudget', [('depth', 'int', field(default=2, metadata={'cli_help': 'how many moves ahead to look'})), ('width', 'int', field(default=2, metadata={'cli_help': 'how many best moves to look past'})), ('max_targets', 'int', field(default=100, metadata={'cli_help': 'skip a concept with more targets than this'})), ('workers', 'int', field(default=0, metadata={'cli_help': 'how many concepts to play at the same time; 0 chooses by processors and free memory, as --analysis-workers does'}))], _bases=(SemanticRecord,))
+@dataclass(frozen=True)
+class SearchTurn(SemanticRecord):
+    start: StateScore
+    moves: tuple[SearchMove, ...]
+    front = json_report_property()(lambda self: tuple(sorted((member for move in self.moves for member in move.front_member(self.moves)), key=lambda move: move.front_order)))
+    capped_concepts = json_report_property()(lambda self: tuple((capped for move in self.moves for capped in move.capped_entry())))
+    frontier_status = json_report_property()(lambda self: 'moves_available' if self.front else 'capped_unexplored' if self.capped_concepts else 'exhausted')
+@dataclass(frozen=True)
+class SearchBudget(SemanticRecord):
+    depth: int = field(default=2, metadata={'cli_help': 'how many moves ahead to look'})
+    width: int = field(default=2, metadata={'cli_help': 'how many best moves to look past'})
+    max_targets: int = field(default=100, metadata={'cli_help': 'skip a concept with more targets than this'})
+    workers: int = field(default=0, metadata={'cli_help': 'how many concepts to play at the same time; 0 chooses by processors and free memory, as --analysis-workers does'})
 
 class SearchWorkerBudget(ABC):
     @abstractmethod
@@ -128,7 +175,10 @@ class SearchWorkerBudget(ABC):
     @staticmethod
     def current() -> SearchWorkerBudget: return _ACTIVE_SEARCH_WORKER_BUDGET.get()
 
-FixedSearchWorkerBudget = declare_record('FixedSearchWorkerBudget', [('workers', 'int', 1)], _bases=(SearchWorkerBudget,), namespace={'available': lambda self: max(1, self.workers)})
+@dataclass(frozen=True)
+class FixedSearchWorkerBudget(SearchWorkerBudget):
+    workers: int = 1
+    def available(self): return max(1, self.workers)
 _ACTIVE_SEARCH_WORKER_BUDGET: ContextVar[SearchWorkerBudget] = ContextVar('nra_search_worker_budget', default=FixedSearchWorkerBudget())
 
 @dataclass(frozen=True)
@@ -144,7 +194,11 @@ class SharedSearchWorkerBudget(SearchWorkerBudget):
         # fan-out when only a few plays remain.
         return min(6, max(1, self.total_workers // max(1, int(self.active_plays.value))))
 
-BudgetedCodemodRefactorGoalRunner = declare_record('BudgetedCodemodRefactorGoalRunner', [('worker_budget', 'SearchWorkerBudget', field(default_factory=FixedSearchWorkerBudget))], _bases=(CodemodRefactorGoalRunner,), kw_only=True, namespace={'effective_analysis_workers': lambda self: self.worker_budget.available(), '_pooled_exact_reproof_workers': lambda self, effective_workers: min(6, effective_workers)})
+@dataclass(frozen=True, kw_only=True)
+class BudgetedCodemodRefactorGoalRunner(CodemodRefactorGoalRunner):
+    worker_budget: SearchWorkerBudget = field(default_factory=FixedSearchWorkerBudget)
+    def effective_analysis_workers(self): return self.worker_budget.available()
+    def _pooled_exact_reproof_workers(self, effective_workers): return min(6, effective_workers)
 
 @dataclass(frozen=True)
 class RefactorSearch:
@@ -219,9 +273,9 @@ class RefactorSearch:
             if need_so: sibling_override_candidates(verdicts)
             if need_sos: sibling_override_step_candidates(verdicts, projs)
             if need_ri:
-                decl_projs = tuple(item for module in scan.modules for item in module.family_batch(DeclaredIdentityFamily).items)
+                decl_projs = tuple(item for module in scan.modules for item in module.family_batch(InstalledDeclaredIdentityFamily).items)
                 site_projs = tuple(item for module in scan.modules for item in module.family_batch(IdentitySpellingFamily).items)
-                RestatedIdentityDetector()._findings_from_compact_projection_groups_context({IdentitySpellingFamily: site_projs, DeclaredIdentityFamily: decl_projs}, DeclaredIdentities.from_modules(decl_projs), self.config)
+                RestatedIdentityDetector()._findings_from_compact_projection_groups_context({IdentitySpellingFamily: site_projs, InstalledDeclaredIdentityFamily: decl_projs}, DeclaredIdentities.from_modules(decl_projs), self.config)
             HandRolledRegistrationDetector()._candidates_from_compact_context(settled_ctx, self.config)
             if need_ref and len(ref_projs := tuple(item for module in scan.modules for item in module.family_batch(ModuleReferenceFamily).items)) >= 20: ReferenceIndex.from_facts(ref_projs)
             ProjectEntryPoints.declared_for(Path(m.file_path) for m in scan.modules)
@@ -332,7 +386,7 @@ class RefactorSearch:
         if not (report := BudgetedCodemodRefactorGoalRunner(roots=self.roots, config=self.config, dry_run=True, guard_suite=ArchitectureGuardSuite(), initial_scan=scan, migration_type=concept, trajectory_budget=CodemodRefactorTrajectoryBudget(), worker_budget=SearchWorkerBudget.current()).run()).stop_reason.completed or not report.stages:
             return UnscoredMove(key, f'goal search stopped: {report.stop_reason.value}')
         end = report.trajectory_proof.proved_terminal.state.scan
-        return (AchievedOneStagePlayableMove if report.stop_reason is CodemodWorkflowStopReason.ACHIEVED and len(report.stages) == 1 and (not report.trajectory_proof.obstacles) else PlayableMove)(concept=key, stages=len(report.stages), tokens=edit_tokens(scan.sources_by_file_path, end.sources_by_file_path), before=start, after=self.score(end), end=EndState.of(scan, end))
+        return (AchievedOneStagePlayableMove if report.stop_reason is CodemodWorkflowStopReason.ACHIEVED and len(report.stages) == 1 and (not report.trajectory_proof.obstacles) else AchievedOneStagePlayableMove)(concept=key, stages=len(report.stages), tokens=edit_tokens(scan.sources_by_file_path, end.sources_by_file_path), before=start, after=self.score(end), end=EndState.of(scan, end))
 
 @dataclass(frozen=True)
 class _DeltaEndState:
@@ -411,8 +465,7 @@ class ForkedPlay:
         _enlarge_pipe(writer, 1 << 20)
         sys.stdout.flush()
         sys.stderr.flush()
-        pid = os.fork()
-        if pid == 0:
+        if (pid := os.fork()) == 0:
             os.close(reader)
             gc.disable()
             if cpu_affinity is not None:
@@ -423,9 +476,8 @@ class ForkedPlay:
                 except OSError: pass
             try:
                 try:
-                    move = search.move(scan, start, concept)
                     wire_move: object = (
-                        move.encode_for_worker(scan)
+                        search.move(scan, start, concept).encode_for_worker(scan)
                     )
                     result = pickle.dumps((True, wire_move))
                 except BaseException:  # noqa: BLE001 - the search raises it from the parent

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import textwrap
 from collections import defaultdict
@@ -34,9 +33,26 @@ _CLASSMETHOD_BINDING = _DECORATOR_BINDINGS['classmethod']
 _STATICMETHOD_BINDING = _DECORATOR_BINDINGS['staticmethod']
 _SELF_INTROSPECTION_ATTRS: frozenset[str] = frozenset({'__class__', '__dict__'})
 
-_CharSpanEdit = declare_record('_CharSpanEdit', [('start', 'int'), ('end', 'int'), ('replacement', 'str')])
-_ClassRecord = declare_record('_ClassRecord', [('cls_node', 'ast.ClassDef'), ('owner_qualname', 'str'), ('enclosing_qualname', 'str'), ('first_line', 'int'), ('indent_prefix', 'str')], namespace={'simple_name': AliasProperty[str]('cls_node.name'), 'last_line': property(lambda self: ends[0] if (ends := end_line_numbers(self.cls_node)) else self.cls_node.lineno)})
-_LookupMethodSpec = declare_record('_LookupMethodSpec', [('param_name', 'str'), ('attr_suffix', 'str', '')], namespace={'matches_keyword': lambda self, kw: not self.param_name or kw == self.param_name})
+@dataclass(frozen=True)
+class _CharSpanEdit:
+    start: int
+    end: int
+    replacement: str
+@dataclass(frozen=True)
+class _ClassRecord:
+    cls_node: ast.ClassDef
+    owner_qualname: str
+    enclosing_qualname: str
+    first_line: int
+    indent_prefix: str
+    simple_name = AliasProperty[str]('cls_node.name')
+    @property
+    def last_line(self): return ends[0] if (ends := end_line_numbers(self.cls_node)) else self.cls_node.lineno
+@dataclass(frozen=True)
+class _LookupMethodSpec:
+    param_name: str
+    attr_suffix: str = ''
+    def matches_keyword(self, kw): return not self.param_name or kw == self.param_name
 
 def _as_fn(node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
     return node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
@@ -67,10 +83,7 @@ def _apply_char_edits(source: str, edits: Sequence[_CharSpanEdit]) -> str:
     return ''.join(out)
 
 def _node_dotted_tail(node: ast.expr) -> str | None:
-    if isinstance(node, ast.Name): return node.id
-    if isinstance(node, ast.Attribute): return node.attr
-    if isinstance(node, ast.Subscript): return _node_dotted_tail(node.value)
-    return None
+    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else _node_dotted_tail(node.value) if isinstance(node, ast.Subscript) else None
 
 def _node_qual_chain(node: ast.expr) -> tuple[str, ...] | None:
     parts: list[str] = []
@@ -163,8 +176,7 @@ def _is_registry_lookup_expr(expr: ast.expr, *, param_name: str, base_name: str,
 
 def _detect_lookup_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, *, base_name: str, enum_names: frozenset[str], aux_map_names: frozenset[str], aux_class_map_names: frozenset[str]=frozenset()) -> tuple[str, _LookupMethodSpec] | None:
     if isinstance(fn, ast.AsyncFunctionDef) or (binding := _method_binding_kind(fn)) is None: return None
-    args = fn.args
-    if args.kwonlyargs or args.vararg or args.kwarg or len((pos := args.posonlyargs + args.args)) != (2 if binding is _CLASSMETHOD_BINDING else 1): return None
+    if (args := fn.args).kwonlyargs or args.vararg or args.kwarg or (len((pos := (args.posonlyargs + args.args))) != (2 if binding is _CLASSMETHOD_BINDING else 1)): return None
     param = pos[-1]
     if any(('.'.join(c) if (c := _node_qual_chain(ann)) else None) not in enum_names for ann in declared_annotations(param)): return None
     body = _statements_without_docstring(fn.body)
@@ -178,21 +190,18 @@ def _detect_lookup_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, *, base_na
 
 def _detect_projected_lookup_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, *, base_name: str, known_lookup_names: frozenset[str]) -> tuple[str, _LookupMethodSpec] | None:
     if isinstance(fn, ast.AsyncFunctionDef) or (binding := _method_binding_kind(fn)) is None: return None
-    args = fn.args
-    if args.kwonlyargs or args.vararg or args.kwarg or len((pos := args.posonlyargs + args.args)) != (2 if binding is _CLASSMETHOD_BINDING else 1): return None
+    if (args := fn.args).kwonlyargs or args.vararg or args.kwarg or (len((pos := (args.posonlyargs + args.args))) != (2 if binding is _CLASSMETHOD_BINDING else 1)): return None
     param = pos[-1]
     body = _statements_without_docstring(fn.body)
     if len(body) != 1 or not isinstance(body[0], ast.Return) or not isinstance(body[0].value, ast.Call) or not _has_exact_pos_args(body[0].value, 1): return None
-    fa = _extract_attr_of_name(body[0].value.func)
-    if fa is None or fa[0] not in ('cls', base_name) or fa[1] not in known_lookup_names: return None
+    if (fa := _extract_attr_of_name(body[0].value.func)) is None or fa[0] not in ('cls', base_name) or fa[1] not in known_lookup_names: return None
     if (chain := _node_qual_chain(body[0].value.args[0])) is None or len(chain) < 2 or chain[0] != param.arg: return None
     return (fn.name, _LookupMethodSpec(param_name=param.arg, attr_suffix='.' + '.'.join(chain[1:])))
 
 def _is_aux_registry_map_stmt(stmt: ast.stmt, *, base_name: str, hierarchy_names: frozenset[str], enum_lookup_by_ref: Mapping[str, str], enum_qualname: str, enum_members: tuple[str, ...]) -> tuple[str, bool] | None:
     if (pair := _single_target_assign_pair(stmt)) is None: return None
     var_name, inner = pair
-    dict_expr = inner.args[0] if isinstance(inner, ast.Call) and _has_exact_pos_args(inner, 1) and name_id(inner.func) == 'MappingProxyType' else inner
-    if isinstance(dict_expr, ast.DictComp):
+    if isinstance((dict_expr := (inner.args[0] if isinstance(inner, ast.Call) and _has_exact_pos_args(inner, 1) and (name_id(inner.func) == 'MappingProxyType') else inner)), ast.DictComp):
         if len(dict_expr.generators) == 1 and isinstance((ic := dict_expr.generators[0].iter), ast.Call) and _has_exact_pos_args(ic, 0) and isinstance(ic.func, ast.Attribute) and ic.func.attr in {'items', 'values'} and _extract_attr_of_name(ic.func.value) == (base_name, '__registry__'):
             return (var_name, not isinstance(dict_expr.value, ast.Call))
         return None
@@ -226,8 +235,7 @@ def _scan_method_safety(stmts: Sequence[ast.stmt], *, self_name: str, key_attr: 
         if reason is not None: return
         match node:
             case ast.Call():
-                fid = name_id(node.func)
-                if fid == 'super': reason = 'calls `super()`'
+                if (fid := name_id(node.func)) == 'super': reason = 'calls `super()`'
                 elif fid == 'type' and _has_exact_pos_args(node, 1) and name_id(node.args[0]) == self_name: reason = f'introspects `type({self_name})`'
                 else: visit_children(node, _visit)
             case ast.Attribute() if self_name and name_id(node.value) == self_name:
@@ -276,8 +284,7 @@ def _extract_helper_header_source(fn_node: ast.FunctionDef | ast.AsyncFunctionDe
 def _fn_has_direct_yield(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     stack: list[ast.AST] = list(fn_node.body)
     while stack:
-        cur = stack.pop()
-        if isinstance(cur, (ast.Yield, ast.YieldFrom)): return True
+        if isinstance((cur := stack.pop()), (ast.Yield, ast.YieldFrom)): return True
         if not isinstance(cur, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): stack.extend(ast.iter_child_nodes(cur))
     return False
 
@@ -453,8 +460,7 @@ def _build_folded_methods(*, base_record: _ClassRecord, enum_record: _ClassRecor
         expr_by_member = {m: _bfs_hierarchy(leaf_order_by_member[m], records_by_name, lambda c, b=by_cls: b.get(c.simple_name)) for m in ordered_members_all}
         if not (concrete_exprs := [e for e in expr_by_member.values() if e is not None]): continue
         ret_ann = f' -> {extra_attr_ann[attr_name]}' if attr_name in extra_attr_ann else ''
-        unique_dumps = {ast.dump(e, include_attributes=False) for e in concrete_exprs}
-        if len(unique_dumps) == 1 and len(concrete_exprs) == len(ordered_members_all):
+        if len({ast.dump(e, include_attributes=False) for e in concrete_exprs}) == 1 and len(concrete_exprs) == len(ordered_members_all):
             blocks.append(textwrap.indent(f'@property\ndef {attr_name}(self){ret_ann}:\n    return {_expr_src(concrete_exprs[0])}', method_indent))
             continue
         base_def = _bfs_hierarchy(base_record, records_by_name, lambda c, b=by_cls: b.get(c.simple_name))

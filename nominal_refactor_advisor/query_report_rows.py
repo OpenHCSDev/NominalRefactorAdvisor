@@ -1,11 +1,24 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 from abc import ABC, abstractmethod
 from dataclasses import asdict
-QueryPayload = declare_record('QueryPayload', namespace={'to_payload': lambda self: asdict(self)})
-QueryReportRow = declare_record('QueryReportRow', [('location', 'str')], _bases=(QueryPayload,))
-CallSiteRow = declare_record('CallSiteRow', [('scope', 'str'), ('expr', 'str')], _bases=(QueryReportRow,))
+@dataclass(frozen=True)
+class QueryPayload:
+    def to_payload(self): return asdict(self)
+@dataclass(frozen=True)
+class QueryReportRow(QueryPayload):
+    location: str
+@dataclass(frozen=True)
+class CallSiteRow(QueryReportRow):
+    scope: str
+    expr: str
 
-TextReportRow = declare_record('TextReportRow', _bases=(QueryReportRow, ABC), namespace={'lines': abstractmethod(lambda self: None)})
+@dataclass(frozen=True)
+class TextReportRow(QueryReportRow, ABC):
+    @abstractmethod
+    def lines(self): return None
 
-CapabilityReportRow = declare_record('CapabilityReportRow', [('capability', 'str'), ('capability_fqn', 'str')], _bases=(QueryReportRow,))
+@dataclass(frozen=True)
+class CapabilityReportRow(QueryReportRow):
+    capability: str
+    capability_fqn: str

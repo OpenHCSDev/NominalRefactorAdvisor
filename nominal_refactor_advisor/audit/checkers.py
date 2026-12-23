@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 import dataclasses
@@ -127,8 +126,22 @@ class Unformatted(Advisory, CheckedRevision):
         found |= {path: repo.store(tuple((site for site in checked if site.path == path)), *parts[path]) for path in fresh}
         return (side, tuple((site for sites in found.values() for site in sites)))
 
-LintFindings = declare_member('LintFindings', (Advisory, CheckedRevision), finding=re.compile('^(?P<path>.+?\\.py):(?P<line>\\d+):\\d+: (?P<message>.*)$', re.MULTILINE), command=staticmethod(lambda repo, tree, selected, side: ['ruff', 'check', '--no-cache', '--output-format', 'concise', *selected]), inputs=classmethod(lambda cls, repo, ref, head, root, selected: f'{repo.tree(ref)} {cls.configuration(repo, head)}'), findings=classmethod(lambda cls, repo, ref, head, root, selected, side: (side, repo.memo(partial(cls.checked, repo, ref, head, root, selected, side), cls.__name__, root, cls.inputs(repo, ref, head, root, selected), *selected))))
-TypeErrors = declare_member('TypeErrors', (CheckedRevision,), finding=re.compile('^(?P<path>.+?\\.py):(?P<line>\\d+): error: (?P<message>.*)$', re.MULTILINE), mypy=staticmethod(lambda cache, *arguments: ['mypy', '--explicit-package-bases', '--cache-dir', str(cache), '--no-error-summary', *arguments]), command=staticmethod(lambda repo, tree, selected, side: TypeErrors.mypy(repo.beside('mypy') / side.family_name, *(str(tree / path) for path in selected))), environment=staticmethod(lambda root, tree: {**os.environ, 'MYPYPATH': os.pathsep.join(Compared.source_paths(root, tree))}))
+class LintFindings(Advisory, CheckedRevision):
+    finding = re.compile('^(?P<path>.+?\\.py):(?P<line>\\d+):\\d+: (?P<message>.*)$', re.MULTILINE)
+    @staticmethod
+    def command(repo, tree, selected, side): return ['ruff', 'check', '--no-cache', '--output-format', 'concise', *selected]
+    @classmethod
+    def inputs(cls, repo, ref, head, root, selected): return f'{repo.tree(ref)} {cls.configuration(repo, head)}'
+    @classmethod
+    def findings(cls, repo, ref, head, root, selected, side): return (side, repo.memo(partial(cls.checked, repo, ref, head, root, selected, side), cls.__name__, root, cls.inputs(repo, ref, head, root, selected), *selected))
+class TypeErrors(CheckedRevision):
+    finding = re.compile('^(?P<path>.+?\\.py):(?P<line>\\d+): error: (?P<message>.*)$', re.MULTILINE)
+    @staticmethod
+    def mypy(cache, *arguments): return ['mypy', '--explicit-package-bases', '--cache-dir', str(cache), '--no-error-summary', *arguments]
+    @staticmethod
+    def command(repo, tree, selected, side): return TypeErrors.mypy(repo.beside('mypy') / side.family_name, *(str(tree / path) for path in selected))
+    @staticmethod
+    def environment(root, tree): return {**os.environ, 'MYPYPATH': os.pathsep.join(Compared.source_paths(root, tree))}
 
 class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
     threshold = 500
@@ -152,8 +165,7 @@ class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
             match node:
                 case ast.ClassDef(name=name, end_lineno=int() as end):
                     scope = (*scope, name)
-                    start = statement_start_line(node)
-                    values[cls.at(path).member('.'.join(scope))] = max(0, end - start + 1 - cls.threshold)
+                    values[cls.at(path).member('.'.join(scope))] = max(0, end - statement_start_line(node) + 1 - cls.threshold)
                 case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name): scope = (*scope, name)
             for child in ast.iter_child_nodes(node): visit(child, path, scope)
         visit(ast.parse(source, path), path, ())

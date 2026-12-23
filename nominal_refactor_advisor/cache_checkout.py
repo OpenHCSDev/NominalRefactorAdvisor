@@ -200,8 +200,7 @@ class CheckoutRelocation:
             for record_type in file_path_types: dispatch[record_type] = _make_file_path_reducer(record_type)
         pickler.dispatch_table = dispatch  # type: ignore[assignment]
         pickler.dump(value)
-        data = buffer.getvalue()
-        if self.is_mentioned_in(data): return None
+        if self.is_mentioned_in((data := buffer.getvalue())): return None
         return data
     def load_with_relocation_context(self, handle: BinaryIO) -> object:
         token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
@@ -210,10 +209,6 @@ class CheckoutRelocation:
     def load(self, handle: BinaryIO) -> object:
         token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
         try: return _RelocatingUnpickler(handle, self).load()
-        finally: _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
-    def load_bytes(self, data: bytes) -> object:
-        token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
-        try: return pickle.loads(data) if not self.stream_needs_relocation(data) else _RelocatingUnpickler(io.BytesIO(data), self).load()
         finally: _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
 
 _ACTIVE_RELOCATED_PATH_LOAD: ContextVar[CheckoutRelocation | None] = ContextVar('_ACTIVE_RELOCATED_PATH_LOAD', default=None)

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from itertools import combinations
@@ -33,7 +32,13 @@ class FactorizationRow:
         raise KeyError(axis_name)
     def project(self, axis_names: Iterable[AxisName]) -> AxisSignature: return tuple(((axis_name, self.value_for(axis_name)) for axis_name in axis_names))
 
-FormalConcept = declare_record('FormalConcept', [('extent', 'frozenset[str]'), ('intent', 'frozenset[ConceptAttribute]')], namespace={'refines': lambda self, other: self.extent <= other.extent and self.intent >= other.intent, 'axis_names': property(lambda self: frozenset((axis_name for axis_name, _ in self.intent)))})
+@dataclass(frozen=True)
+class FormalConcept:
+    extent: frozenset[str]
+    intent: frozenset[ConceptAttribute]
+    def refines(self, other): return self.extent <= other.extent and self.intent >= other.intent
+    @property
+    def axis_names(self): return frozenset((axis_name for axis_name, _ in self.intent))
 
 @dataclass(frozen=True)
 class FormalConceptLattice:
@@ -53,7 +58,11 @@ class FormalConceptLattice:
         return cls(sorted_tuple(concepts, key=lambda concept: (-len(concept.extent), len(concept.intent), sorted_tuple(concept.extent), repr(sorted_tuple(concept.intent, key=repr)))))
     def refines(self, child: FormalConcept, parent: FormalConcept) -> bool: return child.refines(parent)
 
-ResidueHookNamesCarrier = declare_record('ResidueHookNamesCarrier', [('classvar_names', 'tuple[str, ...]'), ('property_hook_names', 'tuple[str, ...]'), ('behavior_hook_names', 'tuple[str, ...]')])
+@dataclass(frozen=True)
+class ResidueHookNamesCarrier:
+    classvar_names: tuple[str, ...]
+    property_hook_names: tuple[str, ...]
+    behavior_hook_names: tuple[str, ...]
 
 def factorization_axis_catalog_certificate(rows: Iterable[FactorizationRow], *, shared_objects: tuple[str, ...]=('axis_catalog',), per_axis_objects: tuple[str, ...]=('axis_row',), residual_object_count: int=0) -> CompressionCertificate:
     row_tuple = tuple(rows)

@@ -1,5 +1,6 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.restated_fact_observations import site_family
+from dataclasses import dataclass
 import ast
 from collections.abc import Iterator
 from dataclasses import replace
@@ -12,7 +13,7 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.restated_overrides import inherited_restatements, DeleteRestatedOverridesOperation
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -26,8 +27,10 @@ from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 @ScanCache.cached
 def _base_restated_override_slot() -> list[tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex, dict[str, RestatedOverrideCandidate]] | None]: return [None]
 
-RestatedOverrideCandidate = declare_record('RestatedOverrideCandidate', _bases=(RestatedBaseCandidate,))
-OwnDictKeyReadSite = declare_record('OwnDictKeyReadSite', _bases=(RestatingSite,))
+@dataclass(frozen=True)
+class RestatedOverrideCandidate(RestatedBaseCandidate): pass
+@dataclass(frozen=True)
+class OwnDictKeyReadSite(RestatingSite): pass
 def _is_own_namespace_expr(expr: ast.expr) -> bool: return expr.attr == '__dict__' if isinstance(expr, ast.Attribute) else isinstance(expr.func, ast.Name) and expr.func.id == 'vars' if isinstance(expr, ast.Call) else False
 
 def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
@@ -45,13 +48,12 @@ def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
                 if len(_node.ops) == 1 and len(_node.comparators) == 1 and isinstance(_node.ops[0], (ast.In, ast.NotIn)) and _is_own_namespace_expr(_node.comparators[0]): _record_key_expr(_node.left, _node.lineno)
     return keys
 
-class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnDictKeyReadSite]:
-        if '__dict__' not in parsed_module.source and 'vars(' not in parsed_module.source: return
-        for key_name, lineno in sorted(_own_dict_key_read_collector(parsed_module.module, parsed_module).items()):
-            yield OwnDictKeyReadSite(file_path=parsed_module.file_path, lineno=lineno, symbol=parsed_module.module_name, group=key_name, detail=(key_name,))
+def _own_dict_key_read_projection_family_sites(parsed_module: ParsedModule) -> Iterator[OwnDictKeyReadSite]:
+    if '__dict__' not in parsed_module.source and 'vars(' not in parsed_module.source:
+        return
+    for key_name, lineno in sorted(_own_dict_key_read_collector(parsed_module.module, parsed_module).items()):
+        yield OwnDictKeyReadSite(file_path=parsed_module.file_path, lineno=lineno, symbol=parsed_module.module_name, group=key_name, detail=(key_name,))
+OwnDictKeyReadProjectionFamily = site_family('OwnDictKeyReadProjectionFamily', _own_dict_key_read_projection_family_sites, focused_report_local_only=False)
 
 class RestatedOverrideDetector(
     ClassRestatementDetector[object, RestatedOverrideCandidate],

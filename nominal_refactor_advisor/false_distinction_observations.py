@@ -1,5 +1,7 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.restated_fact_observations import site_family, restating_site
+from nominal_refactor_advisor.ast_tools import collected_family
+from nominal_refactor_advisor.ast_tools import _site_items_have_sites
 import ast
 import builtins
 import io
@@ -21,15 +23,14 @@ from typing import Any, ClassVar, cast
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, ParsedModuleSetFact, PresenceSiteModuleFamilyMixin, PythonModuleRootParser, PythonSourcePathDiscovery, PythonSourcePathPolicy, walk_function_body_nodes
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, ParsedModuleSetFact, PythonModuleRootParser, PythonSourcePathDiscovery, PythonSourcePathPolicy, walk_function_body_nodes
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.class_index import BoundNominalReference, CompactClassFamilyIndex, CompactNominalBinding, CompactNominalBindingKind
 from nominal_refactor_advisor.codemod_foreign_family_source import RewrittenLineFit
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.observation_families import ShapeFamily
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
 StatementList = Sequence[ast.stmt]
@@ -212,13 +213,12 @@ class FallThroughArms(IdenticalArms):
             match statement:
                 case ast.If(body=[ast.Return() | ast.Raise() | ast.Continue() | ast.Break()], orelse=[]) if same_code(statement.body, [following]): yield cls(statement)
 
-class IdenticalArmsSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        index = parsed_module.syntax_index
-        node_indices = {id(node): node_index for node_type in (ast.If, ast.IfExp, ast.Match) for node_index, node in index.indexed_nodes_of_type(node_type)}
-        for arms in (arms for scope in Scope.of_module(parsed_module.module) for arms in IdenticalArms.in_scope(scope)):
-            yield cls.site(parsed_module, arms.node, index.lexical_symbol(node_indices[id(arms.node)]), f'line {arms.node.lineno}', tuple((ast.unparse(test) for test in arms.tests)))
+def _identical_arms_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    index = parsed_module.syntax_index
+    node_indices = {id(node): node_index for node_type in (ast.If, ast.IfExp, ast.Match) for node_index, node in index.indexed_nodes_of_type(node_type)}
+    for arms in (arms for scope in Scope.of_module(parsed_module.module) for arms in IdenticalArms.in_scope(scope)):
+        yield restating_site(parsed_module, arms.node, index.lexical_symbol(node_indices[id(arms.node)]), f'line {arms.node.lineno}', tuple((ast.unparse(test) for test in arms.tests)))
+IdenticalArmsSiteFamily = site_family('IdenticalArmsSiteFamily', _identical_arms_site_family_sites)
 
 @dataclass(frozen=True)
 class TypeTestRung:
@@ -286,16 +286,20 @@ class AdjacentTypeArms(UndistinguishedTypeArms):
     def collapsed(self, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
         start, end = geometry.required_node_offsets(self.merged[0].branch.test)
         return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=fit.fitted(f"isinstance({node_source(geometry, self.subject)}, ({', '.join((node_source(geometry, tested) for rung in self.merged for tested in rung.classes))}))", start, end)), *(self.deleted(geometry, rung) for rung in self.merged[1:]))
-TypeArmsLikeElse = declare_record('TypeArmsLikeElse', [('first', 'int')], _bases=(UndistinguishedTypeArms,), namespace={'merged': property(lambda self: self.rungs[self.first:]), 'collapsed': lambda self, geometry, fit: tuple((self.deleted(geometry, rung) for rung in self.merged))})
+@dataclass(frozen=True)
+class TypeArmsLikeElse(UndistinguishedTypeArms):
+    first: int
+    @property
+    def merged(self): return self.rungs[self.first:]
+    def collapsed(self, geometry, fit): return tuple((self.deleted(geometry, rung) for rung in self.merged))
 
-class UndistinguishedTypeArmsSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        index = parsed_module.syntax_index
-        node_indices = {id(node): node_index for node_index, node in index.indexed_nodes_of_type(ast.If)}
-        for arms in (arms for scope in Scope.of_module(parsed_module.module) for arms in UndistinguishedTypeArms.in_scope(scope)):
-            branch = arms.merged[0].branch
-            yield cls.site(parsed_module, branch, index.lexical_symbol(node_indices[id(branch)]), f'line {branch.lineno}', tuple((ast.unparse(tested) for rung in arms.merged for tested in rung.classes)))
+def _undistinguished_type_arms_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    index = parsed_module.syntax_index
+    node_indices = {id(node): node_index for node_index, node in index.indexed_nodes_of_type(ast.If)}
+    for arms in (arms for scope in Scope.of_module(parsed_module.module) for arms in UndistinguishedTypeArms.in_scope(scope)):
+        branch = arms.merged[0].branch
+        yield restating_site(parsed_module, branch, index.lexical_symbol(node_indices[id(branch)]), f'line {branch.lineno}', tuple((ast.unparse(tested) for rung in arms.merged for tested in rung.classes)))
+UndistinguishedTypeArmsSiteFamily = site_family('UndistinguishedTypeArmsSiteFamily', _undistinguished_type_arms_site_family_sites)
 
 class ExceptionMatcherCall(StrEnum):
     RAISES = 'raises'
@@ -376,9 +380,14 @@ class SiblingTestFilter(ABC):
     is_empty: ClassVar[bool] = False
     @abstractmethod
     def matches(self, path: Path) -> bool: raise NotImplementedError
-AllSiblingTests = declare_record('AllSiblingTests', _bases=(SiblingTestFilter,), namespace={'matches': lambda self, path: True})
+@dataclass(frozen=True)
+class AllSiblingTests(SiblingTestFilter):
+    def matches(self, path): return True
 ALL_SIBLING_TESTS = AllSiblingTests()
-EmptySiblingTests = declare_record('EmptySiblingTests', [('is_empty', 'ClassVar[bool]', True)], _bases=(SiblingTestFilter,), namespace={'matches': lambda self, path: False})
+@dataclass(frozen=True)
+class EmptySiblingTests(SiblingTestFilter):
+    is_empty: ClassVar[bool] = True
+    def matches(self, path): return False
 EMPTY_SIBLING_TESTS = EmptySiblingTests()
 
 @dataclass(frozen=True)
@@ -476,9 +485,22 @@ class EmptySubclass:
             case ast.Pass() | ast.Expr(value=ast.Constant(value=str() | EllipsisType())): return True
         return False
     name = AliasProperty[str]('node.name')
-EmptySubclassSiteModule = declare_record('EmptySubclassSiteModule', [('import_root', 'str'), ('file_path', 'str'), ('uses', 'tuple[NameUse, ...]', ())], _bases=(RestatingSiteModule,))
-EmptySubclassSiteFamily = declare_member('EmptySubclassSiteFamily', (PresenceSiteModuleFamilyMixin, ShapeFamily[EmptySubclassSiteModule]), item_type=EmptySubclassSiteModule, collect=classmethod(lambda cls, parsed_module: [EmptySubclassSiteModule(module_name=parsed_module.module_name, sites=tuple((RestatingSite(parsed_module.file_path, subclass.node.lineno, subclass.name, subclass.name, (f'{parsed_module.module_name}.{subclass.name}', subclass.base.id)) for statement in parsed_module.module.body if not SiblingTestModules.holds(parsed_module) for subclass in EmptySubclass.decoded(statement))), uses=tuple(sorted(NameUse.in_module(parsed_module), key=attrgetter('name', 'kind'))), import_root=str(parsed_module.module_path_identity.declared_import_root), file_path=parsed_module.file_path)]))
-_EmptySubclassBaseline = declare_record('_EmptySubclassBaseline', [('by_path', 'dict[str, EmptySubclassSiteModule]'), ('pair_counts', 'dict[tuple[str, NameUseKind], int]'), ('kinds_by_name', 'dict[str, frozenset[NameUseKind]]'), ('held', 'frozenset[Path]'), ('repositories', 'tuple[tuple[Path, Path | None], ...]'), ('test_paths_by_repo', 'tuple[tuple[Path, tuple[Path, ...]], ...]')])
+@dataclass(frozen=True)
+class EmptySubclassSiteModule(RestatingSiteModule):
+    import_root: str
+    file_path: str
+    uses: tuple[NameUse, ...] = ()
+def _empty_subclass_site_family_collect(parsed_module):
+    return [EmptySubclassSiteModule(module_name=parsed_module.module_name, sites=tuple((RestatingSite(parsed_module.file_path, subclass.node.lineno, subclass.name, subclass.name, (f'{parsed_module.module_name}.{subclass.name}', subclass.base.id)) for statement in parsed_module.module.body if not SiblingTestModules.holds(parsed_module) for subclass in EmptySubclass.decoded(statement))), uses=tuple(sorted(NameUse.in_module(parsed_module), key=attrgetter('name', 'kind'))), import_root=str(parsed_module.module_path_identity.declared_import_root), file_path=parsed_module.file_path)]
+EmptySubclassSiteFamily = collected_family('EmptySubclassSiteFamily', _empty_subclass_site_family_collect, item_type=EmptySubclassSiteModule, report_presence_predicate=_site_items_have_sites)
+@dataclass(frozen=True)
+class _EmptySubclassBaseline:
+    by_path: dict[str, EmptySubclassSiteModule]
+    pair_counts: dict[tuple[str, NameUseKind], int]
+    kinds_by_name: dict[str, frozenset[NameUseKind]]
+    held: frozenset[Path]
+    repositories: tuple[tuple[Path, Path | None], ...]
+    test_paths_by_repo: tuple[tuple[Path, tuple[Path, ...]], ...]
 
 @ScanCache.cached
 def _base_empty_subclass_slot() -> list[_EmptySubclassBaseline | None]: return [None]
@@ -722,7 +744,11 @@ class EnumUseKind(StrEnum):
             case ast.FunctionDef(returns=returned) | ast.AsyncFunctionDef(returns=returned) if returned is node: return cls.TYPE
             case ast.Call(func=callee, args=[_, tested]) if tested is node and any((name.is_callee(callee) for name in BuiltinCallName.type_test_names())): return cls.TYPE
         return cls.OTHER
-EnumClassUse = declare_record('EnumClassUse', [('owner', 'str'), ('kind', 'EnumUseKind'), ('line', 'int')])
+@dataclass(frozen=True)
+class EnumClassUse:
+    owner: str
+    kind: EnumUseKind
+    line: int
 
 @dataclass(frozen=True)
 class EnumMembers:
@@ -738,7 +764,12 @@ class EnumMembers:
         return False
     @property
     def statements_by_member(self) -> dict[str, ast.stmt]: return {target.id: statement for statement in self.node.body if self.binds_member(statement) for target in cast(ast.Assign, statement).targets if isinstance(target, ast.Name)}
-EnumUseModule = declare_record('EnumUseModule', [('import_root', 'str'), ('file_path', 'str'), ('member_uses', 'tuple[EnumMemberUse, ...]', ()), ('class_uses', 'tuple[EnumClassUse, ...]', ())], _bases=(RestatingSiteModule,))
+@dataclass(frozen=True)
+class EnumUseModule(RestatingSiteModule):
+    import_root: str
+    file_path: str
+    member_uses: tuple[EnumMemberUse, ...] = ()
+    class_uses: tuple[EnumClassUse, ...] = ()
 
 def enum_uses(parsed: ParsedModule, owners: Callable[[str], bool]) -> tuple[list[EnumMemberUse], list[EnumClassUse], list[MemberGroup]]:
     syntax_index = parsed.syntax_index
@@ -757,14 +788,12 @@ def enum_uses(parsed: ParsedModule, owners: Callable[[str], bool]) -> tuple[list
     class_uses.extend((EnumClassUse(node_name.id, EnumUseKind.of(node_name, parents), node_name.lineno) for node_index in by_type.get(ast.Name, ()) if owners((node_name := cast(ast.Name, depth_nodes[node_index])).id)))
     return (member_uses, class_uses, groups)
 
-class EnumUseSiteFamily(PresenceSiteModuleFamilyMixin, ShapeFamily[EnumUseModule]):
-    item_type = EnumUseModule
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[EnumUseModule]:
-        member_uses, class_uses, _groups = enum_uses(parsed_module, cls.spelled_like_a_class)
-        return [EnumUseModule(module_name=parsed_module.module_name, sites=tuple((RestatingSite(parsed_module.file_path, members.node.lineno, members.node.name, members.node.name, (f'{parsed_module.module_name}.{members.node.name}',)) for statement in parsed_module.module.body if not SiblingTestModules.holds(parsed_module) for members in EnumMembers.decoded(statement))), member_uses=tuple(dict.fromkeys(member_uses)), class_uses=tuple(dict.fromkeys(class_uses)), import_root=str(parsed_module.module_path_identity.declared_import_root), file_path=parsed_module.file_path)]
-    @staticmethod
-    def spelled_like_a_class(name: str) -> bool: return name[:1].isupper()
+def _enum_use_site_family_collect(parsed_module: ParsedModule) -> list[EnumUseModule]:
+    member_uses, class_uses, _groups = enum_uses(parsed_module, _enum_use_site_family_spelled_like_a_class)
+    return [EnumUseModule(module_name=parsed_module.module_name, sites=tuple((RestatingSite(parsed_module.file_path, members.node.lineno, members.node.name, members.node.name, (f'{parsed_module.module_name}.{members.node.name}',)) for statement in parsed_module.module.body if not SiblingTestModules.holds(parsed_module) for members in EnumMembers.decoded(statement))), member_uses=tuple(dict.fromkeys(member_uses)), class_uses=tuple(dict.fromkeys(class_uses)), import_root=str(parsed_module.module_path_identity.declared_import_root), file_path=parsed_module.file_path)]
+def _enum_use_site_family_spelled_like_a_class(name: str) -> bool:
+    return name[:1].isupper()
+EnumUseSiteFamily = collected_family('EnumUseSiteFamily', _enum_use_site_family_collect, item_type=EnumUseModule, report_presence_predicate=_site_items_have_sites)
 
 @dataclass(frozen=True)
 class EnumMemberIndex:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -10,7 +9,7 @@ from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, P
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, build_class_family_index
 from nominal_refactor_advisor.class_index import ClassBodyModuleScope, ClassBodyNormalForm, ModuleNominalBindingSnapshot
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.native_declarations import DataclassRuntimeDeclaration
 from nominal_refactor_advisor.source_geometry import ClassHeaderSourceSpan, SourceCommentLineIndex, SourceLineSegmentAuthority
@@ -56,7 +55,11 @@ class ExactDataclassFieldSemantics:
         if normal_form.class_scope_names: raise ValueError(f'Field {statement.target.id!r} depends on class-local binding {normal_form.class_scope_names[0]!r}')
         if (unbound := (*normal_form.unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))): raise ValueError(f'Field {statement.target.id!r} has unresolved annotation binding {unbound[0]!r}')
         return cls(statement.target.id, normal_form.digest, normal_form)
-ExactDataclassFieldParticipant = declare_record('ExactDataclassFieldParticipant', [('indexed_class', 'IndexedClass'), ('decorator', 'ExactDataclassDecorator'), ('fields', 'tuple[ExactDataclassFieldSemantics, ...]')])
+@dataclass(frozen=True)
+class ExactDataclassFieldParticipant:
+    indexed_class: IndexedClass
+    decorator: ExactDataclassDecorator
+    fields: tuple[ExactDataclassFieldSemantics, ...]
 
 @dataclass(frozen=True)
 class ExactDataclassFieldAuthorityComponent:
@@ -99,7 +102,7 @@ class ExactDataclassFieldAuthorityComponentBuilder:
                     refusal = 'Dataclass is not a base-free promotion participant'
                     declaration = indexed_class.dataclass_declaration.require_standard(refusal)
                     if '.' in indexed_class.qualname or node.bases or node.keywords or declaration.failures or (not ClassHeaderSourceSpan(node, source_segments.lines).is_reconstructible): raise ValueError(refusal)
-                    if any((isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and (child.id in {'super', '__class__'}) for statement in FunctionDefinition.within(node.body) for child in ast.walk(statement))):
+                    if any((isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and (child.id in {'super', '__class__'}) for statement in ast_within(node.body, FunctionDefinition) for child in ast.walk(statement))):
                         raise ValueError('Dataclass methods depend on the current MRO')
                     if not declaration.fields or any((not field.role.contributes_stored_init_field for field in declaration.fields)): raise ValueError('Dataclass fields do not form a stored-init product')
                     direct_fields: list[ast.AnnAssign] = []

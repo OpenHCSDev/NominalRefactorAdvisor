@@ -1,6 +1,6 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.class_index import PER_CLASS_NAMES, ClassBodyModuleScope, CompactClassFamilyIndex, CompactModuleClassProjection, reads_class_cell_or_private_name
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import keyword as keyword_module
 import textwrap
@@ -8,7 +8,6 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line, declared_annotations, kwarg_parameters, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_projection import LOOP_CONTROL_BOUNDARY_NODES, LOOP_CONTROL_NODES, YIELD_EXPRESSION_NODES, CallKeywords
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
@@ -35,14 +34,34 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 _ALLOWED_SIBLING_DECORATORS = frozenset(('override',))
 _ABSTRACT_DECORATORS = frozenset(('abstractmethod',))
 _KIND_DECORATORS = frozenset(('classmethod', 'property', 'cached_property'))
-OmittedStep = declare_record('OmittedStep', [('call', 'str'), ('omitting', 'CompactIndexedClass')])
-SiblingOverrideStepCandidate = declare_record('SiblingOverrideStepCandidate', [('declaring', 'CompactIndexedClass'), ('name', 'str'), ('overriding', 'tuple[tuple[CompactIndexedClass, int], ...]'), ('restated', 'tuple[str, ...]'), ('omitted', 'tuple[OmittedStep, ...]')], namespace={'unanswered': property(lambda self: self.name in self.declaring.abstract_method_names), 'evidence': property(lambda self: tuple((SourceLocation(indexed.file_path, line, f'{indexed.qualname}.{self.name}') for indexed, line in self.overriding)))})
+@dataclass(frozen=True)
+class OmittedStep:
+    call: str
+    omitting: CompactIndexedClass
+@dataclass(frozen=True)
+class SiblingOverrideStepCandidate:
+    declaring: CompactIndexedClass
+    name: str
+    overriding: tuple[tuple[CompactIndexedClass, int], ...]
+    restated: tuple[str, ...]
+    omitted: tuple[OmittedStep, ...]
+    @property
+    def unanswered(self): return self.name in self.declaring.abstract_method_names
+    @property
+    def evidence(self): return tuple((SourceLocation(indexed.file_path, line, f'{indexed.qualname}.{self.name}') for indexed, line in self.overriding))
 
 def _members_read(index, methods: dict[str, dict[str, CompactClassMethod]], symbol: str, read: dict[str, frozenset[str]]) -> frozenset[str]:
     if symbol not in read: read[symbol] = frozenset((member for owner in (symbol, *index.ancestor_symbols(symbol)) for method in methods.get(owner, {}).values() for member in method.receiver_steps.members))
     return read[symbol]
 
-_SiblingOverrideStepsBaseline = declare_record('_SiblingOverrideStepsBaseline', [('by_path', 'dict[str, CompactModuleClassProjection]'), ('class_index', 'CompactClassFamilyIndex'), ('methods_by_symbol', 'dict[str, dict[str, CompactClassMethod]]'), ('overriding_by_symbol', 'dict[str, tuple[tuple[str, str], ...]]'), ('candidates_by_declaring', 'dict[str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideStepCandidate], ...]]'), ('declared_names', 'frozenset[str]')])
+@dataclass(frozen=True)
+class _SiblingOverrideStepsBaseline:
+    by_path: dict[str, CompactModuleClassProjection]
+    class_index: CompactClassFamilyIndex
+    methods_by_symbol: dict[str, dict[str, CompactClassMethod]]
+    overriding_by_symbol: dict[str, tuple[tuple[str, str], ...]]
+    candidates_by_declaring: dict[str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideStepCandidate], ...]]
+    declared_names: frozenset[str]
 
 @ScanCache.cached
 def _base_sibling_override_steps_slots() -> dict[bool, _SiblingOverrideStepsBaseline]: return {}
@@ -220,8 +239,7 @@ class ExtraHookParams:
         names: Sequence[str],
         annotations: Mapping[str, ast.expr] = (),  # type: ignore[assignment]
     ) -> ExtraHookParams | None:
-        ordered = tuple(dict.fromkeys(names))
-        if not ordered: return cls()
+        if not (ordered := tuple(dict.fromkeys(names))): return cls()
         existing = _all_parameter_names(method)
         for name in ordered:
             if (
@@ -231,11 +249,9 @@ class ExtraHookParams:
             ):
                 return None
         args = method.args
-        keyword_only = bool(args.defaults or args.vararg or args.kwonlyargs)
-        if keyword_only and kwarg_parameters(args): return None
+        if (keyword_only := bool(args.defaults or args.vararg or args.kwonlyargs)) and kwarg_parameters(args): return None
         ann_map = dict(annotations) if annotations else {}
-        ann_pairs = tuple((n, ann_map[n]) for n in ordered if n in ann_map)
-        return cls(names=ordered, keyword_only=keyword_only, annotations=ann_pairs)
+        return cls(names=ordered, keyword_only=keyword_only, annotations=tuple((n, ann_map[n]) for n in ordered if n in ann_map))
     def with_arguments(self, args: ast.arguments) -> ast.arguments:
         if not self.names: return args
         ann_by_name = dict(self.annotations)
@@ -268,9 +284,14 @@ class MethodKind(ABC):
     def append_template_imports(self, edits: list[NominalSourceEdit], snapshot: CodemodSourceSnapshot, declaring: OverlapClass, declaring_method: FunctionNode, rationale: str) -> None: """Append any extra imports the hoisted template method needs on `declaring`."""
     def sibling_receipt_kind(self, expected_kind: MethodKind | None=None) -> MethodKind | None: return None
 
-CallableMethodKind = declare_record('CallableMethodKind', _bases=(MethodKind,), namespace={'sibling_receipt_kind': lambda self, expected_kind=None: None if expected_kind is not None and self != expected_kind else self})
-PlainMethodKind = declare_record('PlainMethodKind', _bases=(CallableMethodKind,))
-ClassMethodKind = declare_record('ClassMethodKind', _bases=(CallableMethodKind,), namespace={'hook_decorators': lambda self, abstract_decorators: ('classmethod', *abstract_decorators)})
+@dataclass(frozen=True)
+class CallableMethodKind(MethodKind):
+    def sibling_receipt_kind(self, expected_kind=None): return None if expected_kind is not None and self != expected_kind else self
+@dataclass(frozen=True)
+class PlainMethodKind(CallableMethodKind): pass
+@dataclass(frozen=True)
+class ClassMethodKind(CallableMethodKind):
+    def hook_decorators(self, abstract_decorators): return ('classmethod', *abstract_decorators)
 
 @dataclass(frozen=True)
 class PropertyMethodKind(MethodKind):
@@ -497,16 +518,14 @@ def _leading_unconditional_step_expr(
     ):
         return None
     target_dump = ast.dump(found, include_attributes=False)
-    checked_roots = scope_statements if scope_statements is not None else (statement,)
     occurrences = sum(
         1
-        for root in checked_roots
+        for root in (scope_statements if scope_statements is not None else (statement,))
         for subnode in ast.walk(root)
         if isinstance(subnode, type(found))
         and ast.dump(subnode, include_attributes=False) == target_dump
     )
-    if occurrences != 1: return None
-    return found
+    return None if occurrences != 1 else found
 
 def _render_statement_with_expr_replaced(source: str, statement: ast.stmt, target_expr: ast.expr, replacement_text: str, indent: str) -> str:
     geometry = SourceTextGeometry(source)
@@ -534,27 +553,30 @@ def _render_boolop_atom(source: str, operand: ast.expr) -> str:
     text = _render_expr_source(source, operand)
     return f'({text})' if isinstance(operand, _SHORT_CIRCUIT_OR_DEFERRED_EXPRS) or '\n' in text else text
 
-class HookDeclaration(ABC):
-    body_line: ClassVar[str]
-    is_abstract: ClassVar[bool] = False
-    def abstract_decorators(self) -> tuple[str, ...]: return ()
-    def obsolete_declaring_decorators(self, declaring_method: FunctionNode) -> tuple[ast.expr, ...]: return tuple((decorator for decorator in declaring_method.decorator_list if _decorator_terminal_name(decorator) in _ABSTRACT_DECORATORS))
+@dataclass(frozen=True)
+class HookDeclaration:
+    body_line: str
+    is_abstract: bool = False
+    decorator_source: str | None = None
+    def abstract_decorators(self) -> tuple[str, ...]: return (self.decorator_source,) if self.decorator_source is not None else ()
+    def obsolete_declaring_decorators(self, declaring_method: FunctionNode) -> tuple[ast.expr, ...]:
+        return () if self.is_abstract else tuple((decorator for decorator in declaring_method.decorator_list if _decorator_terminal_name(decorator) in _ABSTRACT_DECORATORS))
     def render(self, method: FunctionNode, hook_name: str, indent: str, method_kind: MethodKind, source_lines: Sequence[str], *, extra_params: ExtraHookParams=ExtraHookParams(), preserve_return_annotation: bool=True) -> str:
         header = _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=preserve_return_annotation)
         return f"{''.join((f'{indent}@{dec}\n' for dec in method_kind.hook_decorators(self.abstract_decorators())))}{'\n'.join((f'{indent}{line}' if line.strip() else line for line in header.splitlines()))}\n{indent}    {self.body_line}\n"
 
-AbstractHookDeclaration = declare_record('AbstractHookDeclaration', [('body_line', 'ClassVar[str]', '...'), ('is_abstract', 'ClassVar[bool]', True), ('decorator_source', 'str')], _bases=(HookDeclaration,), namespace={'abstract_decorators': lambda self: (self.decorator_source,), 'obsolete_declaring_decorators': lambda self, declaring_method: ()})
-NoOpHookDeclaration = declare_record('NoOpHookDeclaration', [('body_line', 'ClassVar[str]', 'pass')], _bases=(HookDeclaration,))
-EmptyGeneratorHookDeclaration = declare_record('EmptyGeneratorHookDeclaration', [('body_line', 'ClassVar[str]', 'yield from ()')], _bases=(HookDeclaration,))
-NotImplementedHookDeclaration = declare_record('NotImplementedHookDeclaration', [('body_line', 'ClassVar[str]', 'raise NotImplementedError')], _bases=(HookDeclaration,))
-ReturnTrueHookDeclaration = declare_record('ReturnTrueHookDeclaration', [('body_line', 'ClassVar[str]', 'return True')], _bases=(HookDeclaration,))
-ReturnFalseHookDeclaration = declare_record('ReturnFalseHookDeclaration', [('body_line', 'ClassVar[str]', 'return False')], _bases=(HookDeclaration,))
+def AbstractHookDeclaration(decorator_source: str) -> HookDeclaration: return HookDeclaration('...', is_abstract=True, decorator_source=decorator_source)
+NO_OP_HOOK = HookDeclaration('pass')
+EMPTY_GENERATOR_HOOK = HookDeclaration('yield from ()')
+NOT_IMPLEMENTED_HOOK = HookDeclaration('raise NotImplementedError')
+RETURN_TRUE_HOOK = HookDeclaration('return True')
+RETURN_FALSE_HOOK = HookDeclaration('return False')
 
 @dataclass(frozen=True)
 class ConcreteMiddleHookDeclaration(HookDeclaration):
-    body_line: ClassVar[str] = 'pass'
-    middle: tuple[ast.stmt, ...]
-    source: str
+    body_line: str = 'pass'
+    middle: tuple[ast.stmt, ...] = ()
+    source: str = ''
     expr_replacement: tuple[int, ast.expr, str] | None = None
     def render(self, method: FunctionNode, hook_name: str, indent: str, method_kind: MethodKind, source_lines: Sequence[str], *, extra_params: ExtraHookParams=ExtraHookParams(), preserve_return_annotation: bool=True) -> str:
         header = _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=preserve_return_annotation)
@@ -569,9 +591,16 @@ class ConcreteMiddleHookDeclaration(HookDeclaration):
             else: pieces.append(_statement_source_block(source_lines, statement, inner_indent))
         return ''.join(pieces)
 
-HoistedStepExpression = declare_record('HoistedStepExpression', [('var_name', 'str'), ('expr', 'ast.expr')])
+@dataclass(frozen=True)
+class HoistedStepExpression:
+    var_name: str
+    expr: ast.expr
 
-SiblingHookBody = declare_member('SiblingHookBody', (ABC,), _annotations={'preserve_return_annotation': 'bool'}, preserve_return_annotation=False, render_header=lambda self, method, hook_name, source_lines, *, extra_params: _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=self.preserve_return_annotation), render_body=abstractmethod(lambda self, source, source_lines, inner_indent: None))
+class SiblingHookBody(ABC):
+    preserve_return_annotation: bool = False
+    def render_header(self, method, hook_name, source_lines, *, extra_params): return _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=self.preserve_return_annotation)
+    @abstractmethod
+    def render_body(self, source, source_lines, inner_indent): return None
 
 @dataclass(frozen=True)
 class DirectMiddleHookBody(SiblingHookBody):
@@ -653,11 +682,32 @@ class ReturningBoolOpHookBody(SiblingHookBody):
         pieces.append(f'{inner_indent}return {(_render_safe_expr(source, self.operands[0]) if len(self.operands) == 1 else _join_boolop_sources(source, self.op, self.operands))}\n')
         return pieces
 
-SiblingBodyTemplate = declare_member('SiblingBodyTemplate', (ABC,), render_hook_declaration=lambda self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params: hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=False), render_template_call=abstractmethod(lambda self, hoist_source, hoist_source_lines, hook_call, inner_indent: None), import_checked_statements=abstractmethod(lambda self: None), concrete_default_hook_for=lambda self, declaring_sibling, first_sibling, prefix_locals: None)
+class SiblingBodyTemplate(ABC):
+    def render_hook_declaration(self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params): return hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=False)
+    @abstractmethod
+    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return None
+    @abstractmethod
+    def import_checked_statements(self): return None
+    def concrete_default_hook_for(self, declaring_sibling, first_sibling, prefix_locals): return None
 
-DirectHookTemplate = declare_record('DirectHookTemplate', [('forward_return', 'bool'), ('is_generator', 'bool')], _bases=(SiblingBodyTemplate,), namespace={'render_hook_declaration': lambda self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params: hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=True), 'render_template_call': lambda self, hoist_source, hoist_source_lines, hook_call, inner_indent: (f'{inner_indent}return (yield from {hook_call})\n' if self.forward_return else f'{inner_indent}yield from {hook_call}\n') if self.is_generator else f'{inner_indent}return {hook_call}\n' if self.forward_return else f'{inner_indent}{hook_call}\n', 'import_checked_statements': lambda self: ()})
-_SingleImportCheckedStatementTemplate = declare_record('_SingleImportCheckedStatementTemplate', [('import_checked_stmt', 'ast.stmt')], _bases=(SiblingBodyTemplate,), namespace={'import_checked_statements': lambda self: (self.import_checked_stmt,)})
-ReturnCallTemplate = declare_record('ReturnCallTemplate', [('template_stmt', 'ast.stmt'), ('template_call', 'ast.Call'), ('varying_slot_expr', 'ast.expr'), ('hoist_var_name', 'str | None', None)], _bases=(_SingleImportCheckedStatementTemplate,), namespace={'render_template_call': lambda self, hoist_source, hoist_source_lines, hook_call, inner_indent: f'{inner_indent}{self.hoist_var_name} = {hook_call}\n{_render_statement_with_expr_replaced(hoist_source, self.template_stmt, self.varying_slot_expr, self.hoist_var_name, inner_indent)}' if self.hoist_var_name is not None else _render_statement_with_expr_replaced(hoist_source, self.template_stmt, self.varying_slot_expr, hook_call, inner_indent)})
+@dataclass(frozen=True)
+class DirectHookTemplate(SiblingBodyTemplate):
+    forward_return: bool
+    is_generator: bool
+    def render_hook_declaration(self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params): return hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=True)
+    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return (f'{inner_indent}return (yield from {hook_call})\n' if self.forward_return else f'{inner_indent}yield from {hook_call}\n') if self.is_generator else f'{inner_indent}return {hook_call}\n' if self.forward_return else f'{inner_indent}{hook_call}\n'
+    def import_checked_statements(self): return ()
+@dataclass(frozen=True)
+class _SingleImportCheckedStatementTemplate(SiblingBodyTemplate):
+    import_checked_stmt: ast.stmt
+    def import_checked_statements(self): return (self.import_checked_stmt,)
+@dataclass(frozen=True)
+class ReturnCallTemplate(_SingleImportCheckedStatementTemplate):
+    template_stmt: ast.stmt
+    template_call: ast.Call
+    varying_slot_expr: ast.expr
+    hoist_var_name: str | None = None
+    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return f'{inner_indent}{self.hoist_var_name} = {hook_call}\n{_render_statement_with_expr_replaced(hoist_source, self.template_stmt, self.varying_slot_expr, self.hoist_var_name, inner_indent)}' if self.hoist_var_name is not None else _render_statement_with_expr_replaced(hoist_source, self.template_stmt, self.varying_slot_expr, hook_call, inner_indent)
 
 @dataclass(frozen=True)
 class VariadicReturnCallTemplate(_SingleImportCheckedStatementTemplate):
@@ -668,8 +718,7 @@ class VariadicReturnCallTemplate(_SingleImportCheckedStatementTemplate):
     hoist_var_name: str | None = None
     def render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
         func_src = _render_expr_source(hoist_source, self.template_call.func)
-        kw_parts = [f'{kw.name}={_render_safe_expr(hoist_source, kw.value)}' for kw in CallKeywords.of(self.fixed_keywords).named]
-        all_args = ', '.join((f'*{self.hoist_var_name}' if self.hoist_var_name is not None else f'*{hook_call}', *kw_parts))
+        all_args = ', '.join((f'*{self.hoist_var_name}' if self.hoist_var_name is not None else f'*{hook_call}', *[f'{kw.name}={_render_safe_expr(hoist_source, kw.value)}' for kw in CallKeywords.of(self.fixed_keywords).named]))
         call_text = f'await {func_src}({all_args})' if self.is_await else f'{func_src}({all_args})'
         stmt_text = f'return {call_text}' if self.is_return else call_text
         return f'{inner_indent}{self.hoist_var_name} = {hook_call}\n{inner_indent}{stmt_text}\n' if self.hoist_var_name is not None else f'{inner_indent}{stmt_text}\n'
@@ -695,7 +744,7 @@ class TrailingGuardedStepTemplate(SiblingBodyTemplate):
         return ''.join(pieces)
     def import_checked_statements(self) -> tuple[ast.stmt, ...]: return self.guarded_body
     def concrete_default_hook_for(self, declaring_sibling: _SiblingMethod, first_sibling: _SiblingMethod, prefix_locals: frozenset[str]) -> HookDeclaration | None:
-        return ReturnFalseHookDeclaration() if _is_noop_statements((stmts := declaring_sibling.statements)) else ReturnTrueHookDeclaration() if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self.guarded_body, stmts, prefix_locals) else None
+        return RETURN_FALSE_HOOK if _is_noop_statements((stmts := declaring_sibling.statements)) else RETURN_TRUE_HOOK if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self.guarded_body, stmts, prefix_locals) else None
 
 @dataclass(frozen=True)
 class GuardedEarlyReturnSuffixTemplate(SiblingBodyTemplate):
@@ -710,7 +759,7 @@ class GuardedEarlyReturnSuffixTemplate(SiblingBodyTemplate):
     def import_checked_statements(self) -> tuple[ast.stmt, ...]: return (*self.early_return_body, *self.shared_tail)
     def concrete_default_hook_for(self, declaring_sibling: _SiblingMethod, first_sibling: _SiblingMethod, prefix_locals: frozenset[str]) -> HookDeclaration | None:
         stmts = declaring_sibling.statements
-        return ReturnTrueHookDeclaration() if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self.early_return_body, stmts, prefix_locals) else ReturnFalseHookDeclaration() if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self.shared_tail, stmts, prefix_locals) else None
+        return RETURN_TRUE_HOOK if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self.early_return_body, stmts, prefix_locals) else RETURN_FALSE_HOOK if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self.shared_tail, stmts, prefix_locals) else None
 
 @dataclass(frozen=True)
 class SharedIfGuardTemplate(SiblingBodyTemplate):
@@ -725,7 +774,12 @@ class SharedIfGuardTemplate(SiblingBodyTemplate):
         return f"{inner_indent}if {test_src}:\n{(f'{body_indent}return {hook_call}\n' if self.forward_return else f'{body_indent}{hook_call}\n')}"
     def import_checked_statements(self) -> tuple[ast.stmt, ...]: return (ast.Expr(value=self.test),)
 
-SharedForLoopTemplate = declare_record('SharedForLoopTemplate', [('target', 'ast.expr'), ('iter_expr', 'ast.expr')], _bases=(SiblingBodyTemplate,), namespace={'render_template_call': lambda self, hoist_source, hoist_source_lines, hook_call, inner_indent: f'{inner_indent}for {_render_expr_source(hoist_source, self.target)} in {_render_safe_expr(hoist_source, self.iter_expr)}:\n{inner_indent}    {hook_call}\n', 'import_checked_statements': lambda self: (ast.Expr(value=self.iter_expr),)})
+@dataclass(frozen=True)
+class SharedForLoopTemplate(SiblingBodyTemplate):
+    target: ast.expr
+    iter_expr: ast.expr
+    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return f'{inner_indent}for {_render_expr_source(hoist_source, self.target)} in {_render_safe_expr(hoist_source, self.iter_expr)}:\n{inner_indent}    {hook_call}\n'
+    def import_checked_statements(self): return (ast.Expr(value=self.iter_expr),)
 
 def _is_noop_statements(statements: Sequence[ast.stmt]) -> bool:
     if not statements: return True
@@ -804,7 +858,13 @@ class RewriteSiblingToHook(SiblingRewrite):
         if self.child.file_path != declaring_file_path and self.dropped: result.extend(obsolete_import_edits(snapshot, self.child.file_path, self.dropped, rationale))
         return tuple(result)
 
-_SiblingMethod = declare_record('_SiblingMethod', [('owner', 'OverlapClass'), ('method', 'FunctionNode'), ('statements', 'tuple[ast.stmt, ...]'), ('scope', 'ClassBodyModuleScope'), ('class_bound_names', 'frozenset[str]')])
+@dataclass(frozen=True)
+class _SiblingMethod:
+    owner: OverlapClass
+    method: FunctionNode
+    statements: tuple[ast.stmt, ...]
+    scope: ClassBodyModuleScope
+    class_bound_names: frozenset[str]
 
 def _snapshot_sibling_override_step_candidates(snapshot: CodemodSourceSnapshot) -> tuple[SiblingOverrideStepCandidate, ...]: return snapshot.retained_operation_derivation((SiblingOverrideStepCandidate,), lambda: sibling_override_step_candidates(snapshot.class_overlap_verdicts, snapshot.compact_class_projections))
 
@@ -912,7 +972,7 @@ class SiblingOverrideStepHoist:
                             decl_expr_repl = None
                         case _: decl_expr_repl = (d_idx, d_expr, step_var)
                 else: decl_expr_repl = None
-                concrete_default_hook = (EmptyGeneratorHookDeclaration() if is_generator else NoOpHookDeclaration()) if not declaring_middle else ConcreteMiddleHookDeclaration(middle=declaring_middle, source=snapshot.sources_by_file_path[declaring.file_path], expr_replacement=decl_expr_repl)
+                concrete_default_hook = (EMPTY_GENERATOR_HOOK if is_generator else NO_OP_HOOK) if not declaring_middle else ConcreteMiddleHookDeclaration(middle=declaring_middle, source=snapshot.sources_by_file_path[declaring.file_path], expr_replacement=decl_expr_repl)
         if concrete_default_hook is None:
             prefix_len, suffix_len, prefix_extra_names, prefix_extra_annotations = cls._shared_prefix_and_suffix(declaring_method, siblings, param_names)
             prefix = siblings[0].statements[:prefix_len]
@@ -1361,10 +1421,10 @@ class SiblingOverrideStepHoist:
         return False
     @staticmethod
     def _select_hook_declaration(declaring_method: FunctionNode, *, has_empty_middle: bool, is_generator: bool=False) -> HookDeclaration:
-        if has_empty_middle: return EmptyGeneratorHookDeclaration() if is_generator else NoOpHookDeclaration()
+        if has_empty_middle: return EMPTY_GENERATOR_HOOK if is_generator else NO_OP_HOOK
         for decorator in declaring_method.decorator_list:
             if _decorator_terminal_name(decorator) in _ABSTRACT_DECORATORS: return AbstractHookDeclaration(ast.unparse(decorator))
-        return NotImplementedHookDeclaration()
+        return NOT_IMPLEMENTED_HOOK
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         declaring = self.declaring
         declaring_source = snapshot.sources_by_file_path[declaring.file_path]
@@ -1380,10 +1440,8 @@ class SiblingOverrideStepHoist:
         if (docstring := _leading_docstring_stmt(self.declaring_method)) is not None: template_pieces.append(_statement_source_block(declaring_lines, docstring, inner_indent))
         template_pieces.extend((_statement_source_block(hoist_source_lines, statement, inner_indent) for statement in self.prefix))
         if self.hoisted_step_expr is not None:
-            expr_src = _render_expr_source(hoist_source, self.hoisted_step_expr.expr)
-            template_pieces.append(f'{inner_indent}{self.hoisted_step_expr.var_name} = {expr_src}\n')
-        hook_call = _forwarded_hook_call(self.declaring_method, self.hook_name, extra_params=self.extra_params)
-        template_pieces.append(self.body_template.render_template_call(hoist_source, hoist_source_lines, hook_call, inner_indent))
+            template_pieces.append(f'{inner_indent}{self.hoisted_step_expr.var_name} = {_render_expr_source(hoist_source, self.hoisted_step_expr.expr)}\n')
+        template_pieces.append(self.body_template.render_template_call(hoist_source, hoist_source_lines, _forwarded_hook_call(self.declaring_method, self.hook_name, extra_params=self.extra_params), inner_indent))
         template_pieces.extend((_statement_source_block(hoist_source_lines, statement, inner_indent) for statement in self.suffix))
         template_pieces.append('\n')
         template_pieces.append(self.body_template.render_hook_declaration(self.hook_declaration, self.declaring_method, self.hook_name, indent, self.method_kind, declaring_lines, extra_params=self.extra_params))
@@ -1410,4 +1468,4 @@ class HoistSiblingOverrideStepOperation(RepositorySourceReprovedOperation):
         _require_identifier(self.hook_name, 'hook_name')
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return (hoist := SiblingOverrideStepHoist.proved(snapshot, self.target, self.member_name, self.hook_name)).edits(snapshot, self.rationale_text(hoist.rationale()))
 
-__all__ = ('AbstractHookDeclaration', 'BoolOpTemplate', 'CachedPropertyMethodKind', 'ClassMethodKind', 'ConcreteMiddleHookDeclaration', 'DeleteEmptySiblingOverride', 'DirectHookTemplate', 'DirectMiddleHookBody', 'EmptyGeneratorHookDeclaration', 'ExtraHookParams', 'GuardedEarlyReturnSuffixTemplate', 'HoistSiblingOverrideStepOperation', 'HoistedStepExpression', 'HookDeclaration', 'LoopBodyHookBody', 'MethodKind', 'NoOpHookDeclaration', 'NotImplementedHookDeclaration', 'OmittedStep', 'PlainMethodKind', 'PropertyMethodKind', 'ReturnCallTemplate', 'ReturnFalseHookDeclaration', 'ReturnTrueHookDeclaration', 'ReturningBoolOpHookBody', 'ReturningExprHookBody', 'ReturningTupleHookBody', 'RewriteSiblingToHook', 'SharedForLoopTemplate', 'SharedIfGuardTemplate', 'SiblingBodyTemplate', 'SiblingHookBody', 'SiblingOverrideStepCandidate', 'SiblingOverrideStepFindingRecipeSynthesizer', 'SiblingOverrideStepHoist', 'SiblingRewrite', 'TrailingGuardedStepTemplate', 'VariadicReturnCallTemplate', 'sibling_override_step_candidates')
+__all__ = ('AbstractHookDeclaration', 'BoolOpTemplate', 'CachedPropertyMethodKind', 'ClassMethodKind', 'ConcreteMiddleHookDeclaration', 'DeleteEmptySiblingOverride', 'DirectHookTemplate', 'DirectMiddleHookBody', 'EMPTY_GENERATOR_HOOK', 'ExtraHookParams', 'GuardedEarlyReturnSuffixTemplate', 'HoistSiblingOverrideStepOperation', 'HoistedStepExpression', 'HookDeclaration', 'LoopBodyHookBody', 'MethodKind', 'NO_OP_HOOK', 'NOT_IMPLEMENTED_HOOK', 'OmittedStep', 'PlainMethodKind', 'PropertyMethodKind', 'RETURN_FALSE_HOOK', 'RETURN_TRUE_HOOK', 'ReturnCallTemplate', 'ReturningBoolOpHookBody', 'ReturningExprHookBody', 'ReturningTupleHookBody', 'RewriteSiblingToHook', 'SharedForLoopTemplate', 'SharedIfGuardTemplate', 'SiblingBodyTemplate', 'SiblingHookBody', 'SiblingOverrideStepCandidate', 'SiblingOverrideStepFindingRecipeSynthesizer', 'SiblingOverrideStepHoist', 'SiblingRewrite', 'TrailingGuardedStepTemplate', 'VariadicReturnCallTemplate', 'sibling_override_step_candidates')

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -58,7 +57,13 @@ class NativeUseProvenance(AttributedStrEnum):
     is_admitted = AliasProperty('preflight_status.is_passed')
     def require_admitted(self, receipt: NativeUseReceipt) -> None:
         if not self.is_admitted: raise NeedsInput(f'Native use at {receipt.revision.file_path}:{receipt.span.start_line} requires proof or an explicit supported-execution invariant', *self.preflight_needs)
-NativeUseResolution = declare_record('NativeUseResolution', [('receipt', 'NativeUseReceipt'), ('provenance', 'NativeUseProvenance'), ('rationale', 'str')], _bases=(DataclassJsonReport,), namespace={'preflight_report': lambda self: CodemodOperationPreflightReport(operation=self.receipt.operation, status=self.provenance.preflight_status, message=self.rationale, detail=self, needs=self.provenance.preflight_needs), 'require_admitted': lambda self: (self.provenance.require_admitted(self.receipt), None)[1]})
+@dataclass(frozen=True)
+class NativeUseResolution(DataclassJsonReport):
+    receipt: NativeUseReceipt
+    provenance: NativeUseProvenance
+    rationale: str
+    def preflight_report(self): return CodemodOperationPreflightReport(operation=self.receipt.operation, status=self.provenance.preflight_status, message=self.rationale, detail=self, needs=self.provenance.preflight_needs)
+    def require_admitted(self): return (self.provenance.require_admitted(self.receipt), None)[1]
 
 @dataclass(frozen=True, eq=False)
 class NativeUseRequirement:

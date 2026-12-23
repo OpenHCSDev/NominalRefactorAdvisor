@@ -2,18 +2,21 @@ from __future__ import annotations
 import ast
 from abc import ABCMeta, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
-from typing import ClassVar, Self, cast
+from typing import Any, ClassVar, Self
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.declared_family import DeclaredFamily, ForeignAdapter
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
-class LiteralSequence(ForeignAdapter):
-    __registry_key__ = 'adapts'
+class _SequenceDisplay:
+    __slots__ = ('node',)
+    def __init__(self, node: object) -> None: self.node = node
     @classmethod
-    def decoded(cls, node: object) -> LiteralSequence: return _SequenceDisplay(node) if isinstance(node, (ast.Tuple, ast.List, ast.Set)) else cls(node)
-    elements = ConstantProperty[tuple[ast.expr, ...] | None](None)
-    tuple_elements = ConstantProperty[tuple[ast.expr, ...] | None](None)
-    def holds(self, element: object) -> bool: return False
+    def decoded(cls, node: object) -> _SequenceDisplay: return cls(node)
+    @property
+    def elements(self) -> tuple[ast.expr, ...] | None: return tuple(self.node.elts) if isinstance(self.node, (ast.Tuple, ast.List, ast.Set)) else None
+    @property
+    def tuple_elements(self) -> tuple[ast.expr, ...] | None: return tuple(self.node.elts) if isinstance(self.node, ast.Tuple) else None
+    def holds(self, element: object) -> bool: return isinstance(self.node, (ast.Tuple, ast.List, ast.Set)) and any((own is element for own in self.node.elts))
     @property
     def literals(self) -> tuple[ast.Constant, ...] | None:
         if (elements := self.elements) is None: return None
@@ -23,12 +26,6 @@ class LiteralSequence(ForeignAdapter):
                 case ast.Constant(value=str()): literals.append(node)
                 case _: return None
         return tuple(literals)
-
-class _SequenceDisplay(LiteralSequence):
-    node: ast.Tuple | ast.List | ast.Set
-    @property
-    def elements(self) -> tuple[ast.expr, ...]: return tuple(self.node.elts)
-    def holds(self, element: object) -> bool: return any((own is element for own in self.node.elts))
 
 class ForeignFamilyMeta(ABCMeta):
     def __init__(cls, name: str, bases: tuple[type, ...], namespace: dict[str, object]):
@@ -43,127 +40,16 @@ class ForeignFamily(DeclaredFamily, metaclass=ForeignFamilyMeta):
     @classmethod
     def within(cls, nodes: Iterable[object]) -> Iterator[Self]: return (node for node in nodes if isinstance(node, cls))
 
-class _LocatedFields:
-    lineno: int
-    col_offset: int
-    end_lineno: int | None
+def ast_within(nodes: Iterable[object], kinds: type[ast.AST] | tuple[type[ast.AST], ...] | object) -> Iterator[Any]:
+    return (node for node in nodes if isinstance(node, kinds))  # type: ignore[arg-type]
 
-class _BlockFields(_LocatedFields):
-    body: list[ast.stmt]
-
-class _NamedBlockFields(_BlockFields):
-    name: str
-
-class FunctionDefinition(ForeignFamily, ast.AST, _NamedBlockFields):
-    members = (ast.FunctionDef, ast.AsyncFunctionDef)
-    args: ast.arguments
-    decorator_list: list[ast.expr]
-
-class StatementBlock(ForeignFamily, _BlockFields):
-    members = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-
-class CallExpression(ForeignFamily):
-    members = (ast.Call,)
-    func: ast.expr
-    args: list[ast.expr]
-    keywords: list[ast.keyword]
-    lineno: int
-
-class ElementComprehension(ForeignFamily):
-    members = (ast.ListComp, ast.SetComp, ast.GeneratorExp)
-    elt: ast.expr
-    generators: list[ast.comprehension]
-
-class EagerComprehension(ForeignFamily):
-    members = (ast.ListComp, ast.SetComp, ast.DictComp)
-
-class DeleteStatement(ForeignFamily, _LocatedFields):
-    members = (ast.Delete,)
-    targets: list[ast.expr]
-
-class ClassDefinition(ForeignFamily, _NamedBlockFields):
-    members = (ast.ClassDef,)
-    bases: list[ast.expr]
-    keywords: list[ast.keyword]
-    decorator_list: list[ast.expr]
-
-class ElementDisplay(ForeignFamily):
-    members: ClassVar[tuple[type[ast.expr], ...]] = (ast.List, ast.Tuple, ast.Set)
-    elts: list[ast.expr]
-
-class IfStatement(ForeignFamily, _BlockFields):
-    members = (ast.If,)
-    test: ast.expr
-    orelse: list[ast.stmt]
-
-class ConditionalBlock(ForeignFamily, _BlockFields):
-    members = (ast.If, ast.While)
-    test: ast.expr
-    orelse: list[ast.stmt]
-
-class ConditionalExpression(ForeignFamily):
-    members = (ast.IfExp,)
-    test: ast.expr
-    body: ast.expr
-    orelse: ast.expr
-
-class MatchCase(ForeignFamily):
-    members = (ast.match_case,)
-    body: list[ast.stmt]
-
-class ImportStatement(ForeignFamily, _LocatedFields):
-    members = (ast.Import,)
-    names: list[ast.alias]
-
-class Expression(ForeignFamily):
-    members = (ast.expr,)
-
-class NameExpression(ForeignFamily, _LocatedFields):
-    members = (ast.Name,)
-    id: str
-
-class NestedScope(ForeignFamily):
-    members = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-
-class ReturnStatement(ForeignFamily):
-    members = (ast.Return,)
-    value: ast.expr | None
-
-class BooleanOperation(ForeignFamily):
-    members = (ast.BoolOp,)
-    op: ast.boolop
-    values: list[ast.expr]
-
-class StarredArgument(ForeignFamily):
-    members = (ast.Starred,)
-
-class AttributeAccess(ForeignFamily):
-    members = (ast.Attribute,)
-    value: ast.expr
-    attr: str
-
-class ImportFromStatement(ForeignFamily):
-    members = (ast.ImportFrom,)
-    module: str | None
-    names: list[ast.alias]
-    level: int
-    lineno: int
-
-class Statement(ForeignFamily, _LocatedFields):
-    members = (ast.stmt,)
-
-class NonlocalStatement(ForeignFamily, _LocatedFields):
-    members = (ast.Nonlocal,)
-    names: list[str]
-
-class NameRead(ForeignFamily):
-    members = (ast.Load,)
-
-class AnnotatedAssignment(ForeignFamily, _LocatedFields):
-    members = (ast.AnnAssign,)
-    target: ast.expr
-    annotation: ast.expr
-    value: ast.expr | None
+FunctionDefinition = ast.FunctionDef | ast.AsyncFunctionDef
+StatementBlock = ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+ElementComprehension = ast.ListComp | ast.SetComp | ast.GeneratorExp
+EagerComprehension = ast.ListComp | ast.SetComp | ast.DictComp
+ElementDisplay = ast.List | ast.Tuple | ast.Set
+ConditionalBlock = ast.If | ast.While
+NestedScope = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
 
 class AssignmentStatement(ForeignAdapter):
     __registry_key__ = 'adapts'

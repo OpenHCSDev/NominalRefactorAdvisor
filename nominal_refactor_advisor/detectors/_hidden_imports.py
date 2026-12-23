@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ScanCache
@@ -25,7 +25,14 @@ class CompactHiddenImportCandidateDetector[HiddenImportCandidateT](CompactContex
     def _compact_context_from_projections(cls, projections: Sequence[HiddenImportModuleFacts], config: DetectorConfig) -> CompactHiddenImportPlan: return CompactHiddenImportPlan.from_projections(projections, config)
     @classmethod
     def _compact_context_from_shared(cls, context: object | None) -> CompactHiddenImportPlan: return CompactHiddenImportPlan.require(context)
-HiddenImportCandidate = declare_record('HiddenImportCandidate', [('file_path', 'str'), ('module_name', 'str'), ('line', 'int'), ('accepted', 'int'), ('reaching', 'tuple[str, ...]'), ('unpromotable', 'int')])
+@dataclass(frozen=True)
+class HiddenImportCandidate:
+    file_path: str
+    module_name: str
+    line: int
+    accepted: int
+    reaching: tuple[str, ...]
+    unpromotable: int
 
 @ScanCache.cached
 def _focused_hidden_import_plan(modules: ParsedModuleSet) -> CompactHiddenImportPlan: return CompactHiddenImportPlan.from_projections(tuple((fact for module in modules for fact in module.family_batch(HiddenImportModuleFamily).items)))

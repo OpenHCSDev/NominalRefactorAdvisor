@@ -1,12 +1,15 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import re
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from typing import ClassVar
 CATALOG = Path(str(files(__package__) / 'patterns'))
-Entry = declare_record('Entry', [('pattern', 'str'), ('title', 'str')], namespace={'line': lambda self: f'- {self.pattern} {self.title}'})
+@dataclass(frozen=True)
+class Entry:
+    pattern: str
+    title: str
+    def line(self): return f'- {self.pattern} {self.title}'
 
 @dataclass(frozen=True)
 class Rung:

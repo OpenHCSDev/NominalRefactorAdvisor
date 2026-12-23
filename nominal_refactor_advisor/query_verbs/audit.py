@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 import fnmatch
 from abc import ABC, abstractmethod
@@ -20,10 +19,31 @@ from string import Template
 import html
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
-HandWiredSite = declare_record('HandWiredSite', [('unit', 'str'), ('consumer_class', 'str'), ('capability_fqn', 'str'), ('method', 'str'), ('relation', 'str')], _bases=(QueryReportRow,), namespace={'text': property(lambda self: f"{self.unit}: {self.consumer_class.rsplit('.', 1)[-1]}.{self.method} {self.relation} {self.capability_fqn.rsplit('.', 1)[-1]}.{self.method} ({self.location})"), 'target': property(lambda self: f"{self.location.rsplit(':', 1)[0]}:{self.consumer_class.rsplit('.', 1)[-1]}")})
+@dataclass(frozen=True)
+class HandWiredSite(QueryReportRow):
+    unit: str
+    consumer_class: str
+    capability_fqn: str
+    method: str
+    relation: str
+    @property
+    def text(self): return f"{self.unit}: {self.consumer_class.rsplit('.', 1)[-1]}.{self.method} {self.relation} {self.capability_fqn.rsplit('.', 1)[-1]}.{self.method} ({self.location})"
+    @property
+    def target(self): return f"{self.location.rsplit(':', 1)[0]}:{self.consumer_class.rsplit('.', 1)[-1]}"
 
-ClassGraph = declare_record('ClassGraph', [('lineage', 'Callable[[str], tuple[str, ...]]'), ('named_in_class', 'Mapping[str, frozenset[str]]'), ('named_in_module', 'Mapping[str, frozenset[str]]')], namespace={'strict_ancestors': lambda self, classes: frozenset((ancestor for name in classes for ancestor in self.lineage(name)[1:])), 'named_by': lambda self, classes: frozenset((named for name in classes for named in self.named_in_class.get(name, frozenset())))})
-ConsumerUnit = declare_record('ConsumerUnit', [('name', 'str'), ('classes', 'frozenset[str]'), ('modules', 'frozenset[str]'), ('hand_sites', 'tuple[HandWiredSite, ...]')])
+@dataclass(frozen=True)
+class ClassGraph:
+    lineage: Callable[[str], tuple[str, ...]]
+    named_in_class: Mapping[str, frozenset[str]]
+    named_in_module: Mapping[str, frozenset[str]]
+    def strict_ancestors(self, classes): return frozenset((ancestor for name in classes for ancestor in self.lineage(name)[1:]))
+    def named_by(self, classes): return frozenset((named for name in classes for named in self.named_in_class.get(name, frozenset())))
+@dataclass(frozen=True)
+class ConsumerUnit:
+    name: str
+    classes: frozenset[str]
+    modules: frozenset[str]
+    hand_sites: tuple[HandWiredSite, ...]
 
 @dataclass(frozen=True)
 class UnitReach:
@@ -68,11 +88,42 @@ class Adoption(ABC):
     @classmethod
     def of(cls, name: str, reach: UnitReach) -> Adoption: return next((member for member in cls.strongest_first(len(reach.held_by_hop) - 1) if member.admits(name, reach)))
 
-Declares = declare_record('Declares', _bases=(Adoption,), namespace={'style': 'declares', 'meaning': 'declared by the consumer itself: a class only this consumer owns', 'mark': ConstantProperty[str]('declares'), 'admits': lambda self, name, reach: name in reach.declared})
-Inherits = declare_record('Inherits', _bases=(Adoption,), namespace={'inherited': True, 'style': 'inherits', 'meaning': 'in the MRO of a class the consumer declares', 'mark': ConstantProperty[str]('inherits'), 'admits': lambda self, name, reach: name in reach.held_by_hop[0]})
-InheritsThrough = declare_record('InheritsThrough', [('hops', 'int')], _bases=(Adoption,), namespace={'inherited': True, 'style': 'through', 'meaning': 'in the MRO of a class reached in that many hops (a trainer or model the consumer names)', 'mark': property(lambda self: f'{self.hops} hop'), 'admits': lambda self, name, reach: name in reach.held_by_hop[self.hops]})
-ByHand = declare_record('ByHand', _bases=(Adoption,), namespace={'hand_wired': True, 'style': 'by-hand', 'meaning': "in no MRO the consumer reaches, while a class it declares restates the class's methods (same names and parameters)", 'mark': ConstantProperty[str]('by hand'), 'admits': lambda self, name, reach: bool(reach.hand_sites_for(name))})
-Absent = declare_record('Absent', _bases=(Adoption,), namespace={'held': False, 'style': 'absent', 'meaning': 'in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)', 'mark': ConstantProperty[str]('–'), 'admits': lambda self, name, reach: True})
+@dataclass(frozen=True)
+class Declares(Adoption):
+    style = 'declares'
+    meaning = 'declared by the consumer itself: a class only this consumer owns'
+    mark = ConstantProperty[str]('declares')
+    def admits(self, name, reach): return name in reach.declared
+@dataclass(frozen=True)
+class Inherits(Adoption):
+    inherited = True
+    style = 'inherits'
+    meaning = 'in the MRO of a class the consumer declares'
+    mark = ConstantProperty[str]('inherits')
+    def admits(self, name, reach): return name in reach.held_by_hop[0]
+@dataclass(frozen=True)
+class InheritsThrough(Adoption):
+    hops: int
+    inherited = True
+    style = 'through'
+    meaning = 'in the MRO of a class reached in that many hops (a trainer or model the consumer names)'
+    @property
+    def mark(self): return f'{self.hops} hop'
+    def admits(self, name, reach): return name in reach.held_by_hop[self.hops]
+@dataclass(frozen=True)
+class ByHand(Adoption):
+    hand_wired = True
+    style = 'by-hand'
+    meaning = "in no MRO the consumer reaches, while a class it declares restates the class's methods (same names and parameters)"
+    mark = ConstantProperty[str]('by hand')
+    def admits(self, name, reach): return bool(reach.hand_sites_for(name))
+@dataclass(frozen=True)
+class Absent(Adoption):
+    held = False
+    style = 'absent'
+    meaning = 'in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)'
+    mark = ConstantProperty[str]('–')
+    def admits(self, name, reach): return True
 
 @dataclass(frozen=True)
 class AdoptionCells(CapabilityReportRow):
@@ -101,7 +152,11 @@ class AdoptionCells(CapabilityReportRow):
     def to_payload(self) -> dict[str, object]:
         return {**super().to_payload(), 'cells': {unit: cell.mark for unit, cell in zip(self.units, self.cells, strict=True)}, 'inherits': list(self.inheriting_units), 'declares': list(self.declaring_units), 'by_hand': list(self.hand_wired_units), 'by_hand_sites': [site.to_payload() for site in self.hand_sites], 'missing': list(self.missing_units)}
 
-ZeroCallerCapabilityMethod = declare_record('ZeroCallerCapabilityMethod', [('method', 'str'), ('subclass_count', 'int'), ('unresolved_external_bases', 'tuple[str, ...]', ())], _bases=(CapabilityReportRow,))
+@dataclass(frozen=True)
+class ZeroCallerCapabilityMethod(CapabilityReportRow):
+    method: str
+    subclass_count: int
+    unresolved_external_bases: tuple[str, ...] = ()
 
 @dataclass(frozen=True)
 class CapabilityAdoptionRow(CapabilityReportRow):
@@ -114,7 +169,22 @@ class CapabilityAdoptionRow(CapabilityReportRow):
     def adopted_count(self) -> int: return len(self.adopted_units)
     def to_payload(self) -> dict[str, object]: return {**super().to_payload(), 'adopted_count': self.adopted_count}
 
-AdoptionMatrixSnapshot = declare_record('AdoptionMatrixSnapshot', [('unit_mode', 'str'), ('cap_globs', 'tuple[str, ...]'), ('consumer_prefixes', 'tuple[str, ...]'), ('consumer_unit_names', 'tuple[str, ...]'), ('capability_count', 'int'), ('hops', 'int'), ('zero_caller_rows', 'tuple[ZeroCallerCapabilityMethod, ...]'), ('partial_rows', 'tuple[CapabilityAdoptionRow, ...]'), ('full_rows', 'tuple[CapabilityAdoptionRow, ...]'), ('unadopted_rows', 'tuple[CapabilityAdoptionRow, ...]'), ('cell_rows', 'tuple[AdoptionCells, ...]'), ('hand_wired_rows', 'tuple[AdoptionCells, ...]'), ('sibling_roots', 'tuple[str, ...]', ()), ('external_abc_excluded_count', 'int', 0)], slots=True)
+@dataclass(frozen=True, slots=True)
+class AdoptionMatrixSnapshot:
+    unit_mode: str
+    cap_globs: tuple[str, ...]
+    consumer_prefixes: tuple[str, ...]
+    consumer_unit_names: tuple[str, ...]
+    capability_count: int
+    hops: int
+    zero_caller_rows: tuple[ZeroCallerCapabilityMethod, ...]
+    partial_rows: tuple[CapabilityAdoptionRow, ...]
+    full_rows: tuple[CapabilityAdoptionRow, ...]
+    unadopted_rows: tuple[CapabilityAdoptionRow, ...]
+    cell_rows: tuple[AdoptionCells, ...]
+    hand_wired_rows: tuple[AdoptionCells, ...]
+    sibling_roots: tuple[str, ...] = ()
+    external_abc_excluded_count: int = 0
 
 @dataclass(frozen=True)
 class CapabilityRestatements:

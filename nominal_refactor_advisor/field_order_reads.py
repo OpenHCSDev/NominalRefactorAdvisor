@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -7,7 +6,8 @@ from typing import ClassVar
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjection, DefinedOrAbsent
 from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary, HandedParameter
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-DeclaringClass = declare_member('DeclaringClass', (DefinedOrAbsent[str],), defined=lambda self, owner, declaration: (owner.symbol,))
+class DeclaringClass(DefinedOrAbsent[str]):
+    def defined(self, owner, declaration): return (owner.symbol,)
 
 @dataclass(frozen=True)
 class FieldOrderReads:

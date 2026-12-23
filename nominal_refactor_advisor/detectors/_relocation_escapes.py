@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.relocation_escape_observations import ScanSiteFamily
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -8,7 +9,6 @@ import os
 from pathlib import Path, PurePath
 from typing import ClassVar, Generic
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily, DefinedOrAbsent
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactModuleProjectionDetectorMixin, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._restated_facts import ContextT, RestatedFact, RestatedFactDetector, _listed
@@ -19,9 +19,17 @@ from nominal_refactor_advisor.refactors.restated_fact_recipes import AttributeAl
 from nominal_refactor_advisor.relocation_escape_observations import AttributeAliasSiteFamily, ClassMethods, DefinitionNames, ModuleDefinitionNames, NumberedDefinitionSite, NumberedDefinitionSiteFamily, ScanFactsT, ScanModule, ScanSiteT, SingleSiteFamilySite, SingleSiteFamilySiteFamily, SingleSiteModuleUses
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-ScanJoinedEscapeDetector = declare_member('ScanJoinedEscapeDetector', (CompactModuleProjectionDetectorMixin[ScanModule[ScanSiteT, ScanFactsT]], RestatedFactDetector[ContextT, ScanSiteT], Generic[ScanSiteT, ScanFactsT, ContextT]), _annotations={'module_projection_family': 'ClassVar[type[ScanSiteFamily]]'}, has_required_target_projections=classmethod(lambda cls, families, target_projections_by_family: any((m.sites for m in cls.module_projection_family.modules_in(target_projections_by_family)))), joined=abstractmethod(lambda self, modules: None), _findings_from_compact_projections=lambda self, projections, config: self.findings_from_sites((s for m in projections for s in m.sites), self.joined(projections)))
-FileScopedEscapeDetector = declare_member('FileScopedEscapeDetector', (ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT],), restater_of=lambda self, site, context: (site.file_path, '', ''))
-GroupMembershipEscapeDetector = declare_member('GroupMembershipEscapeDetector', (FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]],), restates=lambda self, site, context: site.group in context)
+class ScanJoinedEscapeDetector(CompactModuleProjectionDetectorMixin[ScanModule[ScanSiteT, ScanFactsT]], RestatedFactDetector[ContextT, ScanSiteT], Generic[ScanSiteT, ScanFactsT, ContextT]):
+    module_projection_family: ClassVar[type[ScanSiteFamily]]
+    @classmethod
+    def has_required_target_projections(cls, families, target_projections_by_family): return any((m.sites for m in cls.module_projection_family.modules_in(target_projections_by_family)))
+    @abstractmethod
+    def joined(self, modules): return None
+    def _findings_from_compact_projections(self, projections, config): return self.findings_from_sites((s for m in projections for s in m.sites), self.joined(projections))
+class FileScopedEscapeDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
+    def restater_of(self, site, context): return (site.file_path, '', '')
+class GroupMembershipEscapeDetector(FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]]):
+    def restates(self, site, context): return site.group in context
 
 @sheddable_lru_cache(maxsize=16384)
 def is_test_module_path(file_path: str | PurePath) -> bool:
@@ -45,19 +53,22 @@ class NumberedSiblingDetector(ScanJoinedEscapeDetector[NumberedDefinitionSite, M
                 if 'class ' not in m.source or not any((st in m.source for st in target_stems)): continue
                 batch = m.in_memory_family_batch(NumberedDefinitionSiteFamily)
                 rec = batch.items[0] if batch is not None and batch.items else None
-                cnames = rec.facts.class_names if rec is not None else NumberedDefinitionSiteFamily.facts(m).class_names
-                class_names.update((n for n in cnames if n in target_stems))
+                class_names.update((n for n in (rec.facts.class_names if rec is not None else NumberedDefinitionSiteFamily.facts(m).class_names) if n in target_stems))
                 if m.path not in target_paths:
-                    msites = rec.sites if rec is not None else NumberedDefinitionSiteFamily.sites(m)
-                    all_sites.extend((s for s in msites if s.is_class_site and s.group in target_stems))
+                    all_sites.extend((s for s in (rec.sites if rec is not None else NumberedDefinitionSiteFamily.sites(m)) if s.is_class_site and s.group in target_stems))
         return [f for f in self.findings_from_sites(all_sites, DefinitionNames(class_names=frozenset(class_names), function_names_by_module=fn_by_mod)) if any((includes_path(Path(loc.file_path)) for loc in f.evidence))]
     def joined(self, modules: Sequence[ScanModule[NumberedDefinitionSite, ModuleDefinitionNames]]) -> DefinitionNames: return DefinitionNames(class_names=frozenset((n for m in modules for n in m.facts.class_names)), function_names_by_module={m.module_name: frozenset(m.facts.function_names) for m in modules})
     def restates(self, site: NumberedDefinitionSite, context: DefinitionNames) -> bool: return site.numbers_existing(context)
     def restater_of(self, site: NumberedDefinitionSite, context: DefinitionNames) -> tuple[str, str, str]: return site.restater()
     def describe(self, sites: Sequence[NumberedDefinitionSite], context: DefinitionNames) -> str: return f"`{sites[0].group}` is declared, and {len(sites)} more definition(s) in {len({s.file_path for s in sites})} file(s) take its name with a counter: {_listed((f'`{s.detail[0]}`' for s in sites))}."
 
-NamedElsewhere = declare_record('NamedElsewhere', [('modules_by_name', 'dict[str, frozenset[str]]'), ('attr_reads_by_name', 'dict[str, int]')], namespace={'admits': lambda self, site: site.admitted_by(self.modules_by_name, self.attr_reads_by_name)})
-_CallableFamilyOwner = declare_member('_CallableFamilyOwner', (DefinedOrAbsent[str],), defined=lambda self, owner, declaration: (owner.symbol,))
+@dataclass(frozen=True)
+class NamedElsewhere:
+    modules_by_name: dict[str, frozenset[str]]
+    attr_reads_by_name: dict[str, int]
+    def admits(self, site): return site.admitted_by(self.modules_by_name, self.attr_reads_by_name)
+class _CallableFamilyOwner(DefinedOrAbsent[str]):
+    def defined(self, owner, declaration): return (owner.symbol,)
 
 class SingleSiteFamilyDetector(CompactClassIndexMultiProjectionDetector, RestatedFactDetector[NamedElsewhere, SingleSiteFamilySite]):
     module_projection_family = SingleSiteFamilySiteFamily

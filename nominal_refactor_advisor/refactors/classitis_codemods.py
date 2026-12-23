@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -140,7 +139,19 @@ class _DataclassFieldDecl:
         except (ValueError, TypeError) as error:
             raise NeedsInput(f'Field `{self.name}` needs the identity and descriptor/default protocol of its initializer; equal source spelling is not a proof.', NeededInput.PROOF) from error
 
-_StatefulLeafSpec = declare_record('_StatefulLeafSpec', [('enum_member', 'str'), ('tag_value', 'str'), ('declared_name', 'str'), ('extra_fields', 'tuple[_DataclassFieldDecl, ...]'), ('constructor_params', 'tuple[_ParamSpec, ...]'), ('class_attrs', 'Mapping[str, str]'), ('class_attr_types', 'Mapping[str, str]'), ('class_attr_nodes', 'Mapping[str, ast.expr]'), ('is_frozen', 'bool'), ('trivial_methods', 'Mapping[str, TrivialReturnMethodDecl]', field(default_factory=dict)), ('body_methods', 'Mapping[str, _BodyMethodDecl]', field(default_factory=dict))], _bases=(_CollapsedClassTarget,), slots=True)
+@dataclass(frozen=True, slots=True)
+class _StatefulLeafSpec(_CollapsedClassTarget):
+    enum_member: str
+    tag_value: str
+    declared_name: str
+    extra_fields: tuple[_DataclassFieldDecl, ...]
+    constructor_params: tuple[_ParamSpec, ...]
+    class_attrs: Mapping[str, str]
+    class_attr_types: Mapping[str, str]
+    class_attr_nodes: Mapping[str, ast.expr]
+    is_frozen: bool
+    trivial_methods: Mapping[str, TrivialReturnMethodDecl] = field(default_factory=dict)
+    body_methods: Mapping[str, _BodyMethodDecl] = field(default_factory=dict)
 
 def _is_simple_subject(expr: ast.expr) -> bool:
     while isinstance(expr, ast.Attribute): expr = expr.value
@@ -966,7 +977,11 @@ def is_stateful_thin_leaf_enum_candidate_ast(base_node: ast.ClassDef, base_sourc
     qualifying, has_trivial = partition_stateful_thin_leaf_candidates_ast(base_node, base_source, leaf_nodes_and_sources)
     return not has_trivial and len(qualifying) == len(leaf_nodes_and_sources)
 
-SchemaSupersetDtoPair = declare_record('SchemaSupersetDtoPair', [('keep_rec', 'QueryClassRecord'), ('drop_recs', 'tuple[QueryClassRecord, ...]'), ('jaccard', 'float')], slots=True)
+@dataclass(frozen=True, slots=True)
+class SchemaSupersetDtoPair:
+    keep_rec: QueryClassRecord
+    drop_recs: tuple[QueryClassRecord, ...]
+    jaccard: float
 
 def is_schema_superset_dto_merge_compatible(*, keep_fields: Mapping[str, tuple[bool, str]], dup_fields: Mapping[str, tuple[bool, str]], keep_members: frozenset[str], dup_methods: frozenset[str], min_shared: int=3, max_extra_optional_on_dup: int=_MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS) -> bool:
     if not keep_fields or not dup_fields or len((shared_names := set(keep_fields) & set(dup_fields))) < min_shared or any(not has_def and (fn not in dup_fields or dup_fields[fn][0]) for fn, (has_def, _) in keep_fields.items()) or len((extra_on_dup := set(dup_fields) - set(keep_fields))) > max_extra_optional_on_dup or any(not dup_fields[fn][0] for fn in extra_on_dup):

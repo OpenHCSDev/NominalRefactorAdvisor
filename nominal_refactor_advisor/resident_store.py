@@ -57,8 +57,6 @@ class ExecutionCancelToken:
     def check(cls, stage: str='') -> None:
         if (event := cls._current.get()) is not None and event.is_set(): raise ExecutionCancelled(f"execution cancelled{(f' during {stage}' if stage else '')}")
     @classmethod
-    def is_cancelled(cls) -> bool: return (event := cls._current.get()) is not None and event.is_set()
-    @classmethod
     @contextmanager
     def activated(cls, event: threading.Event) -> Iterator[None]:
         token = cls._current.set(event)
@@ -90,8 +88,6 @@ class ContextStreamCapture:
             sys.stdout = _ContextTextStream(sys.stdout, cls._stdout_var)  # type: ignore[assignment]
             sys.stderr = _ContextTextStream(sys.stderr, cls._stderr_var)  # type: ignore[assignment]
             cls._installed = True
-    @classmethod
-    def is_installed(cls) -> bool: return cls._installed
     @classmethod
     @contextmanager
     def capture(cls) -> Iterator[tuple[io.StringIO, io.StringIO]]:
@@ -316,8 +312,6 @@ class ResidentRepoStore:
     def put_family_batches_many(cls, pairs: Sequence[tuple[tuple[str, str], ResidentWeightedValue]]) -> None:
         if not cls._enabled: return
         cls._family_batches.put_many(pairs)
-    @classmethod
-    def get_family_signature(cls, token: str) -> str | None: return None if not cls._enabled else cls._family_signatures.get(token)
     @classmethod
     def get_family_signatures_many(cls, tokens: Sequence[str]) -> dict[str, str]: return {} if not cls._enabled else cls._family_signatures.get_many(tokens)
     @classmethod

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import argparse
 import importlib
 import json
@@ -54,7 +53,8 @@ def _extract_requested_verb(argv: Sequence[str]) -> str | None:
 def _verbs_for_argv(argv: Sequence[str]) -> dict[str, type[QueryVerb]]: return {verb_cls.verb_name: verb_cls} if (requested := _extract_requested_verb(argv)) is not None and (verb_cls := resolve_query_verb(requested)) is not None else registered_query_verbs()
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]: return dict(sorted(QueryVerb.__registry__.items()))
-QueryProgress = declare_member('QueryProgress', (CliProgress,), command_prefix=QueryVerb.command_prefix)
+class QueryProgress(CliProgress):
+    command_prefix = QueryVerb.command_prefix
 
 class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> Never: raise ValueError(message)

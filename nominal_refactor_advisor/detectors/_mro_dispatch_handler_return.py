@@ -1,14 +1,16 @@
 from __future__ import annotations
+from nominal_refactor_advisor.relocation_escape_observations import scan_site_family
+from nominal_refactor_advisor.restated_fact_observations import restating_site
+from dataclasses import dataclass
 import ast
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import cast
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule
 from nominal_refactor_advisor.restated_fact_observations import RestatingSite
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _MRO_DISPATCH_BASE = 'MroDispatch'
@@ -88,10 +90,28 @@ def _scan_dispatch_calls(roots: Iterable[ast.AST], *, in_class_method: bool, sel
 
 def _param_type_map(args: ast.arguments) -> dict[str, str]: return {arg.arg: tn for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs) if arg.annotation is not None and (tn := _extract_simple_name(arg.annotation))}
 
-MroDispatchHandlerFact = declare_record('MroDispatchHandlerFact', [('site_key', 'str'), ('class_name', 'str'), ('method_name', 'str'), ('lineno', 'int'), ('handled_types', 'tuple[str, ...]'), ('return_types', 'tuple[str, ...]')])
-MroDispatchClassFact = declare_record('MroDispatchClassFact', [('name', 'str'), ('bases', 'tuple[str, ...]'), ('overrides_dispatch_contract', 'bool'), ('calls_self_dispatch', 'bool'), ('handlers', 'tuple[MroDispatchHandlerFact, ...]')])
-MroDispatchModuleFacts = declare_record('MroDispatchModuleFacts', [('classes', 'tuple[MroDispatchClassFact, ...]', ()), ('external_dispatch_receivers', 'tuple[str, ...]', ())])
-MroDispatchContractContext = declare_record('MroDispatchContractContext', [('incompatible_details', 'Mapping[str, str]')])
+@dataclass(frozen=True)
+class MroDispatchHandlerFact:
+    site_key: str
+    class_name: str
+    method_name: str
+    lineno: int
+    handled_types: tuple[str, ...]
+    return_types: tuple[str, ...]
+@dataclass(frozen=True)
+class MroDispatchClassFact:
+    name: str
+    bases: tuple[str, ...]
+    overrides_dispatch_contract: bool
+    calls_self_dispatch: bool
+    handlers: tuple[MroDispatchHandlerFact, ...]
+@dataclass(frozen=True)
+class MroDispatchModuleFacts:
+    classes: tuple[MroDispatchClassFact, ...] = ()
+    external_dispatch_receivers: tuple[str, ...] = ()
+@dataclass(frozen=True)
+class MroDispatchContractContext:
+    incompatible_details: Mapping[str, str]
 
 def _collect_module_mro_dispatch(parsed_module: ParsedModule) -> tuple[MroDispatchModuleFacts, tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str], ...]]:
     classes: list[MroDispatchClassFact] = []
@@ -154,15 +174,14 @@ def _is_compatible_return_type(return_type: str, handled_types: tuple[str, ...],
         if handled in ra or return_type in ha: return True
     return return_type not in _BUILTIN_VALUE_TYPES and return_type not in bases_by_class
 
-class MroDispatchHandlerReturnSiteFamily(ScanSiteFamily[RestatingSite, MroDispatchModuleFacts]):
-    item_type = cast(type[ScanModule[RestatingSite, MroDispatchModuleFacts]], ScanModule)
-    @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> MroDispatchModuleFacts:
-        return MroDispatchModuleFacts() if 'class ' not in parsed_module.source and 'dispatch' not in parsed_module.source else _collect_module_mro_dispatch(parsed_module)[0]
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or 'handles' not in parsed_module.source: return
-        for node, site_key in _collect_module_mro_dispatch(parsed_module)[1]: yield cls.site(parsed_module, node, node.name, site_key, (site_key,))
+def _mro_dispatch_handler_return_site_family_facts(parsed_module: ParsedModule) -> MroDispatchModuleFacts:
+    return MroDispatchModuleFacts() if 'class ' not in parsed_module.source and 'dispatch' not in parsed_module.source else _collect_module_mro_dispatch(parsed_module)[0]
+def _mro_dispatch_handler_return_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or 'handles' not in parsed_module.source:
+        return
+    for node, site_key in _collect_module_mro_dispatch(parsed_module)[1]:
+        yield restating_site(parsed_module, node, node.name, site_key, (site_key,))
+MroDispatchHandlerReturnSiteFamily = scan_site_family('MroDispatchHandlerReturnSiteFamily', _mro_dispatch_handler_return_site_family_sites, _mro_dispatch_handler_return_site_family_facts, item_type=cast(type[ScanModule[RestatingSite, MroDispatchModuleFacts]], ScanModule))
 
 class MroDispatchIncompatibleHandlerReturnDetector(FileScopedEscapeDetector[RestatingSite, MroDispatchModuleFacts, MroDispatchContractContext]):
     module_projection_family = MroDispatchHandlerReturnSiteFamily

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 import re
@@ -13,8 +13,28 @@ _MIN_MODIFIER_CHARS = 3
 def split_camel_tokens(name: str) -> tuple[str, ...]: return () if not (stripped := name.lstrip('_')) else tuple((_item for part in stripped.split('_') if part for _item in _CAMEL_TOKEN_RE.findall(part)))
 
 def _norm_tokens(tokens: Sequence[str]) -> tuple[str, ...]: return tuple((tok.lower() for tok in tokens))
-CompoundNameDecomposition = declare_record('CompoundNameDecomposition', [('symbol', 'str'), ('simple_name', 'str'), ('tokens', 'tuple[str, ...]'), ('matched_provider_symbols', 'tuple[str, ...]'), ('latent_tokens', 'tuple[str, ...]')])
-WrapperTowerCandidate = declare_record('WrapperTowerCandidate', [('base', 'CompactIndexedClass'), ('layers', 'tuple[CompactIndexedClass, ...]'), ('matched_providers', 'tuple[CompactIndexedClass, ...]'), ('added_token_spans', 'tuple[tuple[str, ...], ...]'), ('lexical_prior', 'float'), ('structural_score', 'float'), ('combined_score', 'float'), ('estimated_loc_saved', 'int'), ('flat_base_symbols', 'tuple[str, ...]')], namespace={'leaf': property(lambda self: self.layers[-1]), 'intermediate_wrappers': property(lambda self: self.layers[:-1])})
+@dataclass(frozen=True)
+class CompoundNameDecomposition:
+    symbol: str
+    simple_name: str
+    tokens: tuple[str, ...]
+    matched_provider_symbols: tuple[str, ...]
+    latent_tokens: tuple[str, ...]
+@dataclass(frozen=True)
+class WrapperTowerCandidate:
+    base: CompactIndexedClass
+    layers: tuple[CompactIndexedClass, ...]
+    matched_providers: tuple[CompactIndexedClass, ...]
+    added_token_spans: tuple[tuple[str, ...], ...]
+    lexical_prior: float
+    structural_score: float
+    combined_score: float
+    estimated_loc_saved: int
+    flat_base_symbols: tuple[str, ...]
+    @property
+    def leaf(self): return self.layers[-1]
+    @property
+    def intermediate_wrappers(self): return self.layers[:-1]
 
 class CompoundNameIndex:
     def __init__(self, class_index: CompactClassFamilyIndex, tokens_by_symbol: Mapping[str, tuple[str, ...]], symbols_by_token_tuple: Mapping[tuple[str, ...], tuple[str, ...]]) -> None:
@@ -32,8 +52,7 @@ class CompoundNameIndex:
         return cls(class_index=class_index, tokens_by_symbol=tokens_by_symbol, symbols_by_token_tuple={k: tuple(v) for k, v in by_norm.items()})
     def tokens_for(self, symbol: str) -> tuple[str, ...]: return self._tokens_by_symbol.get(symbol, ())
     def resolve_provider(self, token_span: tuple[str, ...], *, preferred_module: str, excluded_symbols: frozenset[str]) -> CompactIndexedClass | None:
-        norm = _norm_tokens(token_span)
-        if not (candidates := [sym for sym in self._symbols_by_token_tuple.get(norm, ()) if sym not in excluded_symbols]): return None
+        if not (candidates := [sym for sym in self._symbols_by_token_tuple.get(_norm_tokens(token_span), ()) if sym not in excluded_symbols]): return None
         if len(candidates) == 1: return self._class_index.class_for(candidates[0])
         same_module = [sym for sym in candidates if (rec := self._class_index.class_for(sym)) is not None and rec.module_name == preferred_module]
         return self._class_index.class_for(same_module[0]) if len(same_module) == 1 else None
@@ -48,8 +67,7 @@ class CompoundNameIndex:
         return {mod: tuple(sorted(symbols_by_modifier[mod])) for mod, stems in stems_by_modifier.items() if len(stems) >= 2}
 
 def _monotonic_added_span(parent_tokens: tuple[str, ...], child_tokens: tuple[str, ...]) -> tuple[str, ...] | None:
-    p_len = len(parent_tokens)
-    if p_len == 0 or (c_len := len(child_tokens)) <= p_len: return None
+    if (p_len := len(parent_tokens)) == 0 or (c_len := len(child_tokens)) <= p_len: return None
     p_norm = _norm_tokens(parent_tokens)
     return child_tokens[:c_len - p_len] if (c_norm := _norm_tokens(child_tokens))[-p_len:] == p_norm else child_tokens[p_len:] if c_norm[:p_len] == p_norm else None
 

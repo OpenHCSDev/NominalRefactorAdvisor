@@ -22,16 +22,18 @@ class Family:
     def _named(cls) -> dict[str, type[Family]]:
         named: dict[str, type[Family]] = {}
         for member in cls._declared:
-            if not inspect.isabstract(member) and (clash := named.setdefault(member.family_name, member)) is not member:
+            if not (isinstance(member, type) and inspect.isabstract(member)) and (clash := named.setdefault(member.family_name, member)) is not member:
                 raise TypeError(f'{member.__name__} and {clash.__name__} both claim the name {member.family_name!r}')
         return named
     @classmethod
-    def members(cls) -> tuple[type[Self], ...]: return tuple((member for member in cls._named().values() if issubclass(member, cls)))
+    def _matches(cls, member: object) -> bool: return issubclass(member, cls) if isinstance(member, type) else isinstance(member, cls)
     @classmethod
-    def members_with(cls, capability: type) -> tuple[type[Self], ...]: return tuple((member for member in cls.members() if issubclass(member, capability)))
+    def members(cls) -> tuple[type[Self], ...]: return tuple((member for member in cls._named().values() if cls._matches(member)))
+    @classmethod
+    def members_with(cls, capability: type) -> tuple[type[Self], ...]: return tuple((member for member in cls.members() if (issubclass(member, capability) if isinstance(member, type) else isinstance(member, capability))))
     @classmethod
     def declared_position(cls) -> int: return tuple(cls._named().values()).index(cls)
     @classmethod
     def decode(cls, name: str) -> type[Self]:
-        if (member := cls._named().get(name)) is None or not issubclass(member, cls): raise LookupError(f'{cls.__name__} has no member named {name!r}')
+        if (member := cls._named().get(name)) is None or not cls._matches(member): raise LookupError(f'{cls.__name__} has no member named {name!r}')
         return member

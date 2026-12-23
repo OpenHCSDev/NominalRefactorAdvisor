@@ -9,7 +9,6 @@ from functools import cached_property
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
@@ -29,7 +28,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 from nominal_refactor_advisor.refactors.autoregister import AutoRegisterClassRegistryConcept
 from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberMoveProofContext, ClassMemberPromotionStatement
-from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassFieldNameCollectionProjectionTarget, DataclassInstanceFieldRunProjection, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts, DataclassFieldNameValuePairsProjectionTarget, ReorderedDataclassPayloadProjection
 from nominal_refactor_advisor.refactors.function_projection_targets import DictProjectionTarget, FunctionReturnProjectionTarget, ResolvedFunctionProjectionTarget, ReturnDictFieldValueExtractor, assigned_dict_statement_at_line, from_assigned_dict_location, from_statement_node, return_dict_projection_target_authority_from_function_location
 from nominal_refactor_advisor.refactors.mapping_read_decode import OutcomeBackedSemanticMirrorRecipeBuilder, SemanticMirrorBuilderOutcome, _immutable_constant_repr, _import_edit_for_class, _name_conflicts_in_module
 from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSemanticMirrorRecipeBuilder, SemanticMirrorImportBoundary, SemanticMirrorOperationTargets, SemanticMirrorRecipeSeedLocations
@@ -37,23 +36,36 @@ from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.semantic_descent import AutoRegisterClassAuthority, SemanticAuthorityKind
 from typing import ClassVar
 
-DataclassFieldNameCollectionProjectionDerivation = declare_record('DataclassFieldNameCollectionProjectionDerivation', [('dataclasses_reference', 'DataclassesModuleReference')], _bases=(SourceDerivedDataclassProjection[DataclassFieldNameCollectionProjectionTarget],), namespace={'from_context': classmethod(lambda cls, context, authority_reference, projection_reference: DataclassProjectionBoundary.from_context(context, authority_reference, projection_reference).require_existing_runtime_authority(context, cls)), 'projection_replacement': staticmethod(lambda context, authority, projection, dataclasses_reference: None if (offsets := SourceTextGeometry((source := context.sources_by_file_path[projection.source_path])).node_offsets(projection.collection_node)) is None else None if (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source) else replacement_span.replacement(source, projection.derived_source(dataclasses_reference, authority)))})
-DeriveDataclassFieldNameCollectionProjectionOperation = declare_record('DeriveDataclassFieldNameCollectionProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassFieldNameCollectionProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassFieldNameCollectionProjectionDerivation})
+@dataclass(frozen=True)
+class DataclassFieldNameCollectionProjectionDerivation(SourceDerivedDataclassProjection[DataclassFieldNameValuePairsProjectionTarget]):
+    dataclasses_reference: DataclassesModuleReference
+    @classmethod
+    def from_context(cls, context, authority_reference, projection_reference): return DataclassProjectionBoundary.from_context(context, authority_reference, projection_reference).require_existing_runtime_authority(context, cls)
+    @staticmethod
+    def projection_replacement(context, authority, projection, dataclasses_reference): return None if (offsets := SourceTextGeometry((source := context.sources_by_file_path[projection.source_path])).node_offsets(projection.collection_node)) is None else None if (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source) else replacement_span.replacement(source, projection.derived_source(dataclasses_reference, authority))
 @dataclass(frozen=True, kw_only=True)
-class DataclassFieldNameCollectionProjectionMappingRecipeBuilder(DataclassAuthorityMappingRecipeBuilder[DataclassFieldNameCollectionProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DataclassFieldNameCollectionProjectionTarget]], DataclassPayloadProjectionConcept):
+class DeriveDataclassFieldNameCollectionProjectionOperation(SourceDerivedDataclassProjectionOperation[DataclassFieldNameValuePairsProjectionTarget]):
+    derivation_cls = DataclassFieldNameCollectionProjectionDerivation
+@dataclass(frozen=True, kw_only=True)
+class DataclassFieldNameCollectionProjectionMappingRecipeBuilder(DataclassAuthorityMappingRecipeBuilder[DataclassFieldNameValuePairsProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DataclassFieldNameValuePairsProjectionTarget]], DataclassPayloadProjectionConcept):
     finding: RefactorFinding
     projection_label = 'dataclass field-name projection'
     rejection_requirement = 'one local tuple or list that exhaustively names direct dataclass fields in declaration order, with the authority already available at runtime'
     operation_cls = DeriveDataclassFieldNameCollectionProjectionOperation
     def projection_shape_is_applicable(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> bool:
         function = ResolvedFunctionProjectionTarget.from_source_line(self, source_path=source_path, line=seed.projection.line)
-        return function is not None and any((DataclassFieldNameCollectionProjectionTarget.bound_collection(statement, seed.projection.subject_symbol, seed.projection.line) for statement in ast.walk(function.node)))
-    def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> DataclassFieldNameCollectionProjectionTarget | None:
-        return DataclassFieldNameCollectionProjectionTarget.from_binding_location(self, source_path=source_path, binding_name=seed.projection.subject_symbol, line=seed.projection.line, field_names=frozenset(self.finding.metrics.plan_field_names))
-DataclassPayloadProjectionCandidate = declare_record('DataclassPayloadProjectionCandidate', [('projection', 'DictProjectionTarget'), ('field_run', 'DataclassInstanceFieldRunProjection'), ('dataclasses_reference', 'DataclassesModuleReference'), ('source_replacement', 'SourceTextReplacement')])
+        return function is not None and any((DataclassFieldNameValuePairsProjectionTarget.bound_collection(statement, seed.projection.subject_symbol, seed.projection.line) for statement in ast.walk(function.node)))
+    def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> DataclassFieldNameValuePairsProjectionTarget | None:
+        return DataclassFieldNameValuePairsProjectionTarget.from_binding_location(self, source_path=source_path, binding_name=seed.projection.subject_symbol, line=seed.projection.line, field_names=frozenset(self.finding.metrics.plan_field_names))
+@dataclass(frozen=True)
+class DataclassPayloadProjectionCandidate:
+    projection: DictProjectionTarget
+    field_run: ReorderedDataclassPayloadProjection
+    dataclasses_reference: DataclassesModuleReference
+    source_replacement: SourceTextReplacement
 @dataclass(frozen=True)
 class DataclassPayloadProjectionDerivation(SourceDerivedDataclassProjection[DictProjectionTarget]):
-    field_run: DataclassInstanceFieldRunProjection
+    field_run: ReorderedDataclassPayloadProjection
     dataclasses_reference: DataclassesModuleReference
     @classmethod
     def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget) -> DataclassPayloadProjectionDerivation:
@@ -65,18 +77,20 @@ class DataclassPayloadProjectionDerivation(SourceDerivedDataclassProjection[Dict
     @classmethod
     def candidate_from_statement(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, function: ResolvedFunctionProjectionTarget, statement: ast.Return | ast.Assign | ast.AnnAssign, authority_import_source: str | None) -> DataclassPayloadProjectionCandidate | None:
         if (projection := from_statement_node(function, statement, authority.field_names)) is None: return None
-        field_run = DataclassInstanceFieldRunProjection.from_targets(authority, projection)
+        field_run = ReorderedDataclassPayloadProjection.from_targets(authority, projection)
         dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
         if field_run is None or dataclasses_reference is None or (not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)): return None
         return None if (source_replacement := cls._payload_replacement(context, authority, projection, field_run, dataclasses_reference)) is None else DataclassPayloadProjectionCandidate(projection=projection, field_run=field_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
     @staticmethod
-    def _payload_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DictProjectionTarget, field_run: DataclassInstanceFieldRunProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
+    def _payload_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DictProjectionTarget, field_run: ReorderedDataclassPayloadProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
         geometry = SourceTextGeometry(source)
         replacement_span = field_run.replacement_span(geometry)
         owner_source = geometry.segment_for_node(field_run.instance.owner_node)
         return None if replacement_span is None or owner_source is None or replacement_span.contains_comment(source) else None if (replacement_source := field_run.render_replacement_source(geometry, authority, dataclasses_reference, owner_source)) is None else replacement_span.replacement(source, replacement_source)
-DeriveDataclassPayloadProjectionOperation = declare_record('DeriveDataclassPayloadProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DictProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassPayloadProjectionDerivation})
+@dataclass(frozen=True, kw_only=True)
+class DeriveDataclassPayloadProjectionOperation(SourceDerivedDataclassProjectionOperation[DictProjectionTarget]):
+    derivation_cls = DataclassPayloadProjectionDerivation
 @dataclass(frozen=True, kw_only=True)
 class DataclassPayloadProjectionMappingRecipeBuilder(ReturnDictFieldValueExtractor, DataclassAuthorityMappingRecipeBuilder[DictProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget]], DataclassPayloadProjectionConcept):
     finding: RefactorFinding
@@ -94,7 +108,11 @@ class DataclassPayloadProjectionMappingRecipeBuilder(ReturnDictFieldValueExtract
         return_target = return_dict_projection_target_authority_from_function_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)
         return return_target if return_target is not None else from_assigned_dict_location(self, source_path=source_path, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)
 _CAMEL_BOUNDARY_RE = re.compile('(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
-FamilyCollectionProjectionSpec = declare_record('FamilyCollectionProjectionSpec', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str')], _bases=(CodemodPayloadRecord,))
+@dataclass(frozen=True)
+class FamilyCollectionProjectionSpec(CodemodPayloadRecord):
+    file_path: str
+    line: int
+    symbol: str
 _INLINE_PROJECTION_SUFFIXES = frozenset((':for', ':return', ':if'))
 _ENUM_BASE_NAMES = frozenset(('Enum', 'StrEnum', 'IntEnum'))
 class _CollectionShape(ABC):
@@ -104,12 +122,28 @@ class _CollectionShape(ABC):
     def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str: raise NotImplementedError
     @abstractmethod
     def comprehension_expr(self, generator_clause: str) -> str: raise NotImplementedError
-_UnorderedCollectionShape = declare_member('_UnorderedCollectionShape', (_CollectionShape,), allows_unknown_order=lambda self, *, order_independent: True, matches_items=lambda self, items, expected, *, order_independent=False: len(items) == len(expected) and set(items) == set(expected))
-_TupleShape = declare_member('_TupleShape', (_CollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: base_expr if already_tuple else f'tuple({base_expr})', comprehension_expr=lambda self, generator_clause: f'tuple({generator_clause})')
-_ListShape = declare_member('_ListShape', (_CollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'list({base_expr})', comprehension_expr=lambda self, generator_clause: f'[{generator_clause}]')
-_SetShape = declare_member('_SetShape', (_UnorderedCollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'set({base_expr})', comprehension_expr=lambda self, generator_clause: f'{{{generator_clause}}}')
-_FrozensetShape = declare_member('_FrozensetShape', (_UnorderedCollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'frozenset({base_expr})', comprehension_expr=lambda self, generator_clause: f'frozenset({generator_clause})')
-_FamilyMemberFact = declare_record('_FamilyMemberFact', [('class_name', 'str'), ('key_name', 'str'), ('string_attrs', 'tuple[tuple[str, str], ...]')], namespace={'from_descendant': classmethod(lambda cls, desc, *, key_name, attrs: cls(class_name=desc.simple_name, key_name=key_name, string_attrs=tuple(sorted(attrs.items()))))})
+class _UnorderedCollectionShape(_CollectionShape):
+    def allows_unknown_order(self, *, order_independent): return True
+    def matches_items(self, items, expected, *, order_independent=False): return len(items) == len(expected) and set(items) == set(expected)
+class _TupleShape(_CollectionShape):
+    def wrap_expr(self, base_expr, *, already_tuple): return base_expr if already_tuple else f'tuple({base_expr})'
+    def comprehension_expr(self, generator_clause): return f'tuple({generator_clause})'
+class _ListShape(_CollectionShape):
+    def wrap_expr(self, base_expr, *, already_tuple): return f'list({base_expr})'
+    def comprehension_expr(self, generator_clause): return f'[{generator_clause}]'
+class _SetShape(_UnorderedCollectionShape):
+    def wrap_expr(self, base_expr, *, already_tuple): return f'set({base_expr})'
+    def comprehension_expr(self, generator_clause): return f'{{{generator_clause}}}'
+class _FrozensetShape(_UnorderedCollectionShape):
+    def wrap_expr(self, base_expr, *, already_tuple): return f'frozenset({base_expr})'
+    def comprehension_expr(self, generator_clause): return f'frozenset({generator_clause})'
+@dataclass(frozen=True)
+class _FamilyMemberFact:
+    class_name: str
+    key_name: str
+    string_attrs: tuple[tuple[str, str], ...]
+    @classmethod
+    def from_descendant(cls, desc, *, key_name, attrs): return cls(class_name=desc.simple_name, key_name=key_name, string_attrs=tuple(sorted(attrs.items())))
 @dataclass(frozen=True, kw_only=True)
 class _ClosedFamilyModel(ABC):
     authority_name: str
@@ -147,10 +181,24 @@ class _ClosedFamilyModel(ABC):
     def keys_expr(self) -> str: raise NotImplementedError
     @abstractmethod
     def classes_expr(self) -> str: raise NotImplementedError
-_AutoRegisterFamilyModel = declare_record('_AutoRegisterFamilyModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'keys_expr': lambda self: f'{self.authority_name}.__registry__', 'classes_expr': lambda self: f'{self.authority_name}.__registry__.values()'})
-_InitSubclassRegistryFamilyModel = declare_record('_InitSubclassRegistryFamilyModel', [('registry_attr', 'str', '')], _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'keys_expr': lambda self: f'{self.authority_name}.{self.registry_attr}', 'classes_expr': lambda self: f'{self.authority_name}.{self.registry_attr}.values()'})
-_DirectSubclassesFamilyModel = declare_record('_DirectSubclassesFamilyModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'derive_canonical_dict_expr': lambda self, dict_keys, const_repr: None, 'derive_canonical_keys_expr': lambda self, shape, items, *, order_independent=False: None, 'keys_expr': lambda self: '', 'classes_expr': lambda self: f'{self.authority_name}.__subclasses__()'})
-_DeclaredFamilyBaseModel = declare_record('_DeclaredFamilyBaseModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'classes_already_tuple': ConstantProperty[bool](True)})
+@dataclass(frozen=True, kw_only=True)
+class _AutoRegisterFamilyModel(_ClosedFamilyModel):
+    def keys_expr(self): return f'{self.authority_name}.__registry__'
+    def classes_expr(self): return f'{self.authority_name}.__registry__.values()'
+@dataclass(frozen=True, kw_only=True)
+class _InitSubclassRegistryFamilyModel(_ClosedFamilyModel):
+    registry_attr: str = ''
+    def keys_expr(self): return f'{self.authority_name}.{self.registry_attr}'
+    def classes_expr(self): return f'{self.authority_name}.{self.registry_attr}.values()'
+@dataclass(frozen=True, kw_only=True)
+class _DirectSubclassesFamilyModel(_ClosedFamilyModel):
+    def derive_canonical_dict_expr(self, dict_keys, const_repr): return None
+    def derive_canonical_keys_expr(self, shape, items, *, order_independent=False): return None
+    def keys_expr(self): return ''
+    def classes_expr(self): return f'{self.authority_name}.__subclasses__()'
+@dataclass(frozen=True, kw_only=True)
+class _DeclaredFamilyBaseModel(_ClosedFamilyModel):
+    classes_already_tuple = ConstantProperty[bool](True)
 @dataclass(frozen=True, kw_only=True)
 class _DeclaredFamilyModel(_DeclaredFamilyBaseModel):
     keys_already_tuple = ConstantProperty[bool](True)
@@ -177,7 +225,13 @@ class _EnumFamilyModel(_ClosedFamilyModel):
             if shape.matches_items(member_names, self.ordered_class_names(), order_independent=order_independent): return self.derive_classes_expr(shape)
         return None
     def classes_expr(self) -> str: return self.authority_name
-_LocatedProjectionExpr = declare_record('_LocatedProjectionExpr', [('stmt', 'ast.stmt'), ('value', 'ast.expr'), ('enclosing_class_names', 'frozenset[str]'), ('at_module_top_level', 'bool'), ('order_independent', 'bool', False)])
+@dataclass(frozen=True)
+class _LocatedProjectionExpr:
+    stmt: ast.stmt
+    value: ast.expr
+    enclosing_class_names: frozenset[str]
+    at_module_top_level: bool
+    order_independent: bool = False
 def _class_keyword_literal_str(class_node: ast.ClassDef, kw_name: str) -> tuple[bool, str]:
     for kw in class_node.keywords:
         if kw.arg != kw_name: continue
@@ -637,9 +691,7 @@ class ResolvedServedClass:
         deletion = StatementDeletionSource(source=source, node=self.source_class.node, file_path=self.file_path)
         end_line = self.source_class.node.end_lineno or self.source_class.node.lineno
         insertion_offset = deletion.line_offsets[end_line] if end_line < len(deletion.lines) else deletion.end_offset
-        separator = '' if source[:insertion_offset].endswith('\n') else '\n'
-        body = '\n'.join((member.source_from(source, indentation='    ') for member in self.members)) or '    pass\n'
-        served_source = f'{separator}\n\n{self.request.header_source}{body}'
+        served_source = f'{('' if source[:insertion_offset].endswith('\n') else '\n')}\n\n{self.request.header_source}{('\n'.join((member.source_from(source, indentation='    ') for member in self.members)) or '    pass\n')}'
         return deletion.physical_edits(file_path=self.file_path, replacements=(*self.declaration_header_replacements(source), *deletion.replacements_for_statements(tuple((member.statement for member in self.members))), SourceTextSpanReplacement.from_offsets(start_offset=insertion_offset, end_offset=insertion_offset, replacement_source=served_source if served_source.endswith('\n') else served_source + '\n')), rationale=rationale or f'Serve {self.request.member_names!r} from {self.request.served_name!r}.')
 @dataclass(frozen=True)
 class ServedHeaderBindings:
@@ -762,7 +814,10 @@ class ServeClassMembersOperation(RepositorySourceReprovedOperation):
         subclass_keywords_require_given(snapshot, served)
         FamilyMemberReads(snapshot, served).require_none()
         return (*imports, *(edit for each in served for edit in each.source_edits(snapshot, self.rationale)))
-DroppedTypeParameter = declare_record('DroppedTypeParameter', [('target', 'SourceRewriteTarget'), ('parameter', 'str')], _bases=(CodemodPayloadRecord,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class DroppedTypeParameter(CodemodPayloadRecord):
+    target: SourceRewriteTarget
+    parameter: str
 @dataclass(frozen=True)
 class GenericDeclaration:
     source_class: ResolvedClassTarget

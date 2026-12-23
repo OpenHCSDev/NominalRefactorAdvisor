@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import abstractmethod
 from collections.abc import Sequence
@@ -34,7 +33,9 @@ class SpanRewrite:
     @property
     def reference(self) -> ast.expr: return ast.parse(self.replacement_source, mode='eval').body
     def expected(self, node: ast.AST) -> ast.AST: return self.reference
-ImportSpanRewrite = declare_record('ImportSpanRewrite', _bases=(SpanRewrite,), namespace={'expected': lambda self, node: node})
+@dataclass(frozen=True)
+class ImportSpanRewrite(SpanRewrite):
+    def expected(self, node): return node
 
 @dataclass(frozen=True)
 class ImportedNamesRewrite(ImportSpanRewrite):
@@ -161,7 +162,11 @@ class ReferenceLookedUpMemberOperation(ReferenceNamedClassOperation):
         _tag, receiver, _method, holding, _reads, literal = detail
         return None if (member := identities.own_member(receiver, literal)) is None else None if (how := identities.class_import(path, int(holding), member)) is None else (how.name, how)
     def replaced(self, node, parsed): return parsed.syntax_index.parent_by_node[node]
-ReferenceMemberSpellingOperation = declare_record('ReferenceMemberSpellingOperation', [('position_tags', 'ClassVar[frozenset[str]]', frozenset((MemberSpelling.tag,))), ('default_rationale', 'ClassVar[str]', "Reference the declaring class's spelling attribute instead of restating the string literal.")], _bases=(ReferenceNamedClassOperation,), kw_only=True, namespace={'named': lambda self, detail, identities, path: identities.member_spelling_reference(detail, path)})
+@dataclass(frozen=True, kw_only=True)
+class ReferenceMemberSpellingOperation(ReferenceNamedClassOperation):
+    position_tags: ClassVar[frozenset[str]] = frozenset((MemberSpelling.tag,))
+    default_rationale: ClassVar[str] = "Reference the declaring class's spelling attribute instead of restating the string literal."
+    def named(self, detail, identities, path): return identities.member_spelling_reference(detail, path)
 
 class DeclarationReferenceFindingRecipeSynthesizer(SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
     @classmethod

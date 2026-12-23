@@ -1,9 +1,9 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from typing import ClassVar
 from abc import ABC, ABCMeta, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Collection
-from dataclasses import field
+from dataclasses import dataclass, field
 from functools import cached_property
 from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
@@ -27,21 +27,108 @@ _DYNAMIC_ATTRIBUTE_BAG_BASES = frozenset({'argparse.Namespace', 'types.SimpleNam
 'Stdlib base classes whose contract populates arbitrary instance attributes at run time.'
 _DESCRIPTOR_OBJECT_MEMBERS = frozenset((name for descriptor_obj in (property(), cached_property(lambda _self: None)) for name in dir(descriptor_obj) if not (name.startswith('__') and name.endswith('__'))))
 'Non-dunder attributes of descriptor objects (`property`, `cached_property`) accessed on a class.'
-StaleReference = declare_record('StaleReference', [('scope', 'str'), ('pattern_id', 'ClassVar[PatternId]', PatternId.NEW_READ_OF_UNDECLARED_MEMBER), ('detector_id', 'ClassVar[str]', 'new_read_of_undeclared_member'), ('capability_tags', 'ClassVar[tuple[CapabilityTag, ...]]', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING)), ('observation_tags', 'ClassVar[tuple[ObservationTag, ...]]', (ObservationTag.MRO_HIERARCHY,))], _bases=(QueryReportRow, DiffGateFinding), namespace={'path': property(lambda self: self.location.rsplit(':', 1)[0]), 'line_number': property(lambda self: int(self.location.rsplit(':', 1)[1])), 'symbol': property(abstractmethod(lambda self: None)), 'evidence': property(lambda self: (SourceLocation(self.path, self.line_number, self.symbol),)), 'line': lambda self: f'  {self.location}  {self.summary}'})
-_MemberRead = declare_record('_MemberRead', [('expression', 'str'), ('member', 'str')], _bases=(StaleReference,), namespace={'symbol': AliasProperty[str]('expression')})
-StaleMemberRead = declare_record('StaleMemberRead', [('receiver', 'str')], _bases=(_MemberRead,), namespace={'title': 'Diff writes a read of a member no class of its receiver declares', 'why': 'No class the receiver can be an instance of declares the member, so the read raises `AttributeError` when it runs, and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).', 'capability_gap': 'read a member the family declares, or declare it on its owner', 'relation': property(lambda self: f'`{self.member}` read through a receiver typed `{self.receiver}`'), 'summary': property(lambda self: f'`{self.expression}` in `{self.scope}` reads `{self.member}`, which neither `{self.receiver}` nor any class in its MRO or among its subclasses declares.')})
-DeletedMemberRead = declare_record('DeletedMemberRead', [('owners', 'tuple[str, ...]'), ('receiver_text', 'str'), ('no_owner_text', 'str')], _bases=(_MemberRead,), namespace={'pattern_id': PatternId.DELETED_OWNER_KEPT_READER, 'detector_id': 'deleted_owner_kept_reader', 'title': 'Diff deletes a member a typed reader still reads', 'why': 'The diff removes the only declaration of a member while a reader typed as that class family still reads it; the reader raises `AttributeError` at run time and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).', 'capability_gap': 'delete or migrate the reader in the same change, or keep the declaration', '_owner_list': property(lambda self: ', '.join((f'`{owner}`' for owner in self.owners))), 'relation': property(lambda self: f'`{self.member}` deleted from {self._owner_list}; read through {self.receiver_text}'), 'summary': property(lambda self: f'`{self.expression}` in `{self.scope}` reads `{self.member}` through {self.receiver_text}, but this diff deleted `{self.member}` from {self._owner_list} and {self.no_owner_text}.')})
-_CallArgumentMismatch = declare_record('_CallArgumentMismatch', [('callee', 'str')], _bases=(StaleReference,), namespace={'symbol': AliasProperty[str]('callee')})
-StaleKeywordArgument = declare_record('StaleKeywordArgument', [('keyword', 'str')], _bases=(_CallArgumentMismatch,), namespace={'title': 'Diff leaves a call passing a keyword no callee accepts', 'why': 'No function the call can reach takes the keyword or `**kwargs`, so the call raises `TypeError` when it runs, and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).', 'capability_gap': "pass the parameter's new name, or keep the parameter", 'relation': property(lambda self: f'`{self.keyword}=` passed to `{self.callee}`'), 'summary': property(lambda self: f'`{self.keyword}=` in `{self.scope}` is passed to `{self.callee}`, which takes no such parameter and no `**kwargs`.')})
-MissingRequiredArgument = declare_record('MissingRequiredArgument', [('parameter', 'str')], _bases=(_CallArgumentMismatch,), namespace={'title': 'Diff leaves a dataclass call omitting a required argument', 'why': "The constructed dataclass's generated `__init__` (including inherited dataclass fields) requires this parameter with no default, so the call raises `TypeError` at runtime.", 'capability_gap': 'pass the required argument, or give the field a default', 'relation': property(lambda self: f'missing `{self.parameter}` in call to `{self.callee}`'), 'summary': property(lambda self: f'Call in `{self.scope}` to `{self.callee}` omits required parameter `{self.parameter}`.')})
-_FamilyMembers = declare_record('_FamilyMembers', [('names', 'frozenset[str]'), ('open_ended', 'bool'), ('scanned', 'frozenset[str]')], namespace={'lacks': lambda self, member: not self.open_ended and member not in self.names, 'read_coverage': lambda self, member, *, assigned=False, dynamic=False: DeclaredFamilyReadCoverage() if member in self.names or assigned else OpenFamilyReadCoverage() if self.open_ended or dynamic else MissingFamilyReadCoverage()})
-ReadCoverage = declare_record('ReadCoverage', [('verdict', 'str', field(init=False)), ('explanation', 'str', field(init=False))], _bases=(QueryPayload, ABC))
-UnresolvedReceiverReadCoverage = declare_member('UnresolvedReceiverReadCoverage', (ReadCoverage,), verdict='OPEN', explanation='receiver/MRO unresolved; distinct union arms are not expanded by this index')
-OpenFamilyReadCoverage = declare_member('OpenFamilyReadCoverage', (ReadCoverage,), verdict='OPEN', explanation='dynamic attributes or unread external ancestry leave family coverage unproved')
-MissingFamilyReadCoverage = declare_member('MissingFamilyReadCoverage', (ReadCoverage,), verdict='UNDECLARED', explanation='the existing detector finds no member declaration in this receiver family')
-DeclaredFamilyReadCoverage = declare_member('DeclaredFamilyReadCoverage', (ReadCoverage,), verdict='FAMILY DECLARES', explanation='some class in the receiver family declares this member; not a runtime lookup proof')
-MemberReadCoverage = declare_record('MemberReadCoverage', [('member', 'str'), ('receiver', 'str'), ('mro', 'tuple[str, ...]', field()), ('coverage', 'ReadCoverage')], _bases=(CallSiteRow,), namespace={'line': lambda self: f"""    [{self.coverage.verdict}] {self.location} {self.expr}: {self.coverage.explanation} ({self.receiver or 'receiver unresolved'}{(f"; MRO: {', '.join(self.mro)}" if self.mro else '')})"""})
-SourceMemberReadCoverage = declare_record('SourceMemberReadCoverage', [('location', 'str'), ('indexed', 'bool'), ('reads', 'tuple[MemberReadCoverage, ...]'), ('scope_note', 'str', field(init=False, default='Ordinary reads selected by this query, using indexed receivers and existing family checks; no runtime lookup or complete union-arm proof. OPEN is not clean. Untyped parameters need an indexed caller or annotation. A clean type check does not prove member coverage.'))], _bases=(QueryPayload,), namespace={'lines': lambda self, limit=AllRows(): ['  member-read coverage: OPEN (source lies outside the indexed modules)'] if not self.indexed else [f'  member-read coverage ({len(self.reads)} ordinary indexed reads):', f'    {self.scope_note}', *(read.line() for read in limit.take(self.reads)), *limit.more(len(self.reads), '    ')]})
+@dataclass(frozen=True)
+class StaleReference(QueryReportRow, DiffGateFinding):
+    scope: str
+    pattern_id: ClassVar[PatternId] = PatternId.NEW_READ_OF_UNDECLARED_MEMBER
+    detector_id: ClassVar[str] = 'new_read_of_undeclared_member'
+    capability_tags: ClassVar[tuple[CapabilityTag, ...]] = (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING)
+    observation_tags: ClassVar[tuple[ObservationTag, ...]] = (ObservationTag.MRO_HIERARCHY,)
+    @property
+    def path(self): return self.location.rsplit(':', 1)[0]
+    @property
+    def line_number(self): return int(self.location.rsplit(':', 1)[1])
+    @property
+    @abstractmethod
+    def symbol(self): return None
+    @property
+    def evidence(self): return (SourceLocation(self.path, self.line_number, self.symbol),)
+    def line(self): return f'  {self.location}  {self.summary}'
+@dataclass(frozen=True)
+class _MemberRead(StaleReference):
+    expression: str
+    member: str
+    symbol = AliasProperty[str]('expression')
+@dataclass(frozen=True)
+class StaleMemberRead(_MemberRead):
+    receiver: str
+    title = 'Diff writes a read of a member no class of its receiver declares'
+    why = 'No class the receiver can be an instance of declares the member, so the read raises `AttributeError` when it runs, and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).'
+    capability_gap = 'read a member the family declares, or declare it on its owner'
+    @property
+    def relation(self): return f'`{self.member}` read through a receiver typed `{self.receiver}`'
+    @property
+    def summary(self): return f'`{self.expression}` in `{self.scope}` reads `{self.member}`, which neither `{self.receiver}` nor any class in its MRO or among its subclasses declares.'
+@dataclass(frozen=True)
+class DeletedMemberRead(_MemberRead):
+    owners: tuple[str, ...]
+    receiver_text: str
+    no_owner_text: str
+    pattern_id = PatternId.DELETED_OWNER_KEPT_READER
+    detector_id = 'deleted_owner_kept_reader'
+    title = 'Diff deletes a member a typed reader still reads'
+    why = 'The diff removes the only declaration of a member while a reader typed as that class family still reads it; the reader raises `AttributeError` at run time and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).'
+    capability_gap = 'delete or migrate the reader in the same change, or keep the declaration'
+    @property
+    def _owner_list(self): return ', '.join((f'`{owner}`' for owner in self.owners))
+    @property
+    def relation(self): return f'`{self.member}` deleted from {self._owner_list}; read through {self.receiver_text}'
+    @property
+    def summary(self): return f'`{self.expression}` in `{self.scope}` reads `{self.member}` through {self.receiver_text}, but this diff deleted `{self.member}` from {self._owner_list} and {self.no_owner_text}.'
+@dataclass(frozen=True)
+class _CallArgumentMismatch(StaleReference):
+    callee: str
+    symbol = AliasProperty[str]('callee')
+@dataclass(frozen=True)
+class StaleKeywordArgument(_CallArgumentMismatch):
+    keyword: str
+    title = 'Diff leaves a call passing a keyword no callee accepts'
+    why = 'No function the call can reach takes the keyword or `**kwargs`, so the call raises `TypeError` when it runs, and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).'
+    capability_gap = "pass the parameter's new name, or keep the parameter"
+    @property
+    def relation(self): return f'`{self.keyword}=` passed to `{self.callee}`'
+    @property
+    def summary(self): return f'`{self.keyword}=` in `{self.scope}` is passed to `{self.callee}`, which takes no such parameter and no `**kwargs`.'
+@dataclass(frozen=True)
+class MissingRequiredArgument(_CallArgumentMismatch):
+    parameter: str
+    title = 'Diff leaves a dataclass call omitting a required argument'
+    why = "The constructed dataclass's generated `__init__` (including inherited dataclass fields) requires this parameter with no default, so the call raises `TypeError` at runtime."
+    capability_gap = 'pass the required argument, or give the field a default'
+    @property
+    def relation(self): return f'missing `{self.parameter}` in call to `{self.callee}`'
+    @property
+    def summary(self): return f'Call in `{self.scope}` to `{self.callee}` omits required parameter `{self.parameter}`.'
+@dataclass(frozen=True)
+class _FamilyMembers:
+    names: frozenset[str]
+    open_ended: bool
+    scanned: frozenset[str]
+    def lacks(self, member): return not self.open_ended and member not in self.names
+    def read_coverage(self, member, *, assigned=False, dynamic=False): return DECLARED_FAMILY_READ_COVERAGE if member in self.names or assigned else OPEN_FAMILY_READ_COVERAGE if self.open_ended or dynamic else MISSING_FAMILY_READ_COVERAGE
+@dataclass(frozen=True)
+class ReadCoverage(QueryPayload):
+    verdict: str
+    explanation: str
+
+UNRESOLVED_RECEIVER_READ_COVERAGE = ReadCoverage('OPEN', 'receiver/MRO unresolved; distinct union arms are not expanded by this index')
+OPEN_FAMILY_READ_COVERAGE = ReadCoverage('OPEN', 'dynamic attributes or unread external ancestry leave family coverage unproved')
+MISSING_FAMILY_READ_COVERAGE = ReadCoverage('UNDECLARED', 'the existing detector finds no member declaration in this receiver family')
+DECLARED_FAMILY_READ_COVERAGE = ReadCoverage('FAMILY DECLARES', 'some class in the receiver family declares this member; not a runtime lookup proof')
+@dataclass(frozen=True)
+class MemberReadCoverage(CallSiteRow):
+    member: str
+    receiver: str
+    mro: tuple[str, ...] = field()
+    coverage: ReadCoverage
+    def line(self): return f"""    [{self.coverage.verdict}] {self.location} {self.expr}: {self.coverage.explanation} ({self.receiver or 'receiver unresolved'}{(f"; MRO: {', '.join(self.mro)}" if self.mro else '')})"""
+@dataclass(frozen=True)
+class SourceMemberReadCoverage(QueryPayload):
+    location: str
+    indexed: bool
+    reads: tuple[MemberReadCoverage, ...]
+    scope_note: str = field(init=False, default='Ordinary reads selected by this query, using indexed receivers and existing family checks; no runtime lookup or complete union-arm proof. OPEN is not clean. Untyped parameters need an indexed caller or annotation. A clean type check does not prove member coverage.')
+    def lines(self, limit=AllRows()): return ['  member-read coverage: OPEN (source lies outside the indexed modules)'] if not self.indexed else [f'  member-read coverage ({len(self.reads)} ordinary indexed reads):', f'    {self.scope_note}', *(read.line() for read in limit.take(self.reads)), *limit.more(len(self.reads), '    ')]
 
 class StaleReferences:
     def __init__(self, index: RepositoryQueryIndex) -> None:
@@ -124,10 +211,10 @@ class StaleReferences:
     def _family_lacks(self, receiver: str, name: str) -> bool: return False if not (static := self._static_family(receiver)).lacks(name) or not static.scanned.isdisjoint(self._assigned_receivers_for_name(name)) else not self._has_dynamic_assigned_hook(static.scanned)
     def read_coverage(self, member: str, site: ResolvedFieldAccessTuple) -> MemberReadCoverage:
         path, line, scope, _mode, hint, _loop, receiver = site
-        coverage: ReadCoverage = UnresolvedReceiverReadCoverage()
+        coverage: ReadCoverage = UNRESOLVED_RECEIVER_READ_COVERAGE
         mro: tuple[str, ...] = ()
         if receiver in self.index.classes_by_fqn:
-            coverage = DeclaredFamilyReadCoverage() if self._is_class_descriptor_member_read(hint, member) else self._family_read_coverage(receiver, member)
+            coverage = DECLARED_FAMILY_READ_COVERAGE if self._is_class_descriptor_member_read(hint, member) else self._family_read_coverage(receiver, member)
             mro = self.index.c3_mro(receiver)
         return MemberReadCoverage(location=f'{self.index.relpath(path)}:{line}', scope=scope, expr=f'{hint}.{member}', member=member, receiver=receiver, mro=mro, coverage=coverage)
     def source_coverage(self, path: str, first_line: int, last_line: int) -> SourceMemberReadCoverage:

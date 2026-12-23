@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
@@ -23,7 +22,11 @@ class CoordinatorLifetime:
     def require_admission(self) -> None: return
     def keep_alive(self, *, active: bool, lingering: bool) -> bool: return active or lingering
 
-PublishedCoordinator = declare_record('PublishedCoordinator', [('root', 'Path'), ('current', 'Path')], _bases=(CoordinatorLifetime,), namespace={'refreshed': lambda self: DrainingCoordinator(self.root, published) if (published := self.current.resolve(strict=True)) != self.root else self})
+@dataclass(frozen=True)
+class PublishedCoordinator(CoordinatorLifetime):
+    root: Path
+    current: Path
+    def refreshed(self): return DrainingCoordinator(self.root, published) if (published := self.current.resolve(strict=True)) != self.root else self
 
 @dataclass(frozen=True)
 class DrainingCoordinator(CoordinatorLifetime):

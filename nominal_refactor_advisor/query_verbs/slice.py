@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 import json
 import re
@@ -19,7 +18,15 @@ def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int,
     if (candidate := f'{base}.py') in used: candidate = f'{base}_scc{scc_id}.py'
     used.add(candidate)
     return candidate
-_SliceSccRecord = declare_record('_SliceSccRecord', [('scc_id', 'int'), ('symbols', 'tuple[str, ...]'), ('lines', 'int'), ('external_refs', 'int'), ('deps', 'tuple[int, ...]'), ('is_leaf', 'bool')], slots=True, namespace={'to_payload': lambda self: {'id': self.scc_id, 'symbols': list(self.symbols), 'lines': self.lines, 'external_refs': self.external_refs, 'deps': list(self.deps), 'is_leaf': self.is_leaf}})
+@dataclass(frozen=True, slots=True)
+class _SliceSccRecord:
+    scc_id: int
+    symbols: tuple[str, ...]
+    lines: int
+    external_refs: int
+    deps: tuple[int, ...]
+    is_leaf: bool
+    def to_payload(self): return {'id': self.scc_id, 'symbols': list(self.symbols), 'lines': self.lines, 'external_refs': self.external_refs, 'deps': list(self.deps), 'is_leaf': self.is_leaf}
 
 @dataclass(frozen=True)
 class ModuleDeclarationGraph:

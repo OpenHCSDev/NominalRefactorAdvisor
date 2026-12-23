@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from bisect import bisect_left
@@ -25,8 +24,9 @@ class _ConstantValueAdapter(ForeignValueAdapter):
     def as_str_tuple(self) -> tuple[str, ...]: return ()
     def record_true_keyword(self, arg_name: str, target: set[str]) -> None: del arg_name, target
     def is_revision_literal(self) -> bool: return False
-_FallbackConstantAdapter = declare_record('_FallbackConstantAdapter', _bases=(_ConstantValueAdapter,), namespace={'adapts': object})
-_IntConstantAdapter = declare_record('_IntConstantAdapter', [('value', 'int')], _bases=(_ConstantValueAdapter,), namespace={'adapts': int, 'is_revision_literal': lambda self: True})
+@dataclass(frozen=True)
+class _FallbackConstantAdapter(_ConstantValueAdapter):
+    adapts = object
 
 def _constant_str_probe(node: ast.AST) -> list[str]:
     if (node := as_ast(node, ast.Constant)) is None: return []
@@ -67,8 +67,7 @@ def _compact_expr_label_probe(node: ast.AST, max_len: int) -> str:
 def _compact_expr_label(expr: ast.expr, *, max_len: int=48) -> str: return label if len((label := _compact_expr_label_probe(expr, max_len))) <= max_len else f'{label[:max_len - 3]}...'
 
 def _is_property_decorator(decorator: ast.expr) -> bool:
-    if isinstance(decorator, ast.Name): return decorator.id in {'property', 'cached_property'}
-    return isinstance(decorator, ast.Attribute) and decorator.attr in {'property', 'cached_property', 'setter', 'deleter'}
+    return decorator.id in {'property', 'cached_property'} if isinstance(decorator, ast.Name) else isinstance(decorator, ast.Attribute) and decorator.attr in {'property', 'cached_property', 'setter', 'deleter'}
 
 def _collect_bound_targets(target: ast.expr, bound: set[str]) -> None:
     if isinstance(target, ast.Name): bound.add(target.id)
@@ -104,8 +103,7 @@ def _method_call(node: ast.expr) -> tuple[ast.Call, ast.expr, str] | None:
     return (node, node.func.value, node.func.attr) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) else None
 
 def _statement_call_probe(node: ast.AST) -> ast.Call | None:
-    if isinstance(node, ast.Call): return node
-    return node.value if isinstance(node, ast.Await) and isinstance(node.value, ast.Call) else None
+    return node if isinstance(node, ast.Call) else node.value if isinstance(node, ast.Await) and isinstance(node.value, ast.Call) else None
 
 _FN_SCOPE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 _LOOP_SCOPE_TYPES = (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -222,5 +220,4 @@ def _answering_statement_probe(node: ast.AST, leading: str) -> tuple[str, str]:
         case _: return ('', '')
 
 def _answered_from(body: Sequence[ast.stmt], leading: str) -> tuple[str, str]:
-    has_doc = bool(body and isinstance(body[0], ast.Expr) and _constant_str_values(body[0].value))
-    return ('', '') if len((statements := (body[1:] if has_doc else body))) != 1 else _answering_statement_probe(statements[0], leading)
+    return ('', '') if len((statements := (body[1:] if bool(body and isinstance(body[0], ast.Expr) and _constant_str_values(body[0].value)) else body))) != 1 else _answering_statement_probe(statements[0], leading)

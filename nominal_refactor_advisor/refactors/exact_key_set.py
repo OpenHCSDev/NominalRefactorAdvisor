@@ -1,5 +1,6 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.source_location import SourceLineReference
+from typing import ClassVar
 import ast
 import re
 from collections.abc import Iterable, Sequence
@@ -115,7 +116,12 @@ def import_dataclasses_edit(snapshot: CodemodSourceSnapshot, consumer_file_path:
             for alias in stmt.names:
                 if alias.name == 'dataclasses' and alias.asname is None: return ()
     return (ModuleImportMutation.from_source(file_path=consumer_file_path, import_source='import dataclasses', rationale=rationale),)
-FilePathImportEditsFields = declare_record('FilePathImportEditsFields', [('file_path', 'str'), ('owner', 'CompactIndexedClass'), ('replacement_expr', 'str'), ('import_edits', 'tuple[NominalSourceEdit, ...]')], kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class FilePathImportEditsFields:
+    file_path: str
+    owner: CompactIndexedClass
+    replacement_expr: str
+    import_edits: tuple[NominalSourceEdit, ...]
 
 @dataclass(frozen=True, kw_only=True)
 class ExactKeySetDerivationProof(FilePathImportEditsFields):
@@ -152,5 +158,10 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.file_path])
         start, end = geometry.required_node_offsets(self.literal_node)
         return (geometry.nominal_edit(file_path=self.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.replacement_expr),), rationale=rationale), *self.import_edits)
-DeriveExactKeySetOperation = declare_record('DeriveExactKeySetOperation', [('operation_key_value', 'ClassVar[str]', 'derive_exact_key_set'), ('target', 'SourceRewriteTarget'), ('site', 'SourceLineReference')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := ExactKeySetDerivationProof.proved(snapshot, self.site.file_path, self.site.line, self.target)).edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class DeriveExactKeySetOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'derive_exact_key_set'
+    target: SourceRewriteTarget
+    site: SourceLineReference
+    def source_edits_from_snapshot(self, snapshot): return (proof := ExactKeySetDerivationProof.proved(snapshot, self.site.file_path, self.site.line, self.target)).edits(snapshot, self.rationale_text(proof.rationale()))
 __all__ = ('DeriveExactKeySetOperation', 'ExactKeySetDerivationProof', 'ExactKeySetFindingRecipeSynthesizer', 'import_dataclasses_edit', 'import_edit_for_symbol', 'matching_dataclass_authorities', 'matching_declared_family_authorities')

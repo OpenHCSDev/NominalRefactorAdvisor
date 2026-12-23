@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import importlib.util
 import sys
@@ -62,7 +61,9 @@ class InstalledStubRoot(StubRoot):
         stub.__dict__.pop('module', None)
         return stub
 
-AbsentStubRoot = declare_record('AbsentStubRoot', _bases=(StubRoot,), namespace={'answer': lambda self, qualified, answers: answers.unstubbed(qualified, f'no typeshed stubs installed for `{root}`') if (root := qualified.partition('.')[0]) in sys.stdlib_module_names else answers.undeclared(qualified)})
+@dataclass(frozen=True)
+class AbsentStubRoot(StubRoot):
+    def answer(self, qualified, answers): return answers.unstubbed(qualified, f'no typeshed stubs installed for `{root}`') if (root := qualified.partition('.')[0]) in sys.stdlib_module_names else answers.undeclared(qualified)
 
 @cache
 def installed_stub_root() -> StubRoot: return AbsentStubRoot() if (spec := importlib.util.find_spec(STUB_PROVIDER)) is None or not spec.submodule_search_locations else AbsentStubRoot() if not (directory := (Path(next(iter(spec.submodule_search_locations))) / STDLIB_STUBS)).is_dir() else InstalledStubRoot(directory.resolve())
@@ -108,8 +109,7 @@ def _resolve_interpreter_branches(node: ast.AST) -> ast.AST | list[ast.stmt]:
             new_list: list[object] = []
             for item in old:
                 if isinstance(item, ast.AST):
-                    replaced = _resolve_interpreter_branches(item)
-                    if isinstance(replaced, list): new_list.extend(replaced)
+                    if isinstance((replaced := _resolve_interpreter_branches(item)), list): new_list.extend(replaced)
                     else: new_list.append(replaced)
                 else: new_list.append(item)
             old[:] = new_list

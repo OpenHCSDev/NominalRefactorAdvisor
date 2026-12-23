@@ -1,9 +1,8 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_tools import rewrite_ast, rewrite_ast
 from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ExpressionReference, SpelledReference, ast_line_span
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
-from nominal_refactor_advisor.foreign_family import StatementBlock
+from nominal_refactor_advisor.foreign_family import StatementBlock, ast_within
 import builtins
 import copy
 from abc import ABC, abstractmethod
@@ -63,11 +62,24 @@ class AliasFunctionOperation(RepositorySourceReprovedOperation):
         if not repository.resolve_function_target(context, BareCallTargetReference(implementation_node.name), target_mutations[0].position).declares_symbol(snapshot.source_index.symbol_for_target(implementation)):
             raise ValueError('Alias implementation is not the selected preceding definition')
         return authority.geometry.physical_edits(file_path=target.file_path, replacements=(authority.replacement(implementation_node.name),), rationale=self.rationale or f'Alias {target.qualname!r} to {implementation.qualname!r}.')
-ReplaceFunctionDecoratorsOperation = declare_record('ReplaceFunctionDecoratorsOperation', _bases=(DeclarationDecoratorsPayload, FunctionMutationOperationABC), kw_only=True, namespace={'source_authority': FunctionDecoratorsSourceAuthority})
-ReplaceFunctionSignatureOperation = declare_record('ReplaceFunctionSignatureOperation', [('signature_suffix', 'str')], _bases=(FunctionMutationOperationABC,), kw_only=True, namespace={'source_authority': FunctionSignatureSourceAuthority, 'replacement_source': AliasProperty[str]('signature_suffix')})
-FunctionBodyMutationOperationABC = declare_record('FunctionBodyMutationOperationABC', [('body_source', 'str')], _bases=(FunctionMutationOperationABC,), kw_only=True, namespace={'replacement_source': AliasProperty[str]('body_source')})
-ReplaceFunctionBodyOperation = declare_record('ReplaceFunctionBodyOperation', _bases=(FunctionBodyMutationOperationABC,), kw_only=True, namespace={'source_authority': FunctionBodySourceAuthority})
-PrependFunctionBodyOperation = declare_record('PrependFunctionBodyOperation', _bases=(FunctionBodyMutationOperationABC,), kw_only=True, namespace={'source_authority': FunctionBodyPrefixSourceAuthority})
+@dataclass(frozen=True, kw_only=True)
+class ReplaceFunctionDecoratorsOperation(DeclarationDecoratorsPayload, FunctionMutationOperationABC):
+    source_authority = FunctionDecoratorsSourceAuthority
+@dataclass(frozen=True, kw_only=True)
+class ReplaceFunctionSignatureOperation(FunctionMutationOperationABC):
+    signature_suffix: str
+    source_authority = FunctionSignatureSourceAuthority
+    replacement_source = AliasProperty[str]('signature_suffix')
+@dataclass(frozen=True, kw_only=True)
+class FunctionBodyMutationOperationABC(FunctionMutationOperationABC):
+    body_source: str
+    replacement_source = AliasProperty[str]('body_source')
+@dataclass(frozen=True, kw_only=True)
+class ReplaceFunctionBodyOperation(FunctionBodyMutationOperationABC):
+    source_authority = FunctionBodySourceAuthority
+@dataclass(frozen=True, kw_only=True)
+class PrependFunctionBodyOperation(FunctionBodyMutationOperationABC):
+    source_authority = FunctionBodyPrefixSourceAuthority
 
 @dataclass(frozen=True, kw_only=True)
 class DeclaredCallMutationOperationABC(DeclaredCallSelection, RepositorySourceReprovedOperation):
@@ -79,10 +91,21 @@ class DeclaredCallMutationOperationABC(DeclaredCallSelection, RepositorySourceRe
         _identifier, caller = self.target_digest(snapshot)
         callee_id = self.callee.required_target_id(snapshot.source_index)
         return (authority := type(self).source_authority(snapshot, caller, snapshot.source_index.target_by_id[callee_id], self.replacement_source, self.selection_count)).geometry.physical_edits(file_path=caller.file_path, replacements=authority.replacements(), rationale=self.rationale or f'{self.operation_key()} in {caller.qualname!r}.')
-ReplaceDeclaredCallArgumentsOperation = declare_record('ReplaceDeclaredCallArgumentsOperation', [('arguments_source', 'str', '')], _bases=(DeclaredCallMutationOperationABC,), kw_only=True, namespace={'source_authority': DeclaredCallArgumentsRewrite, 'replacement_source': AliasProperty[str]('arguments_source')})
-DeclaredCallExpressionMutationOperationABC = declare_record('DeclaredCallExpressionMutationOperationABC', [('expression_source', 'str')], _bases=(DeclaredCallMutationOperationABC,), kw_only=True, namespace={'replacement_source': AliasProperty[str]('expression_source')})
-ReplaceDeclaredCallOperation = declare_record('ReplaceDeclaredCallOperation', _bases=(DeclaredCallExpressionMutationOperationABC,), kw_only=True, namespace={'source_authority': DeclaredCallExpressionRewrite})
-ReplaceDeclaredCallTargetOperation = declare_record('ReplaceDeclaredCallTargetOperation', _bases=(DeclaredCallExpressionMutationOperationABC,), kw_only=True, namespace={'source_authority': DeclaredCallTargetRewrite})
+@dataclass(frozen=True, kw_only=True)
+class ReplaceDeclaredCallArgumentsOperation(DeclaredCallMutationOperationABC):
+    arguments_source: str = ''
+    source_authority = DeclaredCallArgumentsRewrite
+    replacement_source = AliasProperty[str]('arguments_source')
+@dataclass(frozen=True, kw_only=True)
+class DeclaredCallExpressionMutationOperationABC(DeclaredCallMutationOperationABC):
+    expression_source: str
+    replacement_source = AliasProperty[str]('expression_source')
+@dataclass(frozen=True, kw_only=True)
+class ReplaceDeclaredCallOperation(DeclaredCallExpressionMutationOperationABC):
+    source_authority = DeclaredCallExpressionRewrite
+@dataclass(frozen=True, kw_only=True)
+class ReplaceDeclaredCallTargetOperation(DeclaredCallExpressionMutationOperationABC):
+    source_authority = DeclaredCallTargetRewrite
 
 @dataclass(frozen=True, kw_only=True)
 class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
@@ -97,9 +120,19 @@ class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
         _identifier, target, node = self.target_node_from_context(snapshot)
         return (authority := FunctionBindingProjectionSourceAuthority(node=node, source=snapshot.sources_by_file_path[target.file_path])).geometry.physical_edits(file_path=target.file_path, replacements=authority.replacements_for_projections((self.read_projection(node),)), rationale=self.rationale or f'Project binding {self.binding_name!r} in {target.qualname!r}.')
     def read_projection(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> FunctionReadProjectionABC: return type(self).read_projection_type(type(self).binding_type(node, self.binding_name), ast.parse(self.projection_source, mode='eval').body, self.attribute_path)
-ProjectFunctionParameterOperation = declare_record('ProjectFunctionParameterOperation', [('parameter_name', 'str')], _bases=(FunctionBindingProjectionOperationABC,), kw_only=True, namespace={'binding_type': FunctionParameterBinding, 'binding_name': AliasProperty[str]('parameter_name')})
-ProjectFunctionLocalOperation = declare_record('ProjectFunctionLocalOperation', [('local_name', 'str')], _bases=(FunctionBindingProjectionOperationABC,), kw_only=True, namespace={'binding_type': FunctionLocalBinding, 'binding_name': AliasProperty[str]('local_name')})
-ProjectFunctionLocalExpressionOperation = declare_record('ProjectFunctionLocalExpressionOperation', _bases=(ProjectFunctionLocalOperation,), kw_only=True, namespace={'read_projection_type': AuthoredExpressionReadProjection})
+@dataclass(frozen=True, kw_only=True)
+class ProjectFunctionParameterOperation(FunctionBindingProjectionOperationABC):
+    parameter_name: str
+    binding_type = FunctionParameterBinding
+    binding_name = AliasProperty[str]('parameter_name')
+@dataclass(frozen=True, kw_only=True)
+class ProjectFunctionLocalOperation(FunctionBindingProjectionOperationABC):
+    local_name: str
+    binding_type = FunctionLocalBinding
+    binding_name = AliasProperty[str]('local_name')
+@dataclass(frozen=True, kw_only=True)
+class ProjectFunctionLocalExpressionOperation(ProjectFunctionLocalOperation):
+    read_projection_type = AuthoredExpressionReadProjection
 
 @dataclass(frozen=True, kw_only=True)
 class RouteForeignFamilyFilterOperation(SourceReprovedOperation):
@@ -141,7 +174,19 @@ class ProjectStaticCallsToAdapterOperation(SourceReprovedOperation):
         imports = () if not replacements or parsed_module.module_name == reference.module_name else self.required_import_mutations(target.file_path, import_source=reference.import_source, default_rationale=f'Import {reference.class_name}.')
         retired = (ModuleImportMutation.remove_bound_names(file_path=target.file_path, names=authority.retired_names, rationale=self.rationale_text(f'Drop the unused {self.projector} import.')),)
         return (*authority.geometry.physical_edits(file_path=target.file_path, replacements=replacements, rationale=self.rationale or f'Read {reference.class_name} properties in place of {self.projector} calls.'), *imports, *(retired if authority.retired_names else ()))
-_Forwarder = declare_member('_Forwarder', (ABC,), _annotations={'answered_type': 'ClassVar[type[AnsweredMethod]]', 'method': 'ast.FunctionDef | ast.AsyncFunctionDef', 'imports': 'tuple[ast.Import | ast.ImportFrom, ...]', 'returns': 'bool'}, answered_type=AnsweredMethod, free_names=property(abstractmethod(lambda self: None)), value_used=abstractmethod(lambda self, use, parents: None), inlined=abstractmethod(lambda self, use, receiver, file_path, *, pure_local_names=frozenset(): None), enrich_bound_method_refusal=lambda self, reason, snapshot, source_class: reason)
+class _Forwarder(ABC):
+    method: ast.FunctionDef | ast.AsyncFunctionDef
+    imports: tuple[ast.Import | ast.ImportFrom, ...]
+    returns: bool
+    answered_type: ClassVar[type[AnsweredMethod]] = AnsweredMethod
+    @property
+    @abstractmethod
+    def free_names(self): return None
+    @abstractmethod
+    def value_used(self, use, parents): return None
+    @abstractmethod
+    def inlined(self, use, receiver, file_path, *, pure_local_names=frozenset()): return None
+    def enrich_bound_method_refusal(self, reason, snapshot, source_class): return reason
 
 def _forwards_to_classmethod(snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget, call: ast.Call, cls_param: str) -> bool:
     if not (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == cls_param)): return False
@@ -698,7 +743,7 @@ def require_none(answered: AnsweredMethod) -> None:
 
 def docstring(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:
     statement = parents.get(node)
-    return any((first is statement for block in StatementBlock.within((parents.get(statement) if isinstance(statement, ast.Expr) else None,)) for first in block.body[:1]))
+    return any((first is statement for block in ast_within((parents.get(statement) if isinstance(statement, ast.Expr) else None,), StatementBlock) for first in block.body[:1]))
 
 def _forwarded_names_tables(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody | _SingleExprStandaloneBody) -> tuple[ModuleSymbolTable, ...]:
     source = snapshot.sources_by_file_path[source_path]

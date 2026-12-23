@@ -3,7 +3,6 @@ import ast
 import copy
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -24,8 +23,6 @@ from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter, Modul
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_index import AstTargetDigest
-
-
 
 @dataclass(frozen=True)
 class _ParticipantRewrite:
@@ -50,7 +47,6 @@ class _ParticipantRewrite:
         args.kw_defaults = [*(d for _, d in kept_kw), None]
         return ast.unparse(args)
 
-
 @dataclass(frozen=True)
 class _ClosedCarrierCollapseSourceRewrite:
     context: CodemodSourceSnapshot
@@ -67,8 +63,7 @@ class _ClosedCarrierCollapseSourceRewrite:
     @cached_property
     def authority_target(self) -> ResolvedClassTarget:
         sym = self.component.authority.class_symbol
-        matches = tuple(t for t in self.context.source_index.targets_matching_repository_symbol(sym) if t.node_kind.is_class)
-        if len(matches) != 1: raise ValueError(f'Carrier authority {sym!r} has {len(matches)} source targets')
+        if len((matches := tuple((t for t in self.context.source_index.targets_matching_repository_symbol(sym) if t.node_kind.is_class)))) != 1: raise ValueError(f'Carrier authority {sym!r} has {len(matches)} source targets')
         if not isinstance((node := self.context.ast_target_nodes_by_id.get(matches[0].target_id)), ast.ClassDef): raise ValueError(f'Carrier authority {sym!r} has no class node')
         return ResolvedClassTarget.from_digest(matches[0], node)
 
@@ -126,8 +121,7 @@ class _ClosedCarrierCollapseSourceRewrite:
         geom = self.geometries[fp]
         so, eo = geom.byte_span_offsets(span)
         if geom.span_contains_comment(SourceTextSpan(so, eo)): raise ValueError(f'Component call at {fp}:{rc.call.line} contains comments')
-        matches = tuple(n for n in ast.walk(self.context.module_nodes_by_file_path[fp]) if isinstance(n, ast.Call) and SourceByteSpan.from_node(n) == span)
-        if len(matches) != 1: raise ValueError(f'Component call span in {fp!r} resolved to {len(matches)} nodes')
+        if len((matches := tuple((n for n in ast.walk(self.context.module_nodes_by_file_path[fp]) if isinstance(n, ast.Call) and SourceByteSpan.from_node(n) == span)))) != 1: raise ValueError(f'Component call span in {fp!r} resolved to {len(matches)} nodes')
         rewritten = copy.deepcopy(matches[0])
         mapped = frozenset(pn for _, pn in edge.field_mapping)
         pos_names = tuple(p.name for p in rc.call_signature.parameters if p.kind.accepts_positional and not p.kind.variadic)
@@ -141,7 +135,6 @@ class _ClosedCarrierCollapseSourceRewrite:
         rewritten.keywords.append(ast.keyword(arg=carrier_params[edge.callee_symbol], value=edge.carrier_value_reference(carrier_params).as_expression()))
         return SourceTextSpanReplacement.from_offsets(start_offset=so, end_offset=eo, replacement_source=ast.unparse(rewritten))
 
-
 @dataclass(frozen=True, kw_only=True)
 class CarrierCollapseOperationABC(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
@@ -154,13 +147,11 @@ class CarrierCollapseOperationABC(RepositorySourceReprovedOperation):
     @abstractmethod
     def current_components_for_authority(self, snapshot: CodemodSourceSnapshot, authority_target: AstTargetDigest) -> tuple[ClosedCarrierCollapseComponent, ...]: raise NotImplementedError
 
-
 @dataclass(frozen=True, kw_only=True)
 class CollapseClosedParameterConveyorOperation(CarrierCollapseOperationABC):
     def current_components_for_authority(self, snapshot: CodemodSourceSnapshot, authority_target: AstTargetDigest) -> tuple[ClosedCarrierCollapseComponent, ...]:
         sym = snapshot.source_index.symbol_for_target(authority_target)
         return tuple(c for c in ClosedParameterConveyorComponentBuilder.from_modules(snapshot.parsed_modules).assessed_components() if c.authority.class_symbol == sym)
-
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseDeclaredCarrierExpansionOperation(CarrierCollapseOperationABC):

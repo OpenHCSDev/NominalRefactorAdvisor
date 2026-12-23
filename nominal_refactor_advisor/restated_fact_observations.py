@@ -1,19 +1,18 @@
 from __future__ import annotations
+from nominal_refactor_advisor.probe_owner import DeclaredPathProbeOwner
+from nominal_refactor_advisor.probe_owner import ProbeOwner
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
-import builtins
 import configparser
 import dataclasses
 import os
 import re
-import sys
 import tomllib
 from abc import ABC, abstractmethod
 from metaclass_registry import AutoRegisterMeta
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
@@ -21,17 +20,17 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, ClassVar, TypeVar
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, kwarg_parameters, vararg_parameters
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportAlias, ImportBoundNameProjection
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, StatementValues
-from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, FocusedSiteModuleFamilyMixin, ModuleSyntaxIndex, ParsedModule, PythonModuleInputs, SourceModule
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, CollectedFamilySpec, FocusedSiteModuleFamilyMixin, ModuleSyntaxIndex, ParsedModule, PythonModuleInputs, SourceModule, _site_items_have_sites
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.observation_families import ShapeFamily
-from nominal_refactor_advisor.observation_shapes import AssertedSubject, RestatingSite
+from nominal_refactor_advisor.observation_shapes import NoBranchSubject, RestatingSite
 from nominal_refactor_advisor.package_walks import WALKS_RECURSIVELY
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.registration_facets import PackageWalkRoot, registry_config_walk_root, static_module_name
@@ -42,7 +41,10 @@ STRING_DISPATCH_MIN_ARMS = 3
 # A key set needs this many keys before it is a record rather than one probe.
 EXACT_KEY_SET_MIN_KEYS = 2
 COMPREHENSION_NODES = (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)
-RestatingSiteModule = declare_record('RestatingSiteModule', [('module_name', 'str'), ('sites', 'tuple[RestatingSite, ...]')])
+@dataclass(frozen=True)
+class RestatingSiteModule:
+    module_name: str
+    sites: tuple[RestatingSite, ...]
 RestatingSiteModuleT = TypeVar('RestatingSiteModuleT', bound=RestatingSiteModule)
 
 class SiteModuleFamily(ShapeFamily[RestatingSiteModuleT]):
@@ -53,7 +55,19 @@ class SiteModuleFamily(ShapeFamily[RestatingSiteModuleT]):
     @staticmethod
     def site(parsed_module: ParsedModule, node: ast.expr | ast.stmt | ast.arg | ast.alias, symbol: str, group: str, detail: tuple[str, ...]) -> RestatingSite: return RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=symbol, group=group, detail=detail)
 
-RestatingSiteFamily = declare_member('RestatingSiteFamily', (FocusedSiteModuleFamilyMixin, SiteModuleFamily[RestatingSiteModuleT]), _registry_skip=True, item_type=RestatingSiteModule, build_module=classmethod(lambda cls, parsed_module, sites: cls.item_type(module_name=parsed_module.module_name, sites=sites)), collect=classmethod(lambda cls, parsed_module: [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]))
+class RestatingSiteFamily(FocusedSiteModuleFamilyMixin, SiteModuleFamily[RestatingSiteModuleT]):
+    _registry_skip = True
+    item_type = RestatingSiteModule
+    @classmethod
+    def build_module(cls, parsed_module, sites): return cls.item_type(module_name=parsed_module.module_name, sites=sites)
+    @classmethod
+    def collect(cls, parsed_module): return [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]
+
+def restating_site(parsed_module: ParsedModule, node: ast.expr | ast.stmt | ast.arg | ast.alias, symbol: str, group: str, detail: tuple[str, ...]) -> RestatingSite:
+    return RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=symbol, group=group, detail=detail)
+
+def site_family(name: str, sites_fn: Callable[[ParsedModule], Iterable[RestatingSite]], *, item_type: type[RestatingSiteModule]=RestatingSiteModule, module_name: str | None=None, focused_report_local_only: bool=True, presence_only: bool=False, report_presence_predicate: Callable[[tuple[object, ...], object], bool] | None=None, source_collector: Callable[..., Any] | None=None, cache_payload_max_bytes: int | None=None, isolate_build_shard: bool=False) -> CollectedFamilySpec[RestatingSiteModule]:
+    return CollectedFamilySpec(name=name, module_name=module_name or sites_fn.__module__, item_type=item_type, sites_fn=sites_fn, focused_report_local_only=focused_report_local_only, report_presence_predicate=_site_items_have_sites if presence_only else report_presence_predicate, source_collector=source_collector, cache_payload_max_bytes=cache_payload_max_bytes, isolate_build_shard=isolate_build_shard, firstlineno=getattr(getattr(sites_fn, '__code__', None), 'co_firstlineno', 0))
 
 class ModuleBuiltSiteFamily(RestatingSiteFamily[RestatingSiteModuleT]):
     _registry_skip = True
@@ -113,56 +127,65 @@ def _comprehension_scope_for_subject(index: ModuleSyntaxIndex, node_index: int, 
         current = parent_indices[current]
     return -1
 
-class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        index = parsed_module.syntax_index
-        arms: dict[tuple[int, int, str], dict[ast.AST, tuple[str, set[str]]]] = defaultdict(dict)
-        branch_counts: dict[ast.AST, int] = {}
-        def record(node_index: int, node: ast.AST, pairs: Iterable[tuple[str, str]], branches: int) -> None:
-            if (function := index.scopes[index.scope_ids[node_index]].executable_function_index) < 0: return
-            symbol = index.lexical_symbol(node_index)
-            for subject, literal in pairs:
-                _symbol, literals = arms[function, _comprehension_scope_for_subject(index, node_index, subject), subject].setdefault(node, (symbol, set()))
-                literals.add(literal)
-                branch_counts[node] = branches
-        for node_index, compare_node in index.indexed_nodes_of_type(ast.Compare):
-            if not _inside_assert(index, node_index): record(node_index, compare_node, cls.compare_node_arms(compare_node), 1)
-        for node_index, match_node in index.indexed_nodes_of_type(ast.Match):
-            match_arms, matched_cases = cls.match_node_arms(match_node)
-            record(node_index, match_node, match_arms, matched_cases)
-        for (_function, _comp_scope, subject), nodes in arms.items():
-            if not (sum((branch_counts[node] for node in nodes)) < 2 or len(set().union(*(literals for _symbol, literals in nodes.values()))) < STRING_DISPATCH_MIN_ARMS):
-                for node, (symbol, literals) in nodes.items(): yield cls.site(parsed_module, node, symbol, subject, tuple(sorted(literals)))
-    @classmethod
-    def compare_node_arms(cls, node: ast.Compare) -> Iterator[tuple[str, str]]:
-        for operator, right in zip(node.ops, node.comparators): yield from cls.compare_arms(node.left, operator, right)
-    @classmethod
-    def match_node_arms(cls, node: ast.Match) -> tuple[tuple[tuple[str, str], ...], int]:
-        subject = ast.unparse(node.subject)
-        pairs: list[tuple[str, str]] = []
-        matched_cases = 0
-        for case in node.cases:
-            if (literals := tuple(cls.pattern_literals(case.pattern))):
-                matched_cases += 1
-                pairs.extend(((subject, literal) for literal in literals))
-        return (tuple(pairs), matched_cases)
-    @staticmethod
-    def compare_arms(left: ast.expr, operator: ast.cmpop, right: ast.expr) -> Iterator[tuple[str, str]]:
-        match (operator, left, right):
-            case [ast.Eq() | ast.NotEq(), _, ast.Constant(value=str() as literal)]:
-                if not isinstance(left, ast.Constant): yield (ast.unparse(left), literal)
-            case [ast.Eq() | ast.NotEq(), ast.Constant(value=str() as literal), _]: yield (ast.unparse(right), literal)
-            case [ast.In() | ast.NotIn(), _, ast.Set(elts=elements) | ast.Tuple(elts=elements) | ast.List(elts=elements)]:
-                for literal in _string_constants(elements) or (): yield (ast.unparse(left), literal)
-    @classmethod
-    def pattern_literals(cls, pattern: ast.pattern) -> Iterator[str]:
-        match pattern:
-            case ast.MatchValue(value=ast.Constant(value=str() as literal)): yield literal
-            case ast.MatchOr(patterns=alternatives):
-                for alternative in alternatives: yield from cls.pattern_literals(alternative)
+def _string_dispatch_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    index = parsed_module.syntax_index
+    arms: dict[tuple[int, int, str], dict[ast.AST, tuple[str, set[str]]]] = defaultdict(dict)
+    branch_counts: dict[ast.AST, int] = {}
 
-ErasedRecordSite = declare_record('ErasedRecordSite', [('record_line', 'int')], _bases=(RestatingSite,), namespace={'record_location': property(lambda self: SourceLocation(self.file_path, self.record_line, self.group))})
+    def record(node_index: int, node: ast.AST, pairs: Iterable[tuple[str, str]], branches: int) -> None:
+        if (function := index.scopes[index.scope_ids[node_index]].executable_function_index) < 0:
+            return
+        symbol = index.lexical_symbol(node_index)
+        for subject, literal in pairs:
+            _symbol, literals = arms[function, _comprehension_scope_for_subject(index, node_index, subject), subject].setdefault(node, (symbol, set()))
+            literals.add(literal)
+            branch_counts[node] = branches
+    for node_index, compare_node in index.indexed_nodes_of_type(ast.Compare):
+        if not _inside_assert(index, node_index):
+            record(node_index, compare_node, _string_dispatch_site_family_compare_node_arms(compare_node), 1)
+    for node_index, match_node in index.indexed_nodes_of_type(ast.Match):
+        match_arms, matched_cases = _string_dispatch_site_family_match_node_arms(match_node)
+        record(node_index, match_node, match_arms, matched_cases)
+    for (_function, _comp_scope, subject), nodes in arms.items():
+        if not (sum((branch_counts[node] for node in nodes)) < 2 or len(set().union(*(literals for _symbol, literals in nodes.values()))) < STRING_DISPATCH_MIN_ARMS):
+            for node, (symbol, literals) in nodes.items():
+                yield restating_site(parsed_module, node, symbol, subject, tuple(sorted(literals)))
+def _string_dispatch_site_family_compare_node_arms(node: ast.Compare) -> Iterator[tuple[str, str]]:
+    for operator, right in zip(node.ops, node.comparators):
+        yield from _string_dispatch_site_family_compare_arms(node.left, operator, right)
+def _string_dispatch_site_family_match_node_arms(node: ast.Match) -> tuple[tuple[tuple[str, str], ...], int]:
+    subject = ast.unparse(node.subject)
+    pairs: list[tuple[str, str]] = []
+    matched_cases = 0
+    for case in node.cases:
+        if (literals := tuple(_string_dispatch_site_family_pattern_literals(case.pattern))):
+            matched_cases += 1
+            pairs.extend(((subject, literal) for literal in literals))
+    return (tuple(pairs), matched_cases)
+def _string_dispatch_site_family_compare_arms(left: ast.expr, operator: ast.cmpop, right: ast.expr) -> Iterator[tuple[str, str]]:
+    match (operator, left, right):
+        case [ast.Eq() | ast.NotEq(), _, ast.Constant(value=str() as literal)]:
+            if not isinstance(left, ast.Constant):
+                yield (ast.unparse(left), literal)
+        case [ast.Eq() | ast.NotEq(), ast.Constant(value=str() as literal), _]:
+            yield (ast.unparse(right), literal)
+        case [ast.In() | ast.NotIn(), _, ast.Set(elts=elements) | ast.Tuple(elts=elements) | ast.List(elts=elements)]:
+            for literal in _string_constants(elements) or ():
+                yield (ast.unparse(left), literal)
+def _string_dispatch_site_family_pattern_literals(pattern: ast.pattern) -> Iterator[str]:
+    match pattern:
+        case ast.MatchValue(value=ast.Constant(value=str() as literal)):
+            yield literal
+        case ast.MatchOr(patterns=alternatives):
+            for alternative in alternatives:
+                yield from _string_dispatch_site_family_pattern_literals(alternative)
+StringDispatchSiteFamily = site_family('StringDispatchSiteFamily', _string_dispatch_site_family_sites)
+
+@dataclass(frozen=True)
+class ErasedRecordSite(RestatingSite):
+    record_line: int
+    @property
+    def record_location(self): return SourceLocation(self.file_path, self.record_line, self.group)
 
 class ErasedRecordSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     ERASED_ANNOTATIONS: ClassVar[frozenset[str]] = frozenset({object.__name__, Any.__name__})
@@ -211,27 +234,21 @@ class ErasedRecordSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
 
 def imported_module_names(parsed_module: ParsedModule) -> frozenset[str]: return frozenset((name for _node_index, node in parsed_module.syntax_index.indexed_nodes_of_type(ast.Import) for name in ImportBoundNameProjection(node).names()))
 
-AttributeProbeSyntax = declare_record('AttributeProbeSyntax', [('access', 'AttributeAccessCall'), ('name', 'str'), ('node_index', 'int'), ('index', 'ModuleSyntaxIndex'), ('module', 'ast.Module'), ('imported_modules', 'Mapping[str, str]')], namespace={'receiver': AliasProperty[ast.expr]('access.object_argument'), 'ancestors': cached_property(lambda self: self.index.ancestor_nodes(self.node_index)), 'function': cached_property(lambda self: None if (position := self.index.scopes[self.index.scope_ids[self.node_index]].executable_function_index) < 0 else self.index.depth_first_nodes[position]), 'scope': property(lambda self: self.function or self.module), 'receiver_spelled': cached_property(lambda self: ast.unparse(self.receiver)), 'receiver_bindings': lambda self: _assigned_values(self.receiver, self.scope), 'receiver_iterated_from': lambda self: () if not isinstance(self.receiver, ast.Name) else tuple((generator.iter for ancestor in self.ancestors if isinstance(ancestor, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) for generator in ancestor.generators if isinstance(generator.target, ast.Name) and generator.target.id == self.receiver.id)), 'receiver_is_argument_of': lambda self, callees: any((isinstance(node, ast.Call) and node.args and (ast.unparse(node.args[0]) == self.receiver_spelled) and (ExpressionReference.decoded(node.func).terminal_name in callees) for node in ast.walk(self.scope)))})
-
-def _assigned_values(receiver: ast.expr, scope: ast.AST) -> tuple[ast.expr, ...] | None:
-    if not isinstance(receiver, ast.Name): return None
-    name = receiver.id
-    values: list[ast.expr] = []
-    plain_targets: set[int] = set()
-    for node in ast.walk(scope):
-        match node:
-            case ast.Assign(targets=targets, value=value):
-                for target in targets:
-                    if isinstance(target, ast.Name) and target.id == name:
-                        values.append(value)
-                        plain_targets.add(id(target))
-            case ast.AnnAssign(target=ast.Name(id=bound) as target, value=value) if bound == name:
-                plain_targets.add(id(target))
-                if value is not None: values.append(value)
-            case ast.arg(arg=bound) if bound == name: return None
-    for node in ast.walk(scope):
-        if isinstance(node, ast.Name) and node.id == name and (not isinstance(node.ctx, ast.Load)) and (id(node) not in plain_targets): return None
-    return tuple(values)
+@dataclass(frozen=True)
+class AttributeProbeSyntax:
+    access: BuiltinCall
+    name: str
+    node_index: int
+    index: ModuleSyntaxIndex
+    module: ast.Module
+    imported_modules: Mapping[str, str]
+    receiver = AliasProperty[ast.expr]('access.object_argument')
+    @cached_property
+    def ancestors(self): return self.index.ancestor_nodes(self.node_index)
+    @cached_property
+    def function(self): return None if (position := self.index.scopes[self.index.scope_ids[self.node_index]].executable_function_index) < 0 else self.index.depth_first_nodes[position]
+    @property
+    def scope(self): return self.function or self.module
 
 class AttributeProbeExemption(ABC):
     reason: ClassVar[str]
@@ -241,120 +258,15 @@ class AttributeProbeExemption(ABC):
     @classmethod
     def first_for(cls, probe: AttributeProbeSyntax) -> str | None: return next((exemption.reason for exemption in EXEMPTIONS if exemption.exempts(probe)), None)
 
-CallableMetadataProbe = declare_member('CallableMetadataProbe', (AttributeProbeExemption,), reason='stdlib attribute of a callable', RUNTIME_NAMES=frozenset(('__qualname__', '__name__')), PARTIAL_NAMES=frozenset(('func', 'args', 'keywords')), INSPECTIONS=frozenset(('callable', 'iscoroutinefunction', 'isfunction', 'ismethod', 'isgeneratorfunction', 'isasyncgenfunction', 'signature')), exempts=classmethod(lambda cls, probe: True if probe.name in cls.RUNTIME_NAMES else probe.name in cls.PARTIAL_NAMES and probe.receiver_is_argument_of(cls.INSPECTIONS)))
-
-class StdlibObjectProbe(AttributeProbeExemption):
-    reason = 'standard-library object'
-    BUILTIN_CONSTRUCTORS: ClassVar[frozenset[str]] = frozenset(('iter', 'open', 'memoryview'))
-    @classmethod
-    def exempts(cls, probe: AttributeProbeSyntax) -> bool: return False if not (bindings := probe.receiver_bindings()) else bool((values := [value for value in bindings if not cls.is_none(value)])) and all((cls.is_stdlib_call(value, probe) for value in values))
-    @staticmethod
-    def is_none(value: ast.expr) -> bool: return isinstance(value, ast.Constant) and value.value is None
-    @classmethod
-    def is_stdlib_call(cls, value: ast.expr, probe: AttributeProbeSyntax) -> bool:
-        if not isinstance(value, ast.Call): return False
-        if isinstance((callee := value.func), ast.Name): return callee.id in cls.BUILTIN_CONSTRUCTORS
-        while isinstance(callee, ast.Attribute):
-            callee = callee.value
-        return False if not isinstance(callee, ast.Name) or callee.id not in probe.imported_modules else probe.imported_modules[callee.id].partition('.')[0] in sys.stdlib_module_names
-
-class StdlibExceptionProbe(AttributeProbeExemption):
-    reason = 'standard-library exception'
-    @classmethod
-    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
-        match probe.receiver:
-            case ast.Name(id=receiver_name): pass
-            case _: return False
-        for ancestor in reversed(probe.ancestors):
-            match ancestor:
-                case ast.ExceptHandler(name=bound_name, type=exc_type) if bound_name == receiver_name: return cls.is_stdlib_exception_type(exc_type, probe)
-        return False
-    @classmethod
-    def is_stdlib_exception_type(cls, exc_type: ast.expr | None, probe: AttributeProbeSyntax) -> bool:
-        match exc_type:
-            case ast.Tuple(elts=elements): return bool(elements) and all((cls.is_stdlib_exception_type(element, probe) for element in elements))
-            case ast.Name(id=name):
-                return probe.imported_modules[name].partition('.')[0] in sys.stdlib_module_names if name in probe.imported_modules else (builtin_value := builtins.__dict__.get(name)).__class__ is type and builtin_value not in (BaseException, Exception) and (BaseException in builtin_value.__mro__)
-            case ast.Attribute():
-                root: ast.expr = exc_type
-                while isinstance(root, ast.Attribute):
-                    root = root.value
-                match root:
-                    case ast.Name(id=root_name) if root_name in probe.imported_modules: return probe.imported_modules[root_name].partition('.')[0] in sys.stdlib_module_names
-                return False
-            case _: return False
-
-DunderProtocolProbe = declare_member('DunderProtocolProbe', (AttributeProbeExemption,), reason='dunder protocol', exempts=classmethod(lambda cls, probe: is_dunder(probe.name)))
-
-class ModuleObjectProbe(AttributeProbeExemption):
-    reason = 'module object'
-    LOADER = 'import_module'
-    @classmethod
-    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
-        bound = probe.receiver_bindings()
-        iterated = probe.receiver_iterated_from()
-        return bool((sources := ((*iterated, *(bound or ())) if iterated else bound))) and all((cls.loads_modules(source, probe.scope, frozenset()) for source in sources))
-    @classmethod
-    def loads_modules(cls, value: ast.expr, scope: ast.AST, seen: frozenset[str]) -> bool:
-        match value:
-            case ast.Call(func=callee): return ExpressionReference.decoded(callee).terminal_name == cls.LOADER
-            case ast.ListComp(elt=element) | ast.SetComp(elt=element) | ast.GeneratorExp(elt=element): return cls.loads_modules(element, scope, seen)
-            case ast.Name(id=name) if name not in seen: return bool((values := _assigned_values(value, scope))) and all((cls.loads_modules(bound, scope, seen | {name}) for bound in values))
-        return False
-
-class InitializationGuardProbe(AttributeProbeExemption):
-    reason = 'initialization or misuse guard'
-    REPRESENTATIONS: ClassVar[frozenset[str]] = frozenset(('__repr__', '__rich_repr__', '__str__'))
-    REPORTS: ClassVar[frozenset[str]] = frozenset(('warn', 'warning', 'error', 'exception', 'critical'))
-    @classmethod
-    def exempts(cls, probe: AttributeProbeSyntax) -> bool: return cls.in_own_representation(probe) or cls.tests_a_report(probe)
-    @classmethod
-    def in_own_representation(cls, probe: AttributeProbeSyntax) -> bool: return False if (function := probe.function) is None or function.name not in cls.REPRESENTATIONS else bool((arguments := [*function.args.posonlyargs, *function.args.args])) and isinstance(probe.receiver, ast.Name) and (probe.receiver.id == arguments[0].arg)
-    @classmethod
-    def tests_a_report(cls, probe: AttributeProbeSyntax) -> bool:
-        tested = probe.access.node
-        if (ancestors := probe.ancestors) and isinstance(ancestors[-1], ast.UnaryOp) and isinstance(ancestors[-1].op, ast.Not): tested, ancestors = (ancestors[-1], ancestors[:-1])
-        return bool(ancestors) and isinstance(ancestors[-1], ast.If) and (ancestors[-1].test is tested) and cls.only_reports(ancestors[-1].body)
-    @classmethod
-    def only_reports(cls, statements: list[ast.stmt]) -> bool: return bool(statements) and all((cls.reports(statement) for statement in statements))
-    @classmethod
-    def reports(cls, statement: ast.stmt) -> bool:
-        match statement:
-            case ast.Raise() | ast.Pass() | ast.Import() | ast.ImportFrom(): return True
-            case ast.Expr(value=ast.Call(func=callee)): return ExpressionReference.decoded(callee).terminal_name in cls.REPORTS
-            case ast.If(body=body, orelse=orelse): return cls.only_reports(body) and (not orelse or cls.only_reports(orelse))
-        return False
-
-class LambdaAssignmentProbe(AttributeProbeExemption):
-    reason = 'assignment inside a lambda'
-    @classmethod
-    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
-        ancestors = probe.ancestors
-        return probe.access.assigns and bool(ancestors) and isinstance(ancestors[-1], ast.Lambda) and (ancestors[-1].body is probe.access.node)
-
-class NominalFallbackProbe(AttributeProbeExemption):
-    reason = 'fallback of an isinstance decoder'
-    TEST = 'isinstance'
-    EXITS: ClassVar[tuple[type[ast.stmt], ...]] = (ast.Return, ast.Raise, ast.Continue, ast.Break)
-    @classmethod
-    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
-        chain = (*probe.ancestors, probe.access.node)
-        return any((cls.reached_when_refused(parent, child, probe) for parent, child in zip(chain, chain[1:])))
-    @classmethod
-    def tests_receiver(cls, expression: ast.AST, probe: AttributeProbeSyntax) -> bool: return isinstance(expression, ast.Call) and ExpressionReference.decoded(expression.func).terminal_name == cls.TEST and bool(expression.args) and (ast.unparse(expression.args[0]) == probe.receiver_spelled)
-    @classmethod
-    def reached_when_refused(cls, parent: ast.AST, child: ast.AST, probe: AttributeProbeSyntax) -> bool:
-        match parent:
-            case ast.BoolOp(op=ast.Or(), values=values): return any((cls.tests_receiver(value, probe) for value in values[:values.index(child)]))
-            case ast.If(test=test, orelse=orelse) if child in orelse: return cls.tests_receiver(test, probe)
-        for field in ('body', 'orelse', 'finalbody'):
-            if isinstance((statements := getattr(parent, field, None)), list) and child in statements:
-                return any((isinstance(earlier, ast.If) and cls.tests_receiver(earlier.test, probe) and bool(earlier.body) and isinstance(earlier.body[-1], cls.EXITS) for earlier in statements[:statements.index(child)]))
-        return False
-
 EXEMPTIONS: tuple[type[AttributeProbeExemption], ...] = tuple(AttributeProbeExemption.__subclasses__())
 def is_dunder(name: str) -> bool: return len(name) > 4 and name.startswith('__') and name.endswith('__')
-NamedAttributeSite = declare_record('NamedAttributeSite', [('owner', 'DeclaredPathProbeOwner'), ('looks_up', 'bool'), ('exemption', 'str | None')], _bases=(RestatingSite,), namespace={'probed_name': property(lambda self: self.detail[1])})
+@dataclass(frozen=True)
+class NamedAttributeSite(RestatingSite):
+    owner: DeclaredPathProbeOwner
+    looks_up: bool
+    exemption: str | None
+    @property
+    def probed_name(self): return self.detail[1]
 
 @dataclass(frozen=True)
 class AttributeStores:
@@ -374,7 +286,7 @@ class AttributeStores:
             symbol = f'{parsed_module.module_name}.{qualname}'
             symbol_order.append(symbol)
             names_by_symbol[symbol] = set()
-            for method in FunctionDefinition.within(class_node.body):
+            for method in ast_within(class_node.body, FunctionDefinition):
                 if (arguments := [*method.args.posonlyargs, *method.args.args]): method_info_by_id[id(method)] = (symbol, arguments[0].arg)
         unbounded: set[str] = set()
         elsewhere: set[str] = set()
@@ -412,7 +324,10 @@ class AttributeStores:
     @staticmethod
     def is_own(receiver: ast.expr, own: str | None) -> bool: return own is None or (isinstance(receiver, ast.Name) and receiver.id == own)
 
-NamedAttributeSiteModule = declare_record('NamedAttributeSiteModule', [('sites', 'tuple[NamedAttributeSite, ...]'), ('stores', 'AttributeStores')], _bases=(RestatingSiteModule,))
+@dataclass(frozen=True)
+class NamedAttributeSiteModule(RestatingSiteModule):
+    sites: tuple[NamedAttributeSite, ...]
+    stores: AttributeStores
 
 class NamedAttributeSiteFamily(RestatingSiteFamily[NamedAttributeSiteModule]):
     item_type = NamedAttributeSiteModule
@@ -479,72 +394,79 @@ def mapping_of(node: ast.expr) -> tuple[ast.expr, bool] | None:
 
 def literal_keys(node: ast.expr) -> tuple[str, ...] | None: return None if (keys := _literal_strings(node)) is None or len(set(keys)) < EXACT_KEY_SET_MIN_KEYS else tuple(sorted(set(keys)))
 
-class ExactKeySetSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        index = parsed_module.syntax_index
-        keyed = cls.string_keyed_receivers(index)
-        for node_index, node in (*index.indexed_nodes_of_type(ast.Compare), *index.indexed_nodes_of_type(ast.BinOp), *index.indexed_nodes_of_type(ast.Call), *index.indexed_nodes_of_type(ast.GeneratorExp)):
-            for mapping, keys in cls.restatements(node, keyed[index.scopes[index.scope_ids[node_index]].executable_function_index]):
-                yield cls.site(parsed_module, node, index.lexical_symbol(node_index), f'{node.lineno}:{node.col_offset}', (ast.unparse(mapping), *keys))
-    @staticmethod
-    def string_keyed_receivers(index) -> dict[int, set[str]]:
-        keyed: dict[int, set[str]] = defaultdict(set)
-        for node_index, node in index.indexed_nodes_of_type(ast.Subscript):
-            if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
-                function = index.scopes[index.scope_ids[node_index]].executable_function_index
-                keyed[function].add(ast.unparse(node.value))
-        for node_index, node in index.indexed_nodes_of_type(ast.Call):
-            match node:
-                case ast.Call(func=ast.Attribute(value=receiver, attr='get' | 'pop' | 'setdefault'), args=[ast.Constant(value=str()), *_]):
-                    function = index.scopes[index.scope_ids[node_index]].executable_function_index
-                    keyed[function].add(ast.unparse(receiver))
-        return keyed
-    @classmethod
-    def restatements(cls, node: ast.AST, keyed: set[str]) -> Iterator[tuple[ast.expr, tuple[str, ...]]]:
+def _exact_key_set_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    index = parsed_module.syntax_index
+    keyed = _exact_key_set_site_family_string_keyed_receivers(index)
+    for node_index, node in (*index.indexed_nodes_of_type(ast.Compare), *index.indexed_nodes_of_type(ast.BinOp), *index.indexed_nodes_of_type(ast.Call), *index.indexed_nodes_of_type(ast.GeneratorExp)):
+        for mapping, keys in _exact_key_set_site_family_restatements(node, keyed[index.scopes[index.scope_ids[node_index]].executable_function_index]):
+            yield restating_site(parsed_module, node, index.lexical_symbol(node_index), f'{node.lineno}:{node.col_offset}', (ast.unparse(mapping), *keys))
+def _exact_key_set_site_family_string_keyed_receivers(index) -> dict[int, set[str]]:
+    keyed: dict[int, set[str]] = defaultdict(set)
+    for node_index, node in index.indexed_nodes_of_type(ast.Subscript):
+        if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+            function = index.scopes[index.scope_ids[node_index]].executable_function_index
+            keyed[function].add(ast.unparse(node.value))
+    for node_index, node in index.indexed_nodes_of_type(ast.Call):
         match node:
-            case ast.Compare(left=left, ops=[ast.Eq() | ast.NotEq() | ast.Lt() | ast.LtE() | ast.Gt() | ast.GtE()], comparators=[right]): yield from cls.pair(left, right, keyed)
-            case ast.BinOp(left=left, op=ast.Sub() | ast.BitAnd() | ast.BitOr() | ast.BitXor(), right=right): yield from cls.pair(left, right, keyed)
-            case ast.Call(func=ast.Attribute(value=viewed, attr=method), args=[literal]) if method in SET_METHODS: yield from cls.pair(viewed, literal, keyed)
-            case ast.GeneratorExp(elt=ast.Compare(left=ast.Name(id=key), ops=[ast.In() | ast.NotIn()], comparators=[mapping]), generators=[ast.comprehension(target=ast.Name(id=target), iter=literal)]) if key == target:
-                if (keys := literal_keys(literal)) is not None and ast.unparse(mapping) in keyed: yield (mapping, keys)
-    @staticmethod
-    def pair(first: ast.expr, second: ast.expr, keyed: set[str]) -> Iterator[tuple[ast.expr, tuple[str, ...]]]:
-        for viewed, literal in ((first, second), (second, first)):
-            found = mapping_of(viewed)
-            keys = literal_keys(literal)
-            if found is None or keys is None: continue
-            mapping, by_keys_view = found
-            if by_keys_view or ast.unparse(mapping) in keyed:
+            case ast.Call(func=ast.Attribute(value=receiver, attr='get' | 'pop' | 'setdefault'), args=[ast.Constant(value=str()), *_]):
+                function = index.scopes[index.scope_ids[node_index]].executable_function_index
+                keyed[function].add(ast.unparse(receiver))
+    return keyed
+def _exact_key_set_site_family_restatements(node: ast.AST, keyed: set[str]) -> Iterator[tuple[ast.expr, tuple[str, ...]]]:
+    match node:
+        case ast.Compare(left=left, ops=[ast.Eq() | ast.NotEq() | ast.Lt() | ast.LtE() | ast.Gt() | ast.GtE()], comparators=[right]):
+            yield from _exact_key_set_site_family_pair(left, right, keyed)
+        case ast.BinOp(left=left, op=ast.Sub() | ast.BitAnd() | ast.BitOr() | ast.BitXor(), right=right):
+            yield from _exact_key_set_site_family_pair(left, right, keyed)
+        case ast.Call(func=ast.Attribute(value=viewed, attr=method), args=[literal]) if method in SET_METHODS:
+            yield from _exact_key_set_site_family_pair(viewed, literal, keyed)
+        case ast.GeneratorExp(elt=ast.Compare(left=ast.Name(id=key), ops=[ast.In() | ast.NotIn()], comparators=[mapping]), generators=[ast.comprehension(target=ast.Name(id=target), iter=literal)]) if key == target:
+            if (keys := literal_keys(literal)) is not None and ast.unparse(mapping) in keyed:
                 yield (mapping, keys)
-                return
+def _exact_key_set_site_family_pair(first: ast.expr, second: ast.expr, keyed: set[str]) -> Iterator[tuple[ast.expr, tuple[str, ...]]]:
+    for viewed, literal in ((first, second), (second, first)):
+        found = mapping_of(viewed)
+        keys = literal_keys(literal)
+        if found is None or keys is None:
+            continue
+        mapping, by_keys_view = found
+        if by_keys_view or ast.unparse(mapping) in keyed:
+            yield (mapping, keys)
+            return
+ExactKeySetSiteFamily = site_family('ExactKeySetSiteFamily', _exact_key_set_site_family_sites)
 
-ForeignAbsenceSite = declare_record('ForeignAbsenceSite', [('owner', 'ProbeOwner')], _bases=(RestatingSite,))
+@dataclass(frozen=True)
+class ForeignAbsenceSite(RestatingSite):
+    owner: ProbeOwner
 
-class ForeignAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[ForeignAbsenceSite]:
-        index = parsed_module.syntax_index
-        modules = imported_module_names(parsed_module)
-        resolver = ProbeOwnerResolver.of(parsed_module)
-        for node_index, node in index.indexed_nodes_of_type(ast.Compare):
-            match node:
-                case ast.Compare(left=ast.Attribute(value=receiver, attr=attribute), ops=[ast.Is() | ast.IsNot() as operator], comparators=[ast.Constant(value=None)]): pass
-                case _: continue
-            if cls.is_own_or_module(receiver, node_index, index, modules) or AssertedSubject.asserts((*index.ancestor_nodes(node_index), node)): continue
-            yield ForeignAbsenceSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_index), group=ast.unparse(receiver), detail=(attribute, 'is None' if isinstance(operator, ast.Is) else 'is not None'), owner=resolver.owner(receiver))
-    @staticmethod
-    def is_own_or_module(receiver: ast.expr, node_index: int, index, modules: frozenset[str]) -> bool:
-        root = receiver
-        while isinstance(root, ast.Attribute):
-            root = root.value
-        if not isinstance(root, ast.Name): return False
-        if root.id in modules and root is receiver: return True
-        if (function := index.scopes[index.scope_ids[node_index]].executable_function_index) < 0: return False
-        method = index.depth_first_nodes[function]
-        owner = index.parent_node(function)
-        arguments = [*method.args.posonlyargs, *method.args.args]
-        return isinstance(owner, ast.ClassDef) and bool(arguments) and (arguments[0].arg == root.id)
+def _foreign_absence_site_family_sites(parsed_module: ParsedModule) -> Iterator[ForeignAbsenceSite]:
+    index = parsed_module.syntax_index
+    modules = imported_module_names(parsed_module)
+    resolver = ProbeOwnerResolver.of(parsed_module)
+    for node_index, node in index.indexed_nodes_of_type(ast.Compare):
+        match node:
+            case ast.Compare(left=ast.Attribute(value=receiver, attr=attribute), ops=[ast.Is() | ast.IsNot() as operator], comparators=[ast.Constant(value=None)]):
+                pass
+            case _:
+                continue
+        if _foreign_absence_site_family_is_own_or_module(receiver, node_index, index, modules) or NoBranchSubject.asserts((*index.ancestor_nodes(node_index), node)):
+            continue
+        yield ForeignAbsenceSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_index), group=ast.unparse(receiver), detail=(attribute, 'is None' if isinstance(operator, ast.Is) else 'is not None'), owner=resolver.owner(receiver))
+def _foreign_absence_site_family_is_own_or_module(receiver: ast.expr, node_index: int, index, modules: frozenset[str]) -> bool:
+    root = receiver
+    while isinstance(root, ast.Attribute):
+        root = root.value
+    if not isinstance(root, ast.Name):
+        return False
+    if root.id in modules and root is receiver:
+        return True
+    if (function := index.scopes[index.scope_ids[node_index]].executable_function_index) < 0:
+        return False
+    method = index.depth_first_nodes[function]
+    owner = index.parent_node(function)
+    arguments = [*method.args.posonlyargs, *method.args.args]
+    return isinstance(owner, ast.ClassDef) and bool(arguments) and (arguments[0].arg == root.id)
+ForeignAbsenceSiteFamily = site_family('ForeignAbsenceSiteFamily', _foreign_absence_site_family_sites)
 
 class ForwardingFacadeSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     MIN_FORWARDS = 2
@@ -637,70 +559,75 @@ _LEGACY_WORD_SPELLINGS: frozenset[str] = frozenset((member.value for member in L
 _LEGACY_PROSE_UNAMBIGUOUS_WORDS: frozenset[str] = _LEGACY_WORD_SPELLINGS - frozenset((LegacyWord.LEGACY.value,))
 _LEGACY_SOURCE_MARKERS: frozenset[str] = _LEGACY_WORD_SPELLINGS | frozenset(('compatib',))
 
-class LegacyMarkerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        source_lower = parsed_module.source.lower()
-        if not any((marker in source_lower for marker in _LEGACY_SOURCE_MARKERS)): return
-        index = parsed_module.syntax_index
-        for node_type in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef):
-            for node_index, node in index.indexed_nodes_of_type(node_type): yield from cls.declaration(parsed_module, index, node_index, node)
-        for node_index, node in index.indexed_nodes_of_type(ast.arguments):
-            siblings = {argument.arg for argument in (*node.posonlyargs, *node.args, *node.kwonlyargs, *([node.vararg] if node.vararg else []), *([node.kwarg] if node.kwarg else []))}
-            for argument in sorted(siblings):
-                if cls.has_replacement(argument, siblings):
-                    argument_node = next((candidate for candidate in (*node.posonlyargs, *node.args, *node.kwonlyargs) if candidate.arg == argument))
-                    yield cls.site(parsed_module, argument_node, cls.declared_symbol(index.lexical_symbol(node_index), argument), argument, ('parameter', 'beside its replacement'))
-        for node_index, assigned in StatementValues.keyed((*index.indexed_nodes_of_type(ast.Assign), *index.indexed_nodes_of_type(ast.AnnAssign))).supplied:
-            node = assigned.statement
-            if not isinstance(index.parent_node(node_index), (ast.Module, ast.ClassDef)): continue
-            replacement = cls.aliased(assigned.value)
-            for target in cls.assigned_names(node):
-                if replacement is not None and LegacyWord.in_identifier(target): yield cls.site(parsed_module, node, cls.declared_symbol(index.lexical_symbol(node_index), target), target, ('alias', f'of {replacement}'))
-        for node_index, node in index.indexed_nodes_of_type(ast.alias):
-            if not LegacyWord.in_identifier(node.name):
-                for bound in ImportAlias.from_alias(node).legacy_marker_spellings():
-                    if LegacyWord.in_identifier(bound): yield cls.site(parsed_module, node, cls.declared_symbol(index.lexical_symbol(node_index), bound), bound, ('import alias', f'of {node.name}'))
-        for node_index, call in index.indexed_nodes_of_type(ast.Call):
-            if (warned := cls.warned_legacy_class(call)) is not None:
-                symbol = index.lexical_symbol(node_index)
-                yield cls.site(parsed_module, call, symbol, symbol.rpartition('.')[2], ('warning', warned))
-    @classmethod
-    def declaration(cls, parsed_module: ParsedModule, index, node_index: int, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> Iterator[RestatingSite]:
-        parent = index.parent_node(node_index)
-        if (why := cls.reason(node, {name for statement in index.children_by_node.get(parent, ()) if isinstance(statement, ast.stmt) for name in cls.declared_names(statement)})) is None: return
-        symbol = cls.declared_symbol(index.lexical_symbol(node_index), node.name)
-        yield cls.site(parsed_module, node, symbol, node.name, (type(node).__name__, why))
-    @staticmethod
-    def declared_symbol(owner: str, name: str) -> str: return name if owner == '<module>' else f'{owner}.{name}'
-    @staticmethod
-    def has_replacement(name: str, siblings: set[str]) -> bool: return False if not LegacyWord.in_identifier(name) else bool((stem := LegacyWord.stem(name))) and any((sibling != name and (not LegacyWord.in_identifier(sibling)) and (LegacyWord.stem(sibling) == stem) for sibling in siblings))
-    @classmethod
-    def reason(cls, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, siblings: set[str]) -> str | None:
-        return 'named so, beside its replacement' if cls.has_replacement(node.name, siblings) else 'decorated so' if any((LegacyWord.in_identifier(ast.unparse(decorator)) for decorator in node.decorator_list)) else 'documented so' if (docstring := ast.get_docstring(node)) and (summary_lines := docstring.splitlines()) and LegacyWord.in_prose(summary_lines[0]) else None
-    @staticmethod
-    def declared_names(statement: ast.stmt) -> Iterator[str]:
-        match statement:
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name): yield name
-            case ast.Assign(targets=targets):
-                for target in targets:
-                    if isinstance(target, ast.Name): yield target.id
-            case ast.AnnAssign(target=ast.Name(id=name)): yield name
-    @staticmethod
-    def aliased(value: ast.expr) -> str | None: return ast.unparse(value) if isinstance(value, (ast.Name, ast.Attribute)) else None
-    @staticmethod
-    def assigned_names(node: ast.Assign | ast.AnnAssign) -> Iterator[str]:
-        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-            if isinstance(target, ast.Name): yield target.id
-    @staticmethod
-    def warned_legacy_class(call: ast.Call) -> str | None:
-        match call.func:
-            case ast.Attribute(attr='warn') | ast.Name(id='warn'): pass
-            case _: return None
-        for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
-            spelled = ast.unparse(argument)
-            if isinstance(argument, (ast.Name, ast.Attribute)) and LegacyWord.in_identifier(spelled): return spelled
-        return None
+def _legacy_marker_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    source_lower = parsed_module.source.lower()
+    if not any((marker in source_lower for marker in _LEGACY_SOURCE_MARKERS)):
+        return
+    index = parsed_module.syntax_index
+    for node_type in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef):
+        for node_index, node in index.indexed_nodes_of_type(node_type):
+            yield from _legacy_marker_site_family_declaration(parsed_module, index, node_index, node)
+    for node_index, node in index.indexed_nodes_of_type(ast.arguments):
+        siblings = {argument.arg for argument in (*node.posonlyargs, *node.args, *node.kwonlyargs, *([node.vararg] if node.vararg else []), *([node.kwarg] if node.kwarg else []))}
+        for argument in sorted(siblings):
+            if _legacy_marker_site_family_has_replacement(argument, siblings):
+                argument_node = next((candidate for candidate in (*node.posonlyargs, *node.args, *node.kwonlyargs) if candidate.arg == argument))
+                yield restating_site(parsed_module, argument_node, _legacy_marker_site_family_declared_symbol(index.lexical_symbol(node_index), argument), argument, ('parameter', 'beside its replacement'))
+    for node_index, assigned in StatementValues.keyed((*index.indexed_nodes_of_type(ast.Assign), *index.indexed_nodes_of_type(ast.AnnAssign))).supplied:
+        node = assigned.statement
+        if not isinstance(index.parent_node(node_index), (ast.Module, ast.ClassDef)):
+            continue
+        replacement = _legacy_marker_site_family_aliased(assigned.value)
+        for target in _legacy_marker_site_family_assigned_names(node):
+            if replacement is not None and LegacyWord.in_identifier(target):
+                yield restating_site(parsed_module, node, _legacy_marker_site_family_declared_symbol(index.lexical_symbol(node_index), target), target, ('alias', f'of {replacement}'))
+    for node_index, node in index.indexed_nodes_of_type(ast.alias):
+        if not LegacyWord.in_identifier(node.name):
+            for bound in ImportAlias.from_alias(node).legacy_marker_spellings():
+                if LegacyWord.in_identifier(bound):
+                    yield restating_site(parsed_module, node, _legacy_marker_site_family_declared_symbol(index.lexical_symbol(node_index), bound), bound, ('import alias', f'of {node.name}'))
+    for node_index, call in index.indexed_nodes_of_type(ast.Call):
+        if (warned := _legacy_marker_site_family_warned_legacy_class(call)) is not None:
+            symbol = index.lexical_symbol(node_index)
+            yield restating_site(parsed_module, call, symbol, symbol.rpartition('.')[2], ('warning', warned))
+def _legacy_marker_site_family_declaration(parsed_module: ParsedModule, index, node_index: int, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> Iterator[RestatingSite]:
+    if (why := _legacy_marker_site_family_reason(node, {name for statement in index.children_by_node.get(index.parent_node(node_index), ()) if isinstance(statement, ast.stmt) for name in _legacy_marker_site_family_declared_names(statement)})) is None:
+        return
+    yield restating_site(parsed_module, node, _legacy_marker_site_family_declared_symbol(index.lexical_symbol(node_index), node.name), node.name, (type(node).__name__, why))
+def _legacy_marker_site_family_declared_symbol(owner: str, name: str) -> str:
+    return name if owner == '<module>' else f'{owner}.{name}'
+def _legacy_marker_site_family_has_replacement(name: str, siblings: set[str]) -> bool:
+    return False if not LegacyWord.in_identifier(name) else bool((stem := LegacyWord.stem(name))) and any((sibling != name and (not LegacyWord.in_identifier(sibling)) and (LegacyWord.stem(sibling) == stem) for sibling in siblings))
+def _legacy_marker_site_family_reason(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, siblings: set[str]) -> str | None:
+    return 'named so, beside its replacement' if _legacy_marker_site_family_has_replacement(node.name, siblings) else 'decorated so' if any((LegacyWord.in_identifier(ast.unparse(decorator)) for decorator in node.decorator_list)) else 'documented so' if (docstring := ast.get_docstring(node)) and (summary_lines := docstring.splitlines()) and LegacyWord.in_prose(summary_lines[0]) else None
+def _legacy_marker_site_family_declared_names(statement: ast.stmt) -> Iterator[str]:
+    match statement:
+        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+            yield name
+        case ast.Assign(targets=targets):
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    yield target.id
+        case ast.AnnAssign(target=ast.Name(id=name)):
+            yield name
+def _legacy_marker_site_family_aliased(value: ast.expr) -> str | None:
+    return ast.unparse(value) if isinstance(value, (ast.Name, ast.Attribute)) else None
+def _legacy_marker_site_family_assigned_names(node: ast.Assign | ast.AnnAssign) -> Iterator[str]:
+    for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+        if isinstance(target, ast.Name):
+            yield target.id
+def _legacy_marker_site_family_warned_legacy_class(call: ast.Call) -> str | None:
+    match call.func:
+        case ast.Attribute(attr='warn') | ast.Name(id='warn'):
+            pass
+        case _:
+            return None
+    for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
+        spelled = ast.unparse(argument)
+        if isinstance(argument, (ast.Name, ast.Attribute)) and LegacyWord.in_identifier(spelled):
+            return spelled
+    return None
+LegacyMarkerSiteFamily = site_family('LegacyMarkerSiteFamily', _legacy_marker_site_family_sites)
 
 @dataclass(frozen=True)
 class ModuleReferenceFacts:
@@ -725,7 +652,6 @@ class ModuleReferenceFacts:
     @property
     def is_package_entry_file(self) -> bool: return self.module_identity.is_package_init or Path(self.file_path).name == '__main__.py'
 
-
 class PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[object, type[PathJoinMethod]]] = {}
     __registry_key__ = 'attr'
@@ -735,8 +661,10 @@ class PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
     @abstractmethod
     def matches(cls, node: ast.Attribute, arg_count: int) -> bool: raise NotImplementedError
 
-_JoinpathMethod = declare_member('_JoinpathMethod', (PathJoinMethod,), attr='joinpath', matches=classmethod(lambda cls, node, arg_count: arg_count >= 1))
-_OsPathJoinMethod = declare_member('_OsPathJoinMethod', (PathJoinMethod,), attr='join', matches=classmethod(lambda cls, node, arg_count: arg_count >= 2 and isinstance(node.value, ast.Attribute) and node.value.attr == 'path'))
+class _OsPathJoinMethod(PathJoinMethod):
+    attr = 'join'
+    @classmethod
+    def matches(cls, node, arg_count): return arg_count >= 2 and isinstance(node.value, ast.Attribute) and (node.value.attr == 'path')
 
 class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
     item_type = ModuleReferenceFacts
@@ -874,7 +802,11 @@ def _test_collection_for_dir(directory: Path) -> TestCollection:
             return TestCollection(candidate, TestCollection.listed(options.get('testpaths')), TestCollection.listed(options.get('python_files')) or TestCollection.DEFAULT_FILES)
     return TestCollection(None, (), TestCollection.DEFAULT_FILES)
 
-_ReferenceIndexBaseline = declare_record('_ReferenceIndexBaseline', [('by_path', 'dict[str, ModuleReferenceFacts]'), ('uses_by_name', 'dict[str, tuple[tuple[str, int], ...]]'), ('index', 'ReferenceIndex')])
+@dataclass(frozen=True)
+class _ReferenceIndexBaseline:
+    by_path: dict[str, ModuleReferenceFacts]
+    uses_by_name: dict[str, tuple[tuple[str, int], ...]]
+    index: ReferenceIndex
 
 @ScanCache.cached
 def _base_reference_index_slot() -> list[_ReferenceIndexBaseline | None]: return [None]
@@ -1058,13 +990,24 @@ class ReferenceIndex:
         return built
     def consumers_of(self, name: str, declared_at: tuple[str, int]) -> tuple[tuple[str, int], ...]: return tuple((use for use in self.uses_by_name.get(name, ()) if use != declared_at))
 
-class DeadModuleSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]: yield RestatingSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=())
+def _dead_module_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    yield RestatingSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=())
+DeadModuleSiteFamily = site_family('DeadModuleSiteFamily', _dead_module_site_family_sites)
 
-ReceiverMethodCallSite = declare_record('ReceiverMethodCallSite', [('owner', 'ProbeOwner'), ('enclosing_class_symbol', 'str'), ('called_methods', 'tuple[tuple[str, int], ...]'), ('policy_flow_pairs', 'tuple[tuple[str, str], ...]', ())], _bases=(RestatingSite,))
-ClassSelfCallProfile = declare_record('ClassSelfCallProfile', [('class_symbol', 'str'), ('method_self_calls', 'tuple[tuple[str, tuple[str, ...]], ...]')])
-ReceiverMethodCallModule = declare_record('ReceiverMethodCallModule', [('sites', 'tuple[ReceiverMethodCallSite, ...]'), ('class_self_calls', 'tuple[ClassSelfCallProfile, ...]')], _bases=(RestatingSiteModule,))
+@dataclass(frozen=True)
+class ReceiverMethodCallSite(RestatingSite):
+    owner: ProbeOwner
+    enclosing_class_symbol: str
+    called_methods: tuple[tuple[str, int], ...]
+    policy_flow_pairs: tuple[tuple[str, str], ...] = ()
+@dataclass(frozen=True)
+class ClassSelfCallProfile:
+    class_symbol: str
+    method_self_calls: tuple[tuple[str, tuple[str, ...]], ...]
+@dataclass(frozen=True)
+class ReceiverMethodCallModule(RestatingSiteModule):
+    sites: tuple[ReceiverMethodCallSite, ...]
+    class_self_calls: tuple[ClassSelfCallProfile, ...]
 
 class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]):
     item_type = ReceiverMethodCallModule
@@ -1103,7 +1046,7 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
     def _class_self_calls(cls, parsed_module: ParsedModule) -> Iterator[ClassSelfCallProfile]:
         for qualname, class_node in iter_class_definitions(parsed_module.module.body):
             method_calls: list[tuple[str, tuple[str, ...]]] = []
-            for stmt in FunctionDefinition.within(class_node.body):
+            for stmt in ast_within(class_node.body, FunctionDefinition):
                 if stmt.name.startswith('_') or not (first_param := cls._first_param_name(stmt)): continue
                 called: set[str] = set()
                 stack: list[ast.AST] = list(stmt.body)

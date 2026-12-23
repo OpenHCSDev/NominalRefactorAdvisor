@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 import ast
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
@@ -35,9 +35,17 @@ def _empty_result(statement: ast.stmt) -> bool:
 def _no_op(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     *head, last = function.body
     return all((_inert(statement) for statement in head)) and (_inert(last) or _empty_result(last))
-MethodDefinitionSite = declare_record('MethodDefinitionSite', [('class_symbol', 'str'), ('no_op_hook', 'bool')], _bases=(DetailNamedSite, RestatingSite))
-HookCallSite = declare_record('HookCallSite', [('class_symbol', 'str')], _bases=(DetailNamedSite, RestatingSite))
-MethodDefinitionModule = declare_record('MethodDefinitionModule', [('sites', 'tuple[MethodDefinitionSite, ...]'), ('calls', 'tuple[HookCallSite, ...]')], _bases=(RestatingSiteModule,))
+@dataclass(frozen=True)
+class MethodDefinitionSite(DetailNamedSite, RestatingSite):
+    class_symbol: str
+    no_op_hook: bool
+@dataclass(frozen=True)
+class HookCallSite(DetailNamedSite, RestatingSite):
+    class_symbol: str
+@dataclass(frozen=True)
+class MethodDefinitionModule(RestatingSiteModule):
+    sites: tuple[MethodDefinitionSite, ...]
+    calls: tuple[HookCallSite, ...]
 
 def _own_call(node: ast.Call) -> str:
     match node:
@@ -70,7 +78,10 @@ class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionMod
                 qualname = (*outer, statement.name)
                 yield (f"{parsed_module.module_name}.{'.'.join(qualname)}", statement)
                 yield from cls._classes(parsed_module, statement.body, qualname)
-OrphanedHookCall = declare_record('OrphanedHookCall', [('call', 'HookCallSite'), ('hook', 'MethodDefinitionSite')])
+@dataclass(frozen=True)
+class OrphanedHookCall:
+    call: HookCallSite
+    hook: MethodDefinitionSite
 
 def _readable_family(class_index: CompactClassFamilyIndex, class_symbol: str) -> bool:
     return False if (decl := class_index.classes_by_symbol.get(class_symbol)) is None or external_base_qualified_names(decl, class_index) else not any((base.rsplit('.', 1)[-1] == 'Protocol' for symbol in (class_symbol, *class_index.ancestor_symbols(class_symbol)) if (member := class_index.classes_by_symbol.get(symbol)) is not None for base in member.declared_base_names))

@@ -12,7 +12,7 @@ from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTab
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanEdit, SourceTextGeometry
 from nominal_refactor_advisor.expression_span import ReceiverSpan
-from nominal_refactor_advisor.foreign_family import AttributeAccess, Statement
+from nominal_refactor_advisor.foreign_family import ast_within
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.refactors.field_defaults import ClassFieldDefaults
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
@@ -29,7 +29,7 @@ class _Construction:
         ancestors: list[ast.AST] = [self.call]
         while (parent := parents.get(ancestors[-1])) is not None:
             ancestors.append(parent)
-        if (statement := next(Statement.within(ancestors), None)) is None: raise ValueError(f'{self.where} is not inside a statement')
+        if (statement := next(ast_within(ancestors, ast.stmt), None)) is None: raise ValueError(f'{self.where} is not inside a statement')
         return cast(ast.stmt, statement)
     @property
     def where(self) -> str: return f'{self.parsed.file_path}:{self.call.lineno}'
@@ -113,7 +113,7 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
         NeedsInput.refuse_all(refused)
         return (self._factory_edit(snapshot, target, source_type, bundle, required), *self.required_import_mutations(target.file_path, import_source='from typing import Self', default_rationale='The factory returns `Self`.'), *self._source_type_import(snapshot, target, source_type), *construction_edits)
     def _source_types(self, snapshot: CodemodSourceSnapshot, sites: tuple[_Construction, ...]) -> tuple[str, ...]:
-        reads = {ReceiverSpan.of(site.parsed.file_path, read.value): site for site in sites for read in AttributeAccess.within(site.source_reads(self.source_name))}
+        reads = {ReceiverSpan.of(site.parsed.file_path, read.value): site for site in sites for read in ast_within(site.source_reads(self.source_name), ast.Attribute)}
         answers = snapshot.type_checker.receiver_types(tuple(reads))
         named: dict[_Construction, set[tuple[str, ...]]] = {site: set() for site in sites}
         for span, site in reads.items(): named[site].add(answers[span].inferred_instance_classes())

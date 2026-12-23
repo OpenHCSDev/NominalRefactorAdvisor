@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -16,7 +15,17 @@ def _python_query(source: str) -> Query:
         query = Query(_python_language(), source)
         _PYTHON_QUERIES[source] = query
     return query
-CommonSyntaxCaptures = declare_record('CommonSyntaxCaptures', [('classes', 'tuple[Node, ...]', ()), ('functions', 'tuple[Node, ...]', ()), ('ifs', 'tuple[Node, ...]', ()), ('elifs', 'tuple[Node, ...]', ()), ('calls', 'tuple[Node, ...]', ()), ('dictionaries', 'tuple[Node, ...]', ()), ('assignments', 'tuple[Node, ...]', ())], namespace={'from_mapping': classmethod(lambda cls, raw: cls(classes=raw.get('classes', ()), functions=raw.get('functions', ()), ifs=raw.get('ifs', ()), elifs=raw.get('elifs', ()), calls=raw.get('calls', ()), dictionaries=raw.get('dictionaries', ()), assignments=raw.get('assignments', ())))})
+@dataclass(frozen=True)
+class CommonSyntaxCaptures:
+    classes: tuple[Node, ...] = ()
+    functions: tuple[Node, ...] = ()
+    ifs: tuple[Node, ...] = ()
+    elifs: tuple[Node, ...] = ()
+    calls: tuple[Node, ...] = ()
+    dictionaries: tuple[Node, ...] = ()
+    assignments: tuple[Node, ...] = ()
+    @classmethod
+    def from_mapping(cls, raw): return cls(classes=raw.get('classes', ()), functions=raw.get('functions', ()), ifs=raw.get('ifs', ()), elifs=raw.get('elifs', ()), calls=raw.get('calls', ()), dictionaries=raw.get('dictionaries', ()), assignments=raw.get('assignments', ()))
 
 @dataclass(frozen=True)
 class NativePythonSyntaxIndex:

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.restated_fact_observations import site_family
 import ast
 import collections.abc
 from collections import defaultdict
@@ -13,7 +14,6 @@ from nominal_refactor_advisor.annotation_semantics import TYPING_MODULES
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, ParsedModuleSet
 from nominal_refactor_advisor.call_binding import CompactCallArgument, CompactFunctionSignature, CompactKeywordArgument
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_families.parsed_index import build_class_family_index
 from nominal_refactor_advisor.class_identity_observations import QualifiedNames
 from nominal_refactor_advisor.class_index import ClassDeclaration, ClassDeclarationIndex, CompactClassFamilyIndex, CompactModuleClassProjectionFamily, ModuleTopLevelFunctions, module_import_aliases
@@ -23,7 +23,7 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.detectors._base import CompactMultiProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.false_distinction_observations import SiblingTestModules
-from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition, ast_within
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_shapes import LineSymbolObservationMixin, RestatingSite
@@ -31,7 +31,6 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import TestContractInheritanceConcept
 from nominal_refactor_advisor.refactors.fake_stand_in import InheritDeclaredContractOperation
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceLineActionKeysMixin, SourceContextFindingRecipeSynthesizer
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -59,9 +58,21 @@ _CLASSVAR_ANNOTATIONS = frozenset((f'{m}.ClassVar' for m in TYPING_MODULES))
 _KW_ONLY_ANNOTATIONS = frozenset({'dataclasses.KW_ONLY'})
 _OPTIONAL_NAMES = frozenset((f'{m}.Optional' for m in TYPING_MODULES))
 _UNION_NAMES = frozenset((f'{m}.Union' for m in TYPING_MODULES))
-FakeUse = declare_record('FakeUse', [('line', 'int'), ('role', 'str')])
-FakeStandInCandidate = declare_record('FakeStandInCandidate', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('fake', 'str'), ('uses', 'tuple[FakeUse, ...]')], _bases=(LineSymbolObservationMixin,))
-FakeStandInModuleSite = declare_record('FakeStandInModuleSite', [('module_name', 'str'), ('is_test', 'bool')], _bases=(RestatingSite,))
+@dataclass(frozen=True)
+class FakeUse:
+    line: int
+    role: str
+@dataclass(frozen=True)
+class FakeStandInCandidate(LineSymbolObservationMixin):
+    file_path: str
+    line: int
+    symbol: str
+    fake: str
+    uses: tuple[FakeUse, ...]
+@dataclass(frozen=True)
+class FakeStandInModuleSite(RestatingSite):
+    module_name: str
+    is_test: bool
 _Callee = tuple[str, CompactFunctionSignature | None, ParsedModule, str | None, dict[str, ParsedModule] | None]
 
 def _declared_class_member_names(decl: ast.ClassDef, *, include_init_attributes: bool) -> frozenset[str]:
@@ -81,7 +92,7 @@ def _declared_class_member_names(decl: ast.ClassDef, *, include_init_attributes:
     return frozenset(members)
 
 def _class_calls_inherited_init(node: ast.ClassDef) -> bool:
-    inits = tuple((d for d in FunctionDefinition.within(node.body) if d.name == '__init__'))
+    inits = tuple((d for d in ast_within(node.body, FunctionDefinition) if d.name == '__init__'))
     return not inits or any((isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == '__init__' for s in inits[-1].body for c in ast.walk(s)))
 
 def _bind_call_arguments(sig: CompactFunctionSignature | None, call: ast.Call) -> Iterator[tuple[str | None, ast.expr]]:
@@ -190,7 +201,7 @@ class _ProductionScope:
         for osym in (sym, *self.index.ancestor_symbols(sym)):
             if (rec := self.index.classes_by_symbol.get(osym)) is None or name not in rec.member_binding_names: continue
             rnode = self.class_node(rec)
-            defs = tuple((d for d in FunctionDefinition.within(rnode.body) if d.name == name)) if rnode is not None else ()
+            defs = tuple((d for d in ast_within(rnode.body, FunctionDefinition) if d.name == name)) if rnode is not None else ()
             res = (rec, defs[-1] if defs else None)
             break
         self._member_cache[key] = res
@@ -206,7 +217,7 @@ class _ProductionScope:
         for _ in range(4):
             mod_name, _, name = cur.rpartition('.')
             if (mod := self.modules_by_name.get(mod_name)) is None: break
-            if (defn := mod.fact(ModuleTopLevelFunctions).functions.get(name)) is not None:
+            if (defn := mod.fact(ModuleTopLevelFunctions).get(name)) is not None:
                 res = (cur, CompactFunctionSignature.from_arguments(defn.args), mod, None, None)
                 break
             if (reexp := mod.fact(QualifiedNames).imports.get(name)) is None: break
@@ -356,8 +367,7 @@ class _TestModuleFakeFlow:
         decs = {owner.fact(QualifiedNames).qualified(d) for d in defn.decorator_list}
         lbl = f'{rec.qualname}.{name}'
         if decs & _STATICMETHOD_DECS: return (lbl, sig, owner, None, None)
-        if decs & _CLASSMETHOD_DECS or not through_class: return (lbl, sig.without_leading_parameters(1), owner, None, None)
-        return (lbl, sig, owner, sig.parameters[0].name if sig.parameters else None, None)
+        return (lbl, sig.without_leading_parameters(1), owner, None, None) if decs & _CLASSMETHOD_DECS or not through_class else (lbl, sig, owner, sig.parameters[0].name if sig.parameters else None, None)
     @staticmethod
     def _param_owner(callee: _Callee, param: str) -> ParsedModule: return callee[4].get(param, callee[2]) if callee[4] is not None else callee[2]
     @staticmethod
@@ -423,7 +433,7 @@ class _TestModuleFakeFlow:
             if (arec := self.scope.index.classes_by_symbol.get(asym)) is None or (anode := self.scope.class_node(arec)) is None: continue
             amod = self.scope.all_modules_by_name.get(arec.module_name)
             anames = amod.fact(QualifiedNames) if amod is not None else None
-            for stmt in FunctionDefinition.within(anode.body):
+            for stmt in ast_within(anode.body, FunctionDefinition):
                 if any(((anames is not None and anames.qualified(d) == 'abc.abstractmethod') or (isinstance(d, ast.Name) and d.id == 'abstractmethod') or (isinstance(d, ast.Attribute) and d.attr == 'abstractmethod') for d in stmt.decorator_list)):
                     if stmt.name not in concrete: abstract.add(stmt.name)
                 else: concrete.add(stmt.name)
@@ -499,8 +509,7 @@ class _TestModuleFakeFlow:
         return matches
     def is_callback_mock(self, call: ast.Call) -> bool:
         if self.references.imported_name_for_node(call.func) not in _RECORDING_MOCKS or call.args: return False
-        kws = {kw.arg for kw in call.keywords}
-        if not kws <= _CALLBACK_MOCK_KEYWORDS: return False
+        if not (kws := {kw.arg for kw in call.keywords}) <= _CALLBACK_MOCK_KEYWORDS: return False
         keys = frozenset((k for k, vs in self.bound_values.items() if call in vs))
         reads = tuple((p.attr for ni, n in self.module.syntax_index.indexed_nodes_of_type(ast.Name) if self.binding_key(n) in keys and isinstance((p := self.module.syntax_index.parent_node(ni)), ast.Attribute))) if keys else ()
         return not any((r not in _RECORDING_MOCK_INTERFACE for r in reads)) and bool(kws or reads)
@@ -524,12 +533,12 @@ class _TestModuleFakeFlow:
         for node in self.local_classes.values():
             skipped = next((init for b in node.bases if (s := self.class_symbol(b)) is not None and (init := self.scope.initializer(s)) is not None), None)
             if skipped is None or _class_calls_inherited_init(node): continue
-            inits = tuple((d for d in FunctionDefinition.within(node.body) if d.name == '__init__'))
+            inits = tuple((d for d in ast_within(node.body, FunctionDefinition) if d.name == '__init__'))
             yield FakeStandInCandidate(file_path=self.module.file_path, line=node.lineno, symbol=idx.lexical_symbol(self.node_indices[node]), fake=f"class {node.name}({', '.join(map(ast.unparse, node.bases))})", uses=(FakeUse(inits[-1].lineno, f'its `__init__` skips `{skipped}.__init__`'),))
 
-class FakeStandInProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[FakeStandInModuleSite]: yield FakeStandInModuleSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), module_name=parsed_module.module_name, is_test=SiblingTestModules.repository_test(parsed_module))
+def _fake_stand_in_projection_family_sites(parsed_module: ParsedModule) -> Iterator[FakeStandInModuleSite]:
+    yield FakeStandInModuleSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), module_name=parsed_module.module_name, is_test=SiblingTestModules.repository_test(parsed_module))
+FakeStandInProjectionFamily = site_family('FakeStandInProjectionFamily', _fake_stand_in_projection_family_sites)
 
 class FakeStandInDetector(CompactMultiProjectionCandidateDetector[FakeStandInCandidate], PrimaryEvidenceLineActionKeysMixin, SourceContextFindingRecipeSynthesizer, TestContractInheritanceConcept):
     supports_focused_report_scope = True

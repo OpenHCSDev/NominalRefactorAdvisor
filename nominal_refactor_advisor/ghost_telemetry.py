@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -11,7 +10,13 @@ _DEFAULT_DB_FILENAME = 'hits.sqlite3'
 _BUSY_TIMEOUT_MS = 50
 _SCHEMA_SQL = '\nCREATE TABLE IF NOT EXISTS ghost_hits (\n    path_id TEXT NOT NULL,\n    repo TEXT NOT NULL,\n    first_hit_ts REAL NOT NULL,\n    last_hit_ts REAL NOT NULL,\n    hit_count INTEGER NOT NULL,\n    PRIMARY KEY (path_id, repo)\n) WITHOUT ROWID;\n'
 _UPSERT_SQL = '\nINSERT INTO ghost_hits (path_id, repo, first_hit_ts, last_hit_ts, hit_count)\nVALUES (?, ?, ?, ?, 1)\nON CONFLICT(path_id, repo) DO UPDATE SET\n    first_hit_ts = MIN(ghost_hits.first_hit_ts, excluded.first_hit_ts),\n    last_hit_ts = MAX(ghost_hits.last_hit_ts, excluded.last_hit_ts),\n    hit_count = ghost_hits.hit_count + 1;\n'
-GhostHitRecord = declare_record('GhostHitRecord', [('path_id', 'str'), ('repo', 'str'), ('first_hit_ts', 'float'), ('last_hit_ts', 'float'), ('hit_count', 'int')], slots=True)
+@dataclass(frozen=True, slots=True)
+class GhostHitRecord:
+    path_id: str
+    repo: str
+    first_hit_ts: float
+    last_hit_ts: float
+    hit_count: int
 
 @dataclass(frozen=True, slots=True)
 class GhostTelemetryStore:

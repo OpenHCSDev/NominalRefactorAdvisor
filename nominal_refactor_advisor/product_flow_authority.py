@@ -1,6 +1,6 @@
 from __future__ import annotations
-from nominal_refactor_advisor.product_flow import CompactFunctionBindingKind, ReceiverAttributeCallTargetReference, BareCallTargetReference, CompactBindingResolverABC, CompactBindingVisit, CompactCallArguments, CompactCallTargetReference, CompactCallTargetResolverABC, CompactCallableReferenceUse, CompactDefinitionTarget, CompactDescriptorAccess, CompactExactValueAlias, CompactFlowContext as CompactFlowContext, CompactFlowPosition, CompactFlowValue, CompactFunctionCall, CompactFunctionDeclaration, CompactFunctionTargetResolutionViolation as CompactFunctionTargetResolutionViolation, CompactLocalSignatureObserver, CompactMutation, CompactMutationResolverABC, CompactProductFlowModuleProjection, CompactProductFlowModuleProjectionFamily, CompactValueOriginResolution, CompactValueUse, CompactVariableAnnotationTarget, CurrentClassMemberMethodReference, RuntimeClassMemberMethodReference, SourceProductFlowProjection
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.ast_tools import collected_family
+from nominal_refactor_advisor.product_flow import CompactFunctionBindingKind, CompactProductConstruction, ReceiverAttributeCallTargetReference, BareCallTargetReference, CompactBindingResolverABC, CompactBindingVisit, CompactCallArguments, CompactCallTargetReference, CompactCallTargetResolverABC, CompactCallableReferenceUse, CompactDefinitionTarget, CompactDescriptorAccess, CompactExactValueAlias, CompactFlowContext as CompactFlowContext, CompactFlowPosition, CompactFlowValue, CompactFunctionCall, CompactFunctionDeclaration, CompactFunctionTargetResolutionViolation as CompactFunctionTargetResolutionViolation, CompactLocalSignatureObserver, CompactMutation, CompactMutationResolverABC, CompactProductFlowModuleProjection, CompactProductFlowModuleProjectionFamily, CompactValueOriginResolution, CompactValueUse, CompactVariableAnnotationTarget, CurrentClassMemberMethodReference, RuntimeClassMemberMethodReference, SourceProductFlowProjection
 import ast
 import builtins
 import hashlib
@@ -8,12 +8,12 @@ import tomllib
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace, field
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cache, cached_property
 from pathlib import Path
 import re
-from typing import ClassVar, Self, cast
+from typing import ClassVar, Self
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
@@ -22,10 +22,10 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.public_exports import CompactPublicNameExposure
 from nominal_refactor_advisor.value_expression import CompactValueExpression, LexicalValueReference
 from nominal_refactor_advisor.annotation_semantics import TypeWrapper
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSourceProjection, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSourceProjection
 from nominal_refactor_advisor.call_binding import CallValueT, CompactCallBinding, CompactFunctionSignature
 from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, CapturedReferenceViolation, OpenCapturedReference
-from nominal_refactor_advisor.class_index import ClassMemberAnswersABC, CompactAnnotatedFunctionReturn, CompactAnnotatedMethod, CompactAnnotatedProperty, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactModuleStarImportOrigin, CompactProductAuthority, CompactUnannotatedCallable, CompactRepositoryPublicExposureIndex, build_compact_class_family_index
+from nominal_refactor_advisor.class_index import ClassMemberAnswersABC, CompactAnnotatedFunctionReturn, CompactAnnotatedMethod, CompactAnnotatedProperty, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactModuleStarImportOrigin, CompactProductAuthority, CompactUnannotatedCallable, CompactRepositoryPublicExposureIndex, build_compact_class_family_index
 from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplicityProjection, UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
@@ -57,22 +57,20 @@ DYNAMIC_ATTRIBUTE_HOOKS = frozenset(('__getattr__', '__getattribute__'))
 # Attributes whose access reaches something other than a function of that name.
 INDIRECT_ATTRIBUTES = DYNAMIC_ATTRIBUTE_HOOKS | frozenset(('__call__', '__get__'))
 
-@dataclass(frozen=True)
-class DynamicAttributeHookDeclarations(ParsedModuleFact):
-    symbols: tuple[str, ...]
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        symbols: list[str] = []
-        pending: list[tuple[ast.AST, str]] = [(parsed_module.module, parsed_module.module_name)]
-        while pending:
-            scope, prefix = pending.pop()
-            for child in ast.iter_child_nodes(scope):
-                match child:
-                    case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                        if not isinstance(child, ast.ClassDef) and child.name in DYNAMIC_ATTRIBUTE_HOOKS: symbols.append(f'{prefix}.{child.name}')
-                        pending.append((child, f'{prefix}.{child.name}'))
-                    case _: pending.append((child, prefix))
-        return cls(tuple(sorted(symbols)))
+def _dynamic_attribute_hook_declarations_fact(parsed_module: ParsedModule) -> tuple[str, ...]:
+    symbols: list[str] = []
+    pending: list[tuple[ast.AST, str]] = [(parsed_module.module, parsed_module.module_name)]
+    while pending:
+        scope, prefix = pending.pop()
+        for child in ast.iter_child_nodes(scope):
+            match child:
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                    if not isinstance(child, ast.ClassDef) and child.name in DYNAMIC_ATTRIBUTE_HOOKS:
+                        symbols.append(f'{prefix}.{child.name}')
+                    pending.append((child, f'{prefix}.{child.name}'))
+                case _:
+                    pending.append((child, prefix))
+    return tuple(sorted(symbols))
 
 @dataclass(frozen=True)
 class CompactCallTargetResolution(ABC):
@@ -139,10 +137,25 @@ class ResolvedCompactFunctionTarget(CompactCallTargetResolution):
     def through_alias(self, alias: CompactExactValueAlias, context: CompactFlowContext) -> CompactCallTargetResolution:
         return self if self.resolved_declaration.preserves_alias_call_binding(alias, context.flow.owner, context.module_name) else OpenCompactFunctionTarget(self.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
 
-OpenCompactFunctionTarget = declare_record('OpenCompactFunctionTarget', [('candidate_symbols', 'tuple[str, ...]'), ('violation', 'CompactFunctionTargetResolutionViolation')], _bases=(CompactCallTargetResolution,), namespace={'possible_symbols': AliasProperty[tuple[str, ...]]('candidate_symbols'), 'through_alias': lambda self, alias, context: replace(self, candidate_symbols=tuple(dict.fromkeys((f'{context.owner_symbol}.{alias.target.root_name}', *self.possible_symbols))))})
-UnboundedCompactFunctionTarget = declare_member('UnboundedCompactFunctionTarget', (OpenCompactFunctionTarget,), candidate_symbols_within=lambda self, symbols: symbols)
-NamedAttributeCompactFunctionTarget = declare_record('NamedAttributeCompactFunctionTarget', [('attribute_name', 'str', '')], _bases=(OpenCompactFunctionTarget,), namespace={'candidate_symbols_within': lambda self, symbols: frozenset((symbol for symbol in symbols if symbol.rpartition('.')[2] == self.attribute_name or symbol in self.candidate_symbols))})
-AlternativeCompactFunctionTargets = declare_record('AlternativeCompactFunctionTargets', [('alternatives', 'tuple[CompactCallTargetResolution, ...]'), ('violation', 'CompactFunctionTargetResolutionViolation')], _bases=(CompactCallTargetResolution,), namespace={'possible_symbols': cached_property(lambda self: tuple(dict.fromkeys((symbol for alternative in self.alternatives for symbol in alternative.possible_symbols)))), 'candidate_symbols_within': lambda self, symbols: frozenset().union(*(alternative.candidate_symbols_within(symbols) for alternative in self.alternatives))})
+@dataclass(frozen=True)
+class OpenCompactFunctionTarget(CompactCallTargetResolution):
+    candidate_symbols: tuple[str, ...]
+    violation: CompactFunctionTargetResolutionViolation
+    possible_symbols = AliasProperty[tuple[str, ...]]('candidate_symbols')
+    def through_alias(self, alias, context): return replace(self, candidate_symbols=tuple(dict.fromkeys((f'{context.owner_symbol}.{alias.target.root_name}', *self.possible_symbols))))
+class UnboundedCompactFunctionTarget(OpenCompactFunctionTarget):
+    def candidate_symbols_within(self, symbols): return symbols
+@dataclass(frozen=True)
+class NamedAttributeCompactFunctionTarget(OpenCompactFunctionTarget):
+    attribute_name: str = ''
+    def candidate_symbols_within(self, symbols): return frozenset((symbol for symbol in symbols if symbol.rpartition('.')[2] == self.attribute_name or symbol in self.candidate_symbols))
+@dataclass(frozen=True)
+class AlternativeCompactFunctionTargets(CompactCallTargetResolution):
+    alternatives: tuple[CompactCallTargetResolution, ...]
+    violation: CompactFunctionTargetResolutionViolation
+    @cached_property
+    def possible_symbols(self): return tuple(dict.fromkeys((symbol for alternative in self.alternatives for symbol in alternative.possible_symbols)))
+    def candidate_symbols_within(self, symbols): return frozenset().union(*(alternative.candidate_symbols_within(symbols) for alternative in self.alternatives))
 
 class _CompactClassMemberResolution(ABC):
     @abstractmethod
@@ -150,8 +163,17 @@ class _CompactClassMemberResolution(ABC):
     @abstractmethod
     def method_target_in(self, repository: ProductFlowRepository, target: CurrentClassMemberMethodReference, candidate_symbols: tuple[str, ...]) -> CompactCallTargetResolution: raise NotImplementedError
 
-_ResolvedClassMember = declare_record('_ResolvedClassMember', [('declaring_class', 'CompactIndexedClass'), ('declaration', 'CompactClassMemberDeclaration')], _bases=(_CompactClassMemberResolution,), namespace={'annotation_classes_in': lambda self, repository: repository._member_annotation_classes(self.declaring_class, self.declaration), 'method_target_in': lambda self, repository, target, candidate_symbols: repository._member_method_target(target, candidate_symbols, self.declaring_class, self.declaration)})
-_ClassMemberViolation = declare_record('_ClassMemberViolation', [('violation', 'CompactFunctionTargetResolutionViolation')], _bases=(_CompactClassMemberResolution,), namespace={'annotation_classes_in': lambda self, repository: None, 'method_target_in': lambda self, repository, target, candidate_symbols: repository.attribute_target(target.method_name, candidate_symbols, self.violation)})
+@dataclass(frozen=True)
+class _ResolvedClassMember(_CompactClassMemberResolution):
+    declaring_class: CompactIndexedClass
+    declaration: CompactClassMemberDeclaration
+    def annotation_classes_in(self, repository): return repository._member_annotation_classes(self.declaring_class, self.declaration)
+    def method_target_in(self, repository, target, candidate_symbols): return repository._member_method_target(target, candidate_symbols, self.declaring_class, self.declaration)
+@dataclass(frozen=True)
+class _ClassMemberViolation(_CompactClassMemberResolution):
+    violation: CompactFunctionTargetResolutionViolation
+    def annotation_classes_in(self, repository): return None
+    def method_target_in(self, repository, target, candidate_symbols): return repository.attribute_target(target.method_name, candidate_symbols, self.violation)
 
 class _ProductMemberAnswers(ClassMemberAnswersABC[_CompactClassMemberResolution]):
     def assigned(self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration) -> _CompactClassMemberResolution: return _ResolvedClassMember(owner, declaration)
@@ -180,17 +202,54 @@ class CompactFunctionCallResolution(ABC):
     @cached_property
     def exact_argument_origins(self) -> frozenset[LexicalValueReference]: return frozenset((exact_origin for resolution in self.argument_origin_resolutions if (exact_origin := resolution.exact_origin) is not None))
 
-CompactResolvedFunctionCall = declare_record('CompactResolvedFunctionCall', [('context', 'CompactFlowContext'), ('call', 'CompactFunctionCall'), ('resolved_target', 'ResolvedCompactFunctionTarget')], _bases=(CompactFunctionCallResolution,), namespace={'bound_value_uses': cached_property(lambda self: {parameter.name: argument.values[0] for parameter in self.call_signature.parameters if (argument := self.binding.argument_for(parameter.name)) is not None and len(argument.values) == 1}), 'callee': AliasProperty[CompactFunctionDeclaration]('resolved_target.declaration'), 'target_resolution': AliasProperty[ResolvedCompactFunctionTarget]('resolved_target'), 'call_signature': AliasProperty[CompactFunctionSignature]('resolved_target.call_signature'), 'binding': cached_property(lambda self: self.resolved_target.bind_arguments(self.call.arguments)), 'resolved_call': property(lambda self: self)})
-CompactOpenFunctionCall = declare_record('CompactOpenFunctionCall', [('context', 'CompactFlowContext'), ('call', 'CompactFunctionCall'), ('open_target_resolution', 'CompactCallTargetResolution')], _bases=(CompactFunctionCallResolution,), namespace={'target_resolution': AliasProperty[CompactCallTargetResolution]('open_target_resolution'), 'resolved_call': ConstantProperty[None](None)})
-CompactCallableEscape = declare_record('CompactCallableEscape', [('context', 'CompactFlowContext'), ('use', 'CompactCallableReferenceUse'), ('target_resolution', 'CompactCallTargetResolution')])
-CompactDynamicFetch = declare_record('CompactDynamicFetch', [('context', 'CompactFlowContext'), ('line', 'int'), ('attribute_name', 'str | None'), ('receiver_classes', 'frozenset[str] | None')], namespace={'reaches': lambda self, symbols, attribute_owners: frozenset((symbol for symbol in symbols if symbol in attribute_owners and (self.attribute_name is None or symbol.rpartition('.')[2] == self.attribute_name) and (self.receiver_classes is None or attribute_owners[symbol] in self.receiver_classes))), 'display_id': property(lambda self: f'{self.context.file_path}:{self.line}')})
-CompactFunctionCallIdentity = declare_record('CompactFunctionCallIdentity', [('caller_symbol', 'str'), ('position', 'CompactFlowPosition')], namespace={'from_resolution': classmethod(lambda cls, resolution: cls(resolution.context.owner_symbol, resolution.call.position))})
+@dataclass(frozen=True)
+class CompactResolvedFunctionCall(CompactFunctionCallResolution):
+    context: CompactFlowContext
+    call: CompactFunctionCall
+    resolved_target: ResolvedCompactFunctionTarget
+    @cached_property
+    def bound_value_uses(self): return {parameter.name: argument.values[0] for parameter in self.call_signature.parameters if (argument := self.binding.argument_for(parameter.name)) is not None and len(argument.values) == 1}
+    callee = AliasProperty[CompactFunctionDeclaration]('resolved_target.declaration')
+    target_resolution = AliasProperty[ResolvedCompactFunctionTarget]('resolved_target')
+    call_signature = AliasProperty[CompactFunctionSignature]('resolved_target.call_signature')
+    @cached_property
+    def binding(self): return self.resolved_target.bind_arguments(self.call.arguments)
+    @property
+    def resolved_call(self): return self
+@dataclass(frozen=True)
+class CompactOpenFunctionCall(CompactFunctionCallResolution):
+    context: CompactFlowContext
+    call: CompactFunctionCall
+    open_target_resolution: CompactCallTargetResolution
+    target_resolution = AliasProperty[CompactCallTargetResolution]('open_target_resolution')
+    resolved_call = ConstantProperty[None](None)
+@dataclass(frozen=True)
+class CompactCallableEscape:
+    context: CompactFlowContext
+    use: CompactCallableReferenceUse
+    target_resolution: CompactCallTargetResolution
+@dataclass(frozen=True)
+class CompactDynamicFetch:
+    context: CompactFlowContext
+    line: int
+    attribute_name: str | None
+    receiver_classes: frozenset[str] | None
+    def reaches(self, symbols, attribute_owners): return frozenset((symbol for symbol in symbols if symbol in attribute_owners and (self.attribute_name is None or symbol.rpartition('.')[2] == self.attribute_name) and (self.receiver_classes is None or attribute_owners[symbol] in self.receiver_classes)))
+    @property
+    def display_id(self): return f'{self.context.file_path}:{self.line}'
+@dataclass(frozen=True)
+class CompactFunctionCallIdentity:
+    caller_symbol: str
+    position: CompactFlowPosition
+    @classmethod
+    def from_resolution(cls, resolution): return cls(resolution.context.owner_symbol, resolution.call.position)
 
 class CallableSignatureAuthority(ABC):
     @abstractmethod
     def parameter_names(self, declaration: CompactFunctionDeclaration) -> frozenset[str]: raise NotImplementedError
 
-PlainCallableSignatureAuthority = declare_member('PlainCallableSignatureAuthority', (CallableSignatureAuthority,), parameter_names=lambda self, declaration: declaration.call_signature.plain_required_names)
+class PlainCallableSignatureAuthority(CallableSignatureAuthority):
+    def parameter_names(self, declaration): return declaration.call_signature.plain_required_names
 PLAIN_CALLABLE_SIGNATURE_AUTHORITY = PlainCallableSignatureAuthority()
 
 @dataclass(frozen=True)
@@ -229,25 +288,21 @@ class CompactCallableComponentAuthorityProof:
     @property
     def is_closed(self) -> bool: return not (self.missing_declaration_symbols or self.unresolved_consumer_symbols or self.incomplete_call_family_symbols or self.escaping_callable_symbols or self.dynamically_fetched_symbols or self.signature_hazard_symbols or self.open_boundary_symbols or self.incomplete_method_family_symbols)
 
-CompactResolvedProductConstruction = declare_record('CompactResolvedProductConstruction', [('context', 'CompactFlowContext'), ('call', 'CompactFunctionCall'), ('construction', 'CompactProductConstruction'), ('authority', 'CompactProductAuthority')])
+@dataclass(frozen=True)
+class CompactResolvedProductConstruction:
+    context: CompactFlowContext
+    call: CompactFunctionCall
+    construction: CompactProductConstruction
+    authority: CompactProductAuthority
 CompactProductRuntimeViolation = StrEnum('CompactProductRuntimeViolation', {'CLASS_REBINDING_OR_MEMBER_MUTATION': 'class_rebinding_or_member_mutation', 'CLASS_OBJECT_ESCAPE': 'class_object_escape', 'UNRESOLVED_MUTATION_RECEIVER': 'unresolved_mutation_receiver'}, module=__name__)
-CompactProductRuntimeFailure = declare_record('CompactProductRuntimeFailure', [('context', 'CompactFlowContext'), ('source_event', 'CompactMutation | CompactFunctionCall'), ('target_resolution', 'CompactCallTargetResolution'), ('violation', 'CompactProductRuntimeViolation')], namespace={'owner_symbol': AliasProperty[str]('context.owner_symbol'), 'line': AliasProperty[int]('source_event.line')})
-
-@dataclass(frozen=True, eq=False)
-class CompactProductRuntimeFailureIndex(Mapping[str, tuple[CompactProductRuntimeFailure, ...]]):
-    authority_candidates: Mapping[str, CompactProductAuthority]
-    observations: tuple[CompactProductRuntimeFailure, ...]
-    def _failures_for(self, symbol: str) -> Iterator[CompactProductRuntimeFailure]:
-        if symbol in self.authority_candidates:
-            candidate = frozenset((symbol,))
-            for observation in self.observations:
-                if observation.target_resolution.candidate_symbols_within(candidate): yield observation
-    def __contains__(self, symbol: object) -> bool: return False if symbol not in self.authority_candidates else next(self._failures_for(cast(str, symbol)), None) is not None
-    def __getitem__(self, symbol: str) -> tuple[CompactProductRuntimeFailure, ...]:
-        if not (failures := tuple(self._failures_for(symbol))): raise KeyError(symbol)
-        return failures
-    def __iter__(self) -> Iterator[str]: return (symbol for symbol in self.authority_candidates if symbol in self)
-    def __len__(self) -> int: return sum((1 for _symbol in self))
+@dataclass(frozen=True)
+class CompactProductRuntimeFailure:
+    context: CompactFlowContext
+    source_event: CompactMutation | CompactFunctionCall
+    target_resolution: CompactCallTargetResolution
+    violation: CompactProductRuntimeViolation
+    owner_symbol = AliasProperty[str]('context.owner_symbol')
+    line = AliasProperty[int]('source_event.line')
 
 @dataclass(frozen=True)
 class ProductFlowRepository(
@@ -325,7 +380,7 @@ class ProductFlowRepository(
     def product_projections(self) -> Sequence[CompactProductFlowModuleProjection]: raise NotImplementedError
     @property
     @abstractmethod
-    def class_projections(self) -> Sequence[CompactModuleClassHeader]: raise NotImplementedError
+    def class_projections(self) -> Sequence[CompactModuleClassProjection]: raise NotImplementedError
     def _definition_body_context(self, context: CompactFlowContext, binding: CompactMutation[CompactDefinitionTarget]) -> CompactFlowContext | None:
         if (projection := self.product_projection_for_module(context.module_name)) is None or projection.file_path != context.file_path: return None
         return None if (source := projection.definition_sources_by_owner.get(binding.target.owner)) is None or source[0] is not context or source[1] is not binding else projection.flow_contexts_by_owner[binding.target.owner]
@@ -397,7 +452,7 @@ class ProductFlowRepository(
     @cached_property
     def ambiguous_function_declaration_symbols(self) -> frozenset[str]: return self.function_declaration_multiplicity.ambiguous_handles
     @cached_property
-    def class_projections_by_module_name(self) -> dict[str, CompactModuleClassHeader]: return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(self.class_projections, lambda projection: projection.module_name)
+    def class_projections_by_module_name(self) -> dict[str, CompactModuleClassProjection]: return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(self.class_projections, lambda projection: projection.module_name)
     @cached_property
     def flow_contexts(self) -> tuple[CompactFlowContext, ...]: return tuple(self.iter_flow_contexts())
     @cached_property
@@ -413,9 +468,6 @@ class ProductFlowRepository(
                     del remaining[symbol]
                 if not remaining: break
         return remaining
-    @cached_property
-    @ScanCache.scope()
-    def product_runtime_failures_by_authority_symbol(self) -> CompactProductRuntimeFailureIndex: return CompactProductRuntimeFailureIndex(self.declared_product_authorities_by_symbol, tuple(self.iter_product_runtime_failures()))
     def _class_for_reference(self, context: CompactFlowContext, reference: LexicalValueReference, *, line: int) -> CompactIndexedClass | None: return context._class_for_reference(reference, self, line)
     def iter_function_call_resolutions(self, *, file_paths: frozenset[str] | None=None) -> Iterator[CompactFunctionCallResolution]:
         for context in self.iter_flow_contexts(file_paths=file_paths):
@@ -687,47 +739,44 @@ def _top_level_return_tokens_from_source(source: str) -> dict[str, frozenset[str
     if cache is not None: cache[id(source)] = (source, result)
     return result
 
-ModuleTopLevelReturnAnnotations = declare_record('ModuleTopLevelReturnAnnotations', [('entries', 'tuple[tuple[str, tuple[str, ...]], ...]')], slots=True)
+@dataclass(frozen=True, slots=True)
+class ModuleTopLevelReturnAnnotations:
+    entries: tuple[tuple[str, tuple[str, ...]], ...]
 
-class TopLevelReturnAnnotationsFamily(
-    CollectedFamily[ModuleTopLevelReturnAnnotations]
-):
-    item_type = ModuleTopLevelReturnAnnotations
-    @classmethod
-    def collect(
-        cls, module: ParsedModule
-    ) -> list[ModuleTopLevelReturnAnnotations]:
-        entries: list[tuple[str, tuple[str, ...]]] = []
-        for stmt in module.module.body:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for declared_annotation in declared_annotations(stmt):
-                    tokens: set[str] = set()
-                    stack: list[ast.AST] = [declared_annotation]
-                    while stack:
-                        cur = stack.pop()
-                        cur_type = type(cur)
-                        if cur_type is ast.Name:
-                            tokens.add(cur.id)  # type: ignore[attr-defined]
-                        elif cur_type is ast.Attribute:
-                            tokens.add(cur.attr)  # type: ignore[attr-defined]
-                        elif cur_type is ast.Constant and isinstance(cur.value, str):  # type: ignore[attr-defined]
-                            tokens.update(_IDENT_RE.findall(cur.value))  # type: ignore[attr-defined]
-                        node_dict = cur.__dict__
-                        for field_name in cur_type._fields:
-                            child = node_dict.get(field_name)
-                            if isinstance(child, list):
-                                for item in child:
-                                    if isinstance(item, ast.AST): stack.append(item)
-                            elif isinstance(child, ast.AST): stack.append(child)
-                    if tokens: entries.append((stmt.name, tuple(sorted(tokens))))
-        return [ModuleTopLevelReturnAnnotations(tuple(entries))]
+def _top_level_return_annotations_family_collect(module: ParsedModule) -> list[ModuleTopLevelReturnAnnotations]:
+    entries: list[tuple[str, tuple[str, ...]]] = []
+    for stmt in module.module.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for declared_annotation in declared_annotations(stmt):
+                tokens: set[str] = set()
+                stack: list[ast.AST] = [declared_annotation]
+                while stack:
+                    cur = stack.pop()
+                    if (cur_type := type(cur)) is ast.Name:
+                        tokens.add(cur.id)
+                    elif cur_type is ast.Attribute:
+                        tokens.add(cur.attr)
+                    elif cur_type is ast.Constant and isinstance(cur.value, str):
+                        tokens.update(_IDENT_RE.findall(cur.value))
+                    node_dict = cur.__dict__
+                    for field_name in cur_type._fields:
+                        if isinstance((child := node_dict.get(field_name)), list):
+                            for item in child:
+                                if isinstance(item, ast.AST):
+                                    stack.append(item)
+                        elif isinstance(child, ast.AST):
+                            stack.append(child)
+                if tokens:
+                    entries.append((stmt.name, tuple(sorted(tokens))))
+    return [ModuleTopLevelReturnAnnotations(tuple(entries))]
+TopLevelReturnAnnotationsFamily = collected_family('TopLevelReturnAnnotationsFamily', _top_level_return_annotations_family_collect, item_type=ModuleTopLevelReturnAnnotations)
 
 @dataclass(frozen=True, slots=True)
 class CompactProductFlowRepository(ProductFlowRepository):
     product_projections: Sequence[CompactProductFlowModuleProjection]
-    class_projections: Sequence[CompactModuleClassHeader]
+    class_projections: Sequence[CompactModuleClassProjection]
     @staticmethod
-    def import_bindings_from_headers(headers: Sequence[CompactModuleClassHeader], mod_names: frozenset[str]) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:
+    def import_bindings_from_headers(headers: Sequence[CompactModuleClassProjection], mod_names: frozenset[str]) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:
         result: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] = {}
         for header in headers:
             imported_mods: set[str] = set()
@@ -781,8 +830,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
                 found_projected = frozenset((ret.name for ret in returns_by_mod.get(mod_name, ()) if not all_auth_simple_names.isdisjoint(_IDENT_RE.findall(ret.return_annotation_expression))))
                 factory_cache[mod_name] = found_projected
                 return found_projected
-            ret_tokens = _top_level_return_tokens_from_source(mod_source)
-            result = frozenset((fn_name for fn_name, tokens in ret_tokens.items() if not all_auth_simple_names.isdisjoint(tokens)))
+            result = frozenset((fn_name for fn_name, tokens in _top_level_return_tokens_from_source(mod_source).items() if not all_auth_simple_names.isdisjoint(tokens)))
             factory_cache[mod_name] = result
             return result
         empty_bindings: tuple[frozenset[str], Mapping[str, frozenset[str]]] = (frozenset(), {})
@@ -856,7 +904,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
                         break
         return frozenset(selected_names)
     @classmethod
-    def focused_module_names_from_class_projections(cls, class_projections: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex, sources_by_mod: Mapping[str, str], target_names: frozenset[str], *, include_return_factories: bool=True) -> frozenset[str]:
+    def focused_module_names_from_class_projections(cls, class_projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex, sources_by_mod: Mapping[str, str], target_names: frozenset[str], *, include_return_factories: bool=True) -> frozenset[str]:
         bindings_by_mod = cls.import_bindings_from_headers(class_projections, frozenset(sources_by_mod))
         returns_by_mod: dict[str, tuple[CompactAnnotatedFunctionReturn, ...]] | None = None
         if include_return_factories and class_projections and isinstance(class_projections[0], CompactModuleClassProjection):
@@ -865,12 +913,10 @@ class CompactProductFlowRepository(ProductFlowRepository):
     @classmethod
     def from_projection_groups(cls, projections_by_family: dict[type[CollectedFamily], Sequence[object]]) -> Self: return cls(product_projections=CompactProductFlowModuleProjectionFamily.modules_in(projections_by_family), class_projections=CompactModuleClassProjectionFamily.modules_in(projections_by_family))
 
-
-
 @dataclass(frozen=True)
 class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepository):
     @cached_property
-    def dynamic_attribute_owners(self) -> tuple[str, ...]: return tuple(sorted((symbol for module in self.modules for symbol in module.fact(DynamicAttributeHookDeclarations).symbols)))
+    def dynamic_attribute_owners(self) -> tuple[str, ...]: return tuple(sorted((symbol for module in self.modules for symbol in module.fact(_dynamic_attribute_hook_declarations_fact))))
     def iter_product_projections(self, *, file_paths: frozenset[str] | None=None) -> Iterator[CompactProductFlowModuleProjection]:
         for module in self.modules:
             if file_paths is None or module.file_path in file_paths: yield self.source_projection(module).compact
@@ -920,7 +966,7 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
     @cached_property
     def product_projections(self) -> tuple[CompactProductFlowModuleProjection, ...]: return tuple(self.iter_product_projections())
     @cached_property
-    def class_projections(self) -> tuple[CompactModuleClassHeader, ...]: return CompactModuleClassHeader.from_modules(self.modules)
+    def class_projections(self) -> tuple[CompactModuleClassProjection, ...]: return CompactModuleClassProjection.from_modules(self.modules)
     def require_tracked_class_uses(self, symbols: frozenset[str], *, member_receivers: frozenset[tuple[str, SourceByteSpan]]) -> None:
         if (fetched := self.dynamically_fetched_symbols_within(symbols)): raise ValueError('Computed namespace fetch can return constructor classes: ' + ', '.join(sorted(fetched)))
         aliases = {(id(context), alias.source_use.position) for context in self.flow_contexts for alias in context.flow.exact_value_aliases}

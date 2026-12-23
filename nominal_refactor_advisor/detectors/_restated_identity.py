@@ -2,7 +2,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from nominal_refactor_advisor.ast_tools import CollectedFamily
-from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily, IdentityBaselineAccumulator, IdentitySpelling, IdentitySpellingFamily, ModuleDeclarations
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, IdentityBaselineAccumulator, IdentitySpelling, IdentitySpellingFamily, ModuleDeclarations, InstalledDeclaredIdentityFamily
 from nominal_refactor_advisor.detectors._base import CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -40,8 +40,7 @@ class _RestatedIdentityBaseline:
         for sm in site_modules:
             mname = sm.module_name  # type: ignore[attr-defined]
             for site in sm.sites:  # type: ignore[attr-defined]
-                position = positions.get(site.detail[0])
-                if position is not None: position.index_baseline_site(site, mname, acc)
+                if (position := positions.get(site.detail[0])) is not None: position.index_baseline_site(site, mname, acc)
         return cls(
             decl_by_path={dm.file_path: dm for dm in decl_modules},
             site_mod_by_name={sm.module_name: sm for sm in site_modules},  # type: ignore[attr-defined]
@@ -60,12 +59,12 @@ class _RestatedIdentityBaseline:
 def _base_restated_identity_slot() -> list[_RestatedIdentityBaseline | None]: return [None]
 
 class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, RestatingSite], DeclarationReferenceFindingRecipeSynthesizer):
-    module_projection_families = (IdentitySpellingFamily, DeclaredIdentityFamily)
+    module_projection_families = (IdentitySpellingFamily, InstalledDeclaredIdentityFamily)
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
         local_decl_strings: set[str] = set(scope_context.target_module_names)
-        for item in scope_context.target_items_by_family.get(DeclaredIdentityFamily, ()):
+        for item in scope_context.target_items_by_family.get(InstalledDeclaredIdentityFamily, ()):
             if isinstance(item, ModuleDeclarations):
                 for cls_decl in item.classes:
                     local_decl_strings.add(cls_decl.name)
@@ -76,13 +75,13 @@ class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, Re
         if not local_decl_strings and (not any((isinstance(item, RestatingSiteModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(IdentitySpellingFamily, ())))): return {}
         matching: set[str] = set(scope_context.target_module_names)
         if local_decl_strings: matching.update(scope_context.modules_mentioning_quoted_literals(local_decl_strings))
-        return {IdentitySpellingFamily: frozenset(matching), DeclaredIdentityFamily: None}
+        return {IdentitySpellingFamily: frozenset(matching), InstalledDeclaredIdentityFamily: None}
     restated = RestatedFact(fact="The string spells a declared identity (a class name, a module's dotted name, a family member's distinct spelling, or an enum member's value), a second copy of it that a rename or a same-spelled sibling breaks silently.", owner='The owner is the declaration itself: the class object, the imported module, a method the family declares, or the enum member.', factoring="Reference the declaration instead of spelling it: name the class (an unquoted annotation, or the class object passed or compared), import the module and pass it or its `__name__`, replace a comparison of member spellings with the member class or a method the family declares, write a lookup by a member's spelling (`F.member_named('x')`, the spelling explicit or derived by the rule the repository declares in `derived-spellings`) as the member class, and write a string in a position a declaration types as an enum as the member it equals, `E.MEMBER` (rewritten when every base up to `StrEnum` keeps the member answering as its string); keep the spelling only in the family's boundary decoder.", operations=(UnquoteResolvedTypeNamesOperation, ReferenceImportedModuleOperation, ReferenceClassNameOperation, ReferenceEnumMemberOperation, ReferenceLookedUpMemberOperation, ReferenceMemberSpellingOperation))
     finding_spec = restated.spec(PatternId.RESTATED_IDENTITY, 'A string restates a declared identity', 'the declared class, module, family member or enum member referenced directly instead of spelled', "a string literal equal to a class name, a scanned module's dotted name or a family member's distinct class keyword or constant, in a type, comparison, match, argument, return or importer position; or a string equal to a member's value of the enum a declaration types its position as (an annotated assignment or field, through `ClassVar`/`Final`, a parameter default, a return in a function declared `-> E`, or a comparison or match against a parameter declared `E` that its function never rebinds)", (CapabilityTag.NOMINAL_IDENTITY,), (ObservationTag.SEMANTIC_STRING_LITERAL,))
     compact_shared_group_context_builder = staticmethod(DeclaredIdentities.from_projection_groups)
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: DeclaredIdentities, config: DetectorConfig) -> list[RefactorFinding]:
         site_modules = projections_by_family[IdentitySpellingFamily]
-        decl_modules = DeclaredIdentityFamily.modules_in(projections_by_family)
+        decl_modules = InstalledDeclaredIdentityFamily.modules_in(projections_by_family)
         if ScanCache.active() is not None:
             if (base := (slot := _base_restated_identity_slot())[0]) is not None:
                 base_decl_by_path = base.decl_by_path

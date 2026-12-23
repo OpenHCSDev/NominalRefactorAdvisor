@@ -156,7 +156,6 @@ def overriding_declarations(answered: AnsweredMethod, method_name: str) -> tuple
     class_index = answered.snapshot.required_class_family_index
     return tuple(((desc_cls.file_path, override_fn) for desc_sym in sorted(answered.descendants) if (desc_cls := class_index.class_for(desc_sym)) is not None if (override_fn := _method_in_class_body(desc_cls.node, method_name)) is not None))
 
-
 def _collect_call_keyword_replacements(file_path: str, geometry: SourceTextGeometry, call: ast.Call, qualname: str, parameter_name: str, new_name: str, out: dict[str, list[SourceTextSpanReplacement]]) -> None:
     if (keywords := CallKeywords.of(call.keywords)).splats:
         raise NeedsInput(f'{file_path}:{call.lineno} passes `**` keyword splat to `{qualname}`; prove keys do not include {parameter_name!r} before renaming', NeededInput.PROOF)

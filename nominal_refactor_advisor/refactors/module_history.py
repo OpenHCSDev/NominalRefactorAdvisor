@@ -1,6 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from nominal_refactor_advisor.codemod_composed_imports import ModuleTree
 import ast
 import tomllib
 from abc import ABC, abstractmethod
@@ -90,8 +88,13 @@ class _HistoryImportBoundary(ModuleNameRedirect):
                             if alias.name == '*': raise ValueError('Historical star imports need an explicit import-order proof')
                             if not self.requires_original_binding(alias.name): continue
                             if not self.has_original_binding(alias.name, source_names, context): raise ValueError(f'Historical import {source_name}.{alias.name} has no recorded provider binding')
-_HistoryModuleRedirect = declare_record('_HistoryModuleRedirect', _bases=(_HistoryImportBoundary, WholeModuleNameRedirect), namespace={'requires_original_binding': lambda self, name: True})
-_CallerManifestScope = declare_member('_CallerManifestScope', _annotations={'caller_root': 'str'}, caller_modules=lambda self, context: tuple((module for module in context.execution_snapshot().parsed_modules if Path(module.file_path).is_relative_to(Path(self.caller_root)))), project_manifests=lambda self, context: tuple((path for path in project_manifests_governing((module.file_path for module in self.caller_modules(context))) if path.is_relative_to(Path(self.caller_root)))))
+@dataclass(frozen=True)
+class _HistoryModuleRedirect(_HistoryImportBoundary, WholeModuleNameRedirect):
+    def requires_original_binding(self, name): return True
+class _CallerManifestScope:
+    caller_root: str
+    def caller_modules(self, context): return tuple((module for module in context.execution_snapshot().parsed_modules if Path(module.file_path).is_relative_to(Path(self.caller_root))))
+    def project_manifests(self, context): return tuple((path for path in project_manifests_governing((module.file_path for module in self.caller_modules(context))) if path.is_relative_to(Path(self.caller_root))))
 
 @dataclass(frozen=True, kw_only=True)
 class _EntryPointGroupStrings(_CallerManifestScope, _ModuleIdentityStrings):
@@ -119,7 +122,20 @@ class _DeclaredEntryPointGroup:
                         case _: continue
                     declarations.append(cls(node.name, value, (annotation, *(ast.dump(part) for part in (*node.bases, *node.keywords, *node.decorator_list, *(part for part in node.body if part is not statement))))))
         return tuple(declarations)
-_RecordedImportCutover = declare_record('_RecordedImportCutover', [('before', 'ParsedModule')], _bases=(ABC,), namespace={'provider_modules': property(abstractmethod(lambda self: None)), 'destination_module_names': property(abstractmethod(lambda self: None)), 'redirect': property(abstractmethod(lambda self: None)), 'consumer_edits': lambda self, context, providers: self.redirect.consumer_edits(context, excluded_paths=providers), 'entry_point_groups': lambda self, caller_root: ()})
+@dataclass(frozen=True)
+class _RecordedImportCutover(ABC):
+    before: ParsedModule
+    @property
+    @abstractmethod
+    def provider_modules(self): return None
+    @property
+    @abstractmethod
+    def destination_module_names(self): return None
+    @property
+    @abstractmethod
+    def redirect(self): return None
+    def consumer_edits(self, context, providers): return self.redirect.consumer_edits(context, excluded_paths=providers)
+    def entry_point_groups(self, caller_root): return ()
 
 @dataclass(frozen=True)
 class _RecordedModuleMove(_RecordedImportCutover):
@@ -209,7 +225,11 @@ class GitModuleSource(CodemodPayloadRecord):
     @sheddable_lru_cache(maxsize=128)
     def binding_table(self) -> ModuleSymbolTable: return ModuleSymbolTable.from_parsed_module(self.parsed_module())
     def import_root_relative(self) -> Path: return (revision := _GitPythonRevision(Repository(Path(self.repository)), self.revision)).identity(self.path).declared_import_root.relative_to(revision.root)
-RecordedGitModuleMove = declare_record('RecordedGitModuleMove', [('before', 'GitModuleSource'), ('after', 'GitModuleSource')], _bases=(CodemodPayloadRecord,), namespace={'recorded_move': lambda self: _RecordedModuleMove(self.before.parsed_module(), self.after.parsed_module())})
+@dataclass(frozen=True)
+class RecordedGitModuleMove(CodemodPayloadRecord):
+    before: GitModuleSource
+    after: GitModuleSource
+    def recorded_move(self): return _RecordedModuleMove(self.before.parsed_module(), self.after.parsed_module())
 
 @dataclass(frozen=True, kw_only=True)
 class ReconcileGitModuleImportsOperation(RecordedModuleImportsOperation):
@@ -254,8 +274,20 @@ class RecordedGitDeclarationMove(CodemodPayloadRecord):
     after: GitDeclarationSource
     def __post_init__(self) -> None:
         if self.before.name != self.after.name: raise ValueError('Recorded import cutovers require the same declaration name')
-RecordedGitBindingCutover = declare_record('RecordedGitBindingCutover', [('before', 'GitModuleSource'), ('after', 'GitModuleSource'), ('name', 'str')])
-_RecordedBindingCutover = declare_record('_RecordedBindingCutover', [('declarations', 'tuple[RecordedGitBindingCutover, ...]')], _bases=(_RecordedImportCutover,), namespace={'provider_modules': cached_property(lambda self: (self.before, *(move.after.parsed_module() for move in self.declarations))), 'destination_module_names': property(lambda self: frozenset((module.module_name for module in self.provider_modules[1:]))), 'redirect': cached_property(lambda self: _HistoryImportBoundary(source_path=self.before.file_path, destinations={move.name: module.file_path for move, module in zip(self.declarations, self.provider_modules[1:], strict=True)}))})
+@dataclass(frozen=True)
+class RecordedGitBindingCutover:
+    before: GitModuleSource
+    after: GitModuleSource
+    name: str
+@dataclass(frozen=True)
+class _RecordedBindingCutover(_RecordedImportCutover):
+    declarations: tuple[RecordedGitBindingCutover, ...]
+    @cached_property
+    def provider_modules(self): return (self.before, *(move.after.parsed_module() for move in self.declarations))
+    @property
+    def destination_module_names(self): return frozenset((module.module_name for module in self.provider_modules[1:]))
+    @cached_property
+    def redirect(self): return _HistoryImportBoundary(source_path=self.before.file_path, destinations={move.name: module.file_path for move, module in zip(self.declarations, self.provider_modules[1:], strict=True)})
 
 @dataclass(frozen=True, kw_only=True)
 class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
@@ -278,24 +310,14 @@ class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
                 if module.module_name in old_names: raise ValueError('Recorded declaration cutovers overlap old and new namespaces')
                 if destinations.setdefault(module.module_name, (identity := (module.file_path, module.source))) != identity:
                     raise ValueError('Recorded declaration destinations have ambiguous package identities or revisions')
-_DirectGitBindingImportsOperation = declare_record('_DirectGitBindingImportsOperation', [('moves', 'tuple[RecordedGitDeclarationMove | RecordedGitReexportMove, ...]')], _bases=(RecordedBindingImportsOperation,), kw_only=True, namespace={'binding_cutovers': lambda self: tuple((RecordedGitBindingCutover(move.before.module, move.after.module, move.before.name) for move in self.moves))})
+@dataclass(frozen=True, kw_only=True)
+class _DirectGitBindingImportsOperation(RecordedBindingImportsOperation):
+    moves: tuple[RecordedGitDeclarationMove | RecordedGitReexportMove, ...]
+    def binding_cutovers(self): return tuple((RecordedGitBindingCutover(move.before.module, move.after.module, move.before.name) for move in self.moves))
 
-def discover_historical_declaration_moves(snapshot: CodemodSourceSnapshot, *, repository: Path, before_revision: str, after_revision: str='HEAD') -> tuple[RecordedGitDeclarationMove, ...]:
-    repo_root = repository.resolve()
-    repo = Repository(repo_root)
-    before_tree = _GitPythonRevision(repo, before_revision)
-    after_tree = _GitPythonRevision(repo, after_revision)
-    current_tree = ModuleTree(snapshot.parsed_modules)
-    if not (unresolved_pairs := {(item.module, item.name) for parsed in snapshot.parsed_modules for item in current_tree.unresolved(parsed)}): return ()
-    current_owners: dict[str, list[str]] = {}
-    for parsed in snapshot.parsed_modules:
-        module_path = parsed.path.resolve()
-        try: rel_path = module_path.relative_to(repo_root).as_posix()
-        except ValueError: continue
-        if after_tree.module_path_for_import_name(parsed.module_name) != rel_path: continue
-        for declared_name in ModuleSymbolTable.from_parsed_module(parsed).declared_names: current_owners.setdefault(declared_name, []).append(rel_path)
-    return tuple((RecordedGitDeclarationMove(before=GitDeclarationSource(module=before_module, name=name), after=GitDeclarationSource(module=after_module, name=name)) for old_module_name, name in sorted(unresolved_pairs) if len((owners := current_owners.get(name, ()))) == 1 if (before_path := before_tree.module_path_for_import_name(old_module_name)) is not None if before_path != owners[0] if name in (before_module := GitModuleSource(repository=str(repo_root), revision=before_revision, path=before_path)).binding_table().declared_names if name in (after_module := GitModuleSource(repository=str(repo_root), revision=after_revision, path=owners[0])).binding_table().declared_names))
-ReconcileGitDeclarationImportsOperation = declare_record('ReconcileGitDeclarationImportsOperation', [('moves', 'tuple[RecordedGitDeclarationMove, ...]')], _bases=(_DirectGitBindingImportsOperation,), kw_only=True, namespace={'from_unresolved_imports': classmethod(lambda cls, snapshot, *, caller_root, repository, before_revision, after_revision='HEAD': cls(caller_root=caller_root, moves=discover_historical_declaration_moves(snapshot, repository=repository, before_revision=before_revision, after_revision=after_revision)))})
+@dataclass(frozen=True, kw_only=True)
+class ReconcileGitDeclarationImportsOperation(_DirectGitBindingImportsOperation):
+    moves: tuple[RecordedGitDeclarationMove, ...]
 
 @dataclass(frozen=True)
 class GitReexportSource(CodemodPayloadRecord):
@@ -331,4 +353,6 @@ class RecordedGitReexportMove(CodemodPayloadRecord):
     after: GitDeclarationSource
     def __post_init__(self) -> None:
         if self.before.name != self.after.name: raise ValueError('Recorded import cutovers require the same binding name')
-ReconcileGitReexportImportsOperation = declare_record('ReconcileGitReexportImportsOperation', [('moves', 'tuple[RecordedGitReexportMove, ...]')], _bases=(_DirectGitBindingImportsOperation,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class ReconcileGitReexportImportsOperation(_DirectGitBindingImportsOperation):
+    moves: tuple[RecordedGitReexportMove, ...]

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import copy
 import re
@@ -27,13 +26,12 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment, DeclarationModuleBindingTransfer
 from nominal_refactor_advisor.descent import Descent, FamilyRoot, Mirror
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, ImportFromModuleName, LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.registry_identity import REGISTRY_ATTRIBUTE_NAME, mro_registry_value
 from nominal_refactor_advisor.type_keyed_behavior import TypeKeyedBehaviorProjectionComponent, TypeKeyedBehaviorProjectionComponentBuilder
 from nominal_refactor_advisor.value_expression import CompactValueExpression
-
 
 @dataclass(frozen=True)
 class _TypeKeyedBehaviorMethodDescent:
@@ -115,7 +113,10 @@ class _ProjectionLookupSequence:
         return None if (behavior_method_name := (None if not (isinstance(result, ast.Return) and isinstance(result.value, ast.Call) and isinstance(result.value.func, ast.Attribute) and isinstance(result.value.func.value, ast.Name) and (result.value.func.value.id == projection_name) and (len(result.value.args) == 1) and (not result.value.keywords) and (ast.dump(result.value.args[0], include_attributes=False) == ast.dump(subject, include_attributes=False))) else result.value.func.attr)) not in behavior_method_names else cls(subject=subject, behavior_method_name=behavior_method_name, statements=cast(tuple[ast.stmt, ast.stmt, ast.stmt], statement_tuple))
     @property
     def direct_call_source(self) -> str: return ast.unparse(ast.Call(func=ast.Attribute(value=copy.deepcopy(self.subject), attr=self.behavior_method_name, ctx=ast.Load()), args=[], keywords=[]))
-_TypeKeyedBehaviorFacade = declare_record('_TypeKeyedBehaviorFacade', [('facade_method_name', 'str'), ('behavior_method_name', 'str')])
+@dataclass(frozen=True)
+class _TypeKeyedBehaviorFacade:
+    facade_method_name: str
+    behavior_method_name: str
 
 @dataclass(frozen=True)
 class _TypeKeyedBehaviorSourceDerivation:
@@ -197,12 +198,11 @@ class _TypeKeyedBehaviorSourceDerivation:
             target_class = family_index.class_for(binding.target_class.symbol)
             if projection_class is None or target_class is None: raise ValueError('type-keyed behavior binding lost a class declaration')
             methods_by_name = {statement.name: statement for statement in projection_class.node.body if isinstance(statement, ast.FunctionDef)}
-            if (collisions := sorted_tuple(frozenset((statement.name for statement in FunctionDefinition.within(target_class.node.body))).intersection(self.component.behavior_method_names))):
+            if (collisions := sorted_tuple(frozenset((statement.name for statement in ast_within(target_class.node.body, FunctionDefinition))).intersection(self.component.behavior_method_names))):
                 raise ValueError(f'target {target_class.simple_name!r} already owns methods {collisions!r}')
             if len((member_sources := tuple((_TypeKeyedBehaviorMethodDescent(projection_method=methods_by_name[method_name], target_class=target_class, source_module=parsed_modules[projection_class.file_path], target_module=parsed_modules[target_class.file_path], class_family_index=family_index, projection_class=projection_class).transformed_source() for method_name in self.component.behavior_method_names if method_name in methods_by_name)))) != len(self.component.behavior_method_names):
                 raise ValueError(f'projection leaf {projection_class.simple_name!r} lost behavior methods')
-            insertion_point = ClassBodySourceAuthority(node=target_class.node, source=self.snapshot.sources_by_file_path[target_class.file_path])
-            replacements_by_path[target_class.file_path].append(insertion_point.member_insertion_replacement(member_sources))
+            replacements_by_path[target_class.file_path].append(ClassBodySourceAuthority(node=target_class.node, source=self.snapshot.sources_by_file_path[target_class.file_path]).member_insertion_replacement(member_sources))
         _spans_by_path: dict[str, list[SourceTextSpan]] = defaultdict(list)
         facade_names = {facade.facade_method_name: facade.behavior_method_name for facade in self.facades}
         for _module in self.snapshot.parsed_modules:
@@ -218,7 +218,7 @@ class _TypeKeyedBehaviorSourceDerivation:
                 replacements_by_path[_module.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=_span.start_offset, end_offset=_span.end_offset, replacement_source=ast.unparse(replacement_call)))
             _replacements = replacements_by_path[_module.file_path]
             _spans_2 = _spans_by_path[_module.file_path]
-            for function in FunctionDefinition.within(ast.walk(_module.module)):
+            for function in ast_within(ast.walk(_module.module), FunctionDefinition):
                 if self._offsets_within_any(_geometry_2.required_node_offsets(function), deleted_spans): continue
                 body = function.body
                 for index in range(len(body) - 2):

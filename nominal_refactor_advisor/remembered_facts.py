@@ -1,10 +1,10 @@
 from __future__ import annotations
+from dataclasses import dataclass
 import ast
 import re
 from collections.abc import Iterable, Mapping
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _ConstantValueAdapter
@@ -17,9 +17,28 @@ KEY_CALL = re.compile('key|digest|encode|hash|fingerprint', re.IGNORECASE)
 DIAGNOSTIC_CALL = re.compile('^(print|pprint|pformat|dumps?|format|write|writelines|log|debug|info|warning|warn|error|exception|critical)$', re.IGNORECASE)
 'Calls that serialize or emit diagnostic/provenance output rather than keys.'
 
-HandBumpedRevision = declare_record('HandBumpedRevision', [('site', 'TextSite'), ('name', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.HAND_BUMPED_REVISION, 'detector_id': 'hand_bumped_revision', 'title': 'Diff writes a revision someone must remember to bump', 'why': 'A revision typed beside the code it describes changes only when someone remembers: the code changes, the number does not, and every entry it keys is served stale (Paper1 Cor 4.10).', 'capability_gap': "derive the revision from what it describes: the producer's source digest", 'summary': property(lambda self: f'`{self.site.text}`: `{self.name}` is a number someone bumps by hand when the code it describes changes. Key by a digest of that code instead.')})
-LibraryVersionInKey = declare_record('LibraryVersionInKey', [('site', 'TextSite'), ('library', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.LIBRARY_VERSION_IN_KEY, 'detector_id': 'library_version_in_key', 'title': "Diff writes a library's version into a value", 'why': 'The lock file owns which version of each library is installed; a key that lists `torch.__version__` restates one of them and forgets the rest (Paper1 Thm 4.7).', 'capability_gap': "key by the lock file's digest, which covers every dependency", 'summary': property(lambda self: f'`{self.site.text}` writes `{self.library}.__version__` into a value. The lock file owns installed versions; key by its digest instead of listing libraries.')})
-
+@dataclass(frozen=True)
+class HandBumpedRevision(TextSiteFinding):
+    site: TextSite
+    name: str
+    pattern_id = PatternId.HAND_BUMPED_REVISION
+    detector_id = 'hand_bumped_revision'
+    title = 'Diff writes a revision someone must remember to bump'
+    why = 'A revision typed beside the code it describes changes only when someone remembers: the code changes, the number does not, and every entry it keys is served stale (Paper1 Cor 4.10).'
+    capability_gap = "derive the revision from what it describes: the producer's source digest"
+    @property
+    def summary(self): return f'`{self.site.text}`: `{self.name}` is a number someone bumps by hand when the code it describes changes. Key by a digest of that code instead.'
+@dataclass(frozen=True)
+class LibraryVersionInKey(TextSiteFinding):
+    site: TextSite
+    library: str
+    pattern_id = PatternId.LIBRARY_VERSION_IN_KEY
+    detector_id = 'library_version_in_key'
+    title = "Diff writes a library's version into a value"
+    why = 'The lock file owns which version of each library is installed; a key that lists `torch.__version__` restates one of them and forgets the rest (Paper1 Thm 4.7).'
+    capability_gap = "key by the lock file's digest, which covers every dependency"
+    @property
+    def summary(self): return f'`{self.site.text}` writes `{self.library}.__version__` into a value. The lock file owns installed versions; key by its digest instead of listing libraries.'
 
 def _collect_remembered_fact_sites(path: str, module: ParsedModule) -> tuple[list[tuple[TextSite, str]], list[tuple[TextSite, str]]]:
     lines = module.source.splitlines()
@@ -92,8 +111,7 @@ def _collect_remembered_fact_sites(path: str, module: ParsedModule) -> tuple[lis
             case ast.JoinedStr() | ast.Compare():
                 scan_read(node)
             case ast.Call():
-                callee = ExpressionReference.decoded(node.func).terminal_name or ''
-                if KEY_CALL.search(callee):
+                if KEY_CALL.search((callee := (ExpressionReference.decoded(node.func).terminal_name or ''))):
                     scan(node.func)
                     prev = local_target
                     local_target = ''
@@ -121,7 +139,6 @@ def _collect_remembered_fact_sites(path: str, module: ParsedModule) -> tuple[lis
 
     scan(module.module)
     return (revisions, versions)
-
 
 def remembered_facts_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str]) -> tuple[DiffGateFinding, ...]:
     base_lines = {path: frozenset(line.strip() for line in source.splitlines()) for path, source in base_sources.items()}

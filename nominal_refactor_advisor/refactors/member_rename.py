@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import importlib.util
 import enum
@@ -31,10 +30,19 @@ from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites
 from nominal_refactor_advisor.stored_records import StoredRecords
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 _Declaration = ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign | ast.Assign
-_CLASS_SCOPES = NestedScope.members
+_CLASS_SCOPES = NestedScope.__args__
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-FieldPassingCall = declare_record('FieldPassingCall', [('source', 'ReadSource'), ('call', 'ast.Call'), ('where', 'str')], namespace={'geometry': cached_property(lambda self: SourceTextGeometry(self.source.parsed_module.source)), 'positional_fields': AliasProperty[list[ast.expr]]('call.args')})
-FieldReplacingCall = declare_member('FieldReplacingCall', (FieldPassingCall,), positional_fields=property(lambda self: self.call.args[1:]))
+@dataclass(frozen=True)
+class FieldPassingCall:
+    source: ReadSource
+    call: ast.Call
+    where: str
+    @cached_property
+    def geometry(self): return SourceTextGeometry(self.source.parsed_module.source)
+    positional_fields = AliasProperty[list[ast.expr]]('call.args')
+class FieldReplacingCall(FieldPassingCall):
+    @property
+    def positional_fields(self): return self.call.args[1:]
 
 @dataclass(frozen=True)
 class FamilyMember(NamedFamilyMember, ABC):

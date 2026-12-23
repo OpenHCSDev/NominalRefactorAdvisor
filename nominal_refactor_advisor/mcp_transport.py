@@ -1,6 +1,5 @@
 from __future__ import annotations
 from collections.abc import Mapping
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import json
 from dataclasses import dataclass
 from typing import IO, ClassVar
@@ -20,20 +19,16 @@ class _JsonValueAdapter(ForeignValueAdapter):
     def as_str_tuple(self, key: str) -> tuple[str, ...]: raise ValueError(f'Parameter {key!r} must be a string or list of strings')
     def as_mapping(self, label: str) -> Mapping[str, object]: raise ValueError(f'{label} must be an object')
     def as_optional_mapping(self, label: str) -> Mapping[str, object]: return self.as_mapping(label)
-    def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]: raise ValueError(f'Parameter {key!r} must be a list of objects')
     def as_rpc_id(self) -> JsonRpcId: raise ValueError("JSON-RPC 'id' must be string, integer, or null")
-_UnsupportedJsonAdapter = declare_record('_UnsupportedJsonAdapter', _bases=(_JsonValueAdapter,), namespace={'adapts': object})
-_RpcIdJsonAdapter = declare_record('_RpcIdJsonAdapter', [('value', 'JsonRpcId')], _bases=(_JsonValueAdapter,), namespace={'as_rpc_id': lambda self: self.value})
-_NoneJsonAdapter = declare_record('_NoneJsonAdapter', [('value', 'None')], _bases=(_RpcIdJsonAdapter,), namespace={'adapts': type(None), 'as_optional_str': lambda self, key, default='': default, 'as_optional_bool': lambda self, key, default=False: default, 'as_optional_int': lambda self, key: None, 'as_optional_float': lambda self, key: None, 'as_str_tuple': lambda self, key: (), 'as_optional_mapping': lambda self, label: {}, 'as_mapping_tuple': lambda self, key: ()})
-_StrJsonAdapter = declare_record('_StrJsonAdapter', [('value', 'str')], _bases=(_RpcIdJsonAdapter,), namespace={'adapts': str, 'as_optional_str': lambda self, key, default='': self.value, 'as_str_tuple': lambda self, key: (stripped,) if (stripped := self.value.strip()) else ()})
-_BoolJsonAdapter = declare_record('_BoolJsonAdapter', [('value', 'bool')], _bases=(_JsonValueAdapter,), namespace={'adapts': bool, 'as_optional_bool': lambda self, key, default=False: self.value})
-_IntJsonAdapter = declare_record('_IntJsonAdapter', [('value', 'int')], _bases=(_RpcIdJsonAdapter,), namespace={'adapts': int, 'as_optional_int': lambda self, key: self.value, 'as_optional_float': lambda self, key: float(self.value)})
-_FloatJsonAdapter = declare_record('_FloatJsonAdapter', [('value', 'float')], _bases=(_JsonValueAdapter,), namespace={'adapts': float, 'as_optional_float': lambda self, key: self.value})
-_IterableJsonAdapter = declare_record('_IterableJsonAdapter', [('value', 'Sequence[object]')], _bases=(_JsonValueAdapter,), namespace={'as_str_tuple': lambda self, key: tuple((text for item in self.value if (text := _JsonValueAdapter.decode(item).as_optional_str(f'{key}[]').strip()))), 'as_mapping_tuple': lambda self, key: tuple((_JsonValueAdapter.decode(item).as_mapping(f'{key}[{idx}]') for idx, item in enumerate(self.value)))})
-_ListJsonAdapter = declare_record('_ListJsonAdapter', _bases=(_IterableJsonAdapter,), namespace={'adapts': list})
-_TupleJsonAdapter = declare_record('_TupleJsonAdapter', _bases=(_IterableJsonAdapter,), namespace={'adapts': tuple})
-_DictJsonAdapter = declare_record('_DictJsonAdapter', [('value', 'dict[str, object]')], _bases=(_JsonValueAdapter,), namespace={'adapts': dict, 'as_mapping': lambda self, label: self.value})
-_RpcRequest = declare_record('_RpcRequest', [('id', 'JsonRpcId'), ('has_id', 'bool'), ('method', 'str'), ('params', 'Mapping[str, object]')])
+@dataclass(frozen=True)
+class _UnsupportedJsonAdapter(_JsonValueAdapter):
+    adapts = object
+@dataclass(frozen=True)
+class _RpcRequest:
+    id: JsonRpcId
+    has_id: bool
+    method: str
+    params: Mapping[str, object]
 
 def _optional_str(params: Mapping[str, object], key: str, default: str='') -> str: return _JsonValueAdapter.decode(params.get(key)).as_optional_str(key, default)
 

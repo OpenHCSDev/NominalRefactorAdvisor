@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import os
 import re
 from abc import abstractmethod
@@ -47,10 +46,17 @@ class SourceRewriteTarget(SourceTargetIdentity[str | None], CodemodPayloadRecord
     def of(self, snapshot, cls):
         NeedsInput.fail_if(self.file_path is None or self.qualname is None, 'a moved class needs its module and name', NeededInput.OPERATION)
         return cls.of_roots(snapshot, self.file_path, (self.qualname,))
-SourcePathPayloadValueCodec = declare_member('SourcePathPayloadValueCodec', (RequiredStringPayloadValueCodec,), nested_records=lambda self, value: (SourceRewriteTarget(file_path=cast(str, self.serialize(value))),))
-SourceRewriteReferences = declare_record('SourceRewriteReferences', _bases=(CodemodPayloadRecord,), namespace={'referenced_source_targets': lambda self: self.records_of_type(SourceRewriteTarget)})
-SourceRewriteTargetPreflightDetail = declare_record('SourceRewriteTargetPreflightDetail', [('target', 'SourceRewriteTarget')], _bases=(CodemodPayloadRecord,))
-SourceRewriteTargetReference = declare_record('SourceRewriteTargetReference', [('target', 'SourceRewriteTarget', codemod_payload_field(FlattenedPayloadRecordValueCodec(SourceRewriteTarget), default_factory=SourceRewriteTarget))], _bases=(SourceRewriteReferences,), kw_only=True)
+class SourcePathPayloadValueCodec(RequiredStringPayloadValueCodec):
+    def nested_records(self, value): return (SourceRewriteTarget(file_path=cast(str, self.serialize(value))),)
+@dataclass(frozen=True)
+class SourceRewriteReferences(CodemodPayloadRecord):
+    def referenced_source_targets(self): return self.records_of_type(SourceRewriteTarget)
+@dataclass(frozen=True)
+class SourceRewriteTargetPreflightDetail(CodemodPayloadRecord):
+    target: SourceRewriteTarget
+@dataclass(frozen=True, kw_only=True)
+class SourceRewriteTargetReference(SourceRewriteReferences):
+    target: SourceRewriteTarget = codemod_payload_field(FlattenedPayloadRecordValueCodec(SourceRewriteTarget), default_factory=SourceRewriteTarget)
 
 @dataclass(frozen=True, kw_only=True)
 class SourceRewritePlanItem(SourceRewriteTargetReference):
@@ -59,7 +65,12 @@ class SourceRewritePlanItem(SourceRewriteTargetReference):
     @classmethod
     @abstractmethod
     def operation_key(cls) -> str: raise NotImplementedError
-CodemodTargetSelection = declare_record('CodemodTargetSelection', [('target_ids', 'tuple[str, ...]')], namespace={'is_empty': property(lambda self: not self.target_ids), 'digests': lambda self, source_index: tuple((source_index.target_by_id[target_id] for target_id in self.target_ids))})
+@dataclass(frozen=True)
+class CodemodTargetSelection:
+    target_ids: tuple[str, ...]
+    @property
+    def is_empty(self): return not self.target_ids
+    def digests(self, source_index): return tuple((source_index.target_by_id[target_id] for target_id in self.target_ids))
 
 @dataclass(frozen=True)
 class SelectionCountExpectation(CodemodPayloadRecord):
@@ -98,7 +109,10 @@ class SelectionCountPayloadValueCodec(PayloadValueCodec[SelectionCountExpectatio
     def serialize(self, value: object) -> JsonValue:
         if not isinstance(value, SelectionCountExpectation): raise TypeError('selection-count payload codec requires SelectionCountExpectation')
         return None if value.is_empty else json_report_object(value)
-DeclaredCallSelection = declare_record('DeclaredCallSelection', [('callee', 'SourceRewriteTarget', codemod_payload_field(PayloadRecordValueCodec(SourceRewriteTarget))), ('selection_count', 'SelectionCountExpectation', codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation))], kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class DeclaredCallSelection:
+    callee: SourceRewriteTarget = codemod_payload_field(PayloadRecordValueCodec(SourceRewriteTarget))
+    selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
 
 @dataclass(frozen=True)
 class RegexPatternSet:
@@ -108,4 +122,11 @@ class RegexPatternSet:
         try: return cls(tuple((re.compile(pattern) for pattern in patterns)))
         except re.error as error: raise ValueError(f'Invalid selector regex pattern: {error}') from error
     def matches(self, value: str) -> bool: return True if not self.patterns else any((pattern.search(value) is not None for pattern in self.patterns))
-CallSiteDigest = declare_record('CallSiteDigest', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('enclosing_target_id', 'str | None', None)], namespace={'source_location': property(lambda self: SourceLocation(self.file_path, self.line, self.symbol))})
+@dataclass(frozen=True)
+class CallSiteDigest:
+    file_path: str
+    line: int
+    symbol: str
+    enclosing_target_id: str | None = None
+    @property
+    def source_location(self): return SourceLocation(self.file_path, self.line, self.symbol)

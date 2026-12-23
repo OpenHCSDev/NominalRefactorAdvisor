@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
 import builtins
@@ -23,7 +22,7 @@ from nominal_refactor_advisor.class_overlap import BASES_READ_AT_CREATION
 from nominal_refactor_advisor.declared_receivers import TYPED_DECODE_METHODS
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.expression_span import ReceiverSpan
-from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition, NestedScope
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition, NestedScope, ast_within
 from nominal_refactor_advisor.probe_owner import InferredReceiverType
 from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
 from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof, MroWalk, declared_names, installed_class_node
@@ -55,7 +54,7 @@ from nominal_refactor_advisor.read_sources import EmbeddedSources, ModuleSource,
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.owner_candidates import ComposeExistingOwner, ExistingClassOwner, HoistingMixinOwner, ModuleImportGraph, NewMixinOwner, OwnerCandidate, PickedOwner
 from nominal_refactor_advisor.refactors.module_move import ImportedNameOwner, RelocateSymbolsToModuleOperation, RelocateSymbolsToNewModuleOperation
-from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelSymbolMoveSelection
+from nominal_refactor_advisor.codemod_module_declarations import WholeModuleSymbolMoveSelection
 from nominal_refactor_advisor.declaration_dependencies import DeclarationDependencyProjection
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_match import as_ast, has_future_annotations as _has_future_annotations
@@ -109,7 +108,12 @@ def _composing_breaks_dataclass_default_order(snapshot: CodemodSourceSnapshot, c
         if _dataclass_mro_breaks_default_order(snapshot, desc_mro, composer, moved_set): return True
     return False
 
-DeclaredIntermediateBaseMixin = declare_record('DeclaredIntermediateBaseMixin', [('base_name', 'str'), ('docstring', 'str'), ('creation_keywords', 'tuple[str, ...]')], namespace={'class_header_lines': lambda self, parent_spelling, indent: (f"class {self.base_name}({parent_spelling}{''.join((f', {keyword}=None' for keyword in self.creation_keywords))}):", f'{indent}"""{self.docstring}"""')})
+@dataclass(frozen=True)
+class DeclaredIntermediateBaseMixin:
+    base_name: str
+    docstring: str
+    creation_keywords: tuple[str, ...]
+    def class_header_lines(self, parent_spelling, indent): return (f"class {self.base_name}({parent_spelling}{''.join((f', {keyword}=None' for keyword in self.creation_keywords))}):", f'{indent}"""{self.docstring}"""')
 
 @dataclass(frozen=True, kw_only=True)
 class OverlapClass(ResolvedClassTarget):
@@ -280,7 +284,9 @@ class SharedOption(DataclassOptionRole):
         value, = values
         return value
 
-OwnLayoutOption = declare_member('OwnLayoutOption', (DataclassOptionRole,), base_serves=lambda self, base_value, composer_value: True, mixin_value=lambda self, name, values: DATACLASS_OPTION_DEFAULTS[name])
+class OwnLayoutOption(DataclassOptionRole):
+    def base_serves(self, base_value, composer_value): return True
+    def mixin_value(self, name, values): return DATACLASS_OPTION_DEFAULTS[name]
 DATACLASS_OPTION_DEFAULTS: dict[str, str] = {name: repr(parameter.default) for name, parameter in inspect.signature(dataclass).parameters.items() if parameter.kind is parameter.KEYWORD_ONLY}
 """Each `dataclass` option with the value its own signature gives an unwritten one."""
 DATACLASS_OPTION_ROLES: dict[str, DataclassOptionRole] = {name: {'frozen': SharedOption(), 'kw_only': OwnLayoutOption(), 'slots': OwnLayoutOption(), 'weakref_slot': OwnLayoutOption()}.get(name, GeneratedMethodOption()) for name in DATACLASS_OPTION_DEFAULTS}
@@ -334,7 +340,7 @@ class RestatedDeclarations:
         returns: list[ast.Return] = []
         pending: list[ast.AST] = list(function.body)
         while pending:
-            if isinstance((current := pending.pop()), NestedScope.members): continue
+            if isinstance((current := pending.pop()), NestedScope.__args__): continue
             if isinstance(current, ast.Return): returns.append(current)
             pending.extend(ast.iter_child_nodes(current))
         return returns
@@ -394,7 +400,21 @@ class KeptDocumentation:
     def dropped(self) -> tuple[str, ...]: return tuple((f'{copy.qualname}.{name}' for name in self.names for copy in self.copies if (text := copy.documentation(name)) is not None and text != self.kept(name)))
     def rationale(self, rationale: str) -> str: return ' '.join((rationale, *(f'Drops the docstring of `{qualname}`, which the kept copy does not carry.' for qualname in self.dropped)))
 
-ClassReferenceSite = declare_record('ClassReferenceSite', [('source', 'ReadSource'), ('node', 'ast.expr'), ('parent', 'ast.AST | None'), ('role', 'ClassReferenceRole'), ('is_annotation', 'bool'), ('is_base', 'bool'), ('symbol', 'str'), ('tested_subclass', 'str | None')], namespace={'file_path': AliasProperty[str]('source.file_path'), 'location': property(lambda self: f'{self.file_path}:{self.source.line_of(self.node)}'), 'enclosing_statement': property(lambda self: self.source.parsed_module.syntax_index.enclosing_statement(self.node))})
+@dataclass(frozen=True)
+class ClassReferenceSite:
+    source: ReadSource
+    node: ast.expr
+    parent: ast.AST | None
+    role: ClassReferenceRole
+    is_annotation: bool
+    is_base: bool
+    symbol: str
+    tested_subclass: str | None
+    file_path = AliasProperty[str]('source.file_path')
+    @property
+    def location(self): return f'{self.file_path}:{self.source.line_of(self.node)}'
+    @property
+    def enclosing_statement(self): return self.source.parsed_module.syntax_index.enclosing_statement(self.node)
 
 @dataclass(frozen=True)
 class KeywordBinders:
@@ -1210,8 +1230,13 @@ class OwnerImport(ABC):
     @abstractmethod
     def edits(self) -> tuple[ModuleImportMutation, ...]: """The import edits to emit for this owner binding."""
 
-OwnerAlreadyBound = declare_record('OwnerAlreadyBound', _bases=(OwnerImport,), namespace={'edits': lambda self: ()})
-OwnerImportNeeded = declare_record('OwnerImportNeeded', [('mutation', 'ModuleImportMutation')], _bases=(OwnerImport,), namespace={'edits': lambda self: (self.mutation,)})
+@dataclass(frozen=True)
+class OwnerAlreadyBound(OwnerImport):
+    def edits(self): return ()
+@dataclass(frozen=True)
+class OwnerImportNeeded(OwnerImport):
+    mutation: ModuleImportMutation
+    def edits(self): return (self.mutation,)
 
 def owner_import(snapshot: CodemodSourceSnapshot, owner: OverlapClass, composer: OverlapClass, rationale: str) -> OwnerImport:
     if snapshot.class_reference_resolver_for_source_path(composer.file_path).symbol_for_reference(ast.Name(id=(name := owner.name), ctx=ast.Load())) == owner.symbol: return OwnerAlreadyBound()
@@ -1341,7 +1366,7 @@ class KeywordOnlyComposition:
         for symbol in dict.fromkeys((symbol for member in self.family for symbol in (member, *class_index.ancestor_symbols(member)) if class_index.class_for(symbol) is not None)):
             owner = OverlapClass.for_symbol(self.snapshot, symbol)
             module = self.snapshot.parsed_module_for_source_path(owner.file_path)
-            for method in FunctionDefinition.within(owner.node.body):
+            for method in ast_within(owner.node.body, FunctionDefinition):
                 if (digest := in_method(self.snapshot, module, method)) is not None:
                     raise NeedsInput(f"{owner.file_path}:{digest} digests `{owner.qualname}.{method.name}`'s serialization of the instance, whose field order the composition changes", NeededInput.SOURCE_CHANGE)
     def decorator_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
@@ -1456,7 +1481,7 @@ class ConstructionKeywording:
         return (*tuple((PositionalConstruction(site.source, site.parent, parameters) for site in ClassReferenceSites(self.snapshot, frozenset((self.target.symbol,))).sites if site.role is ClassReferenceRole.CONSTRUCTION and isinstance(site.parent, ast.Call) and site.parent.args)), *self.receiver_constructions(parameters))
     def receiver_constructions(self, parameters: tuple[str, ...]) -> tuple[PositionalConstruction, ...]:
         module_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.snapshot.parsed_module_for_source_path(self.target.file_path).module.body)
-        if not (calls := tuple((call for function in FunctionDefinition.within(self.target.node.body) for call in _receiver_class_calls(function, module_bound)))): return ()
+        if not (calls := tuple((call for function in ast_within(self.target.node.body, FunctionDefinition) for call in _receiver_class_calls(function, module_bound)))): return ()
         widest = max((len(call.args) for call in calls))
         for symbol in self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(self.target.symbol):
             NeedsInput.fail_if(proved_construction_parameters(self.snapshot, symbol)[:widest] != parameters[:widest], f'`{symbol}` takes other positional parameters than `{self.target.qualname}`, and its receiver may be one', NeededInput.PROOF)
@@ -1478,7 +1503,12 @@ def _receiver_class_calls(function: ast.FunctionDef | ast.AsyncFunctionDef, modu
         raise NeedsInput(f'line {function.lineno}: `{function.name}` rebinds {sorted(rebound)}, so its own-class calls are unproved', NeededInput.PROOF)
     return calls
 
-ComposeExistingClassOperation = declare_record('ComposeExistingClassOperation', [('owner', 'SourceRewriteTarget')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'composition': lambda self, snapshot: snapshot.retained_operation_derivation((self, ComposeExistingClassOperation.composition), lambda: ClassComposition.require(snapshot, self.owner, self.target)), 'source_edits_from_snapshot': lambda self, snapshot: (composition := self.composition(snapshot)).source_edits(self.rationale_text(f'Compose `{composition.owner.qualname}` instead of restating its body.')), 'current_source_authority_claims': lambda self, context: (ast_target_authority_claim_from_target(self.composition(context.execution_snapshot()).owner, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)})
+@dataclass(frozen=True, kw_only=True)
+class ComposeExistingClassOperation(RepositorySourceReprovedOperation):
+    owner: SourceRewriteTarget
+    def composition(self, snapshot): return snapshot.retained_operation_derivation((self, ComposeExistingClassOperation.composition), lambda: ClassComposition.require(snapshot, self.owner, self.target))
+    def source_edits_from_snapshot(self, snapshot): return (composition := self.composition(snapshot)).source_edits(self.rationale_text(f'Compose `{composition.owner.qualname}` instead of restating its body.'))
+    def current_source_authority_claims(self, context): return (ast_target_authority_claim_from_target(self.composition(context.execution_snapshot()).owner, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
 class RelocationStep:
     def relocation(self, snapshot: CodemodSourceSnapshot) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation | None: raise NotImplementedError
@@ -1724,7 +1754,13 @@ class ComposeMovedOwnerOperation(RelocationStep, RepositorySourceReprovedOperati
         )
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]: return (ast_target_authority_claim_from_target(OverlapClass.require(context.execution_snapshot(), self.owner), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
-ComposeExistingClassesOperation = declare_record('ComposeExistingClassesOperation', [('owners', 'tuple[SourceRewriteTarget, ...]'), ('composers', 'tuple[SourceRewriteTarget, ...]', ())], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'composition': lambda self, snapshot: snapshot.retained_operation_derivation((self, ComposeExistingClassesOperation.composition), lambda: CoveringComposition.require(snapshot, self.owners, (self.target, *self.composers))), 'source_edits_from_snapshot': lambda self, snapshot: (composition := self.composition(snapshot)).source_edits(self.rationale_text('Compose ' + ' + '.join((f'`{owner.qualname}`' for owner in composition.owners)) + ' instead of restating their declarations.')), 'current_source_authority_claims': lambda self, context: tuple((ast_target_authority_claim_from_target(owner, authority_kind=SemanticAuthorityKind.CLASS_FAMILY) for owner in self.composition(context.execution_snapshot()).owners))})
+@dataclass(frozen=True, kw_only=True)
+class ComposeExistingClassesOperation(RepositorySourceReprovedOperation):
+    owners: tuple[SourceRewriteTarget, ...]
+    composers: tuple[SourceRewriteTarget, ...] = ()
+    def composition(self, snapshot): return snapshot.retained_operation_derivation((self, ComposeExistingClassesOperation.composition), lambda: CoveringComposition.require(snapshot, self.owners, (self.target, *self.composers)))
+    def source_edits_from_snapshot(self, snapshot): return (composition := self.composition(snapshot)).source_edits(self.rationale_text('Compose ' + ' + '.join((f'`{owner.qualname}`' for owner in composition.owners)) + ' instead of restating their declarations.'))
+    def current_source_authority_claims(self, context): return tuple((ast_target_authority_claim_from_target(owner, authority_kind=SemanticAuthorityKind.CLASS_FAMILY) for owner in self.composition(context.execution_snapshot()).owners))
 
 @dataclass(frozen=True, kw_only=True)
 class FoldSharedDeclarationsIntoBaseOperation(RepositorySourceReprovedOperation):
@@ -1937,7 +1973,11 @@ class MixinCreation:
 
 def home_subject(snapshot: CodemodSourceSnapshot, home_module: str) -> tuple[str, ...]: return (home_module,) if (source_file := snapshot.module_import_graph.unique_source_file_for_module_name(home_module)) is not None and snapshot.sources_by_file_path.get(source_file.file_path, '').strip() else (home_module.rpartition('.')[0],)
 
-ClosureRead = declare_record('ClosureRead', [('declaration', 'str'), ('name', 'str'), ('module', 'str')])
+@dataclass(frozen=True)
+class ClosureRead:
+    declaration: str
+    name: str
+    module: str
 
 @dataclass(frozen=True)
 class MovedClosure:
@@ -1952,7 +1992,7 @@ class MovedClosure:
     def of_roots(cls, snapshot: CodemodSourceSnapshot, file_path: str, roots: tuple[str, ...]) -> Self:
         def derive() -> Self:
             module = snapshot.module_nodes_by_file_path[file_path]
-            selection = SourceTopLevelSymbolMoveSelection.dependency_closure(file_path, module, roots)
+            selection = WholeModuleSymbolMoveSelection.dependency_closure(file_path, module, roots)
             moved = frozenset(item.name for item in selection.declarations)
             module_name = snapshot.parsed_module_for_source_path(file_path).module_name
             bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module.body)
@@ -2188,8 +2228,18 @@ class CreateMixinsInOrderOperation(RepositorySourceReprovedOperation):
         return changed_source_edits(snapshot, states[-1], rationale)
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]: return self.steps[0].current_source_authority_claims(context)
 
-ExtendOwnerOperation = declare_record('ExtendOwnerOperation', [('anchor', 'SourceRewriteTarget'), ('member_names', 'tuple[str, ...]')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'extension': lambda self, snapshot: snapshot.retained_operation_derivation((self, ExtendOwnerOperation.extension), lambda: OwnerExtension.require(snapshot, self.target, self.anchor, self.member_names)), 'source_edits_from_snapshot': lambda self, snapshot: (extension := self.extension(snapshot)).source_edits(self.rationale_text(f"Declare {', '.join(self.member_names)} on `{extension.owner.qualname}`, the owner of the rest of the block.")), 'current_source_authority_claims': lambda self, context: (ast_target_authority_claim_from_target(self.extension(context.execution_snapshot()).owner, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)})
-KeywordizeConstructionOperation = declare_record('KeywordizeConstructionOperation', _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'keywording': lambda self, snapshot: snapshot.retained_operation_derivation((self, KeywordizeConstructionOperation.keywording), lambda: ConstructionKeywording.require(snapshot, self.target)), 'source_edits_from_snapshot': lambda self, snapshot: (keywording := self.keywording(snapshot)).source_edits(self.rationale_text(f'Build `{keywording.target.qualname}` by keyword, so its field order no longer decides what each call binds.')), 'current_source_authority_claims': lambda self, context: (ast_target_authority_claim_from_target(self.keywording(context.execution_snapshot()).target, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)})
+@dataclass(frozen=True, kw_only=True)
+class ExtendOwnerOperation(RepositorySourceReprovedOperation):
+    anchor: SourceRewriteTarget
+    member_names: tuple[str, ...]
+    def extension(self, snapshot): return snapshot.retained_operation_derivation((self, ExtendOwnerOperation.extension), lambda: OwnerExtension.require(snapshot, self.target, self.anchor, self.member_names))
+    def source_edits_from_snapshot(self, snapshot): return (extension := self.extension(snapshot)).source_edits(self.rationale_text(f"Declare {', '.join(self.member_names)} on `{extension.owner.qualname}`, the owner of the rest of the block."))
+    def current_source_authority_claims(self, context): return (ast_target_authority_claim_from_target(self.extension(context.execution_snapshot()).owner, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
+@dataclass(frozen=True, kw_only=True)
+class KeywordizeConstructionOperation(RepositorySourceReprovedOperation):
+    def keywording(self, snapshot): return snapshot.retained_operation_derivation((self, KeywordizeConstructionOperation.keywording), lambda: ConstructionKeywording.require(snapshot, self.target))
+    def source_edits_from_snapshot(self, snapshot): return (keywording := self.keywording(snapshot)).source_edits(self.rationale_text(f'Build `{keywording.target.qualname}` by keyword, so its field order no longer decides what each call binds.'))
+    def current_source_authority_claims(self, context): return (ast_target_authority_claim_from_target(self.keywording(context.execution_snapshot()).target, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
 class PrewarmSynthesizerMixin:
     prefers_parallel_synthesis = True

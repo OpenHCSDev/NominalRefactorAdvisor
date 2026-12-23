@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -8,31 +7,38 @@ from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, Pars
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
-from nominal_refactor_advisor.foreign_family import ImportFromStatement, ImportStatement
+from nominal_refactor_advisor.foreign_family import ast_within
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets, ModuleImportStatements
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily
 from nominal_refactor_advisor.source_identity import ModuleNameSite
-UnresolvedImport = declare_record('UnresolvedImport', _bases=(ModuleNameSite, DataclassJsonReport), namespace={'sentence': property(lambda self: f'{self.file_path}:{self.lineno} importing {self.name!r} from {self.module}')})
-DeletedModuleImport = declare_record('DeletedModuleImport', _bases=(UnresolvedImport,), namespace={'sentence': property(lambda self: f'{self.file_path}:{self.lineno} importing deleted module {self.module}')})
-ComposedImports = declare_record('ComposedImports', [('unresolved', 'tuple[UnresolvedImport, ...]')], _bases=(DataclassJsonReport,))
+@dataclass(frozen=True)
+class UnresolvedImport(ModuleNameSite, DataclassJsonReport):
+    @property
+    def sentence(self): return f'{self.file_path}:{self.lineno} importing {self.name!r} from {self.module}'
+@dataclass(frozen=True)
+class DeletedModuleImport(UnresolvedImport):
+    @property
+    def sentence(self): return f'{self.file_path}:{self.lineno} importing deleted module {self.module}'
+@dataclass(frozen=True)
+class ComposedImports(DataclassJsonReport):
+    unresolved: tuple[UnresolvedImport, ...]
 
 @dataclass(frozen=True)
-class ModuleImportableNames(ParsedModuleFact):
+class EveryNameImportable(ParsedModuleFact):
     names: frozenset[str]
-    def binds(self, name: str) -> bool: return name in self.names
+    def binds(self, name): return True
     @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> ModuleImportableNames:
+    def derive(cls, parsed_module: ParsedModule) -> EveryNameImportable:
         had_ast = 'module' in parsed_module.__dict__
         had_decl_index = parsed_module.existing_fact(SourceTopLevelDeclarationIndex) is not None
         names = frozenset(parsed_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name)
-        has_star = '__getattr__' in names or any((alias.name == '*' for statement in ImportFromStatement.within(parsed_module.module.body) for alias in statement.names))
+        has_star = '__getattr__' in names or any((alias.name == '*' for statement in ast_within(parsed_module.module.body, ast.ImportFrom) for alias in statement.names))
         if not had_ast:
             if not had_decl_index: parsed_module._facts.pop(SourceTopLevelDeclarationIndex, None)
             parsed_module.release_transient_ast_caches()
         return EveryNameImportable(names) if has_star else cls(names)
-EveryNameImportable = declare_record('EveryNameImportable', _bases=(ModuleImportableNames,), namespace={'binds': lambda self, name: True})
 
 def _may_import_any_target(module: ParsedModule, stems: tuple[str, ...], prefixes: tuple[str, ...]) -> bool:
     if module.existing_fact(ModuleImportFromTargets) is not None: return True
@@ -68,7 +74,7 @@ class ModuleTree:
             candidate, sep, _ = candidate.rpartition('.')
             if not sep: break
         return None
-    def binds(self, module_name: str, name: str) -> bool: return True if f'{module_name}.{name}' in self.by_name else module_name not in self.deleted_modules if (module := self.by_name.get(module_name)) is None else module.fact(ModuleImportableNames).binds(name)
+    def binds(self, module_name: str, name: str) -> bool: return True if f'{module_name}.{name}' in self.by_name else module_name not in self.deleted_modules if (module := self.by_name.get(module_name)) is None else module.fact(EveryNameImportable).binds(name)
     def unresolved(self, module: ParsedModule) -> Iterator[UnresolvedImport]:
         for node, target in module.fact(ModuleImportFromTargets).entries: yield from self._unbound(module, node, target)
         yield from self._unbound_plain_imports(module)
@@ -100,7 +106,7 @@ class ModuleTree:
             if alias.name != '*' and (not self.binds(target, alias.name)): yield UnresolvedImport(target, alias.name, module.file_path, node.lineno)
     def _unbound_plain_imports(self, module: ParsedModule) -> Iterator[UnresolvedImport]:
         if not self._dead_deleted_modules: return
-        for node in ImportStatement.within(module.fact(ModuleImportStatements).imports):
+        for node in ast_within(module.fact(ModuleImportStatements).imports, ast.Import):
             for alias in node.names:
                 if (deleted := self._deleted_module_ancestor(alias.name)) is not None: yield DeletedModuleImport(deleted, '', module.file_path, node.lineno)
 

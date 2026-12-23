@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import abstractmethod
 from collections.abc import Iterable, Mapping
@@ -17,7 +16,12 @@ from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord,
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.json_reports import JSON_REPORT_VALUE_PROJECTION, DataclassJsonReport, JsonValue, json_report_field, json_report_property
 from nominal_refactor_advisor.source_index import SourceIndex
-ArchitectureGuardMatch = declare_record('ArchitectureGuardMatch', [('node', 'ast.expr | ast.stmt'), ('constraint_type', 'type[ArchitectureGuardConstraint]'), ('symbol', 'str'), ('message', 'str')])
+@dataclass(frozen=True)
+class ArchitectureGuardMatch:
+    node: ast.expr | ast.stmt
+    constraint_type: type[ArchitectureGuardConstraint]
+    symbol: str
+    message: str
 
 @dataclass(frozen=True)
 class ArchitectureGuardConstraint(DiscriminatedPayloadRecord, metaclass=AutoRegisterMeta):
@@ -33,9 +37,18 @@ class ArchitectureGuardConstraint(DiscriminatedPayloadRecord, metaclass=AutoRegi
     def may_match_source(self, source: str) -> bool: return True
     @abstractmethod
     def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]: raise NotImplementedError
-ForbiddenNameArchitectureGuardConstraint = declare_record('ForbiddenNameArchitectureGuardConstraint', [('names', 'tuple[str, ...]')], _bases=(ArchitectureGuardConstraint,), namespace={'may_match_source': lambda self, source: any((name.rsplit('.', 1)[-1] in source for name in self.names))})
-ForbiddenCallArchitectureGuardConstraint = declare_record('ForbiddenCallArchitectureGuardConstraint', [('constraint_key_value', 'ClassVar[str]', 'forbidden_calls')], _bases=(ForbiddenNameArchitectureGuardConstraint,), namespace={'matches': lambda self, module: tuple((self.match(node, call_name, f'Forbidden call {call_name!r}') for node in ast.walk(module) if isinstance(node, ast.Call) for call_name in (ExpressionReference.decoded(node.func).qualified_name,) if call_name in self.names))})
-ForbiddenAttributeArchitectureGuardConstraint = declare_record('ForbiddenAttributeArchitectureGuardConstraint', [('constraint_key_value', 'ClassVar[str]', 'forbidden_attributes')], _bases=(ForbiddenNameArchitectureGuardConstraint,), namespace={'matches': lambda self, module: tuple((self.match(node, node.attr, f'Forbidden attribute {node.attr!r}') for node in ast.walk(module) if isinstance(node, ast.Attribute) and node.attr in self.names))})
+@dataclass(frozen=True)
+class ForbiddenNameArchitectureGuardConstraint(ArchitectureGuardConstraint):
+    names: tuple[str, ...]
+    def may_match_source(self, source): return any((name.rsplit('.', 1)[-1] in source for name in self.names))
+@dataclass(frozen=True)
+class ForbiddenCallArchitectureGuardConstraint(ForbiddenNameArchitectureGuardConstraint):
+    constraint_key_value: ClassVar[str] = 'forbidden_calls'
+    def matches(self, module): return tuple((self.match(node, call_name, f'Forbidden call {call_name!r}') for node in ast.walk(module) if isinstance(node, ast.Call) for call_name in (ExpressionReference.decoded(node.func).qualified_name,) if call_name in self.names))
+@dataclass(frozen=True)
+class ForbiddenAttributeArchitectureGuardConstraint(ForbiddenNameArchitectureGuardConstraint):
+    constraint_key_value: ClassVar[str] = 'forbidden_attributes'
+    def matches(self, module): return tuple((self.match(node, node.attr, f'Forbidden attribute {node.attr!r}') for node in ast.walk(module) if isinstance(node, ast.Attribute) and node.attr in self.names))
 
 @dataclass(frozen=True)
 class ArchitectureGuardDispatchSubject:
@@ -116,12 +129,50 @@ class ArchitectureGuardTargetScope(ResolvableCodemodPayloadRecord[SourceIndex, '
         if self.target_qualname is not None and len(tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.target_qualname))) != 1:
             raise ValueError(f'Architecture guard target qualname {self.target_qualname!r} did not resolve exactly once in {file_path!r}')
         return ResolvedArchitectureGuardTargetScope(file_path=file_path, target_qualname=self.target_qualname)
-ResolvedArchitectureGuardTargetScope = declare_record('ResolvedArchitectureGuardTargetScope', [('file_path', 'str'), ('target_qualname', 'str | None')], namespace={'includes_target': lambda self, file_path, target_qualname: self.file_path == file_path and (self.target_qualname is None or self.target_qualname == target_qualname)})
-ArchitectureGuardRule = declare_record('ArchitectureGuardRule', [('rule_id', 'str'), ('constraints', 'tuple[ArchitectureGuardConstraint, ...]', ()), ('scopes', 'tuple[ArchitectureGuardTargetScope, ...]', ()), ('reason', 'str', '')], _bases=(ResolvableCodemodPayloadRecord[SourceIndex, 'ArchitectureGuardRuleResolution'],), namespace={'resolve': lambda self, source_index: ArchitectureGuardRuleResolution(rule=self, scopes=tuple((scope.resolve(source_index) for scope in self.scopes))), 'may_match_source': lambda self, source: any((constraint.may_match_source(source) for constraint in self.constraints)), 'matches': lambda self, module: tuple((match for constraint in self.constraints for match in constraint.matches(module)))})
-ArchitectureGuardRuleResolution = declare_record('ArchitectureGuardRuleResolution', [('rule', 'ArchitectureGuardRule'), ('scopes', 'tuple[ResolvedArchitectureGuardTargetScope, ...]')], namespace={'applies_to_file': lambda self, file_path: not self.scopes or any((scope.file_path == file_path for scope in self.scopes)), 'includes_target': lambda self, file_path, target_qualname: not self.scopes or any((scope.includes_target(file_path, target_qualname) for scope in self.scopes)), 'matches': lambda self, module: self.rule.matches(module)})
-ArchitectureGuardViolationTarget = declare_record('ArchitectureGuardViolationTarget', [('target_id', 'str | None', None), ('file_path', 'str | None', None), ('qualname', 'str | None', '<module>')], _bases=(DataclassJsonReport,), namespace={'from_location_target': classmethod(lambda cls, location, target: cls(file_path=location.file_path) if target is None else cls(target_id=target.target_id, qualname=target.qualname, file_path=target.file_path))})
-ArchitectureGuardViolation = declare_record('ArchitectureGuardViolation', [('rule_id', 'str'), ('constraint_type', 'type[ArchitectureGuardConstraint]', json_report_field(included=False)), ('location', 'SourceLocation', json_report_field(included=False)), ('target_context', 'ArchitectureGuardViolationTarget', json_report_field(flattened=True)), ('detail', 'str', '')], _bases=(DataclassJsonReport,), namespace={'violation_kind': json_report_property()(lambda self: self.constraint_type.discriminator_key()), 'line': json_report_property()(lambda self: self.location.line), 'symbol': json_report_property()(lambda self: self.location.symbol)})
-ArchitectureGuardReport = declare_record('ArchitectureGuardReport', [('rules', 'tuple[ArchitectureGuardRule, ...]'), ('violations', 'tuple[ArchitectureGuardViolation, ...]')], _bases=(DataclassJsonReport,), namespace={'is_clean': json_report_property()(lambda self: not self.violations), 'violation_count': json_report_property()(lambda self: len(self.violations))})
+@dataclass(frozen=True)
+class ResolvedArchitectureGuardTargetScope:
+    file_path: str
+    target_qualname: str | None
+    def includes_target(self, file_path, target_qualname): return self.file_path == file_path and (self.target_qualname is None or self.target_qualname == target_qualname)
+@dataclass(frozen=True)
+class ArchitectureGuardRule(ResolvableCodemodPayloadRecord[SourceIndex, 'ArchitectureGuardRuleResolution']):
+    rule_id: str
+    constraints: tuple[ArchitectureGuardConstraint, ...] = ()
+    scopes: tuple[ArchitectureGuardTargetScope, ...] = ()
+    reason: str = ''
+    def resolve(self, source_index): return ArchitectureGuardRuleResolution(rule=self, scopes=tuple((scope.resolve(source_index) for scope in self.scopes)))
+    def may_match_source(self, source): return any((constraint.may_match_source(source) for constraint in self.constraints))
+    def matches(self, module): return tuple((match for constraint in self.constraints for match in constraint.matches(module)))
+@dataclass(frozen=True)
+class ArchitectureGuardRuleResolution:
+    rule: ArchitectureGuardRule
+    scopes: tuple[ResolvedArchitectureGuardTargetScope, ...]
+    def applies_to_file(self, file_path): return not self.scopes or any((scope.file_path == file_path for scope in self.scopes))
+    def includes_target(self, file_path, target_qualname): return not self.scopes or any((scope.includes_target(file_path, target_qualname) for scope in self.scopes))
+    def matches(self, module): return self.rule.matches(module)
+@dataclass(frozen=True)
+class ArchitectureGuardViolationTarget(DataclassJsonReport):
+    target_id: str | None = None
+    file_path: str | None = None
+    qualname: str | None = '<module>'
+    @classmethod
+    def from_location_target(cls, location, target): return cls(file_path=location.file_path) if target is None else cls(target_id=target.target_id, qualname=target.qualname, file_path=target.file_path)
+@dataclass(frozen=True)
+class ArchitectureGuardViolation(DataclassJsonReport):
+    rule_id: str
+    constraint_type: type[ArchitectureGuardConstraint] = json_report_field(included=False)
+    location: SourceLocation = json_report_field(included=False)
+    target_context: ArchitectureGuardViolationTarget = json_report_field(flattened=True)
+    detail: str = ''
+    violation_kind = json_report_property()(lambda self: self.constraint_type.discriminator_key())
+    line = json_report_property()(lambda self: self.location.line)
+    symbol = json_report_property()(lambda self: self.location.symbol)
+@dataclass(frozen=True)
+class ArchitectureGuardReport(DataclassJsonReport):
+    rules: tuple[ArchitectureGuardRule, ...]
+    violations: tuple[ArchitectureGuardViolation, ...]
+    is_clean = json_report_property()(lambda self: not self.violations)
+    violation_count = json_report_property()(lambda self: len(self.violations))
 
 @dataclass(frozen=True)
 class ArchitectureGuardSuite:

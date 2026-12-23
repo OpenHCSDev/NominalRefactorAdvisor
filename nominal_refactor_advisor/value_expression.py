@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import sys
 import ast
 from abc import ABC, abstractmethod
@@ -123,13 +122,26 @@ class LexicalValueReference(CompactValueExpression):
         for attribute_name in self.attribute_path: expression = ast.Attribute(value=expression, attr=attribute_name, ctx=ast.Load())
         return expression
     def matches_reference_parts(self, owner): return self.parts in owner._accepted_reference_parts
-OpaqueValueExpression = declare_record('OpaqueValueExpression', _bases=(NonLexicalValueShape, CompactValueExpression), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._unproved_value_resolution(context)})
+@dataclass(frozen=True, slots=True)
+class OpaqueValueExpression(NonLexicalValueShape, CompactValueExpression):
+    def resolve_value(self, resolver, context): return resolver._unproved_value_resolution(context)
 
 @dataclass(frozen=True, slots=True)
 class UnassignedValueExpression(OpaqueValueExpression):
     def require_mapping_key(self) -> Hashable: raise ValueError('Class member has no assigned key value')
     def resolve_mapping_key(self, resolver: MappingKeyResolverABC[ResolutionContextT], context: ResolutionContextT) -> Hashable: raise ValueError('Class member has no assigned key value')
     def record_write(self, writes: dict[str, WriteT], name: str, row: WriteT) -> None: return None
-EmptyDictionaryExpression = declare_record('EmptyDictionaryExpression', _bases=(OpaqueValueExpression,), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._empty_dictionary_resolution(context)})
-LiteralKeyExpression = declare_record('LiteralKeyExpression', [('value', 'Hashable')], _bases=(OpaqueValueExpression,), slots=True, namespace={'require_mapping_key': lambda self: self.value, 'constant_string': property(lambda self: self.value if isinstance(self.value, str) else None), 'value_is_none_literal': property(lambda self: self.value is None)})
-FunctionExpression = declare_record('FunctionExpression', _bases=(OpaqueValueExpression,), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._function_expression_resolution(context)})
+@dataclass(frozen=True, slots=True)
+class EmptyDictionaryExpression(OpaqueValueExpression):
+    def resolve_value(self, resolver, context): return resolver._empty_dictionary_resolution(context)
+@dataclass(frozen=True, slots=True)
+class LiteralKeyExpression(OpaqueValueExpression):
+    value: Hashable
+    def require_mapping_key(self): return self.value
+    @property
+    def constant_string(self): return self.value if isinstance(self.value, str) else None
+    @property
+    def value_is_none_literal(self): return self.value is None
+@dataclass(frozen=True, slots=True)
+class FunctionExpression(OpaqueValueExpression):
+    def resolve_value(self, resolver, context): return resolver._function_expression_resolution(context)

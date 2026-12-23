@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import hashlib
 import os
 import subprocess
@@ -26,10 +25,30 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_repo
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME, PythonSourcePathPolicy, SourceRoot
-DiffInvocation = declare_record('DiffInvocation', [('requested_paths', 'tuple[str, ...]'), ('working_directory', 'str'), ('context_roots', 'tuple[str, ...]'), ('auto_context_root', 'bool'), ('class_complete', 'bool'), ('target_class_tokens', 'tuple[str, ...]'), ('use_parse_cache', 'bool'), ('cache_dir', 'str | None'), ('analysis_workers', 'int')], _bases=(DataclassJsonReport,))
-DiffInvocationFields = declare_record('DiffInvocationFields', [('invocation', 'DiffInvocation')], kw_only=True)
-SubmittedDiffSelectionFields = declare_record('SubmittedDiffSelectionFields', [('source_policy', 'PythonSourcePathPolicy'), ('untracked_paths', 'tuple[str, ...]')], _bases=(DiffInvocationFields,), kw_only=True)
-SubmittedGitRef = declare_record('SubmittedGitRef', [('repo_root', 'Path', field(metadata=json_report_field_metadata(included=False))), ('requested_ref', 'str'), ('requested_tip', 'str'), ('head_commit', 'str'), ('merge_base', 'str')], _bases=(DataclassJsonReport,), namespace={'repo_root_text': json_report_property(field_name='repo_root')(lambda self: str(self.repo_root))})
+@dataclass(frozen=True)
+class DiffInvocation(DataclassJsonReport):
+    requested_paths: tuple[str, ...]
+    working_directory: str
+    context_roots: tuple[str, ...]
+    auto_context_root: bool
+    class_complete: bool
+    target_class_tokens: tuple[str, ...]
+    use_parse_cache: bool
+    cache_dir: str | None
+    analysis_workers: int
+@dataclass(frozen=True, kw_only=True)
+class SubmittedDiffSelectionFields:
+    invocation: DiffInvocation
+    source_policy: PythonSourcePathPolicy
+    untracked_paths: tuple[str, ...]
+@dataclass(frozen=True)
+class SubmittedGitRef(DataclassJsonReport):
+    repo_root: Path = field(metadata=json_report_field_metadata(included=False))
+    requested_ref: str
+    requested_tip: str
+    head_commit: str
+    merge_base: str
+    repo_root_text = json_report_property(field_name='repo_root')(lambda self: str(self.repo_root))
 _GIT_TOPLEVEL_ARGS = ('rev-parse', '--show-toplevel')
 
 def _run_git(repo_root: Path, args: Sequence[str]) -> str:
@@ -54,15 +73,8 @@ class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def decode(cls, raw_code: str) -> type[_GitDiffStatus]: return cls.__registry__.get(raw_code, _GitModifiedStatus)
 
-class _GitAddedStatus(_GitDiffStatus):
-    code = 'A'
-    @classmethod
-    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
-        present.append(rel_path)
-        added.append(rel_path)
-
-_GitDeletedStatus = declare_member('_GitDeletedStatus', (_GitDiffStatus,), code='D', record=classmethod(lambda cls, rel_path, present, restore, added: (restore.append(rel_path), None)[1]))
-_GitModifiedStatus = declare_member('_GitModifiedStatus', (_GitDiffStatus,), code='M')
+class _GitModifiedStatus(_GitDiffStatus):
+    code = 'M'
 
 @dataclass(frozen=True)
 class _GitPythonDiffChanges:
@@ -98,7 +110,13 @@ class _GitPythonDiffChanges:
     @classmethod
     def from_commit_range(cls, repo_root: Path, base_commit: str, head_commit: str) -> _GitPythonDiffChanges: return cls._from_diff_output(_run_git(repo_root, ('diff', '--no-renames', '--name-status', base_commit, head_commit, '--', '*.py')), {})
 
-_DiscoveredDiffScope = declare_record('_DiscoveredDiffScope', [('head_files', 'tuple[str, ...]'), ('base_files', 'tuple[str, ...]'), ('omitted_changed_files', 'tuple[str, ...]', field(default=(), kw_only=True))], namespace={'changed_files': property(lambda self: tuple(sorted({*self.head_files, *self.base_files})))})
+@dataclass(frozen=True)
+class _DiscoveredDiffScope:
+    head_files: tuple[str, ...]
+    base_files: tuple[str, ...]
+    omitted_changed_files: tuple[str, ...] = field(default=(), kw_only=True)
+    @property
+    def changed_files(self): return tuple(sorted({*self.head_files, *self.base_files}))
 
 def _filter_rel_paths_for_request(resolved_root: Path, candidates: set[str], explicit_dirs: Sequence[Path], source_policy: PythonSourcePathPolicy, *, explicit_files: frozenset[str]=frozenset(), require_on_disk: bool) -> tuple[str, ...]:
     selected: list[str] = []
@@ -147,9 +165,14 @@ def _git_changed_lines_by_file(repo_root: Path, base_commit: str, changed_files:
         else: lines_by_file[current_file].update(range(start, start + count))
     return ({path: frozenset(nums) for path, nums in lines_by_file.items()}, whole_files)
 
-DiffInputSelection = declare_member('DiffInputSelection', (ABC,), current=classmethod(lambda cls: _DIFF_INPUT_SELECTION.get()), resolve=abstractmethod(lambda self, invocation, base_ref, policy: None))
+class DiffInputSelection(ABC):
+    @classmethod
+    def current(cls): return _DIFF_INPUT_SELECTION.get()
+    @abstractmethod
+    def resolve(self, invocation, base_ref, policy): return None
 
-LiveDiffInputs = declare_member('LiveDiffInputs', (DiffInputSelection,), resolve=lambda self, invocation, base_ref, policy: SubmittedDiffInputs.capture(invocation, base_ref, policy))
+class LiveDiffInputs(DiffInputSelection):
+    def resolve(self, invocation, base_ref, policy): return SubmittedDiffInputs.capture(invocation, base_ref, policy)
 
 @dataclass(frozen=True)
 class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):

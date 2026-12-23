@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import weakref
 import atexit
@@ -23,7 +22,7 @@ import zlib
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum, StrEnum
 from functools import cache, cached_property
 from pathlib import Path, PurePath
@@ -32,7 +31,7 @@ from typing import BinaryIO, Callable, ClassVar, Generic, Self, TypeAlias, TypeV
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, declared_type_expressions
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.ast_projection import CallKeywords, AstNameFamily, ExpressionReference
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
@@ -58,15 +57,23 @@ from nominal_refactor_advisor.semantic_match import GuardedEffectStep, Maybe, as
 from nominal_refactor_advisor.value_graph import DeclaredPickleState, StoredDataclassState, _dataclass_repr_field_names
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 FunctionDefinitionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
-SemanticHashCacheSchema = declare_record('SemanticHashCacheSchema', [('version', 'int', 5)])
-FileStat = declare_record('FileStat', [('path', 'str'), ('mtime_ns', 'int'), ('size', 'int')], kw_only=True)
+@dataclass(frozen=True)
+class SemanticHashCacheSchema:
+    version: int = 5
+@dataclass(frozen=True, kw_only=True)
+class FileStat:
+    path: str
+    mtime_ns: int
+    size: int
 semantic_hash_cache_schema = SemanticHashCacheSchema()
-CollectedFamilyCacheSchema = declare_record('CollectedFamilyCacheSchema', [('version', 'int', 38), ('max_payload_bytes', 'int', 100000)])
-CollectedFamilyImplementationSource = declare_record('CollectedFamilyImplementationSource', _bases=(ImplementationSource,))
+@dataclass(frozen=True)
+class CollectedFamilyCacheSchema:
+    version: int = 38
+    max_payload_bytes: int = 100000
 
 @dataclass(frozen=True)
 class CollectedFamilyImplementationIdentity:
-    sources: tuple[CollectedFamilyImplementationSource, ...]
+    sources: tuple[ImplementationSource, ...]
     @cached_property
     def signature(self) -> str:
         digest = hashlib.blake2s(b'family-impl-v1:', digest_size=16)
@@ -80,7 +87,9 @@ class CollectedFamilyImplementationIdentity:
     def from_family(cls, family: type[CollectedFamily[object]]) -> CollectedFamilyImplementationIdentity: return _cached_family_implementation_identity(family)
 
 @cache
-def _cached_family_implementation_identity(family: type[CollectedFamily[object]]) -> CollectedFamilyImplementationIdentity: return CollectedFamilyImplementationIdentity(tuple((CollectedFamilyImplementationSource.from_module_name(module_name) for module_name in declaration_implementation_module_names((family,)))))
+def _cached_family_implementation_identity(family: type[CollectedFamily[object]] | CollectedFamilySpec[object]) -> CollectedFamilyImplementationIdentity:
+    owners: tuple[object, ...] = family._implementation_owners() if isinstance(family, CollectedFamilySpec) else (family,)
+    return CollectedFamilyImplementationIdentity(tuple((ImplementationSource.from_module_name(module_name) for module_name in declaration_implementation_module_names(owners))))
 
 @dataclass(frozen=True, repr=False)
 class CollectedFamilySchemaIdentity(StoredDataclassState):
@@ -113,7 +122,12 @@ def _cached_family_schema_identity(family: type[CollectedFamily[object]]) -> Col
     item_type = family.item_type
     return CollectedFamilySchemaIdentity(family_module=family.__module__, family_qualname=family.__qualname__, item_type_module=item_type.__module__, item_type_qualname=item_type.__qualname__, item_schema_signature=CollectedFamilySchemaIdentity.schema_signature_of(item_type), implementation_signature=family.implementation_identity().signature)
 
-CollectedFamilyProjectionIdentity = declare_record('CollectedFamilyProjectionIdentity', [('family_schema', 'CollectedFamilySchemaIdentity'), ('demand_signature', 'str')], namespace={'from_identity': classmethod(lambda cls, identity: cls(family_schema=identity.family_schema, demand_signature=identity.projection_signature))})
+@dataclass(frozen=True)
+class CollectedFamilyProjectionIdentity:
+    family_schema: CollectedFamilySchemaIdentity
+    demand_signature: str
+    @classmethod
+    def from_identity(cls, identity): return cls(family_schema=identity.family_schema, demand_signature=identity.projection_signature)
 
 @dataclass(frozen=True, repr=False, slots=True)
 class CollectedFamilyCacheIdentity(StoredDataclassState):
@@ -136,9 +150,17 @@ class CollectedFamilyCacheIdentity(StoredDataclassState):
         return token
     projection_signature = ConstantProperty[str]('')
 
-CollectedFamilyDemandCacheIdentity = declare_record('CollectedFamilyDemandCacheIdentity', [('demand_signature', 'str')], _bases=(CollectedFamilyCacheIdentity,), slots=True, repr=False, namespace={'__repr__': lambda self: f'CollectedFamilyDemandCacheIdentity(path={self.path!r}, module_name={self.module_name!r}, source_signature={self.source_signature!r}, family_schema={self.family_schema!r}, python_version={self.python_version!r}, schema={self.schema!r}, demand_signature={self.demand_signature!r})', 'projection_signature': AliasProperty[str]('demand_signature')})
+@dataclass(frozen=True, slots=True, repr=False)
+class CollectedFamilyDemandCacheIdentity(CollectedFamilyCacheIdentity):
+    demand_signature: str
+    def __repr__(self): return f'CollectedFamilyDemandCacheIdentity(path={self.path!r}, module_name={self.module_name!r}, source_signature={self.source_signature!r}, family_schema={self.family_schema!r}, python_version={self.python_version!r}, schema={self.schema!r}, demand_signature={self.demand_signature!r})'
+    projection_signature = AliasProperty[str]('demand_signature')
 collected_family_cache_schema = CollectedFamilyCacheSchema()
-CollectedFamilyDemand = declare_member('CollectedFamilyDemand', uses_base_cache_entries=False, includes_context_module=lambda self, module_name: True, load_context_signature=lambda self, source, family, empty_signature, demand_signature: source.load_content_signature(family, demand_signature), with_header_core_only=lambda self: self)
+class CollectedFamilyDemand:
+    uses_base_cache_entries = False
+    def includes_context_module(self, module_name): return True
+    def load_context_signature(self, source, family, empty_signature, demand_signature): return source.load_content_signature(family, demand_signature)
+    def with_header_core_only(self): return self
 
 @dataclass(frozen=True)
 class CollectedFamilyPresenceDemand(CollectedFamilyDemand):
@@ -222,7 +244,11 @@ class FilesystemPythonModuleInputs(PythonModuleInputs):
     def analysis_root(self, root: Path) -> Path: return PythonModulePathIdentity.analysis_root_for_scan_root(root)
 
 _PYTHON_MODULE_INPUTS: ContextVar[PythonModuleInputs] = ContextVar('python_module_inputs', default=FilesystemPythonModuleInputs())
-PythonModuleParseContext = declare_record('PythonModuleParseContext', [('analysis_root', 'Path'), ('inputs', 'PythonModuleInputs', field(default_factory=PythonModuleInputs.current, compare=False, repr=False))], _bases=(ParseCacheDirectory,), kw_only=True, namespace={'source_root': AliasProperty[Path]('analysis_root')})
+@dataclass(frozen=True, kw_only=True)
+class PythonModuleParseContext(ParseCacheDirectory):
+    analysis_root: Path
+    inputs: PythonModuleInputs = field(default_factory=PythonModuleInputs.current, compare=False, repr=False)
+    source_root = AliasProperty[Path]('analysis_root')
 
 def semantic_python_source_hash(source: str) -> str:
     digest = hashlib.blake2s(digest_size=16)
@@ -234,7 +260,11 @@ def semantic_python_source_hash(source: str) -> str:
         digest.update(payload)
     return digest.hexdigest()
 
-PythonSourceSemanticHash = declare_record('PythonSourceSemanticHash', [('source_signature', 'str'), ('semantic_hash', 'str')], namespace={'for_source_signature': lambda self, source_signature: None if self.source_signature != source_signature else self.semantic_hash})
+@dataclass(frozen=True)
+class PythonSourceSemanticHash:
+    source_signature: str
+    semantic_hash: str
+    def for_source_signature(self, source_signature): return None if self.source_signature != source_signature else self.semantic_hash
 
 def structural_ast_hash(node: ast.AST, *, include_attributes: bool=True) -> str:
     digest = hashlib.blake2s(digest_size=16)
@@ -307,7 +337,10 @@ def _libc_malloc_trim() -> Callable[[int], int] | None:
 def release_process_heap_pages() -> None:
     if (trim := _libc_malloc_trim()) is not None: trim(0)
 
-CompactModuleIdentity = declare_record('CompactModuleIdentity', [('module_name', 'str'), ('file_path', 'str')])
+@dataclass(frozen=True)
+class CompactModuleIdentity:
+    module_name: str
+    file_path: str
 
 class ParsedModuleFact(ABC):
     @classmethod
@@ -371,11 +404,11 @@ class ParsedModule(ModulePathRecord):
     @cached_property
     def has_star_import(self) -> bool: return False if '*' not in self.source or 'import' not in self.source else any((isinstance(statement, ast.ImportFrom) and any((alias.name == '*' for alias in statement.names)) for statement in ast.walk(self.module)))
     @cached_property
-    def _facts(self) -> dict[type[ParsedModuleFact], ParsedModuleFact]: return {}
-    def fact(self, kind: type[ParsedModuleFactT]) -> ParsedModuleFactT:
-        if kind not in (facts := self._facts): facts[kind] = kind.derive(self)
-        return cast(ParsedModuleFactT, facts[kind])
-    def existing_fact(self, kind: type[ParsedModuleFactT]) -> ParsedModuleFactT | None: return None if (existing := self._facts.get(kind)) is None else cast(ParsedModuleFactT, existing)
+    def _facts(self) -> dict[object, object]: return {}
+    def fact(self, kind: type[ParsedModuleFactT] | Callable[[ParsedModule], Any]) -> Any:
+        if kind not in (facts := self._facts): facts[kind] = kind.derive(self) if isinstance(kind, type) else kind(self)
+        return facts[kind]
+    def existing_fact(self, kind: type[ParsedModuleFactT] | Callable[[ParsedModule], Any]) -> Any | None: return self._facts.get(kind)
     _TRANSIENT_AST_CACHE_ATTRS: ClassVar[tuple[str, ...]] = ('module', 'syntax_index', 'scoped_observations', 'source_segments', '_source_lines_no_ff_utf8', 'native_compilation', '_facts')
     def release_transient_ast_caches(self) -> None:
         type(self)._live_ast_modules.pop(id(self), None)
@@ -454,12 +487,12 @@ class ParsedModuleSet(Sequence[ParsedModule]):
     def __getitem__(self, index): return self.modules[index]
     def __iter__(self) -> Iterator[ParsedModule]: return iter(self.modules)
     @cached_property
-    def _facts(self) -> dict[type[ParsedModuleSetFact], ParsedModuleSetFact]: return {}
+    def _facts(self) -> dict[object, object]: return {}
     @ScanCache.scope()
-    def fact(self, kind: type[ParsedModuleSetFactT]) -> ParsedModuleSetFactT:
-        if kind not in (facts := self._facts): facts[kind] = kind.derive(self)
-        return cast(ParsedModuleSetFactT, facts[kind])
-    def existing_fact(self, kind: type[ParsedModuleSetFactT]) -> ParsedModuleSetFactT | None: return None if (existing := self._facts.get(kind)) is None else cast(ParsedModuleSetFactT, existing)
+    def fact(self, kind: type[ParsedModuleSetFactT] | Callable[[ParsedModuleSet], Any]) -> Any:
+        if kind not in (facts := self._facts): facts[kind] = kind.derive(self) if isinstance(kind, type) else kind(self)
+        return facts[kind]
+    def existing_fact(self, kind: type[ParsedModuleSetFactT] | Callable[[ParsedModuleSet], Any]) -> Any | None: return self._facts.get(kind)
     def with_fact(self, fact: ParsedModuleSetFact) -> None:
         if type(fact) in self._facts: raise ValueError(f'this set already holds its {type(fact).__name__}')
         self._facts[type(fact)] = fact
@@ -481,7 +514,7 @@ class AstParentIndex(Mapping[ast.AST, ast.AST]):
             node = self.parent_by_node[node]
             ancestors.append(node)
         return tuple(ancestors)
-    def enclosing_function(self, node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None: return next((ancestor for ancestor in FunctionDefinition.within(self.ancestors(node))), None)
+    def enclosing_function(self, node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None: return next((ancestor for ancestor in ast_within(self.ancestors(node), FunctionDefinition)), None)
 
 @dataclass(frozen=True)
 class SourceModule(ModulePathRecord):
@@ -597,11 +630,47 @@ def retains_python_ast(value: object, seen_ids: set[int] | None=None) -> bool:
     seen.add(value_id)
     return any((retains_python_ast(getattr(value, name), seen) for name in names)) if (names := (None if isinstance(value, type) else dataclass_field_names(type(value)))) is not None else any((retains_python_ast(item, seen) for pair in value.items() for item in pair)) if isinstance(value, dict) else any((retains_python_ast(item, seen) for item in value)) if isinstance(value, (tuple, list, set, frozenset)) else False
 
-ModuleAnnotationEvaluationMode = declare_member('ModuleAnnotationEvaluationMode', (Case,), _annotations={'native_features': 'tuple[NativeLanguageFeature, ...]', 'stores_variable_annotations_at_definition': 'bool', 'annotations_execute_at_declaration': 'bool'}, visit_variable_annotation=classmethod(lambda cls, visitor, node: (visitor.visit_eager_variable_annotation(node), None)[1]), dataclass_field_annotation=classmethod(lambda cls, annotation: annotation), new_module_prelude=classmethod(lambda cls: ''.join((feature.import_source for feature in cls.native_features))), runtime_default=classmethod(lambda cls: Lazy if sys.version_info >= (3, 14) else Eager), from_module=classmethod(lambda cls, module: next((mode for mode in ModuleAnnotationEvaluationMode.__subclasses__() if any((feature.imported_by(module) for feature in mode.native_features))), cls.runtime_default())), require_complete_eager_annotations=classmethod(lambda cls, prover: None))
-Eager = declare_member('Eager', (ModuleAnnotationEvaluationMode,), value='eager', native_features=(), stores_variable_annotations_at_definition=True, annotations_execute_at_declaration=True, require_complete_eager_annotations=classmethod(lambda cls, prover: prover.require_resolved_eager_annotation_references()))
-Lazy = declare_member('Lazy', (ModuleAnnotationEvaluationMode,), value='lazy', native_features=(), stores_variable_annotations_at_definition=False, annotations_execute_at_declaration=False, visit_variable_annotation=classmethod(lambda cls, visitor, node: None))
-Stringized = declare_member('Stringized', (ModuleAnnotationEvaluationMode,), value='stringized', native_features=(NativeLanguageFeature(__future__.annotations),), stores_variable_annotations_at_definition=True, annotations_execute_at_declaration=False, dataclass_field_annotation=classmethod(lambda cls, annotation: ast.Constant(value=ast.unparse(annotation))), visit_variable_annotation=classmethod(lambda cls, visitor, node: (visitor.visit_stringized_variable_annotation(node), None)[1]))
-EagerFunctionAnnotationVisitor = declare_member('EagerFunctionAnnotationVisitor', (FunctionAnnotationVisitor,), visit_function_annotations=lambda self, node: (NativeCreationBackend.current().annotation_order().visit_in(self, node), None)[1])
+class ModuleAnnotationEvaluationMode(Case):
+    native_features: tuple[NativeLanguageFeature, ...]
+    stores_variable_annotations_at_definition: bool
+    annotations_execute_at_declaration: bool
+    @classmethod
+    def visit_variable_annotation(cls, visitor, node): return (visitor.visit_eager_variable_annotation(node), None)[1]
+    @classmethod
+    def dataclass_field_annotation(cls, annotation): return annotation
+    @classmethod
+    def new_module_prelude(cls): return ''.join((feature.import_source for feature in cls.native_features))
+    @classmethod
+    def runtime_default(cls): return Lazy if sys.version_info >= (3, 14) else Eager
+    @classmethod
+    def from_module(cls, module): return next((mode for mode in ModuleAnnotationEvaluationMode.__subclasses__() if any((feature.imported_by(module) for feature in mode.native_features))), cls.runtime_default())
+    @classmethod
+    def require_complete_eager_annotations(cls, prover): return None
+class Eager(ModuleAnnotationEvaluationMode):
+    value = 'eager'
+    native_features = ()
+    stores_variable_annotations_at_definition = True
+    annotations_execute_at_declaration = True
+    @classmethod
+    def require_complete_eager_annotations(cls, prover): return prover.require_resolved_eager_annotation_references()
+class Lazy(ModuleAnnotationEvaluationMode):
+    value = 'lazy'
+    native_features = ()
+    stores_variable_annotations_at_definition = False
+    annotations_execute_at_declaration = False
+    @classmethod
+    def visit_variable_annotation(cls, visitor, node): return None
+class Stringized(ModuleAnnotationEvaluationMode):
+    value = 'stringized'
+    native_features = (NativeLanguageFeature(__future__.annotations),)
+    stores_variable_annotations_at_definition = True
+    annotations_execute_at_declaration = False
+    @classmethod
+    def dataclass_field_annotation(cls, annotation): return ast.Constant(value=ast.unparse(annotation))
+    @classmethod
+    def visit_variable_annotation(cls, visitor, node): return (visitor.visit_stringized_variable_annotation(node), None)[1]
+class EagerFunctionAnnotationVisitor(FunctionAnnotationVisitor):
+    def visit_function_annotations(self, node): return (NativeCreationBackend.current().annotation_order().visit_in(self, node), None)[1]
 
 def eager_name_load_collector_collect(module: ast.Module, name: str, statements: Iterable[ast.stmt] | None=None) -> tuple[ast.Name, ...]:
     eager_ann = ModuleAnnotationEvaluationMode.from_module(module).annotations_execute_at_declaration
@@ -634,7 +703,11 @@ def eager_name_load_collector_collect(module: ast.Module, name: str, statements:
     for stmt in (module.body if statements is None else statements): walk(stmt)
     return tuple(loads)
 
-_BuilderCallContext = declare_record('_BuilderCallContext', [('call', 'ast.Call'), ('callee_name', 'str'), ('field_pairs', 'tuple[tuple[str, ast.AST], ...]')])
+@dataclass(frozen=True)
+class _BuilderCallContext:
+    call: ast.Call
+    callee_name: str
+    field_pairs: tuple[tuple[str, ast.AST], ...]
 AstScopedNode: TypeAlias = ast.AST
 CollectedFamilyTypes: TypeAlias = tuple[type['CollectedFamily'], ...]
 ScopedAstObservationRole = StrEnum('ScopedAstObservationRole', {'SCOPE_FILTERED': 'scope_filtered', 'CLASS_SCOPE': 'class_scope', 'FUNCTION_SCOPE': 'function_scope', 'NODE_TYPE': 'node_type', 'GENERIC_SCOPE': 'generic_scope', 'MODULE_ONLY_GUARD': 'module_only_guard', 'CLASS_ONLY_GUARD': 'class_only_guard', 'MODULE_SCOPE_GUARD': 'module_scope_guard', 'FUNCTION_SCOPE_GUARD': 'function_scope_guard', 'NODE_TYPE_GUARD': 'node_type_guard', 'GUARDED_DELEGATE': 'guarded_delegate'}, module=__name__)
@@ -647,7 +720,7 @@ class ScopedAstObservation:
     function_name: str | None
     @classmethod
     def from_node_scope(cls, node: AstScopedNode, scope: LexicalSyntaxScope) -> ScopedAstObservation:
-        return ClassScopedAstObservation(node=node, class_name=scope.class_names[-1], function_name=scope.function_names[-1] if scope.function_names else None) if scope.class_names else FunctionScopedAstObservation(node=node, class_name=None, function_name=scope.function_names[-1]) if scope.function_names else ModuleScopedAstObservation(node=node, class_name=None, function_name=None)
+        return ClassScopedAstObservation(node=node, class_name=scope.class_names[-1], function_name=scope.function_names[-1] if scope.function_names else None) if scope.class_names else _NonClassScopedAstObservation(node=node, class_name=None, function_name=scope.function_names[-1]) if scope.function_names else ModuleScopedAstObservation(node=node, class_name=None, function_name=None)
     def emit_module_function(self, spec: Any, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef) -> _ScopedEmissionT | None: return None
     def emit_class_function(self, spec: Any, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef) -> _ScopedEmissionT | None: return None
     def emit_module_assign(self, spec: Any, parsed_module: ParsedModule, node: ast.Assign) -> _ScopedEmissionT | None: return None
@@ -668,11 +741,19 @@ class ScopedAstObservation:
         function_ref = f'observation.{cls.function_scope_field_name()}'
         return ScopedAstObservationRole.MODULE_ONLY_GUARD.value if f'{class_ref} is not None' in text else ScopedAstObservationRole.CLASS_ONLY_GUARD.value if f'{class_ref} is None' in text else ScopedAstObservationRole.MODULE_SCOPE_GUARD.value if f'{function_ref} is None' in text else ScopedAstObservationRole.FUNCTION_SCOPE_GUARD.value if f'{function_ref} is not None' in text else ScopedAstObservationRole.NODE_TYPE_GUARD.value if BuiltinCallName.mentions_isinstance(text) else ScopedAstObservationRole.GUARDED_DELEGATE.value
 
-_NonClassScopedAstObservation = declare_record('_NonClassScopedAstObservation', _bases=(ScopedAstObservation,), namespace={'emit_module_function': lambda self, spec, parsed_module, function: spec.build_scoped_function(parsed_module, function, self)})
-ModuleScopedAstObservation = declare_record('ModuleScopedAstObservation', _bases=(_NonClassScopedAstObservation,), namespace={'emit_module_assign': lambda self, spec, parsed_module, node: spec.build_scoped_assign(parsed_module, node, self)})
-FunctionScopedAstObservation = declare_record('FunctionScopedAstObservation', _bases=(_NonClassScopedAstObservation,))
-ClassScopedAstObservation = declare_record('ClassScopedAstObservation', _bases=(ScopedAstObservation,), namespace={'emit_class_function': lambda self, spec, parsed_module, function: spec.build_scoped_function(parsed_module, function, self)})
-ClassAstObservation = declare_record('ClassAstObservation', [('node', 'ast.ClassDef'), ('is_dataclass_family', 'bool')])
+@dataclass(frozen=True)
+class _NonClassScopedAstObservation(ScopedAstObservation):
+    def emit_module_function(self, spec, parsed_module, function): return spec.build_scoped_function(parsed_module, function, self)
+@dataclass(frozen=True)
+class ModuleScopedAstObservation(_NonClassScopedAstObservation):
+    def emit_module_assign(self, spec, parsed_module, node): return spec.build_scoped_assign(parsed_module, node, self)
+@dataclass(frozen=True)
+class ClassScopedAstObservation(ScopedAstObservation):
+    def emit_class_function(self, spec, parsed_module, function): return spec.build_scoped_function(parsed_module, function, self)
+@dataclass(frozen=True)
+class ClassAstObservation:
+    node: ast.ClassDef
+    is_dataclass_family: bool
 
 _TRegistered = TypeVar('_TRegistered')
 _TRegisteredType = TypeVar('_TRegisteredType')
@@ -684,15 +765,36 @@ ContextShapeHelperArg: TypeAlias = ast.AST | str | None
 LiteralDispatchScalar: TypeAlias = str | int
 LiteralConstantValue: TypeAlias = str | int | float | complex | bool | bytes | None
 
-_CollectedFamilyCacheMetadata = declare_record('_CollectedFamilyCacheMetadata', [('identity', 'CollectedFamilyCacheIdentity'), ('ast_free', 'bool'), ('checkout_root', 'str | None', None)], _bases=(ABC,), namespace={'is_portable': property(lambda self: self.checkout_root is None), 'accepts_relocation': lambda self, relocation: self.checkout_root is None or self.checkout_root in relocation.root_texts, 'matches_cache_entry': lambda self, expected_identity, context: self.identity == expected_identity and self.ast_free is True and context.accepts_metadata(self), 'decode_cached_items': abstractmethod(lambda self, *, content_signature, raw_bytes, stream, context: None)})
+@dataclass(frozen=True)
+class _CollectedFamilyCacheMetadata(ABC):
+    identity: CollectedFamilyCacheIdentity
+    ast_free: bool
+    checkout_root: str | None = None
+    @property
+    def is_portable(self): return self.checkout_root is None
+    def accepts_relocation(self, relocation): return self.checkout_root is None or self.checkout_root in relocation.root_texts
+    def matches_cache_entry(self, expected_identity, context): return self.identity == expected_identity and self.ast_free is True and context.accepts_metadata(self)
+    @abstractmethod
+    def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return None
 
-CollectedFamilyCachePayload = declare_record('CollectedFamilyCachePayload', [('items', 'tuple[ShapeItemT, ...]', ())], _bases=(_CollectedFamilyCacheMetadata, Generic[ShapeItemT]), namespace={'serialized_payload_bytes': lambda self, owner, prefix: owner.serialize_payload(self, prefix), 'decode_cached_items': lambda self, *, content_signature, raw_bytes, stream, context: self.items})
-_SplitCollectedFamilyCacheHeader = declare_record('_SplitCollectedFamilyCacheHeader', _bases=(_CollectedFamilyCacheMetadata,), namespace={'decode_cached_items': lambda self, *, content_signature, raw_bytes, stream, context: () if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature else cast(tuple[object, ...], pickle.load(stream)) if self.checkout_root is not None else cast(tuple[object, ...], context.decode_portable_stream(raw_bytes, stream))})
-_PreSerializedFamilyCachePayload = declare_record('_PreSerializedFamilyCachePayload', [('pickled_items', 'bytes', b''), ('portable', 'bool', True)], _bases=(CollectedFamilyCachePayload[ShapeItemT],), namespace={'serialized_payload_bytes': lambda self, owner, prefix: owner.serialize_preserialized_payload(self, prefix)})
-def _registry_member_key(registered_type: type[_TRegistered]) -> tuple[str, int, str]: return (registered_type.__module__, cast(int, registered_type.__dict__.get('__firstlineno__', 0)), registered_type.__qualname__)
+@dataclass(frozen=True)
+class _SplitCollectedFamilyCacheHeader(_CollectedFamilyCacheMetadata):
+    def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return () if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature else cast(tuple[object, ...], pickle.load(stream)) if self.checkout_root is not None else cast(tuple[object, ...], context.decode_portable_stream(raw_bytes, stream))
+@dataclass(frozen=True)
+class _PreSerializedFamilyCachePayload(_CollectedFamilyCacheMetadata):
+    items: tuple[ShapeItemT, ...] = ()
+    pickled_items: bytes = b''
+    portable: bool = True
+    def serialized_payload_bytes(self, owner, prefix): return owner.serialize_preserialized_payload(self, prefix)
+
+    def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return self.items
+def _registry_member_key(registered_type: type[_TRegistered] | CollectedFamilySpec[object]) -> tuple[str, int, str]:
+    firstlineno = registered_type.firstlineno if isinstance(registered_type, CollectedFamilySpec) else cast(int, registered_type.__dict__.get('__firstlineno__', 0))
+    return (registered_type.__module__, firstlineno, registered_type.__qualname__)
 def _registered_type_token(_name: str, cls: type[_TRegistered]) -> str | None: return None if cls.__dict__.get('_registry_skip', False) else f'{cls.__module__}:{cls.__qualname__}'
 
-def _is_direct_registered_descendant(candidate: type[_TRegistered], root: type[_TRegisteredType], *, registry_base: type) -> bool:
+def _is_direct_registered_descendant(candidate: type[_TRegistered] | CollectedFamilySpec[object], root: type[_TRegisteredType], *, registry_base: type) -> bool:
+    if not isinstance(candidate, type): return isinstance(candidate, root)
     if not issubclass(candidate, root): return False
     if not root.__dict__.get('_registry_root', False): return True
     for ancestor in candidate.__mro__[1:]:
@@ -708,10 +810,12 @@ class RegisteredTypeLineage:
     def ordered_registered_types(self, root: type[_TRegisteredType]) -> tuple[type[_TRegisteredType], ...]:
         registry = root.__registry__
         if (cached := self._ordered_cache.get((cache_key := (root, id(registry), len(registry))))) is not None: return cast(tuple[type[_TRegisteredType], ...], cached)
-        seen: set[type[_TRegisteredType]] = set()
+        seen: set[object] = set()
         ordered: list[type[_TRegisteredType]] = []
         for registered_type in sorted(registry.values(), key=_registry_member_key):
-            if (registered_class := cast(type[_TRegisteredType], registered_type)) in seen or not issubclass(registered_class, root): continue
+            registered_class = cast(type[_TRegisteredType], registered_type)
+            matches = issubclass(registered_class, root) if isinstance(registered_class, type) else isinstance(registered_class, root)
+            if registered_class in seen or not matches: continue
             seen.add(registered_class)
             ordered.append(registered_class)
         result = tuple(ordered)
@@ -741,13 +845,19 @@ class AutoRegisteredModuleShapeSpec(SharedRegistryRootBase, ModuleShapeSpec[Shap
     @classmethod
     def registered_specs(cls) -> tuple[AutoRegisteredModuleShapeSpec, ...]: return tuple((spec_type() for spec_type in REGISTERED_TYPE_LINEAGE.direct_registered_types(cls, registry_base=AutoRegisteredModuleShapeSpec)))
 
-FocusedSiteModuleFamilyMixin = declare_member('FocusedSiteModuleFamilyMixin', focused_report_local_only=True, resolved_cache_payload_max_bytes=classmethod(lambda cls, default: default if cls.cache_payload_max_bytes is None else cls.cache_payload_max_bytes), has_focused_report_targets=classmethod(lambda cls, items: any((bool(item.sites) for item in items))))
+class FocusedSiteModuleFamilyMixin:
+    focused_report_local_only = True
+    @classmethod
+    def resolved_cache_payload_max_bytes(cls, default): return default if cls.cache_payload_max_bytes is None else cls.cache_payload_max_bytes
+    @classmethod
+    def has_focused_report_targets(cls, items): return any((bool(item.sites) for item in items))
 
 def _site_items_have_sites(items: tuple[object, ...], config: object) -> bool:
     del config
     return any(bool(item.sites) for item in items)  # type: ignore[attr-defined]
 
-PresenceSiteModuleFamilyMixin = declare_member('PresenceSiteModuleFamilyMixin', report_presence_predicate=staticmethod(_site_items_have_sites))
+class PresenceSiteModuleFamilyMixin:
+    report_presence_predicate = staticmethod(_site_items_have_sites)
 
 class CollectedFamily(SharedRegistryRootBase, Generic[ShapeItemT], ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[CollectedFamily]]] = {}
@@ -765,9 +875,9 @@ class CollectedFamily(SharedRegistryRootBase, Generic[ShapeItemT], ABC, metaclas
     @classmethod
     def prewarm_full_context_in_focused_scope(cls, full_context_user_count: int) -> bool: return cls.focused_report_always_full_context or full_context_user_count >= 2
     @classmethod
-    def stable_cache_digest_for_checkout(cls, items: tuple[ShapeItemT, ...], relocation: CheckoutRelocation) -> StableCacheDigest: return StableCacheDigest.of(items, relocation)
+    def stable_cache_digest_for_checkout(cls, items: tuple[ShapeItemT, ...], relocation: CheckoutRelocation) -> PreSerializedCacheDigest: return PreSerializedCacheDigest.of(items, relocation)
     @classmethod
-    def stable_cache_digest_local(cls, items: tuple[ShapeItemT, ...]) -> StableCacheDigest: return StableCacheDigest.of(items, None)
+    def stable_cache_digest_local(cls, items: tuple[ShapeItemT, ...]) -> PreSerializedCacheDigest: return PreSerializedCacheDigest.of(items, None)
     @classmethod
     def resolved_cache_payload_max_bytes(cls, default: int) -> int: return default if cls.cache_payload_max_bytes is None else cls.cache_payload_max_bytes
     @classmethod
@@ -803,6 +913,67 @@ class CollectedFamily(SharedRegistryRootBase, Generic[ShapeItemT], ABC, metaclas
     @classmethod
     @abstractmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ShapeItemT]: raise NotImplementedError
+
+@dataclass(frozen=True)
+class CollectedFamilySpec(CollectedFamily[ShapeItemT]):
+    _registry_skip = True
+    name: str
+    module_name: str
+    item_type: type[ShapeItemT]
+    collect_fn: Callable[[ParsedModule], list[ShapeItemT]] | None = None
+    sites_fn: Callable[[ParsedModule], Iterable[object]] | None = None
+    facts_fn: Callable[[ParsedModule], object] | None = None
+    cache_payload_max_bytes: int | None = None
+    source_collector: Callable[[SourceModule, NativePythonSyntaxIndex], list[object] | None] | None = None
+    source_demand_collector: Callable[[SourceModule, NativePythonSyntaxIndex, object], list[object] | None] | None = None
+    ast_demand_collector: Callable[[ParsedModule, object], list[object]] | None = None
+    report_presence_predicate: Callable[[tuple[object, ...], object], bool] | None = None
+    report_demand_context_predicate: Callable[[object], bool] | None = None
+    focused_report_local_only: bool = False
+    isolate_build_shard: bool = False
+    focused_report_always_full_context: bool = False
+    has_focused_targets_fn: Callable[[Sequence[object]], bool] | None = None
+    firstlineno: int = 0
+    def __post_init__(self) -> None:
+        object.__setattr__(self, '__module__', self.module_name)
+        object.__setattr__(self, '__qualname__', self.name)
+        object.__setattr__(self, '__name__', self.name)
+        CollectedFamily.__registry__[f'{self.module_name}:{self.name}'] = cast(type[CollectedFamily], self)
+    def _implementation_owners(self) -> tuple[object, ...]:
+        return tuple(fn for fn in (self.collect_fn, self.sites_fn, self.facts_fn, self.source_collector, self.source_demand_collector, self.ast_demand_collector, self.report_presence_predicate, self.report_demand_context_predicate, self.has_focused_targets_fn) if fn is not None)
+    def prewarm_full_context_in_focused_scope(self, full_context_user_count: int) -> bool: return self.focused_report_always_full_context or full_context_user_count >= 2
+    def stable_cache_digest_for_checkout(self, items: tuple[ShapeItemT, ...], relocation: CheckoutRelocation) -> PreSerializedCacheDigest: return PreSerializedCacheDigest.of(items, relocation)
+    def stable_cache_digest_local(self, items: tuple[ShapeItemT, ...]) -> PreSerializedCacheDigest: return PreSerializedCacheDigest.of(items, None)
+    def resolved_cache_payload_max_bytes(self, default: int) -> int: return default if self.cache_payload_max_bytes is None else self.cache_payload_max_bytes
+    def has_focused_report_targets(self, items: Sequence[object]) -> bool:
+        if self.has_focused_targets_fn is not None: return self.has_focused_targets_fn(items)
+        if self.sites_fn is not None: return any(bool(item.sites) for item in items)  # type: ignore[attr-defined]
+        return bool(items)
+    def modules_in(self, groups: Mapping[object, Sequence[object]]) -> Sequence[ShapeItemT]: return cast(Sequence[ShapeItemT], groups[self])
+    def implementation_identity(self) -> CollectedFamilyImplementationIdentity: return _cached_family_implementation_identity(self)
+    def collect_source(self, source_module: SourceModule, syntax_index: NativePythonSyntaxIndex) -> list[ShapeItemT] | None: return None if self.source_collector is None else None if (items := self.source_collector(source_module, syntax_index)) is None else [item for item in items if isinstance(item, self.item_type)]
+    def collect_demanded_source(self, source_module: SourceModule, syntax_index: NativePythonSyntaxIndex, demand: object) -> list[ShapeItemT] | None:
+        return ([] if not demand.include_context else self.collect_source(source_module, syntax_index)) if isinstance(demand, CollectedFamilyPresenceDemand) else ([] if source_module.module_name not in demand.included_module_names else self.collect_source(source_module, syntax_index)) if isinstance(demand, CollectedFamilyModuleSubsetDemand) else None if self.source_demand_collector is None else None if (items := self.source_demand_collector(source_module, syntax_index, demand)) is None else [item for item in items if isinstance(item, self.item_type)]
+    def collect_demanded(self, parsed_module: ParsedModule, demand: object) -> list[ShapeItemT] | None:
+        return (None if demand.include_context else []) if isinstance(demand, CollectedFamilyPresenceDemand) else (None if parsed_module.module_name in demand.included_module_names else []) if isinstance(demand, CollectedFamilyModuleSubsetDemand) else None if self.ast_demand_collector is None else [item for item in self.ast_demand_collector(parsed_module, demand) if isinstance(item, self.item_type)]
+    def report_demand(self, target_items: tuple[object, ...], config: object) -> CollectedFamilyDemand | None:
+        return CollectedFamilyPresenceDemand(include_context=False) if self.focused_report_local_only else CollectedFamilyPresenceDemand(include_context=self.report_presence_predicate(target_items, config)) if self.report_presence_predicate is not None else None
+    def report_demand_includes_context(self, demand: object) -> bool:
+        return demand.include_context if isinstance(demand, CollectedFamilyPresenceDemand) else bool(demand.included_module_names) if isinstance(demand, CollectedFamilyModuleSubsetDemand) else True if (predicate := self.report_demand_context_predicate) is None else predicate(demand)
+    def can_collect_demanded_source(self, demand: object) -> bool:
+        return not demand.include_context or self.source_collector is not None if isinstance(demand, CollectedFamilyPresenceDemand) else not demand.included_module_names or self.source_collector is not None if isinstance(demand, CollectedFamilyModuleSubsetDemand) else self.source_demand_collector is not None
+    def can_collect_source(self, demand: object | None=None) -> bool: return self.can_collect_demanded_source(demand) if demand is not None else self.source_collector is not None
+    def project_cached_demand(self, items: tuple[object, ...], demand: object) -> tuple[ShapeItemT, ...]: return (tuple((item for item in items if isinstance(item, self.item_type))) if demand.include_context else ()) if isinstance(demand, CollectedFamilyPresenceDemand) else tuple((item for item in items if isinstance(item, self.item_type)))
+    def sites(self, parsed_module: ParsedModule) -> Iterator[object]: return iter(self.sites_fn(parsed_module)) if self.sites_fn is not None else iter(())
+    def facts(self, parsed_module: ParsedModule) -> object: return self.facts_fn(parsed_module) if self.facts_fn is not None else None
+    def collect(self, parsed_module: ParsedModule) -> list[ShapeItemT]:
+        if self.collect_fn is not None: return self.collect_fn(parsed_module)
+        assert self.sites_fn is not None
+        if self.facts_fn is not None: return [self.item_type(module_name=parsed_module.module_name, sites=tuple(self.sites_fn(parsed_module)), facts=self.facts_fn(parsed_module))]  # type: ignore[call-arg]
+        return [self.item_type(module_name=parsed_module.module_name, sites=tuple(self.sites_fn(parsed_module)))]  # type: ignore[call-arg]
+
+def collected_family(name: str, collect_fn: Callable[[ParsedModule], list[ShapeItemT]], *, item_type: type[ShapeItemT], module_name: str | None=None, cache_payload_max_bytes: int | None=None, source_collector: Callable[[SourceModule, NativePythonSyntaxIndex], list[object] | None] | None=None, source_demand_collector: Callable[[SourceModule, NativePythonSyntaxIndex, object], list[object] | None] | None=None, ast_demand_collector: Callable[[ParsedModule, object], list[object]] | None=None, report_presence_predicate: Callable[[tuple[object, ...], object], bool] | None=None, report_demand_context_predicate: Callable[[object], bool] | None=None, focused_report_local_only: bool=False, isolate_build_shard: bool=False, focused_report_always_full_context: bool=False, has_focused_targets_fn: Callable[[Sequence[object]], bool] | None=None) -> CollectedFamilySpec[ShapeItemT]:
+    return CollectedFamilySpec(name=name, module_name=module_name or collect_fn.__module__, item_type=item_type, collect_fn=collect_fn, cache_payload_max_bytes=cache_payload_max_bytes, source_collector=source_collector, source_demand_collector=source_demand_collector, ast_demand_collector=ast_demand_collector, report_presence_predicate=report_presence_predicate, report_demand_context_predicate=report_demand_context_predicate, focused_report_local_only=focused_report_local_only, isolate_build_shard=isolate_build_shard, focused_report_always_full_context=focused_report_always_full_context, has_focused_targets_fn=has_focused_targets_fn, firstlineno=getattr(getattr(collect_fn, '__code__', None), 'co_firstlineno', 0))
 
 _KNOWN_CACHE_DIRS: set[Path] = set()
 
@@ -1017,7 +1188,11 @@ atexit.register(flush_family_sqlite_stores)
 
 if hasattr(os, 'register_at_fork'): os.register_at_fork(before=close_family_sqlite_stores_for_fork, after_in_child=_discard_inherited_family_sqlite_state)
 
-_FamilySignatureIndex = declare_member('_FamilySignatureIndex', (_FamilySqliteStore[str],), DB_FILENAME='signatures.sqlite3', TABLE_NAME='family_signatures', VALUE_COLUMN='content_signature', _SCHEMA_SQL='CREATE TABLE IF NOT EXISTS family_signatures (cache_token TEXT PRIMARY KEY, content_signature TEXT NOT NULL) WITHOUT ROWID')
+class _FamilySignatureIndex(_FamilySqliteStore[str]):
+    DB_FILENAME = 'signatures.sqlite3'
+    TABLE_NAME = 'family_signatures'
+    VALUE_COLUMN = 'content_signature'
+    _SCHEMA_SQL = 'CREATE TABLE IF NOT EXISTS family_signatures (cache_token TEXT PRIMARY KEY, content_signature TEXT NOT NULL) WITHOUT ROWID'
 
 class _FamilyEntryStore(_FamilySqliteStore[bytes]):
     DB_FILENAME = 'entries-v2.sqlite3'
@@ -1051,14 +1226,17 @@ class _FamilyEntryStore(_FamilySqliteStore[bytes]):
 
 def _collected_family_cache_path(cache_dir: Path, identity: CollectedFamilyCacheIdentity) -> Path: return cache_dir / (token := identity.cache_token)[:2] / f'{token}.pickle'
 
-def collected_family_items_content_signature(items: tuple[object, ...], relocation: CheckoutRelocation | None=None) -> str: return StableCacheDigest.of(items, relocation).signature
+def collected_family_items_content_signature(items: tuple[object, ...], relocation: CheckoutRelocation | None=None) -> str: return PreSerializedCacheDigest.of(items, relocation).signature
 
 @dataclass(frozen=True)
-class StableCacheDigest:
+class PreSerializedCacheDigest:
     signature: str
     retains_syntax: bool
+    pickled_items: bytes
+    portable: bool
+    def cache_payload(self, identity, items): return _PreSerializedFamilyCachePayload(identity=identity, items=items, ast_free=True, pickled_items=self.pickled_items, portable=self.portable)
     @classmethod
-    def of(cls, value: object, relocation: CheckoutRelocation | None=None) -> StableCacheDigest:
+    def of(cls, value: object, relocation: CheckoutRelocation | None=None) -> PreSerializedCacheDigest:
         if value is _EMPTY_TUPLE: return _EMPTY_TUPLE_CACHE_DIGEST
         try:
             buffer = io.BytesIO()
@@ -1084,19 +1262,18 @@ class StableCacheDigest:
             hasher = _StableCacheHasher(None)
             hasher.feed(value)
         return cls(hasher.hexdigest(), hasher.retains_syntax)
-    def cache_payload(self, identity, items): return CollectedFamilyCachePayload(identity=identity, items=items, ast_free=True)
-
-PreSerializedCacheDigest = declare_record('PreSerializedCacheDigest', [('pickled_items', 'bytes'), ('portable', 'bool')], _bases=(StableCacheDigest,), namespace={'cache_payload': lambda self, identity, items: _PreSerializedFamilyCachePayload(identity=identity, items=items, ast_free=True, pickled_items=self.pickled_items, portable=self.portable)})
 _EMPTY_TUPLE: tuple[object, ...] = ()
 _EMPTY_TUPLE_PICKLE = pickle.dumps(_EMPTY_TUPLE, protocol=pickle.HIGHEST_PROTOCOL)
 def _pre_serialized_cache_digest(data: bytes) -> PreSerializedCacheDigest: return PreSerializedCacheDigest(signature=hashlib.blake2s(b'pickle-v1:' + data, digest_size=16).hexdigest(), retains_syntax=False, pickled_items=data, portable=True)
 _EMPTY_TUPLE_CACHE_DIGEST = _pre_serialized_cache_digest(_EMPTY_TUPLE_PICKLE)
 
-def fast_portable_cache_digest(items: tuple[object, ...], relocation: CheckoutRelocation, *, file_path_types: tuple[type, ...]=()) -> StableCacheDigest:
-    return _EMPTY_TUPLE_CACHE_DIGEST if not items else _pre_serialized_cache_digest(portable_data) if (portable_data := relocation.fast_portable_dumps(items, file_path_types=file_path_types)) is not None else StableCacheDigest.of(items, relocation)
+def fast_portable_cache_digest(items: tuple[object, ...], relocation: CheckoutRelocation, *, file_path_types: tuple[type, ...]=()) -> PreSerializedCacheDigest:
+    return _EMPTY_TUPLE_CACHE_DIGEST if not items else _pre_serialized_cache_digest(portable_data) if (portable_data := relocation.fast_portable_dumps(items, file_path_types=file_path_types)) is not None else PreSerializedCacheDigest.of(items, relocation)
 
-def fast_local_cache_digest(items: tuple[object, ...]) -> StableCacheDigest: return _EMPTY_TUPLE_CACHE_DIGEST if not items else _pre_serialized_cache_digest(pickle.dumps(items, protocol=pickle.HIGHEST_PROTOCOL))
-AstFreeCollectedFamily = declare_member('AstFreeCollectedFamily', (CollectedFamily[ShapeItemT],), stable_cache_digest_local=classmethod(lambda cls, items: fast_local_cache_digest(items)))
+def fast_local_cache_digest(items: tuple[object, ...]) -> PreSerializedCacheDigest: return _EMPTY_TUPLE_CACHE_DIGEST if not items else _pre_serialized_cache_digest(pickle.dumps(items, protocol=pickle.HIGHEST_PROTOCOL))
+class AstFreeCollectedFamily(CollectedFamily[ShapeItemT]):
+    @classmethod
+    def stable_cache_digest_local(cls, items): return fast_local_cache_digest(items)
 
 class _StableDigestPickler(pickle.Pickler):
     def __init__(self, handle: BinaryIO, relocation: CheckoutRelocation | None) -> None:
@@ -1305,7 +1482,7 @@ class StableCacheValue:
         walk = _StableCacheWalk(relocation)
         form = walk.normal_form(value)
         if walk.bound_to_checkout: form = _StableCacheWalk(None).normal_form(value)
-        return cls(form, walk.retains_syntax, StableCacheDigest.of(value, relocation).signature)
+        return cls(form, walk.retains_syntax, PreSerializedCacheDigest.of(value, relocation).signature)
 
 class _StableCacheWalk:
     def __init__(self, relocation: CheckoutRelocation | None) -> None:
@@ -1351,13 +1528,9 @@ class CollectedFamilyCacheContext(ModulePathRecord):
     SIGNATURE_BYTES: ClassVar[int] = 32
     """An entry opens with its items' content signature, so the signature is
     read without unpickling the items and needs no file of its own."""
-    def payload_bytes(self, payload: CollectedFamilyCachePayload[ShapeItemT], signature: str) -> bytes:
+    def payload_bytes(self, payload: _PreSerializedFamilyCachePayload, signature: str) -> bytes:
         if len((prefix := signature.encode('ascii'))) != self.SIGNATURE_BYTES: raise ValueError(f'content signature {signature!r} is not 32 characters')
         return payload.serialized_payload_bytes(self, prefix)
-    def serialize_payload(self, payload: CollectedFamilyCachePayload[ShapeItemT], prefix: bytes) -> bytes:
-        if self.relocation is None: return prefix + pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
-        data, portable = self.relocation.portable_dumps(payload)
-        return prefix + data if portable else prefix + pickle.dumps(replace(payload, checkout_root=self.relocation.root_texts[0]), protocol=pickle.HIGHEST_PROTOCOL)
     def serialize_preserialized_payload(self, payload: _PreSerializedFamilyCachePayload[ShapeItemT], prefix: bytes) -> bytes:
         header = _SplitCollectedFamilyCacheHeader(identity=payload.identity, ast_free=payload.ast_free, checkout_root=None if payload.portable or self.relocation is None else self.relocation.root_texts[0])
         if self.relocation is not None and payload.portable:
@@ -1747,7 +1920,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         if self.family_cache_dir is None: return None
         if (stable := (family.stable_cache_digest_for_checkout(items, relocation) if (relocation := self.relocation) is not None else family.stable_cache_digest_local(items))).retains_syntax: return None
         identity = self.identity(family, demand_signature)
-        payload: CollectedFamilyCachePayload[ShapeItemT] = stable.cache_payload(identity, items)
+        payload: _PreSerializedFamilyCachePayload = stable.cache_payload(identity, items)
         try:
             if len((payload_bytes := self.payload_bytes(payload, stable.signature))) > max(family.resolved_cache_payload_max_bytes(identity.schema.max_payload_bytes), 3000000): return None
             _FamilyEntryStore.record_one(self.family_cache_dir, identity.cache_token, payload_bytes)
@@ -1829,8 +2002,16 @@ class EncodedFamilyBatchEntry:
 
 def collect_family_items(parsed_module: ParsedModule, family: type[CollectedFamily[ShapeItemT]]) -> list[ShapeItemT]: return list(parsed_module.family_batch(family).items)
 
-RegisteredSpecCollectedFamily = declare_member('RegisteredSpecCollectedFamily', (CollectedFamily[ShapeItemT], Generic[ShapeItemT]), _annotations={'spec_root': 'ClassVar[type[AutoRegisteredModuleShapeSpec]]'}, _registry_skip=True, collect=classmethod(lambda cls, parsed_module: COLLECTED_ITEM_PROJECTION.from_spec_root(cls.spec_root, parsed_module, cls.item_type)))
-SingleSpecCollectedFamily = declare_member('SingleSpecCollectedFamily', (CollectedFamily[ShapeItemT], Generic[ShapeItemT]), _annotations={'spec': 'ClassVar[ModuleShapeSpec[ShapeItemT]]'}, _registry_skip=True, collect=classmethod(lambda cls, parsed_module: [item for item in COLLECTED_ITEM_PROJECTION.flatten(cls.spec.collect(parsed_module)) if isinstance(item, cls.item_type)]))
+class RegisteredSpecCollectedFamily(CollectedFamily[ShapeItemT], Generic[ShapeItemT]):
+    spec_root: ClassVar[type[AutoRegisteredModuleShapeSpec]]
+    _registry_skip = True
+    @classmethod
+    def collect(cls, parsed_module): return COLLECTED_ITEM_PROJECTION.from_spec_root(cls.spec_root, parsed_module, cls.item_type)
+class SingleSpecCollectedFamily(CollectedFamily[ShapeItemT], Generic[ShapeItemT]):
+    spec: ClassVar[ModuleShapeSpec[ShapeItemT]]
+    _registry_skip = True
+    @classmethod
+    def collect(cls, parsed_module): return [item for item in COLLECTED_ITEM_PROJECTION.flatten(cls.spec.collect(parsed_module)) if isinstance(item, cls.item_type)]
 
 class ObservationShapeSpec(RegistryProtocolMixin, ModuleShapeSpec[ShapeItemT], Generic[ShapeItemT], metaclass=AutoRegisterMeta):
     @property
@@ -1851,7 +2032,10 @@ class ContextForwardingShapeSpec(ObservationShapeSpec[ShapeItemT], Generic[Shape
     def shape_helper_args(self, node: ast.AST, observation: ScopedAstObservation) -> tuple[ContextShapeHelperArg, ...]: raise NotImplementedError
     def build_from_context(self, parsed_module: ParsedModule, node: ast.AST, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: raise NotImplementedError
 
-ContextHelperShapeSpec = declare_member('ContextHelperShapeSpec', (ContextForwardingShapeSpec[ShapeItemT], Generic[ShapeItemT]), _annotations={'shape_helper': 'ClassVar[Callable[[ParsedModule, ast.AST, str | None, str | None], ShapeEmission[ShapeItemT] | None]]'}, shape_helper_args=lambda self, node, observation: (node, observation.class_name, observation.function_name), build_from_context=lambda self, parsed_module, node, observation: type(self).shape_helper(parsed_module, *self.shape_helper_args(node, observation)))
+class ContextHelperShapeSpec(ContextForwardingShapeSpec[ShapeItemT], Generic[ShapeItemT]):
+    shape_helper: ClassVar[Callable[[ParsedModule, ast.AST, str | None, str | None], ShapeEmission[ShapeItemT] | None]]
+    def shape_helper_args(self, node, observation): return (node, observation.class_name, observation.function_name)
+    def build_from_context(self, parsed_module, node, observation): return type(self).shape_helper(parsed_module, *self.shape_helper_args(node, observation))
 
 class FunctionObservationSpec(ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT]):
     @property
@@ -1997,7 +2181,14 @@ _CLASSVAR_REFERENCE_FAMILY = AstNameFamily(frozenset({'ClassVar'}))
 _DATACLASS_DECORATOR_FAMILY = AstNameFamily(frozenset({'dataclass'}))
 REGISTRATION_CALL_FAMILY = AstNameFamily(frozenset({'register', 'add', 'register_class', 'register_type'}))
 REGISTRATION_DECORATOR_FAMILY = AstNameFamily(REGISTRATION_CALL_FAMILY.names | frozenset({'auto_register'}))
-LexicalSyntaxScope = declare_record('LexicalSyntaxScope', [('owner_node_index', 'int', 0), ('names', 'tuple[str, ...]', ()), ('class_names', 'tuple[str, ...]', ()), ('function_names', 'tuple[str, ...]', ()), ('function_node_indices', 'tuple[int, ...]', ()), ('executable_function_index', 'int', -1)])
+@dataclass(frozen=True)
+class LexicalSyntaxScope:
+    owner_node_index: int = 0
+    names: tuple[str, ...] = ()
+    class_names: tuple[str, ...] = ()
+    function_names: tuple[str, ...] = ()
+    function_node_indices: tuple[int, ...] = ()
+    executable_function_index: int = -1
 _REVERSED_AST_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {}
 _AST_FIELDS_BY_TYPE: dict[type[ast.AST], tuple[str, ...]] = {}
 _FAST_AST_DUMP_MISSING = object()
@@ -2164,8 +2355,7 @@ class ModuleSyntaxIndex:
             node_index = len(nodes)
             nodes_append(node)
             node_type = type(node)
-            bucket = bucket_get(node_type)
-            if bucket is None:
+            if (bucket := bucket_get(node_type)) is None:
                 bucket = array("I")
                 node_indices_by_type[node_type] = bucket
             bucket.append(node_index)
@@ -2207,15 +2397,12 @@ class ModuleSyntaxIndex:
                 )
             next_depth = depth + 1
             node_dict = node.__dict__
-            rev_fields = rev_fields_get(node_type)
-            if rev_fields is None:
+            if (rev_fields := rev_fields_get(node_type)) is None:
                 rev_fields = tuple(reversed(node_type._fields))
                 _REVERSED_AST_FIELDS[node_type] = rev_fields
             for field_name in rev_fields:
-                value = node_dict.get(field_name)
-                if value is None: continue
-                val_type = type(value)
-                if val_type is list_type:
+                if (value := node_dict.get(field_name)) is None: continue
+                if type(value) is list_type:
                     for item in reversed(value):
                         if isinstance(item, ast_type): stack_append((item, node_index, child_scope_id, next_depth))
                 elif isinstance(value, ast_type): stack_append((value, node_index, child_scope_id, next_depth))
@@ -2284,8 +2471,14 @@ class _LiteralDispatchScope(ABC):
     @classmethod
     def for_enclosing_name(cls, name: str | None) -> _LiteralDispatchScope: return _MODULE_LITERAL_DISPATCH_SCOPE if name is None else _FunctionLiteralDispatchScope(name)
 
-_ModuleLiteralDispatchScope = declare_member('_ModuleLiteralDispatchScope', (_LiteralDispatchScope,), execution_level=StructuralExecutionLevel.MODULE_BODY, symbol_name=lambda self, suffix: f'<module>{suffix}')
-_FunctionLiteralDispatchScope = declare_record('_FunctionLiteralDispatchScope', [('scope_owner', 'str')], _bases=(_LiteralDispatchScope,), namespace={'execution_level': StructuralExecutionLevel.FUNCTION_BODY, 'symbol_name': lambda self, suffix: f'{self.scope_owner}{suffix}'})
+class _ModuleLiteralDispatchScope(_LiteralDispatchScope):
+    execution_level = StructuralExecutionLevel.MODULE_BODY
+    def symbol_name(self, suffix): return f'<module>{suffix}'
+@dataclass(frozen=True)
+class _FunctionLiteralDispatchScope(_LiteralDispatchScope):
+    scope_owner: str
+    execution_level = StructuralExecutionLevel.FUNCTION_BODY
+    def symbol_name(self, suffix): return f'{self.scope_owner}{suffix}'
 _MODULE_LITERAL_DISPATCH_SCOPE = _ModuleLiteralDispatchScope()
 
 class ClassObservationProjection:
@@ -2327,11 +2520,25 @@ def _init_field_observations(parsed_module: ParsedModule, class_name: str, is_da
         observations.append(FieldObservation(file_path=parsed_module.file_path, class_name=class_name, field_name=target.attr, lineno=stmt.lineno, execution_level=StructuralExecutionLevel.INIT_BODY, origin_kind=FieldOriginKind.INIT_ASSIGNMENT, is_dataclass_family=is_dataclass_family, value_fingerprint=root_agnostic_expression_fingerprint(value) if value is not None else None, annotation_text=parameter_annotations[value.id][0] if isinstance(value, ast.Name) and value.id in parameter_annotations else None, annotation_fingerprint=parameter_annotations[value.id][1] if isinstance(value, ast.Name) and value.id in parameter_annotations else None))
     return observations
 
-LiteralDispatchCaseMatcher = declare_member('LiteralDispatchCaseMatcher', match=lambda self, test, literal_type: Maybe.of(test).bind(_LiteralDispatchCompareStep()).bind(_LiteralDispatchCaseStep(literal_type)).unwrap_or_none())
+class LiteralDispatchCaseMatcher:
+    def match(self, test, literal_type): return Maybe.of(test).bind(_LiteralDispatchCompareStep()).bind(_LiteralDispatchCaseStep(literal_type)).unwrap_or_none()
 LITERAL_DISPATCH_CASE_MATCHER = LiteralDispatchCaseMatcher()
-_LiteralDispatchCompare = declare_record('_LiteralDispatchCompare', [('left', 'ast.AST'), ('right', 'ast.AST')])
-_LiteralDispatchCompareStep = declare_member('_LiteralDispatchCompareStep', (EffectStep[ast.AST, _LiteralDispatchCompare],), node_type=ast.Compare, step_id='literal_dispatch_compare', operator_type=ast.Eq, project_compare=lambda self, left, right: _LiteralDispatchCompare(left, right), project_ast=lambda self, value: None if (match := single_compare_match(value, self.operator_type)) is None else self.project_compare(match.left, match.right), apply=lambda self, value: None if (node := as_ast(value, self.node_type)) is None else self.project_ast(node))
-_LiteralDispatchCaseStep = declare_record('_LiteralDispatchCaseStep', [('literal_type', 'type[LiteralDispatchScalar]')], _bases=(GuardedEffectStep[_LiteralDispatchCompare, tuple[str, str, str]],), namespace={'step_id': 'literal_dispatch_case', 'project': lambda self, value: _literal_dispatch_side(value.right, value.left, self.literal_type) or _literal_dispatch_side(value.left, value.right, self.literal_type)})
+@dataclass(frozen=True)
+class _LiteralDispatchCompare:
+    left: ast.AST
+    right: ast.AST
+class _LiteralDispatchCompareStep(EffectStep[ast.AST, _LiteralDispatchCompare]):
+    node_type = ast.Compare
+    step_id = 'literal_dispatch_compare'
+    operator_type = ast.Eq
+    def project_compare(self, left, right): return _LiteralDispatchCompare(left, right)
+    def project_ast(self, value): return None if (match := single_compare_match(value, self.operator_type)) is None else self.project_compare(match.left, match.right)
+    def apply(self, value): return None if (node := as_ast(value, self.node_type)) is None else self.project_ast(node)
+@dataclass(frozen=True)
+class _LiteralDispatchCaseStep(GuardedEffectStep[_LiteralDispatchCompare, tuple[str, str, str]]):
+    literal_type: type[LiteralDispatchScalar]
+    step_id = 'literal_dispatch_case'
+    def project(self, value): return _literal_dispatch_side(value.right, value.left, self.literal_type) or _literal_dispatch_side(value.left, value.right, self.literal_type)
 
 def _literal_dispatch_side(axis: ast.AST, literal: ast.AST, literal_type: type[LiteralDispatchScalar]) -> tuple[str, str, str] | None: return None if not isinstance(literal, ast.Constant) or not isinstance(literal.value, literal_type) else (ast.dump(axis, include_attributes=False), ast.unparse(axis), repr(literal.value))
 
@@ -2431,8 +2638,7 @@ class RootNameProjection:
         roots: set[str] = set()
         stack: list[ast.AST] = [node]
         while stack:
-            cur = stack.pop()
-            if isinstance(cur, ast.Call):
+            if isinstance((cur := stack.pop()), ast.Call):
                 if isinstance(cur.func, ast.Attribute): stack.append(cur.func.value)
                 stack.extend(cur.args)
                 stack.extend((kw.value for kw in cur.keywords))
@@ -2453,8 +2659,7 @@ def rewrite_ast(node: ast.AST, replace_node: Callable[[ast.AST], ast.AST | None]
             new_list: list[object] = []
             for item in old:
                 if isinstance(item, ast.AST):
-                    replaced = rewrite_ast(item, replace_node, preorder=preorder)
-                    if isinstance(replaced, list): new_list.extend(replaced)
+                    if isinstance((replaced := rewrite_ast(item, replace_node, preorder=preorder)), list): new_list.extend(replaced)
                     elif replaced is not None: new_list.append(replaced)
                 else: new_list.append(item)
             old[:] = new_list

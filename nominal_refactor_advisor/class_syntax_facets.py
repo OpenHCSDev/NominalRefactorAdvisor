@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -65,16 +64,56 @@ def _is_non_callable_literal_source(expression_source: str) -> bool:
     except SyntaxError: return False
     return _is_non_callable_literal_ast(node)
 
-CompactClassSyntaxFacets = declare_record('CompactClassSyntaxFacets', [('closed_axis_branch_functions', 'tuple[CompactClosedAxisBranchFunction, ...]', ()), ('exact_type_guards', 'tuple[CompactExactTypeGuard, ...]', ()), ('autoregister_reference_index', 'CompactAutoRegisterReferenceIndex | None', None)])
-CompactNamedProjectionSurface = declare_record('CompactNamedProjectionSurface', [('file_path', 'str'), ('surface_name', 'str'), ('line', 'int'), ('sequence_references', 'tuple[tuple[str, str | None], ...]', ()), ('dict_key_references', 'tuple[tuple[str, str | None], ...]', ()), ('dict_value_references', 'tuple[tuple[str, str | None], ...]', ())])
-CompactSourceLocation = declare_record('CompactSourceLocation', [('file_path', 'str'), ('line', 'int')])
-CompactAutoRegisterReferenceIndex = declare_record('CompactAutoRegisterReferenceIndex', [('function_qualnames', 'tuple[str, ...]'), ('receiver_names', 'tuple[str, ...]'), ('attribute_names', 'tuple[str, ...]'), ('encoded_edges', 'str')])
-CompactSortedKeyCall = declare_record('CompactSortedKeyCall', [('registry_owner_names', 'tuple[str, ...]'), ('key_attribute_names', 'tuple[str, ...]')], _bases=(CompactSourceLocation,))
-CompactKeyedTableAxis = declare_record('CompactKeyedTableAxis', [('table_name', 'str'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]'), ('value_shape_name', 'str | None')], _bases=(CompactSourceLocation,))
-CompactClosedAxisBranchFact = declare_record('CompactClosedAxisBranchFact', [('key_type_name', 'str'), ('branch_site_count', 'int'), ('case_names', 'tuple[str, ...]')])
-CompactReceiverFieldBranchRead = declare_record('CompactReceiverFieldBranchRead', [('field_name', 'str'), ('branch_site_count', 'int'), ('attribute_names', 'tuple[str, ...]')])
-CompactQualifiedSourceLocation = declare_record('CompactQualifiedSourceLocation', [('qualname', 'str')], _bases=(CompactSourceLocation,))
-CompactClosedAxisBranchFunction = declare_record('CompactClosedAxisBranchFunction', [('axes', 'tuple[CompactClosedAxisBranchFact, ...]'), ('receiver_field_reads', 'tuple[CompactReceiverFieldBranchRead, ...]')], _bases=(CompactQualifiedSourceLocation,))
+@dataclass(frozen=True, kw_only=True)
+class CompactClassSyntaxFacets:
+    closed_axis_branch_functions: tuple[CompactClosedAxisBranchFunction, ...] = ()
+    exact_type_guards: tuple[CompactExactTypeGuard, ...] = ()
+    autoregister_reference_index: CompactAutoRegisterReferenceIndex | None = None
+@dataclass(frozen=True)
+class CompactNamedProjectionSurface:
+    file_path: str
+    surface_name: str
+    line: int
+    sequence_references: tuple[tuple[str, str | None], ...] = ()
+    dict_key_references: tuple[tuple[str, str | None], ...] = ()
+    dict_value_references: tuple[tuple[str, str | None], ...] = ()
+@dataclass(frozen=True)
+class CompactSourceLocation:
+    file_path: str
+    line: int
+@dataclass(frozen=True)
+class CompactAutoRegisterReferenceIndex:
+    function_qualnames: tuple[str, ...]
+    receiver_names: tuple[str, ...]
+    attribute_names: tuple[str, ...]
+    encoded_edges: str
+@dataclass(frozen=True)
+class CompactSortedKeyCall(CompactSourceLocation):
+    registry_owner_names: tuple[str, ...]
+    key_attribute_names: tuple[str, ...]
+@dataclass(frozen=True)
+class CompactKeyedTableAxis(CompactSourceLocation):
+    table_name: str
+    key_type_name: str
+    case_names: tuple[str, ...]
+    value_shape_name: str | None
+@dataclass(frozen=True)
+class CompactClosedAxisBranchFact:
+    key_type_name: str
+    branch_site_count: int
+    case_names: tuple[str, ...]
+@dataclass(frozen=True)
+class CompactReceiverFieldBranchRead:
+    field_name: str
+    branch_site_count: int
+    attribute_names: tuple[str, ...]
+@dataclass(frozen=True)
+class CompactQualifiedSourceLocation(CompactSourceLocation):
+    qualname: str
+@dataclass(frozen=True)
+class CompactClosedAxisBranchFunction(CompactQualifiedSourceLocation):
+    axes: tuple[CompactClosedAxisBranchFact, ...]
+    receiver_field_reads: tuple[CompactReceiverFieldBranchRead, ...]
 
 @dataclass(frozen=True)
 class CompactExactTypeGuard(CompactQualifiedSourceLocation):
@@ -203,15 +242,13 @@ class _BranchReferenceTally(ABC):
 
 def _attribute_chain_parts(node: ast.Attribute) -> tuple[str, ...] | None:
     val = node.value
-    val_type = type(val)
-    if val_type is ast.Name:
+    if (val_type := type(val)) is ast.Name:
         return (val.id, node.attr)  # type: ignore[attr-defined]
     if val_type is not ast.Attribute and val_type is not ast.Subscript: return None
     parts: list[str] = [node.attr]
     cur: ast.expr = val
     while True:
-        cur_type = type(cur)
-        if cur_type is ast.Attribute:
+        if (cur_type := type(cur)) is ast.Attribute:
             parts.append(cur.attr)  # type: ignore[attr-defined]
             cur = cur.value  # type: ignore[attr-defined]
         elif cur_type is ast.Subscript:
@@ -246,15 +283,13 @@ class _EnumMemberBranchTally(_BranchReferenceTally):
             sub_append = sub_stack.append
             while sub_stack:
                 cur = sub_pop()
-                cur_type = type(cur)
-                if cur_type in skip_types: continue
+                if (cur_type := type(cur)) in skip_types: continue
                 if cur_type is attr_type:
                     parts = _attribute_chain_parts(cur)  # type: ignore[arg-type]
                     if parts is not None: names_by_key[parts[-2]].add(f"{parts[-2]}.{parts[-1]}")
                 node_dict = cur.__dict__
                 for field_name in cur_type._fields:
-                    child = node_dict.get(field_name)
-                    if type(child) is list_type:
+                    if type((child := node_dict.get(field_name))) is list_type:
                         for item in child:
                             if isinstance(item, ast_type) and type(item) not in skip_types: sub_append(item)
                     elif isinstance(child, ast_type) and type(child) not in skip_types: sub_append(child)
@@ -263,8 +298,7 @@ class _EnumMemberBranchTally(_BranchReferenceTally):
         append = stack.append
         while stack:
             cur = pop()
-            cur_type = type(cur)
-            if cur_type in skip_types: continue
+            if (cur_type := type(cur)) in skip_types: continue
             if cur_type is compare_type:
                 _collect_attrs(cur.left)  # type: ignore[attr-defined]
                 for operand in cur.comparators:  # type: ignore[attr-defined]
@@ -273,8 +307,7 @@ class _EnumMemberBranchTally(_BranchReferenceTally):
                 _collect_attrs(cur.value)  # type: ignore[attr-defined]
             node_dict = cur.__dict__
             for field_name in cur_type._fields:
-                child = node_dict.get(field_name)
-                if type(child) is list_type:
+                if type((child := node_dict.get(field_name))) is list_type:
                     for item in child:
                         if isinstance(item, ast_type) and type(item) not in skip_types: append(item)
                 elif isinstance(child, ast_type) and type(child) not in skip_types: append(child)
@@ -302,15 +335,13 @@ class _ReceiverFieldBranchTally(_BranchReferenceTally):
         append = stack.append
         while stack:
             cur = pop()
-            cur_type = type(cur)
-            if cur_type in skip_types: continue
+            if (cur_type := type(cur)) in skip_types: continue
             if cur_type is attr_type:
                 parts = _attribute_chain_parts(cur)  # type: ignore[arg-type]
                 if parts is not None and len(parts) == 3 and parts[0] == receiver: names_by_key[parts[1]].add(parts[2])
             node_dict = cur.__dict__
             for field_name in cur_type._fields:
-                child = node_dict.get(field_name)
-                if type(child) is list_type:
+                if type((child := node_dict.get(field_name))) is list_type:
                     for item in child:
                         if isinstance(item, ast_type) and type(item) not in skip_types: append(item)
                 elif isinstance(child, ast_type) and type(child) not in skip_types: append(child)
@@ -321,7 +352,10 @@ class _ReceiverFieldBranchTally(_BranchReferenceTally):
 
 def _method_receiver(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None: return None if any((ExpressionReference.decoded(decorator).attribute_chain == ('staticmethod',) for decorator in function.decorator_list)) else positional[0].arg if (positional := (*function.args.posonlyargs, *function.args.args)) else None
 
-_CompactAutoRegisterFunctionReferenceBuilder = declare_record('_CompactAutoRegisterFunctionReferenceBuilder', [('qualname', 'str'), ('receiver_attribute_refs', 'set[tuple[str, str]]')], frozen=False)
+@dataclass
+class _CompactAutoRegisterFunctionReferenceBuilder:
+    qualname: str
+    receiver_attribute_refs: set[tuple[str, str]]
 
 def _compact_autoregister_reference_projection(builders: tuple[_CompactAutoRegisterFunctionReferenceBuilder, ...]) -> CompactAutoRegisterReferenceIndex | None:
     if not (consumer_builders := tuple((builder for builder in builders if builder.receiver_attribute_refs))): return None
@@ -350,9 +384,6 @@ class ModuleFunctionScopeBindings(ParsedModuleFact):
                 self._function_bound_names[function_id] = names
             if name in names: return True
         return False
-
-ModuleClassSyntaxFacets = declare_record('ModuleClassSyntaxFacets', [('collects_autoregister', 'ClassVar[bool]', True), ('facets', 'CompactClassSyntaxFacets')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(_compact_class_syntax_facets(parsed_module, collect_autoregister=cls.collects_autoregister)))})
-ModuleClassSyntaxFacetsWithoutAutoregister = declare_record('ModuleClassSyntaxFacetsWithoutAutoregister', [('collects_autoregister', 'ClassVar[bool]', False)], _bases=(ModuleClassSyntaxFacets,))
 
 def _compact_class_syntax_facets(parsed_module: ParsedModule, *, collect_autoregister: bool=True) -> CompactClassSyntaxFacets:
     syntax_index = parsed_module.syntax_index

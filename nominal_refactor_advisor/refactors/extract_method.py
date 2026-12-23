@@ -268,8 +268,7 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         if helper_decorator: header_lines.append(f'{fn_indent}{helper_decorator}\n')
         header_lines.append(f"{fn_indent}{('async def' if is_async else 'def')} {self.helper_name}({', '.join(formatted_params)}){ret_ann_suffix}:\n")
         helper_source = ''.join(header_lines) + helper_body
-        call_args = ', '.join(free_inputs)
-        call_expr = f"{('await ' if is_async else '')}{call_prefix}{self.helper_name}({call_args})"
+        call_expr = f"{('await ' if is_async else '')}{call_prefix}{self.helper_name}({', '.join(free_inputs)})"
         call_line = f'{stmt_indent}return {call_expr}\n' if tail_returns else f"{stmt_indent}{', '.join(live_outputs)} = {call_expr}\n" if live_outputs else f'{stmt_indent}{call_expr}\n'
         insert_offset = offsets[_end_line_of(fn_node)]
         replacements = (SourceTextSpanReplacement.from_offsets(start_offset=offsets[span_start_line - 1], end_offset=offsets[span_end_line], replacement_source=call_line), SourceTextSpanReplacement.from_offsets(start_offset=insert_offset, end_offset=insert_offset, replacement_source=helper_source))

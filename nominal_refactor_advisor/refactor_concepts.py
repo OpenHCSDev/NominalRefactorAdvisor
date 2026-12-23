@@ -1,14 +1,13 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 from abc import ABC
 from typing import ClassVar
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.registry_identity import class_name_registry_key
 from nominal_refactor_advisor.semantic_match import loaded_nominal_descendants
-from nominal_refactor_advisor.stage_proof import RescannedStages, StageProof
+from nominal_refactor_advisor.stage_proof import StageProof, ImportScopeStages
 
 class RefactorConcept(ABC):
-    stage_proof: ClassVar[type[StageProof]] = RescannedStages
+    stage_proof: ClassVar[type[StageProof]] = ImportScopeStages
     search_nice: ClassVar[int] = 15
     @classmethod
     def concept_key(cls) -> str: return class_name_registry_key(cls.__name__.removesuffix('Concept'), cls)
@@ -24,32 +23,24 @@ class RefactorConcept(ABC):
         declarations_by_key = UniqueIdentityIndexAuthority.declarations_by_handle(declarations, lambda declaration: declaration.concept_key())
         return tuple((declarations_by_key[key] for key in sorted(declarations_by_key)))
     @classmethod
-    def declaration_for_key(cls, key: str) -> type[RefactorConcept]:
-        declarations_by_key = UniqueIdentityIndexAuthority.declarations_by_handle(cls.declaration_types(), lambda declaration: declaration.concept_key())
-        try: return declarations_by_key[key]
-        except KeyError as error: raise ValueError(f'Unknown refactor concept {key!r}') from error
-    @classmethod
     def leaf_concept_for_declaration(cls, declaration_type: type[RefactorConcept]) -> type[RefactorConcept]:
         concepts = tuple((concept for concept in cls.declaration_types() if issubclass(declaration_type, concept)))
         if len((leaves := tuple((concept for concept in concepts if not any((other is not concept and issubclass(other, concept) for other in concepts)))))) != 1:
             raise TypeError(f'{declaration_type.__name__} must inherit exactly one leaf RefactorConcept')
         return leaves[0]
 
-NominalBoundaryConcept = declare_member('NominalBoundaryConcept', (RefactorConcept,))
-SemanticCarrierConcept = declare_member('SemanticCarrierConcept', (NominalBoundaryConcept,))
-ConstructorKwargCollapseConcept = declare_member('ConstructorKwargCollapseConcept', (SemanticCarrierConcept,))
-ConstructorKwargCarrierProjectionConcept = declare_member('ConstructorKwargCarrierProjectionConcept', (ConstructorKwargCollapseConcept,))
-DataclassPayloadProjectionConcept = declare_member('DataclassPayloadProjectionConcept', (SemanticCarrierConcept,))
-DerivedProjectionConcept = declare_member('DerivedProjectionConcept', (NominalBoundaryConcept,))
-ClassFamilyAuthorityConcept = declare_member('ClassFamilyAuthorityConcept', (NominalBoundaryConcept,))
-AutoRegisterConcept = declare_member('AutoRegisterConcept', (ClassFamilyAuthorityConcept,))
-AutoRegisterClassRegistryConcept = declare_member('AutoRegisterClassRegistryConcept', (AutoRegisterConcept,))
-AutoRegisterMroOrderingConcept = declare_member('AutoRegisterMroOrderingConcept', (AutoRegisterConcept,))
-ClassBodyCompositionConcept = declare_member('ClassBodyCompositionConcept', (ClassFamilyAuthorityConcept,), search_nice=0)
-TypeTestDispatchConcept = declare_member('TypeTestDispatchConcept', (ClassFamilyAuthorityConcept,))
-ForeignFamilyRoutingConcept = declare_member('ForeignFamilyRoutingConcept', (ClassFamilyAuthorityConcept,))
-TestContractInheritanceConcept = declare_member('TestContractInheritanceConcept', (NominalBoundaryConcept,))
-ForeignAdapterBindChainConcept = declare_member('ForeignAdapterBindChainConcept', (ClassFamilyAuthorityConcept,))
-StaticProjectionAdapterConcept = declare_member('StaticProjectionAdapterConcept', (ClassFamilyAuthorityConcept,))
-LegacyPathErasureConcept = declare_member('LegacyPathErasureConcept', (NominalBoundaryConcept,))
-FalseDistinctionErasureConcept = declare_member('FalseDistinctionErasureConcept', (NominalBoundaryConcept,), search_nice=0)
+class NominalBoundaryConcept(RefactorConcept): pass
+class SemanticCarrierConcept(NominalBoundaryConcept): pass
+class ConstructorKwargCollapseConcept(SemanticCarrierConcept): pass
+class ConstructorKwargCarrierProjectionConcept(ConstructorKwargCollapseConcept): pass
+class DataclassPayloadProjectionConcept(SemanticCarrierConcept): pass
+class DerivedProjectionConcept(NominalBoundaryConcept): pass
+class ClassFamilyAuthorityConcept(NominalBoundaryConcept): pass
+class AutoRegisterConcept(ClassFamilyAuthorityConcept): pass
+class AutoRegisterClassRegistryConcept(AutoRegisterConcept): pass
+class ClassBodyCompositionConcept(ClassFamilyAuthorityConcept):
+    search_nice = 0
+class TypeTestDispatchConcept(ClassFamilyAuthorityConcept): pass
+class TestContractInheritanceConcept(NominalBoundaryConcept): pass
+class FalseDistinctionErasureConcept(NominalBoundaryConcept):
+    search_nice = 0

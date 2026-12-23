@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -14,9 +13,29 @@ from typing import Any, ClassVar
 from zmqruntime.messages import ProcessIdentity
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
-HostMemory = declare_record('HostMemory', [('available_kib', 'int'), ('total_kib', 'int'), ('reserve_share', 'ClassVar[float]', 0.2), ('critical_floor_cap_kib', 'ClassVar[int]', 2621440), ('emergency_floor_cap_kib', 'ClassVar[int]', 1835008), ('max_worker_share', 'ClassVar[float]', 0.42)], namespace={'read': classmethod(lambda cls: cls((fields := {name: int(value.split()[0]) for name, _, value in (line.partition(':') for line in Path('/proc/meminfo').read_text().splitlines())})['MemAvailable'], fields['MemTotal'])), 'available_budget': classmethod(lambda cls: cls.read().spare_kib), 'effective_reserve_kib': lambda self, reserve_share, min_reserve_kib=0: max(min(min_reserve_kib, self.total_kib // 3), int(self.total_kib * reserve_share)), 'spare_kib_with_reserve': lambda self, reserve_share, min_reserve_kib=0: max(0, self.available_kib - self.effective_reserve_kib(reserve_share, min_reserve_kib)), 'critical_floor_kib': lambda self: min(self.critical_floor_cap_kib, self.total_kib // 4), 'emergency_floor_kib': lambda self: min(self.emergency_floor_cap_kib, self.total_kib // 5), 'max_worker_kib': lambda self: int(self.total_kib * self.max_worker_share), 'spare_kib': property(lambda self: self.spare_kib_with_reserve(self.reserve_share, HeavyAuditLane.min_reserve_kib))})
-AdmissionBudget = declare_record('AdmissionBudget', namespace={'required_spare_kib': lambda self, lane, requested_kib, *, has_active_counted: requested_kib})
-ForecastAdmissionBudget = declare_record('ForecastAdmissionBudget', _bases=(AdmissionBudget,), namespace={'required_spare_kib': lambda self, lane, requested_kib, *, has_active_counted: lane.required_budget_kib(requested_kib, has_active_counted=has_active_counted)})
+@dataclass(frozen=True)
+class HostMemory:
+    available_kib: int
+    total_kib: int
+    reserve_share: ClassVar[float] = 0.2
+    critical_floor_cap_kib: ClassVar[int] = 2621440
+    emergency_floor_cap_kib: ClassVar[int] = 1835008
+    max_worker_share: ClassVar[float] = 0.42
+    @classmethod
+    def read(cls): return cls((fields := {name: int(value.split()[0]) for name, _, value in (line.partition(':') for line in Path('/proc/meminfo').read_text().splitlines())})['MemAvailable'], fields['MemTotal'])
+    def effective_reserve_kib(self, reserve_share, min_reserve_kib=0): return max(min(min_reserve_kib, self.total_kib // 3), int(self.total_kib * reserve_share))
+    def spare_kib_with_reserve(self, reserve_share, min_reserve_kib=0): return max(0, self.available_kib - self.effective_reserve_kib(reserve_share, min_reserve_kib))
+    def critical_floor_kib(self): return min(self.critical_floor_cap_kib, self.total_kib // 4)
+    def emergency_floor_kib(self): return min(self.emergency_floor_cap_kib, self.total_kib // 5)
+    def max_worker_kib(self): return int(self.total_kib * self.max_worker_share)
+    @property
+    def spare_kib(self): return self.spare_kib_with_reserve(self.reserve_share, HeavyAuditLane.min_reserve_kib)
+@dataclass(frozen=True)
+class AdmissionBudget:
+    def required_spare_kib(self, lane, requested_kib, *, has_active_counted): return requested_kib
+@dataclass(frozen=True)
+class ForecastAdmissionBudget(AdmissionBudget):
+    def required_spare_kib(self, lane, requested_kib, *, has_active_counted): return lane.required_budget_kib(requested_kib, has_active_counted=has_active_counted)
 
 @dataclass(frozen=True)
 class AdmissionLane(ABC):
@@ -52,7 +71,16 @@ class AdmissionLane(ABC):
     def required_budget_kib(self, forecast_kib: int, *, has_active_counted: bool) -> int: return min(forecast_kib, self.idle_admit_cap_kib) if not has_active_counted and self.idle_admit_cap_kib > 0 else forecast_kib
     def permits_claim(self, channel: str, forecast_kib: int, live: tuple[MemoryReservation, ...], memory: HostMemory, *, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         return False if len((same_pool := tuple((item for item in live if self.shares_slot_pool_with(item.lane))))) >= self.slot_limit() or any((item.channel == channel for item in same_pool)) else self.budget_kib(memory) - self.reserved_growth_kib(live) >= budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
-HeavyAuditLane = declare_record('HeavyAuditLane', [('lane_name', 'ClassVar[str]', 'heavy-audit'), ('priority', 'ClassVar[int]', 2), ('aging_promotion_seconds', 'ClassVar[float]', 180.0), ('max_jobs', 'ClassVar[int]', 3), ('reserve_share', 'ClassVar[float]', HostMemory.reserve_share), ('min_reserve_kib', 'ClassVar[int]', 3145728), ('idle_admit_cap_kib', 'ClassVar[int]', 1048576)], _bases=(AdmissionLane,), namespace={'channel_for': lambda self, repository, directory: repository})
+@dataclass(frozen=True)
+class HeavyAuditLane(AdmissionLane):
+    lane_name: ClassVar[str] = 'heavy-audit'
+    priority: ClassVar[int] = 2
+    aging_promotion_seconds: ClassVar[float] = 180.0
+    max_jobs: ClassVar[int] = 3
+    reserve_share: ClassVar[float] = HostMemory.reserve_share
+    min_reserve_kib: ClassVar[int] = 3145728
+    idle_admit_cap_kib: ClassVar[int] = 1048576
+    def channel_for(self, repository, directory): return repository
 
 @dataclass(frozen=True)
 class IsolatedWorktreeLane(AdmissionLane):
@@ -90,9 +118,42 @@ class CodemodFastLane(IsolatedWorktreeLane):
                 fcntl.flock(lock, fcntl.LOCK_EX)
             yield
     def effective_for(self, forecast_kib: int) -> AdmissionLane: return HeavyAuditLane() if forecast_kib > self.max_forecast_kib else self
-ResidentDiffLane = declare_record('ResidentDiffLane', [('lane_name', 'ClassVar[str]', 'resident-diff'), ('priority', 'ClassVar[int]', 1), ('aging_promotion_seconds', 'ClassVar[float]', 120.0), ('channel_prefix', 'ClassVar[str]', 'resident'), ('max_jobs', 'ClassVar[int]', 4), ('reserve_share', 'ClassVar[float]', 0.1), ('min_reserve_kib', 'ClassVar[int]', HostMemory.emergency_floor_cap_kib), ('idle_admit_cap_kib', 'ClassVar[int]', 0), ('cold_fallback_cap_kib', 'ClassVar[int]', 393216), ('cold_base_kib', 'ClassVar[int]', 393216), ('cold_per_module_kib', 'ClassVar[int]', 1536), ('cold_max_kib', 'ClassVar[int]', 2621440)], _bases=(IsolatedWorktreeLane,), namespace={'select_backend': lambda self, backends: backends.resident_backend})
-ResidentQueryLane = declare_record('ResidentQueryLane', [('lane_name', 'ClassVar[str]', 'resident-query'), ('priority', 'ClassVar[int]', 0), ('shares_repo_peak_history', 'ClassVar[bool]', False), ('cold_fallback_cap_kib', 'ClassVar[int]', 131072), ('cold_base_kib', 'ClassVar[int]', 131072), ('cold_per_module_kib', 'ClassVar[int]', 256), ('cold_max_kib', 'ClassVar[int]', 524288)], _bases=(ResidentDiffLane,), namespace={'permits_second_slot': lambda self, available_kib, min_available_kib: True})
-MemoryReservation = declare_record('MemoryReservation', [('execution_id', 'str'), ('repository', 'str'), ('owner', 'ProcessIdentity'), ('peak_kib', 'int'), ('remaining_kib', 'int'), ('lane', 'AdmissionLane', HeavyAuditLane()), ('directory', 'str', '')], namespace={'channel': property(lambda self: self.lane.channel_for(self.repository, self.directory or self.repository))})
+@dataclass(frozen=True)
+class ResidentDiffLane(IsolatedWorktreeLane):
+    lane_name: ClassVar[str] = 'resident-diff'
+    priority: ClassVar[int] = 1
+    aging_promotion_seconds: ClassVar[float] = 120.0
+    channel_prefix: ClassVar[str] = 'resident'
+    max_jobs: ClassVar[int] = 4
+    reserve_share: ClassVar[float] = 0.1
+    min_reserve_kib: ClassVar[int] = HostMemory.emergency_floor_cap_kib
+    idle_admit_cap_kib: ClassVar[int] = 0
+    cold_fallback_cap_kib: ClassVar[int] = 393216
+    cold_base_kib: ClassVar[int] = 393216
+    cold_per_module_kib: ClassVar[int] = 1536
+    cold_max_kib: ClassVar[int] = 2621440
+    def select_backend(self, backends): return backends.resident_backend
+@dataclass(frozen=True)
+class ResidentQueryLane(ResidentDiffLane):
+    lane_name: ClassVar[str] = 'resident-query'
+    priority: ClassVar[int] = 0
+    shares_repo_peak_history: ClassVar[bool] = False
+    cold_fallback_cap_kib: ClassVar[int] = 131072
+    cold_base_kib: ClassVar[int] = 131072
+    cold_per_module_kib: ClassVar[int] = 256
+    cold_max_kib: ClassVar[int] = 524288
+    def permits_second_slot(self, available_kib, min_available_kib): return True
+@dataclass(frozen=True)
+class MemoryReservation:
+    execution_id: str
+    repository: str
+    owner: ProcessIdentity
+    peak_kib: int
+    remaining_kib: int
+    lane: AdmissionLane = HeavyAuditLane()
+    directory: str = ''
+    @property
+    def channel(self): return self.lane.channel_for(self.repository, self.directory or self.repository)
 
 @dataclass(frozen=True)
 class HostMemoryReservations:

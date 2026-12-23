@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import ClassVar, Generic, TypeVar
@@ -25,7 +24,19 @@ class StageProof(ABC):
     @classmethod
     def unjustified(cls, increased: tuple[ChangeT, ...]) -> tuple[ChangeT, ...]: return increased
 
-RescannedStages = declare_member('RescannedStages', (StageProof,), prewarms_full_rescan=True, carried_detector_ids=classmethod(lambda cls, per_module: frozenset()), certified=classmethod(lambda cls, scans, scan: scans.exact_scan(scan)), reprove_complete_branch=classmethod(lambda cls, scans, unproved, projected: scans.exact_scan(unproved())))
-OperationCertifiedStages = declare_member('OperationCertifiedStages', (StageProof,), carried_detector_ids=classmethod(lambda cls, per_module: per_module), certified=classmethod(lambda cls, scans, scan: scans.settled(scan)))
-ImportScopeStages = declare_member('ImportScopeStages', (RescannedStages,), unjustified=classmethod(lambda cls, increased: ()))
-__all__ = ('ImportScopeStages', 'OperationCertifiedStages', 'RescannedStages', 'StageProof', 'TrajectoryScans')
+class OperationCertifiedStages(StageProof):
+    @classmethod
+    def carried_detector_ids(cls, per_module): return per_module
+    @classmethod
+    def certified(cls, scans, scan): return scans.settled(scan)
+class ImportScopeStages(StageProof):
+    @classmethod
+    def unjustified(cls, increased): return ()
+    prewarms_full_rescan = True
+    @classmethod
+    def carried_detector_ids(cls, per_module): return frozenset()
+    @classmethod
+    def certified(cls, scans, scan): return scans.exact_scan(scan)
+    @classmethod
+    def reprove_complete_branch(cls, scans, unproved, projected): return scans.exact_scan(unproved())
+__all__ = ('ImportScopeStages', 'OperationCertifiedStages', 'ImportScopeStages', 'StageProof', 'TrajectoryScans')

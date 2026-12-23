@@ -1,16 +1,22 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_index import CompactNominalReference
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
 from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName, TypeQuery
+from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.source_location import SourceLocation
-DeclaredAttributeCheck = declare_record('DeclaredAttributeCheck', [('location', 'SourceLocation'), ('subject_type', 'tuple[str, ...]'), ('attribute', 'str'), ('expected_type', 'CompactNominalReference'), ('expression', 'str')])
+@dataclass(frozen=True)
+class DeclaredAttributeCheck:
+    location: SourceLocation
+    subject_type: tuple[str, ...]
+    attribute: str
+    expected_type: CompactNominalReference
+    expression: str
 
 @dataclass(frozen=True)
 class DeclaredTypeCheckModule:
@@ -52,7 +58,7 @@ class DeclaredTypeCheckModule:
                     for ch in ast.iter_child_nodes(node): walk(ch)
                 case ast.Compare(ops=[ast.Is() | ast.IsNot() | ast.Eq() | ast.NotEq()]):
                     for call, exp in ((node.left, node.comparators[0]), (node.comparators[0], node.left)):
-                        if isinstance(call, ast.Call) and isinstance((q := BuiltinCall.decoded(call)), TypeQuery) and q.builtin.resolves_unshadowed(call.func, bindings.resolves_unshadowed_builtin, locals_stack) and not call.keywords: record(node, q.queried, exp)
+                        if isinstance(call, ast.Call) and (q := BuiltinCall.decoded(call)).is_type_query and q.builtin.resolves_unshadowed(call.func, bindings.resolves_unshadowed_builtin, locals_stack) and not call.keywords: record(node, q.queried, exp)
                     for ch in ast.iter_child_nodes(node): walk(ch)
                 case _:
                     for ch in ast.iter_child_nodes(node): walk(ch)

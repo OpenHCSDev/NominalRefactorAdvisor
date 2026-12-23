@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import copy
 import io
@@ -36,7 +35,7 @@ from nominal_refactor_advisor.refactors.class_creation import MroWalk, declared_
 from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberMoveProofContext
 from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites, DeclaredIntermediateBaseMixin, KeptDocumentation, OverlapClass, RestatedDeclarations, is_typing_self_qualified_name, movable_members, obsolete_import_edits, require_static_c3, required_name_imports, source_rewrite_target
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.restated_overrides import HeaderAnnotationSlot, HeaderSlotAligner, MemberDeletionCreationProof, NamespaceReaders, RETURN_ANNOTATION_SLOT, RestatedOverrideDeletion, ReturnAnnotationSlot, method_header_annotations, next_binder
+from nominal_refactor_advisor.refactors.restated_overrides import HeaderAnnotationSlot, MemberDeletionCreationProof, NamespaceReaders, RETURN_ANNOTATION_SLOT, RestatedOverrideDeletion, ReturnAnnotationSlot, method_header_annotations, next_binder
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
@@ -90,7 +89,11 @@ class SiblingOverrideCandidate:
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Every sibling overrides `{self.declaring.qualname}.{self.name}` identically; `{self.home.qualname}` already exists to hold it once.').with_proved_operation(operation, context)
         except ValueError as error: return owner._evaluate_intermediate_base_recipe(finding, context, self) if bool(finding.metrics.picked_base) else owner.stopped_evaluation(error)
         return owner.executable_evaluation(recipe)
-Override = declare_record('Override', [('symbol', 'str'), ('declaration', 'ClassBodyDeclaration'), ('ordered', 'bool')])
+@dataclass(frozen=True)
+class Override:
+    symbol: str
+    declaration: ClassBodyDeclaration
+    ordered: bool
 
 def _restates_next_binder(verdicts: ClassOverlapVerdicts, order: tuple[str, ...], name: str, mine: ClassBodyDeclaration) -> bool: return (inherited := next_binder(verdicts, order[1:], name)) is not None and mine.same_declaration_as(verdicts.bodies.declarations_of(inherited)[name])
 
@@ -300,7 +303,7 @@ def _aligned_supertype_annotation(snapshot: CodemodSourceSnapshot, children: tup
         except NeedsInput: return False
     return next((candidate_spelling for candidate_sym, candidate_spelling in resolved if all((_is_ancestor(candidate_sym, other_sym) for other_sym, _other_spelling in resolved))), None)
 
-class _SiblingHeaderSlotAligner(HeaderSlotAligner):
+class _SiblingHeaderSlotAligner:
     def __init__(self, snapshot: CodemodSourceSnapshot, children: tuple[OverlapClass, ...], annotations_by_index: list[dict[HeaderAnnotationSlot, str]], destination: OverlapClass, member_name: str, by_slot: dict[HeaderAnnotationSlot, list[str]]) -> None:
         self._snapshot = snapshot
         self._children = children
@@ -414,7 +417,10 @@ class HomePlacement(ABC):
     def effective_extra_imports(self, home: OverlapClass, first: RestatedDeclarations, annotation_plan: HeaderAnnotationPlan, rationale: str) -> tuple[ModuleImportMutation, ...]: return annotation_plan.extra_imports(home.file_path, rationale)
     @abstractmethod
     def obsolete_home_edits(self, snapshot: CodemodSourceSnapshot, home: OverlapClass, lifted_statements: tuple[ast.stmt, ...], rationale: str) -> tuple[NominalSourceEdit, ...]: raise NotImplementedError
-InsertIntoHome = declare_record('InsertIntoHome', _bases=(HomePlacement,), namespace={'replacement': lambda self, snapshot, home, first, documentation, annotation_plan=HeaderAnnotationPlan(): (body := ClassBodySourceAuthority(home.node, snapshot.sources_by_file_path[home.file_path])).declaration_block_replacement(annotation_plan.member_sources(snapshot, first, body.indentation, documentation)), 'obsolete_home_edits': lambda self, snapshot, home, lifted_statements, rationale: ()})
+@dataclass(frozen=True)
+class InsertIntoHome(HomePlacement):
+    def replacement(self, snapshot, home, first, documentation, annotation_plan=HeaderAnnotationPlan()): return (body := ClassBodySourceAuthority(home.node, snapshot.sources_by_file_path[home.file_path])).declaration_block_replacement(annotation_plan.member_sources(snapshot, first, body.indentation, documentation))
+    def obsolete_home_edits(self, snapshot, home, lifted_statements, rationale): return ()
 
 @dataclass(frozen=True)
 class ReplaceHomeStub(HomePlacement):
@@ -910,8 +916,21 @@ class ChildBaseRebase(ABC):
     def new_base_symbols(self, current_bases: tuple[str, ...], new_symbol: str) -> tuple[str, ...]: raise NotImplementedError
     def direct_base_spelling(self) -> str | None: return None
     def changed_direct_bases(self) -> frozenset[str]: return frozenset()
-ReplaceDirectBase = declare_record('ReplaceDirectBase', [('base_expr', 'ast.expr'), ('parent_symbol', 'str'), ('replaces_parent', 'bool', True)], _bases=(ChildBaseRebase,), namespace={'new_base_items': lambda self, header, base_name: tuple((base_name if base is self.base_expr else header.item_source_in(header.source, base) for base in header.node.bases)), 'replaced_base_nodes': lambda self: (self.base_expr,), 'new_base_symbols': lambda self, current_bases, new_symbol: tuple((new_symbol if symbol == self.parent_symbol else symbol for symbol in current_bases)), 'direct_base_spelling': lambda self: ast.unparse(self.base_expr), 'changed_direct_bases': lambda self: frozenset((self.parent_symbol,))})
-PrependIntermediateBase = declare_record('PrependIntermediateBase', _bases=(ChildBaseRebase,), namespace={'new_base_items': lambda self, header, base_name: (base_name, *(header.item_source_in(header.source, base) for base in header.node.bases)), 'replaced_base_nodes': lambda self: (), 'new_base_symbols': lambda self, current_bases, new_symbol: (new_symbol, *current_bases)})
+@dataclass(frozen=True)
+class ReplaceDirectBase(ChildBaseRebase):
+    base_expr: ast.expr
+    parent_symbol: str
+    replaces_parent: bool = True
+    def new_base_items(self, header, base_name): return tuple((base_name if base is self.base_expr else header.item_source_in(header.source, base) for base in header.node.bases))
+    def replaced_base_nodes(self): return (self.base_expr,)
+    def new_base_symbols(self, current_bases, new_symbol): return tuple((new_symbol if symbol == self.parent_symbol else symbol for symbol in current_bases))
+    def direct_base_spelling(self): return ast.unparse(self.base_expr)
+    def changed_direct_bases(self): return frozenset((self.parent_symbol,))
+@dataclass(frozen=True)
+class PrependIntermediateBase(ChildBaseRebase):
+    def new_base_items(self, header, base_name): return (base_name, *(header.item_source_in(header.source, base) for base in header.node.bases))
+    def replaced_base_nodes(self): return ()
+    def new_base_symbols(self, current_bases, new_symbol): return (new_symbol, *current_bases)
 
 @dataclass(frozen=True)
 class SiblingBaseRebase:
@@ -989,9 +1008,25 @@ def _rendered_class_lines(snapshot: CodemodSourceSnapshot, indentation: str, bas
         if is_fn and members: members.append('\n')
         members.append(member_text if member_text.endswith('\n') else member_text + '\n')
     return (f'{indentation}class {base_name}({parent_spelling}{keywords}):\n', f'{member_indentation}"""{docstring}"""\n\n', *members)
-SameModuleBeforeFirstSibling = declare_record('SameModuleBeforeFirstSibling', [('first_sibling', 'OverlapClass')], _bases=(NewBasePlacement,), namespace={'file_path': AliasProperty[str]('first_sibling.file_path'), 'anchor': AliasProperty[OverlapClass]('first_sibling'), '_placement_lines': lambda self: ((first_line := statement_start_line(self.first_sibling.node)), first_line), '_wrap_class_lines': lambda self, class_lines: (*class_lines, '\n\n'), 'extra_imports': lambda self, snapshot, base_name, parent, children, rationale: ()})
-SameModuleImportingParent = declare_record('SameModuleImportingParent', _bases=(SameModuleBeforeFirstSibling,), namespace={'extra_imports': lambda self, snapshot, base_name, parent, children, rationale: (ModuleImportMutation.from_source(file_path=self.file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=self.file_path, imported_file_path=parent.file_path, imported_name=parent.facts.simple_name), rationale=rationale),)})
-ParentModuleAfterParent = declare_record('ParentModuleAfterParent', [('parent', 'OverlapClass')], _bases=(NewBasePlacement,), namespace={'file_path': AliasProperty[str]('parent.file_path'), 'anchor': AliasProperty[OverlapClass]('parent'), '_placement_lines': lambda self: (self.parent.node.lineno, (self.parent.node.end_lineno or self.parent.node.lineno) + 1), '_wrap_class_lines': lambda self, class_lines: ('\n\n', *class_lines), 'extra_imports': lambda self, snapshot, base_name, parent, children, rationale: _base_imports_into_sibling_modules(snapshot, self.file_path, base_name, children, rationale)})
+@dataclass(frozen=True)
+class SameModuleBeforeFirstSibling(NewBasePlacement):
+    first_sibling: OverlapClass
+    file_path = AliasProperty[str]('first_sibling.file_path')
+    anchor = AliasProperty[OverlapClass]('first_sibling')
+    def _placement_lines(self): return ((first_line := statement_start_line(self.first_sibling.node)), first_line)
+    def _wrap_class_lines(self, class_lines): return (*class_lines, '\n\n')
+    def extra_imports(self, snapshot, base_name, parent, children, rationale): return ()
+@dataclass(frozen=True)
+class SameModuleImportingParent(SameModuleBeforeFirstSibling):
+    def extra_imports(self, snapshot, base_name, parent, children, rationale): return (ModuleImportMutation.from_source(file_path=self.file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=self.file_path, imported_file_path=parent.file_path, imported_name=parent.facts.simple_name), rationale=rationale),)
+@dataclass(frozen=True)
+class ParentModuleAfterParent(NewBasePlacement):
+    parent: OverlapClass
+    file_path = AliasProperty[str]('parent.file_path')
+    anchor = AliasProperty[OverlapClass]('parent')
+    def _placement_lines(self): return (self.parent.node.lineno, (self.parent.node.end_lineno or self.parent.node.lineno) + 1)
+    def _wrap_class_lines(self, class_lines): return ('\n\n', *class_lines)
+    def extra_imports(self, snapshot, base_name, parent, children, rationale): return _base_imports_into_sibling_modules(snapshot, self.file_path, base_name, children, rationale)
 
 @dataclass(frozen=True)
 class SiblingOverrideBaseExtraction(DeclaredIntermediateBaseMixin, SiblingOverrideMove):

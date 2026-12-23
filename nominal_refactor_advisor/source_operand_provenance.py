@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import dis
 import hashlib
@@ -16,7 +15,8 @@ from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.generated_binding_probe import BindingProbe
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-SnapshotSourceOperand = declare_record('SnapshotSourceOperand')
+@dataclass(frozen=True)
+class SnapshotSourceOperand: pass
 
 @dataclass(frozen=True)
 class SourceOperandOrigin(CodemodPayloadRecord):

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
@@ -109,8 +108,7 @@ def _detector_hoist_mro_is_sound(class_index: CompactClassFamilyIndex, base_symb
     built: dict[str, type] = {}
     def _resolve_after(sym: str) -> type:
         if sym in built: return built[sym]
-        orig = orig_types[sym]
-        mapped_bases = tuple((_resolve_after(b.declaration.symbol) if isinstance(b, DeclarationMroType) and b.declaration.symbol in affected_set else b for b in orig.__bases__))
+        mapped_bases = tuple((_resolve_after(b.declaration.symbol) if isinstance(b, DeclarationMroType) and b.declaration.symbol in affected_set else b for b in orig_types[sym].__bases__))
         new_bases = ((mixin_mro, *mapped_bases) if prepend else (*mapped_bases, mixin_mro)) if sym == base_symbol else tuple((b for b in mapped_bases if not (isinstance(b, DeclarationMroType) and b.declaration.symbol == mixin_symbol))) or (object,) if sym in covered_symbols else mapped_bases
         built_cls = DeclarationMroType.from_declaration(classes[sym], new_bases)
         built[sym] = built_cls
@@ -198,7 +196,18 @@ def _has_lineage_member_conflict(class_index: CompactClassFamilyIndex, mixin_mem
         if (cls := classes.get(symbol)) is not None and mixin_members & _class_member_names(cls): return True
     return False
 
-RepeatedLeafMixinCandidate = declare_record('RepeatedLeafMixinCandidate', [('mixin', 'CompactIndexedClass'), ('base', 'CompactIndexedClass'), ('covered_subclasses', 'tuple[CompactIndexedClass, ...]'), ('total_direct_subclasses', 'int'), ('all_subclasses_covered', 'bool'), ('cross_family_count', 'int')], namespace={'evidence': property(lambda self: (SourceLocation(self.base.file_path, self.base.line, self.base.qualname), SourceLocation(self.mixin.file_path, self.mixin.line, self.mixin.qualname), *(SourceLocation(sub.file_path, sub.line, sub.qualname) for sub in self.covered_subclasses))), 'summary': lambda self: f"{(f'all {len(self.covered_subclasses)}/{self.total_direct_subclasses}' if self.all_subclasses_covered else f'{len(self.covered_subclasses)}/{self.total_direct_subclasses}')} subclass(es) of `{self.base.qualname}` ({', '.join((f'`{sub.qualname}`' for sub in self.covered_subclasses[:4]))}{(f' (+{len(self.covered_subclasses) - 4} more)' if len(self.covered_subclasses) > 4 else '')}) manually repeat mixin `{self.mixin.qualname}`{(f' (attached across {self.cross_family_count} base families)' if self.cross_family_count >= 2 else '')}; hoist `{self.mixin.qualname}` onto `{self.base.qualname}` and remove it from the covered leaves.", 'metrics': lambda self: MappingMetrics.from_field_names(mapping_site_count=len(self.covered_subclasses), mapping_name=self.mixin.simple_name, field_names=tuple((sub.simple_name for sub in self.covered_subclasses)))})
+@dataclass(frozen=True)
+class RepeatedLeafMixinCandidate:
+    mixin: CompactIndexedClass
+    base: CompactIndexedClass
+    covered_subclasses: tuple[CompactIndexedClass, ...]
+    total_direct_subclasses: int
+    all_subclasses_covered: bool
+    cross_family_count: int
+    @property
+    def evidence(self): return (SourceLocation(self.base.file_path, self.base.line, self.base.qualname), SourceLocation(self.mixin.file_path, self.mixin.line, self.mixin.qualname), *(SourceLocation(sub.file_path, sub.line, sub.qualname) for sub in self.covered_subclasses))
+    def summary(self): return f"{(f'all {len(self.covered_subclasses)}/{self.total_direct_subclasses}' if self.all_subclasses_covered else f'{len(self.covered_subclasses)}/{self.total_direct_subclasses}')} subclass(es) of `{self.base.qualname}` ({', '.join((f'`{sub.qualname}`' for sub in self.covered_subclasses[:4]))}{(f' (+{len(self.covered_subclasses) - 4} more)' if len(self.covered_subclasses) > 4 else '')}) manually repeat mixin `{self.mixin.qualname}`{(f' (attached across {self.cross_family_count} base families)' if self.cross_family_count >= 2 else '')}; hoist `{self.mixin.qualname}` onto `{self.base.qualname}` and remove it from the covered leaves."
+    def metrics(self): return MappingMetrics.from_field_names(mapping_site_count=len(self.covered_subclasses), mapping_name=self.mixin.simple_name, field_names=tuple((sub.simple_name for sub in self.covered_subclasses)))
 
 def _deduplicate_co_inherited_bases(class_index: CompactClassFamilyIndex, entries: list[tuple[str, tuple[str, ...], bool]]) -> list[tuple[str, tuple[str, ...], bool]]:
     classes = class_index.classes_by_symbol

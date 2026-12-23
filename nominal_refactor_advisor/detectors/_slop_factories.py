@@ -1,4 +1,6 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_tools import collected_family
+from dataclasses import dataclass
 import ast
 import re
 from collections import defaultdict
@@ -6,8 +8,7 @@ from collections.abc import Mapping, Sequence
 from enum import Enum, IntEnum, StrEnum
 from typing import Protocol
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, is_docstring_statement
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, NoDataclassDeclaration
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template, path_outside_scope as _path_outside_scope
@@ -36,9 +37,29 @@ _CLASSITIS_MIN_HOLLOW_RATIO = 0.75
 _CLASSITIS_MAX_HOLLOW_METHODS = 1
 _CLASSITIS_MAX_HOLLOW_ATTRS = 2
 _CLASSITIS_EXCLUDED_BASE_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'Exception', 'BaseException', 'Protocol', 'TypedDict', 'NamedTuple'})
-DelegatingWrapperCandidateRecord = declare_record('DelegatingWrapperCandidateRecord', [('class_symbol', 'str'), ('location', 'SourceLocation'), ('field_names', 'tuple[str, ...]'), ('field_type_names', 'tuple[str, ...]'), ('delegated_owner_fields', 'tuple[str, ...]'), ('non_dunder_method_count', 'int'), ('is_family_member', 'bool'), ('class_line_span', 'int')], _bases=(FastSlottedState,), slots=True)
-ClassInstantiationRecord = declare_record('ClassInstantiationRecord', [('called_name', 'str'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
-SlopFactoryModuleProjection = declare_record('SlopFactoryModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('wrapper_candidates', 'tuple[DelegatingWrapperCandidateRecord, ...]'), ('instantiations', 'tuple[ClassInstantiationRecord, ...]'), ('open_extension_symbols', 'tuple[str, ...]'), ('direct_value_references', 'tuple[tuple[str, str], ...]', ()), ('substantive_class_symbols', 'tuple[str, ...]', ())], _bases=(FastSlottedState,), slots=True)
+@dataclass(frozen=True, slots=True)
+class DelegatingWrapperCandidateRecord(FastSlottedState):
+    class_symbol: str
+    location: SourceLocation
+    field_names: tuple[str, ...]
+    field_type_names: tuple[str, ...]
+    delegated_owner_fields: tuple[str, ...]
+    non_dunder_method_count: int
+    is_family_member: bool
+    class_line_span: int
+@dataclass(frozen=True, slots=True)
+class ClassInstantiationRecord(FastSlottedState):
+    called_name: str
+    location: SourceLocation
+@dataclass(frozen=True, slots=True)
+class SlopFactoryModuleProjection(FastSlottedState):
+    file_path: str
+    module_name: str
+    wrapper_candidates: tuple[DelegatingWrapperCandidateRecord, ...]
+    instantiations: tuple[ClassInstantiationRecord, ...]
+    open_extension_symbols: tuple[str, ...]
+    direct_value_references: tuple[tuple[str, str], ...] = ()
+    substantive_class_symbols: tuple[str, ...] = ()
 
 def _annotation_simple_name(ann: ast.expr) -> str: return ann.id if isinstance(ann, ast.Name) else ann.attr if isinstance(ann, ast.Attribute) else _annotation_simple_name(ann.value) if isinstance(ann, ast.Subscript) else ''
 def _is_true_constant(expr: ast.expr) -> bool: return isinstance(expr, ast.Constant) and expr.value is True
@@ -83,59 +104,83 @@ def _annotation_type_names(root: ast.AST) -> set[str]:
     _visit(root)
     return names
 
-class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
-    item_type = SlopFactoryModuleProjection
-    focused_report_local_only = False
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[SlopFactoryModuleProjection]:
-        if is_test_module_path(parsed_module.file_path): return []
-        wrappers: list[DelegatingWrapperCandidateRecord] = []; instantiations: list[ClassInstantiationRecord] = []
-        open_ext: list[str] = []; substantive_classes: list[str] = []; direct_refs: set[tuple[str, str]] = set()
-        class_stack: list[str] = []
-        def _enclosing() -> str: return f"{parsed_module.module_name}.{'.'.join(class_stack)}" if class_stack else ''
-        def _rec_ann(expr: ast.expr | None) -> None:
-            if expr is not None:
-                owner = _enclosing()
-                direct_refs.update(((name, owner) for name in _annotation_type_names(expr)))
-        def _walk(node: ast.AST, *, top_level: bool=False) -> None:
-            match node:
-                case ast.Import() | ast.ImportFrom() | ast.Delete(): return
-                case ast.If() if ast.unparse(node.test).rsplit('.', 1)[-1] == 'TYPE_CHECKING':
-                    for s in node.orelse: _walk(s)
-                case ast.ClassDef():
-                    for d in node.decorator_list: _walk(d)
-                    class_stack.append(node.name)
-                    if top_level:
-                        csym = f"{parsed_module.module_name}.{'.'.join(class_stack)}"
-                        if any((kw.arg in _OPEN_EXTENSION_KEYWORDS and _is_true_constant(kw.value) for kw in node.keywords)): open_ext.append(csym)
-                        if any((_stmt_is_substantive_method(s) for s in node.body)): substantive_classes.append(csym)
-                        if (cand := _wrapper_candidate_from_class(node, class_symbol=csym, file_path=parsed_module.file_path)) is not None: wrappers.append(cand)
-                    for s in node.body: _walk(s, top_level=top_level)
-                    class_stack.pop()
-                case ast.AnnAssign():
-                    _rec_ann(node.annotation)
-                    if node.value: _walk(node.value)
-                case ast.Assign() | ast.AugAssign(): _walk(node.value)
-                case ast.FunctionDef() | ast.AsyncFunctionDef():
-                    for d in node.decorator_list: _walk(d)
-                    for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs): _rec_ann(a.annotation)
-                    if node.args.vararg: _rec_ann(node.args.vararg.annotation)
-                    if node.args.kwarg: _rec_ann(node.args.kwarg.annotation)
-                    _rec_ann(node.returns)
-                    for d in (*node.args.defaults, *(kd for kd in node.args.kw_defaults if kd is not None)): _walk(d)
-                    for s in node.body: _walk(s)
-                case ast.Call():
-                    if (s := (called := _called_simple_name(node)).lstrip('_')) and s[0].isupper():
-                        instantiations.append(ClassInstantiationRecord(called_name=called, location=SourceLocation(parsed_module.file_path, node.lineno, called)))
-                    visit_children(node, _walk)
-                case ast.Name(id=nid):
-                    if (s := nid.lstrip('_')) and s[0].isupper(): direct_refs.add((nid, _enclosing()))
-                case ast.Attribute(attr=attr, value=val):
-                    if (s := attr.lstrip('_')) and s[0].isupper(): direct_refs.add((attr, _enclosing()))
-                    _walk(val)
-                case _: visit_children(node, _walk)
-        for stmt in parsed_module.module.body: _walk(stmt, top_level=True)
-        return [] if not any((wrappers, instantiations, open_ext, direct_refs, substantive_classes)) else [SlopFactoryModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, wrapper_candidates=tuple(wrappers), instantiations=tuple(instantiations), open_extension_symbols=tuple(open_ext), direct_value_references=tuple(sorted(direct_refs)), substantive_class_symbols=tuple(substantive_classes))]
+def _slop_factory_module_family_collect(parsed_module: ParsedModule) -> list[SlopFactoryModuleProjection]:
+    if is_test_module_path(parsed_module.file_path):
+        return []
+    wrappers: list[DelegatingWrapperCandidateRecord] = []
+    instantiations: list[ClassInstantiationRecord] = []
+    open_ext: list[str] = []
+    substantive_classes: list[str] = []
+    direct_refs: set[tuple[str, str]] = set()
+    class_stack: list[str] = []
+
+    def _enclosing() -> str:
+        return f"{parsed_module.module_name}.{'.'.join(class_stack)}" if class_stack else ''
+
+    def _rec_ann(expr: ast.expr | None) -> None:
+        if expr is not None:
+            owner = _enclosing()
+            direct_refs.update(((name, owner) for name in _annotation_type_names(expr)))
+
+    def _walk(node: ast.AST, *, top_level: bool=False) -> None:
+        match node:
+            case ast.Import() | ast.ImportFrom() | ast.Delete():
+                return
+            case ast.If() if ast.unparse(node.test).rsplit('.', 1)[-1] == 'TYPE_CHECKING':
+                for s in node.orelse:
+                    _walk(s)
+            case ast.ClassDef():
+                for d in node.decorator_list:
+                    _walk(d)
+                class_stack.append(node.name)
+                if top_level:
+                    csym = f"{parsed_module.module_name}.{'.'.join(class_stack)}"
+                    if any((kw.arg in _OPEN_EXTENSION_KEYWORDS and _is_true_constant(kw.value) for kw in node.keywords)):
+                        open_ext.append(csym)
+                    if any((_stmt_is_substantive_method(s) for s in node.body)):
+                        substantive_classes.append(csym)
+                    if (cand := _wrapper_candidate_from_class(node, class_symbol=csym, file_path=parsed_module.file_path)) is not None:
+                        wrappers.append(cand)
+                for s in node.body:
+                    _walk(s, top_level=top_level)
+                class_stack.pop()
+            case ast.AnnAssign():
+                _rec_ann(node.annotation)
+                if node.value:
+                    _walk(node.value)
+            case ast.Assign() | ast.AugAssign():
+                _walk(node.value)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                for d in node.decorator_list:
+                    _walk(d)
+                for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                    _rec_ann(a.annotation)
+                if node.args.vararg:
+                    _rec_ann(node.args.vararg.annotation)
+                if node.args.kwarg:
+                    _rec_ann(node.args.kwarg.annotation)
+                _rec_ann(node.returns)
+                for d in (*node.args.defaults, *(kd for kd in node.args.kw_defaults if kd is not None)):
+                    _walk(d)
+                for s in node.body:
+                    _walk(s)
+            case ast.Call():
+                if (s := (called := _called_simple_name(node)).lstrip('_')) and s[0].isupper():
+                    instantiations.append(ClassInstantiationRecord(called_name=called, location=SourceLocation(parsed_module.file_path, node.lineno, called)))
+                visit_children(node, _walk)
+            case ast.Name(id=nid):
+                if (s := nid.lstrip('_')) and s[0].isupper():
+                    direct_refs.add((nid, _enclosing()))
+            case ast.Attribute(attr=attr, value=val):
+                if (s := attr.lstrip('_')) and s[0].isupper():
+                    direct_refs.add((attr, _enclosing()))
+                _walk(val)
+            case _:
+                visit_children(node, _walk)
+    for stmt in parsed_module.module.body:
+        _walk(stmt, top_level=True)
+    return [] if not any((wrappers, instantiations, open_ext, direct_refs, substantive_classes)) else [SlopFactoryModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, wrapper_candidates=tuple(wrappers), instantiations=tuple(instantiations), open_extension_symbols=tuple(open_ext), direct_value_references=tuple(sorted(direct_refs)), substantive_class_symbols=tuple(substantive_classes))]
+SlopFactoryModuleFamily = collected_family('SlopFactoryModuleFamily', _slop_factory_module_family_collect, item_type=SlopFactoryModuleProjection, focused_report_local_only=False)
 
 def _is_declared_family_or_protocol(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
     return bool({b.rsplit('.', 1)[-1] for b in cls.declared_base_names} & _EXCLUDED_BASE_MARKERS) or any(((anc := class_index.classes_by_symbol.get(asym)) is not None and bool({b.rsplit('.', 1)[-1] for b in anc.declared_base_names} & _EXCLUDED_BASE_MARKERS) for asym in class_index.ancestor_symbols(cls.symbol)))
@@ -146,7 +191,8 @@ def _is_single_consumer_mixin_candidate(cls: CompactIndexedClass, sole_child: Co
     if cls.is_abstract and 'Mixin' not in cls.simple_name and cls.symbol not in sole_child.resolved_base_symbols: return False
     return cls.is_abstract or len(sole_child.declared_base_names) >= 2 or any((b in class_index.classes_by_symbol for b in cls.resolved_base_symbols)) or 'Mixin' in cls.simple_name
 
-_SlopFactoryDetector = declare_member('_SlopFactoryDetector', (SingleProjectionSpecDetector[SlopFactoryModuleProjection],), primary_projection_family=SlopFactoryModuleFamily)
+class _SlopFactoryDetector(SingleProjectionSpecDetector[SlopFactoryModuleProjection]):
+    primary_projection_family = SlopFactoryModuleFamily
 
 class SingleConsumerMixinDetector(_SlopFactoryDetector, ClassTargetFindingRecipeSynthesizer):
     detector_id = 'single_consumer_mixin'
@@ -212,7 +258,10 @@ class CeremonyBoundWrapperDetector(_SlopFactoryDetector):
         return matches
 
 __all__ = ('CeremonyBoundWrapperDetector', 'ClassInstantiationRecord', 'DelegatingWrapperCandidateRecord', 'HorizontalSubclassExplosionDetector', 'SingleConsumerMixinDetector', 'SlopFactoryModuleFamily', 'SlopFactoryModuleProjection')
-SingleConsumerMixinFindingRecipeSynthesizer = declare_member('SingleConsumerMixinFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (SingleConsumerMixinDetector,)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('collapsing a single-consumer mixin requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_mixin_finding(self, finding, context))
+class SingleConsumerMixinFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
+    @classmethod
+    def target_detector_types(cls): return (SingleConsumerMixinDetector,)
+    def evaluate_recipe_for_finding(self, finding, context=None): return self.rejected_evaluation('collapsing a single-consumer mixin requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_mixin_finding(self, finding, context)
 from nominal_refactor_advisor.refactors import inheritance_family_recipes as _inheritance_family_recipes  # noqa: F401
 from nominal_refactor_advisor.refactors import dispatch_registry_family_recipes as _dispatch_registry_family_recipes  # noqa: F401
 from nominal_refactor_advisor.refactors import wire_projection_builder_family_recipes as _wire_projection_builder_family_recipes  # noqa: F401

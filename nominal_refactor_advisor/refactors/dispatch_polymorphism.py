@@ -11,7 +11,6 @@ from typing import ClassVar, TypeAlias
 from nominal_refactor_advisor.ast_field_decoders import match_guards
 from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, EXIT_STATEMENT_NODES, LOOP_CONTROL_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import statements_without_docstring, walk_function_body_nodes
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ArchitectureGuardTargetScope, ForbiddenDispatchArchitectureGuardConstraint
 from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -158,7 +157,6 @@ def _analyze_arm_control_flow(statements: Iterable[ast.stmt], *, allow_tail_retu
             case _: return all(_check(c, in_nested_loop) for c in ast.iter_child_nodes(node))
     return (all(_check(stmt, False) for stmt in statements), has_continue, has_break)
 
-
 def _rewrite_loop_exits(statements: tuple[ast.stmt, ...], *, continue_return: ast.Return, break_return: ast.Return) -> tuple[ast.stmt, ...]:
     def _walk(node: ast.AST, depth: int) -> ast.AST:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): return node
@@ -234,17 +232,13 @@ class DispatchPolymorphismCase:
     @property
     def literal_source(self) -> str: return ast.unparse(self.literal)
     def _case_stem(self) -> tuple[str, str]:
-        case_name = CLASS_NAME_ALGEBRA.pascal_identifier(str(self.registry_key))
-        digest = hashlib.blake2s(self.literal_source.encode('utf-8'), digest_size=3).hexdigest()
-        return (case_name, digest)
+        return (CLASS_NAME_ALGEBRA.pascal_identifier(str(self.registry_key)), hashlib.blake2s(self.literal_source.encode('utf-8'), digest_size=3).hexdigest())
     def class_name_for(self, base_name: str) -> str:
         case_name, digest = self._case_stem()
-        stem = case_name if case_name and case_name.isidentifier() else f"Case{case_name or 'Value'}{digest}"
-        return f'{stem}{base_name}'
+        return f'{(case_name if case_name and case_name.isidentifier() else f"Case{case_name or 'Value'}{digest}")}{base_name}'
     def disambiguated_class_name_for(self, base_name: str) -> str:
         case_name, digest = self._case_stem()
-        stem = case_name if case_name and case_name.isidentifier() else f"Case{case_name or 'Value'}"
-        return f'{stem}{digest}{base_name}'
+        return f'{(case_name if case_name and case_name.isidentifier() else f"Case{case_name or 'Value'}")}{digest}{base_name}'
 
 DispatchPolymorphismCases: TypeAlias = tuple[DispatchPolymorphismCase, ...]
 
@@ -304,7 +298,18 @@ class DispatchPolymorphismExtraction:
             if self.returning_yield: lines = (*lines, 'return')
         return ('else:', *(f'    {line}' for line in lines)) if self.elif_else else lines
 
-_DispatchScope = declare_record('_DispatchScope', [('statements', 'tuple[ast.stmt, ...]'), ('enclosing_prefix_bound_order', 'tuple[str, ...]'), ('enclosing_all_prefix_bound', 'frozenset[str]'), ('enclosing_outside_statements', 'tuple[ast.stmt, ...]'), ('enclosing_outside_loads', 'frozenset[str]'), ('allows_terminal', 'bool'), ('allows_yield_loop_tail', 'bool', False), ('in_loop', 'bool', False), ('wrap_return', 'bool', False), ('wrap_elif_else', 'bool', False)])
+@dataclass(frozen=True)
+class _DispatchScope:
+    statements: tuple[ast.stmt, ...]
+    enclosing_prefix_bound_order: tuple[str, ...]
+    enclosing_all_prefix_bound: frozenset[str]
+    enclosing_outside_statements: tuple[ast.stmt, ...]
+    enclosing_outside_loads: frozenset[str]
+    allows_terminal: bool
+    allows_yield_loop_tail: bool = False
+    in_loop: bool = False
+    wrap_return: bool = False
+    wrap_elif_else: bool = False
 
 @dataclass(frozen=True, kw_only=True)
 class _DispatchExtractor:
@@ -778,7 +783,6 @@ class DispatchPolymorphismSource:
         rw = lambda stmts: self.host.rewrite_case_statements(stmts, self.host.strategy_name_source)
         return '\n'.join((f'class {self.case_class_names[dispatch_case]}({self.base_name}):', *header, *self.extraction.extra_case_lines(dispatch_case.arm, matches_signature=self.matches_signature, rewrite_statements=rw), '', f'    {self.apply_signature}:', *self.extraction.case_statement_lines(rw(dispatch_case.arm.statements))))
 
-
 @dataclass(frozen=True, kw_only=True)
 class DispatchToPolymorphismOperation(SourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
@@ -830,7 +834,8 @@ class LiteralDispatchFindingRecipeSynthesizer(FindingRecipeSynthesizer, AutoRegi
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         return () if (ev := finding.primary_evidence) is None or not finding.metrics.plan_dispatch_axis or not finding.metrics.plan_literal_cases else FindingRecipeActionKey.from_finding_file_subjects(finding, ((ev.file_path, ev.subject_symbol),))
 
-LiteralDispatchLeadRecipeSynthesizer = declare_member('LiteralDispatchLeadRecipeSynthesizer', (LiteralDispatchFindingRecipeSynthesizer,), non_convertible_needs=NeededInput.SOURCE_CHANGE)
+class LiteralDispatchLeadRecipeSynthesizer(LiteralDispatchFindingRecipeSynthesizer):
+    non_convertible_needs = NeededInput.SOURCE_CHANGE
 
 def _require_support_imports_preserve_dependency_boundary(context: CodemodSelectorContext, file_path: str, support_import_sources: Iterable[str]) -> None:
     if not (repo_roots := (graph := context.module_import_graph).repository_external_roots) or (module_name := graph.module_name_for_file_path(file_path)) is None: return

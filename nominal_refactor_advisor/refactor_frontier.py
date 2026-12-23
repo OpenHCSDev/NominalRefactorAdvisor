@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.report_text import HeadlineReport
 from dataclasses import replace, dataclass
 from functools import cached_property, cache
@@ -114,7 +113,16 @@ class RefactorPlanSlice(SemanticRecord, HeadlineReport):
         fixable = codemod_detector_ids()
         return tuple(dict.fromkeys((anchor.command(detector_id=finding.detector_id) for finding in self.findings if finding.detector_id in fixable if (anchor := FixAnchor.of_finding(finding)) is not None)))
     def headline(self) -> str: return f"`{self.slice_id}` [{(f'{len(self.files)} file(s)' if self.files else '0 files')}] {self.plans[0].momentum_headline()}{(f' (+{len(self.plans) - 1} coupled plan(s))' if len(self.plans) > 1 else '')}"
-HorizontalUnificationCandidate = declare_record('HorizontalUnificationCandidate', [('kind', 'str'), ('title', 'str'), ('estimated_removable_loc', 'int'), ('member_count', 'int'), ('command', 'str'), ('detail', 'str')], _bases=(SemanticRecord, HeadlineReport), namespace={'is_executable_preview': lambda self: self.command.lstrip().startswith('nra codemod '), 'headline': lambda self: f'[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC across {self.member_count} member(s) — {self.detail}'})
+@dataclass(frozen=True)
+class HorizontalUnificationCandidate(SemanticRecord, HeadlineReport):
+    kind: str
+    title: str
+    estimated_removable_loc: int
+    member_count: int
+    command: str
+    detail: str
+    def is_executable_preview(self): return self.command.lstrip().startswith('nra codemod ')
+    def headline(self): return f'[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC across {self.member_count} member(s) — {self.detail}'
 
 def _callers_digest_for_scopes(index: RepositoryQueryIndex, scopes: frozenset[str]) -> str:
     if not scopes: return 'empty'
@@ -335,7 +343,6 @@ class RefactorPlanFrontier(SemanticRecord):
         for execution in self.executions:
             if (summary := execution.refusal_summary_for(finding.stable_id)): return summary
         return ''
-    def has_displayable_content(self) -> bool: return bool(self.plans or self.lookahead or self.unification_candidates)
     @classmethod
     def from_scan(cls, scan: CodemodWorkflowScan, root: Path, *, lookahead: tuple[SearchTurn, ...]=(), unification_candidates: tuple[HorizontalUnificationCandidate, ...]=()) -> Self:
         snapshot = scan.source_snapshot

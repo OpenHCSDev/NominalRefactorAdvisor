@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import heapq
 from pathlib import PurePosixPath
@@ -44,7 +43,11 @@ def _shortest_directed_path(edges_by_module: Mapping[str, frozenset[str]], start
                 parent[nxt] = current
                 queue.append(nxt)
     return None
-_TopLevelRuntimeImportSpec = declare_record('_TopLevelRuntimeImportSpec', [('lineno', 'int'), ('resolved_module', 'str'), ('submodule_candidate', 'str')], slots=True)
+@dataclass(frozen=True, slots=True)
+class _TopLevelRuntimeImportSpec:
+    lineno: int
+    resolved_module: str
+    submodule_candidate: str
 
 def _runtime_import_specs_visitor_probe(node: ast.AST, identity: PythonModulePathIdentity, lineno: int) -> list[_TopLevelRuntimeImportSpec]:
     match node:
@@ -84,7 +87,13 @@ def _runtime_statement_edges_visitor(_roots: Iterable[ast.AST], graph: SourceMod
                     submodule_target = f'{resolved_module}.{alias.name}' if alias.name != '*' else ''
                     edges.update(graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=submodule_target if submodule_target and submodule_target in known else resolved_module))
     return edges
-IntroducedImportCycle = declare_record('IntroducedImportCycle', [('importer', 'str'), ('file_path', 'str'), ('lineno', 'int'), ('cycle', 'tuple[str, ...]')], namespace={'summary': lambda self: f"{self.file_path}:{self.lineno}: {' -> '.join(self.cycle)}"})
+@dataclass(frozen=True)
+class IntroducedImportCycle:
+    importer: str
+    file_path: str
+    lineno: int
+    cycle: tuple[str, ...]
+    def summary(self): return f"{self.file_path}:{self.lineno}: {' -> '.join(self.cycle)}"
 
 @dataclass(frozen=True)
 class SourceModuleImportGraph:

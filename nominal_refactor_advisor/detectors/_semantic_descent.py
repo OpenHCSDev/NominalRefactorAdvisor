@@ -4,7 +4,7 @@ import keyword
 from pathlib import Path
 from typing import Callable, Iterator
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, collect_family_items
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjectionFamily, CompactModuleClassProjection
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -24,8 +24,7 @@ def _mirror_key_pairs(facts: tuple[SemanticFact, ...], projection: PresentationP
     pairs: list[str] = []
     for fact in facts:
         fact_aliases = frozenset(fact.normalized_aliases)
-        matches = tuple((p.key_source for p in projection.key_value_pairs if fact_aliases & frozenset(p.value_tokens)))
-        if len(matches) == 1: ks: str | None = matches[0]
+        if len((matches := tuple((p.key_source for p in projection.key_value_pairs if fact_aliases & frozenset(p.value_tokens))))) == 1: ks: str | None = matches[0]
         elif projection.has_structured_key_source: ks = None
         else:
             ks = next((repr(a) for a in fact.aliases if a != fact.name and token_set & frozenset(normalized_name_variants(a))), None) or next((repr(a) for a in fact.aliases if token_set & frozenset(normalized_name_variants(a))), None)
@@ -40,7 +39,7 @@ def _focused_semantic_descent_bundle(modules: ParsedModuleSet, target_paths: fro
     if non_target_mods: CollectedFamilyCacheContext.preload_family_batches(non_target_mods, CompactSemanticAuthorityModuleProjectionFamily)
     sem_projs = tuple((item for m in modules for item in collect_family_items(m, CompactSemanticModuleProjectionFamily if m.file_path in target_paths or m.has_family_batch(CompactSemanticModuleProjectionFamily) else CompactSemanticAuthorityModuleProjectionFamily)))
     projs_by_family: CompactProjectionGroups = {CompactSemanticModuleProjectionFamily: sem_projs}
-    repo = CompactSemanticDescentRepository.from_projections(sem_projs, CompactModuleClassHeader.from_modules(modules.modules), class_index=CompactClassFamilyIndex.from_modules(modules.modules))  # type: ignore[arg-type]
+    repo = CompactSemanticDescentRepository.from_projections(sem_projs, CompactModuleClassProjection.from_modules(modules.modules), class_index=CompactClassFamilyIndex.from_modules(modules.modules))  # type: ignore[arg-type]
     return (projs_by_family, repo)
 
 class SemanticProjectionDetector(CompactClassIndexMultiProjectionDetector, ContextualGlobalCacheContract, IssueDetector):

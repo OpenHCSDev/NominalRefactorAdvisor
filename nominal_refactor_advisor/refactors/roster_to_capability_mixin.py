@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
 from collections.abc import Sequence
@@ -15,7 +14,14 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionFactory
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.class_index import ClassDeclarationIndex
-ModuleDottedRoster = declare_record('ModuleDottedRoster', [('file_path', 'str'), ('statement', 'ast.Assign | ast.AnnAssign'), ('name', 'str'), ('qualname', 'str'), ('entries', 'tuple[str, ...]'), ('line', 'int')])
+@dataclass(frozen=True)
+class ModuleDottedRoster:
+    file_path: str
+    statement: ast.Assign | ast.AnnAssign
+    name: str
+    qualname: str
+    entries: tuple[str, ...]
+    line: int
 
 def is_dotted_class_string(value: object) -> bool: return False if not isinstance(value, str) or '.' not in value else len((parts := value.split('.'))) >= 2 and all((part.isidentifier() for part in parts))
 

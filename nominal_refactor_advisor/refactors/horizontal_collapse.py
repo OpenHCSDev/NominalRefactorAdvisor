@@ -8,7 +8,6 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder, visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -54,11 +53,37 @@ class _TextSpanEdit:
         return cls(node.lineno, node.col_offset, end_col, replacement, end_lineno=node.end_lineno or node.lineno)
 
 
-_ParamSpec = declare_record('_ParamSpec', [('name', 'str'), ('has_default', 'bool'), ('kw_only', 'bool', False), ('annotation', 'str', '')], slots=True)
-_CollapsedClassTarget = declare_record('_CollapsedClassTarget', [('cls_obj', 'OverlapClass'), ('module_name', 'str')], slots=True, namespace={'simple_name': AliasProperty[str]('cls_obj.facts.simple_name')})
-_ConstantGetterSpec = declare_record('_ConstantGetterSpec', [('name', 'str'), ('is_property', 'bool'), ('return_expr_source', 'str'), ('return_expr_node', 'ast.expr'), ('return_annotation', 'str')], slots=True)
-_AbsorbedOptionalField = declare_record('_AbsorbedOptionalField', [('name', 'str'), ('normalized_type', 'str'), ('field_line', 'str'), ('source_file_path', 'str'), ('expr_nodes', 'tuple[ast.AST, ...]')], slots=True)
-_DuplicateClassSpec = declare_record('_DuplicateClassSpec', [('params', 'tuple[_ParamSpec, ...]'), ('needs_positional_to_kw', 'bool'), ('absorbed_fields', 'tuple[_AbsorbedOptionalField, ...]', ()), ('requires_boundary_containment', 'bool', False)], _bases=(_CollapsedClassTarget,), slots=True)
+@dataclass(frozen=True, slots=True)
+class _ParamSpec:
+    name: str
+    has_default: bool
+    kw_only: bool = False
+    annotation: str = ''
+@dataclass(frozen=True, slots=True)
+class _CollapsedClassTarget:
+    cls_obj: OverlapClass
+    module_name: str
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
+@dataclass(frozen=True, slots=True)
+class _ConstantGetterSpec:
+    name: str
+    is_property: bool
+    return_expr_source: str
+    return_expr_node: ast.expr
+    return_annotation: str
+@dataclass(frozen=True, slots=True)
+class _AbsorbedOptionalField:
+    name: str
+    normalized_type: str
+    field_line: str
+    source_file_path: str
+    expr_nodes: tuple[ast.AST, ...]
+@dataclass(frozen=True, slots=True)
+class _DuplicateClassSpec(_CollapsedClassTarget):
+    params: tuple[_ParamSpec, ...]
+    needs_positional_to_kw: bool
+    absorbed_fields: tuple[_AbsorbedOptionalField, ...] = ()
+    requires_boundary_containment: bool = False
 
 
 def _flatten_union_arms(node: ast.expr) -> list[str]:

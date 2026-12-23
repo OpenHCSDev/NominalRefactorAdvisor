@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from typing import ClassVar
 import ast
 import keyword
 import textwrap
@@ -57,7 +57,11 @@ def _single_attribute_read_hops(stmt: ast.stmt) -> tuple[tuple[ast.expr, str], .
     if not isinstance(current, ast.Name): return None
     hops_reversed.reverse()
     return tuple(hops_reversed)
-_SingleSpanTryProof = declare_record('_SingleSpanTryProof', [('file_path', 'str'), ('replacement', 'SourceTextSpanReplacement')], namespace={'edits': lambda self, snapshot, rationale: (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=(self.replacement,), rationale=rationale),)})
+@dataclass(frozen=True)
+class _SingleSpanTryProof:
+    file_path: str
+    replacement: SourceTextSpanReplacement
+    def edits(self, snapshot, rationale): return (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=(self.replacement,), rationale=rationale),)
 
 @dataclass(frozen=True)
 class NarrowImportExceptionProof(_SingleSpanTryProof):
@@ -120,11 +124,20 @@ class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
         end_of_last_line = len(source_text) if next_newline == -1 else next_newline
         if not (trailing := source_text[try_end:end_of_last_line]).strip() or trailing.lstrip().startswith('#'): replace_end = end_of_last_line
         replacement = SourceTextSpanReplacement.from_offsets(start_offset=try_start, end_offset=replace_end, replacement_source=replacement_source)
-        root_expr = ast.unparse(hops[0][0])
-        return cls(file_path=file_path, try_line=try_node.lineno, attr_chain_source='.'.join((root_expr, *(attr for _, attr in hops))), replacement=replacement)
+        return cls(file_path=file_path, try_line=try_node.lineno, attr_chain_source='.'.join((ast.unparse(hops[0][0]), *(attr for _, attr in hops))), replacement=replacement)
     def rationale(self) -> str: return f'Unwrap provably-present `try`/`except AttributeError` around `{self.attr_chain_source}` at line {self.try_line}.'
-NarrowImportExceptionOperation = declare_record('NarrowImportExceptionOperation', [('operation_key_value', 'ClassVar[str]', 'narrow_import_exception'), ('target', 'SourceRewriteTarget'), ('handler_line', 'int')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := NarrowImportExceptionProof.proved(snapshot, self.target, self.handler_line)).edits(snapshot, self.rationale_text(proof.rationale()))})
-UnwrapProvedAttributeTryOperation = declare_record('UnwrapProvedAttributeTryOperation', [('operation_key_value', 'ClassVar[str]', 'unwrap_proved_attribute_try'), ('target', 'SourceRewriteTarget'), ('handler_line', 'int')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := UnwrapProvedAttributeTryProof.proved(snapshot, self.target, self.handler_line)).edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class NarrowImportExceptionOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'narrow_import_exception'
+    target: SourceRewriteTarget
+    handler_line: int
+    def source_edits_from_snapshot(self, snapshot): return (proof := NarrowImportExceptionProof.proved(snapshot, self.target, self.handler_line)).edits(snapshot, self.rationale_text(proof.rationale()))
+@dataclass(frozen=True, kw_only=True)
+class UnwrapProvedAttributeTryOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'unwrap_proved_attribute_try'
+    target: SourceRewriteTarget
+    handler_line: int
+    def source_edits_from_snapshot(self, snapshot): return (proof := UnwrapProvedAttributeTryProof.proved(snapshot, self.target, self.handler_line)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 class SilentExceptionFallbackFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
     requires_evidence = True
@@ -140,9 +153,7 @@ class SilentExceptionFallbackFindingRecipeSynthesizer(FindingEvidenceActionKeysM
         names = caught_exception_names(handler)
         if 'bare except' in names or bool(set(names) & _BROAD_EXCEPTION_NAMES):
             narrow_proof = NarrowImportExceptionProof.proved(snapshot, target, handler_line)
-            narrow_op = NarrowImportExceptionOperation(target=target, handler_line=handler_line)
-            return self.prove_operation_for_finding(finding, snapshot, narrow_op, narrow_proof.rationale())
+            return self.prove_operation_for_finding(finding, snapshot, NarrowImportExceptionOperation(target=target, handler_line=handler_line), narrow_proof.rationale())
         unwrap_proof = UnwrapProvedAttributeTryProof.proved(snapshot, target, handler_line)
-        unwrap_op = UnwrapProvedAttributeTryOperation(target=target, handler_line=handler_line)
-        return self.prove_operation_for_finding(finding, snapshot, unwrap_op, unwrap_proof.rationale())
+        return self.prove_operation_for_finding(finding, snapshot, UnwrapProvedAttributeTryOperation(target=target, handler_line=handler_line), unwrap_proof.rationale())
 __all__ = ('NarrowImportExceptionOperation', 'NarrowImportExceptionProof', 'SilentExceptionFallbackFindingRecipeSynthesizer', 'UnwrapProvedAttributeTryOperation', 'UnwrapProvedAttributeTryProof', 'caught_exception_names')

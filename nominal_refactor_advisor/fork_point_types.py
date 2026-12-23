@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import fcntl
 import functools
 import hashlib
@@ -54,8 +53,13 @@ def _errors_to_rel_map(errors: TypeErrors, repo_root: Path) -> dict[str, tuple[s
     resolved_root = repo_root.resolve()
     return {_repo_relative_path(path, resolved_root): tuple(messages) for path, messages in errors.by_file.items()}
 
-CommitCodeIdentity = declare_record('CommitCodeIdentity', [('fork_point', 'str'), ('code', 'str')])
-ForkPointIdentity = declare_record('ForkPointIdentity', [('repo_root', 'str')], _bases=(CommitCodeIdentity,))
+@dataclass(frozen=True)
+class CommitCodeIdentity:
+    fork_point: str
+    code: str
+@dataclass(frozen=True)
+class ForkPointIdentity(CommitCodeIdentity):
+    repo_root: str
 
 @dataclass(frozen=True)
 class ForkPointKey(ForkPointIdentity):
@@ -98,7 +102,13 @@ class ForkPointKey(ForkPointIdentity):
     @property
     def cache_digest(self) -> str: return hashlib.blake2s(pickle.dumps((self._diagnostic_producer_digest(), repository_common_root(self.repo_root), self.base_sources, self.mypy_options, PythonVersion.running(), importlib.import_module('mypy.version').__version__)), digest_size=16).hexdigest()
 
-_PersistedBaselineRecord = declare_record('_PersistedBaselineRecord', [('digest', 'str'), ('rel_errors', 'dict[str, tuple[str, ...]]'), ('db_path', 'str'), ('anchor_meta', 'AnchorBaselineMeta | None', None)], namespace={'usable_anchor': lambda self: None if (anchor := self.anchor_meta) is None or not anchor.has_existing_db() else anchor})
+@dataclass(frozen=True)
+class _PersistedBaselineRecord:
+    digest: str
+    rel_errors: dict[str, tuple[str, ...]]
+    db_path: str
+    anchor_meta: AnchorBaselineMeta | None = None
+    def usable_anchor(self): return None if (anchor := self.anchor_meta) is None or not anchor.has_existing_db() else anchor
 
 @dataclass(frozen=True)
 class StoredForkPointBaseline:
@@ -265,8 +275,7 @@ class ForkPointBaselineCache:
             advance_fn = TypeErrors.in_child_advance_from_anchor if in_child else TypeErrors.advance_baseline_from_anchor
             if (anchor := self._load_anchor()) is not None and (advanced := advance_fn(base, repo_root, anchor, max_changed=48, destination_db=self.db_path)) is not None:
                 return self._store_advanced_anchor(base=base, repo_root=repo_root, anchor=anchor, advanced=advanced)
-            build_fn = TypeErrors.in_child_baseline if in_child else TypeErrors.build_baseline_cache
-            base_errors = build_fn(base, self.db_path, namespace_scope=self.key.lineage_scope, seed_db=self._resolve_seed_db())
+            base_errors = (TypeErrors.in_child_baseline if in_child else TypeErrors.build_baseline_cache)(base, self.db_path, namespace_scope=self.key.lineage_scope, seed_db=self._resolve_seed_db())
             fresh_anchor = AnchorBaselineMeta.from_build(db_path=self.db_path, namespace_scope=self.key.lineage_scope, repo_root=repo_root, base=base, errors=base_errors)
             self._write_errors(base_errors, db_path=self.db_path, anchor_meta=fresh_anchor)
             self._write_anchor(fresh_anchor)
@@ -289,7 +298,11 @@ class ForkPointBaselineCache:
     def _write_errors(self, base_errors: TypeErrors, *, db_path: Path | None=None, anchor_meta: AnchorBaselineMeta | None=None) -> None:
         atomic_dump_pickle(self.errors_path, _PersistedBaselineRecord(digest=self.digest, rel_errors=_errors_to_rel_map(base_errors, Path(self.key.repo_root)), db_path=str(self.db_path if db_path is None else db_path), anchor_meta=anchor_meta))
 
-ForkPointSeed = declare_record('ForkPointSeed', [('key', 'ForkPointKey'), ('base', 'TextState'), ('inputs', 'PythonModuleInputs')])
+@dataclass(frozen=True)
+class ForkPointSeed:
+    key: ForkPointKey
+    base: TextState
+    inputs: PythonModuleInputs
 
 class _SeedOutcome(ABC):
     @abstractmethod
@@ -349,7 +362,12 @@ class PendingTypeComparison:
     def terminate(self) -> None:
         if self._terminate_fn is not None: self._terminate_fn()
 
-ReadyTypeComparison = declare_record('ReadyTypeComparison', [('head_errors', 'TypeErrors'), ('base_errors', 'TypeErrors')], _bases=(PendingTypeComparison,), namespace={'ready': lambda self: True, 'wait': lambda self: (self.head_errors, self.base_errors)})
+@dataclass(frozen=True)
+class ReadyTypeComparison(PendingTypeComparison):
+    head_errors: TypeErrors
+    base_errors: TypeErrors
+    def ready(self): return True
+    def wait(self): return (self.head_errors, self.base_errors)
 
 class PendingIncrementalComparison(PendingTypeComparison):
     def __init__(self, child: PendingTypeErrorsChild, base_errors: TypeErrors, *, on_finish: Callable[[], None] | None=None, say_label: str | None=None) -> None:

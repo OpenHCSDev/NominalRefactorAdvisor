@@ -1,52 +1,14 @@
-"""Measure structural debt in a Python package, or in what changed between two revisions.
-
-  debt_census.py --root src/pkg [--rev HEAD]                        snapshot of the tree
-  debt_census.py --root src/pkg --base REV [--rev HEAD]             what changed since REV
-  debt_census.py --root src/pkg --upstream upstream/main            a fork against its upstream
-
-Changes are measured per touched file as after minus before, so code moved between files
-nets to zero and deleted code counts as negative. Run with the project's Python.
-"""
+"""Measure structural debt in a Python package, or in what changed between two revisions."""
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
 import json
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from pathlib import Path
-from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_object
+from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.audit.census import Census, CensusRun, DensityTable, Undeclared
-from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.audit.measures import NodeCount, Tally
-Scope = declare_record('Scope', [('census', 'CensusRun'), ('root', 'str'), ('rev', 'str'), ('excluded', 'tuple[str, ...]')], namespace={'includes': lambda self, path: not path.startswith(self.excluded), 'snapshot': lambda self, rev: Census.of(self.census.table, (self.census.measure(rev, p) for p in sorted(self.census.repo.python_paths(rev, self.root)) if self.includes(p))), 'changes_since': lambda self, base: Census.of(self.census.table, (c.delta(self.census, base, self.rev) for c in self.census.repo.python_changes(base, self.rev, self.root) if self.includes(c.path)))})
-Report = declare_member('Report', (DataclassJsonReport, ABC), render=abstractmethod(lambda self, top: None))
-SnapshotReport = declare_record('SnapshotReport', [('rev', 'str', json_report_field(included=False)), ('census', 'Census', json_report_field(field_name='snapshot'))], _bases=(Report,), namespace={'render': lambda self, top: '\n\n'.join((part for part in (f'snapshot at {self.rev}', DensityTable((('snapshot', self.census.tally),)).render(), self.census.render_coverage(), self.census.render_top(top)) if part))})
 
-@dataclass(frozen=True)
-class ChangeReport(Report):
-    base: str
-    rev: str
-    census: Census = json_report_field(field_name='change')
-    def render(self, top: int) -> str:
-        label = f'{self.base}..{self.rev}'
-        return '\n\n'.join((part for part in (f'changed between {label} (touched files, after minus before)', count_table_render(label, self.census.tally), DensityTable((('added', self.census.tally),)).render(), self.census.render_coverage(), self.census.render_top(top)) if part))
-
-@dataclass(frozen=True)
-class ForkReport(Report):
-    merge_base: str
-    upstream: Census
-    fork: Census
-    def render(self, top: int) -> str:
-        table = DensityTable((('upstream', self.upstream.tally), ('fork adds', self.fork.tally))).render()
-        return '\n\n'.join((part for part in (f'upstream measured at merge-base {self.merge_base[:10]}; fork = everything changed since', table, self.upstream.render_coverage(), self.fork.render_coverage(), self.fork.render_top(top)) if part))
-Mode = declare_member('Mode', (Family, ABC), _kwds={'root': True, 'affix': 'Mode'}, _annotations={'option': 'ClassVar[str]', 'help': 'ClassVar[str]'}, report=abstractmethod(lambda self, scope: None))
-SnapshotMode = declare_record('SnapshotMode', _bases=(Mode,), namespace={'option': '', 'help': 'the tree at --rev (the default)', 'report': lambda self, scope: SnapshotReport(scope.rev, scope.snapshot(scope.rev))})
-ChangeMode = declare_record('ChangeMode', [('base', 'str')], _bases=(Mode,), namespace={'option': '--base', 'help': 'measure what changed between this revision and --rev', 'report': lambda self, scope: ChangeReport(self.base, scope.rev, scope.changes_since(self.base))})
-ForkMode = declare_record('ForkMode', [('upstream', 'str')], _bases=(Mode,), namespace={'option': '--upstream', 'help': 'compare upstream at the merge-base with everything the fork changed since', 'report': lambda self, scope: ForkReport((merge_base := scope.census.repo.merge_base(scope.rev, self.upstream)), scope.snapshot(merge_base), scope.changes_since(merge_base))})
-
-class SelectMode(argparse.Action):
-    def __call__(self, parser, namespace, value, option_string=None): namespace.mode = self.const(value)
+def count_table_render(label: str, tally: Tally) -> str: return '\n'.join([f'change in counts ({label}): read these first when code was deleted as well as added', *[f'  {m.family_name:<24}{tally[m]:>+8}' for m in NodeCount.members()], f"  {'code lines':<24}{tally.code_lines:>+8}"])
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -57,17 +19,32 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument('--top', type=int, default=12)
     ap.add_argument('--json', type=Path)
     modes = ap.add_mutually_exclusive_group()
-    for mode in Mode.members():
-        if mode.option: modes.add_argument(mode.option, action=SelectMode, const=mode, metavar='REV', help=mode.help)
-    ap.set_defaults(mode=SnapshotMode())
+    modes.add_argument('--base', metavar='REV', help='measure what changed between this revision and --rev')
+    modes.add_argument('--upstream', metavar='REV', help='compare upstream at the merge-base with everything the fork changed since')
     return ap
 
 def main() -> int:
     args = parser().parse_args()
-    report = args.mode.report(Scope(CensusRun(Repository(args.repo), Undeclared()), args.root, args.rev, tuple(args.exclude)))
-    print(report.render(args.top))
-    if args.json: args.json.write_text(json.dumps(json_report_object(report), indent=1))
+    census_run = CensusRun(Repository(args.repo), Undeclared())
+    excluded = tuple(args.exclude)
+    def includes(p: str) -> bool: return not p.startswith(excluded)
+    def snap(rev: str) -> Census: return Census.of(census_run.table, (census_run.measure(rev, p) for p in sorted(census_run.repo.python_paths(rev, args.root)) if includes(p)))
+    def changes(base: str) -> Census: return Census.of(census_run.table, (c.delta(census_run, base, args.rev) for c in census_run.repo.python_changes(base, args.rev, args.root) if includes(c.path)))
+    if args.base:
+        c = changes(args.base)
+        label = f'{args.base}..{args.rev}'
+        rendered = '\n\n'.join(p for p in (f'changed between {label} (touched files, after minus before)', count_table_render(label, c.tally), DensityTable((('added', c.tally),)).render(), c.render_coverage(), c.render_top(args.top)) if p)
+        payload: object = {'base': args.base, 'rev': args.rev, 'change': json_report_object(c)}
+    elif args.upstream:
+        mb = census_run.repo.merge_base(args.rev, args.upstream)
+        up, fk = snap(mb), changes(mb)
+        rendered = '\n\n'.join(p for p in (f'upstream measured at merge-base {mb[:10]}; fork = everything changed since', DensityTable((('upstream', up.tally), ('fork adds', fk.tally))).render(), up.render_coverage(), fk.render_coverage(), fk.render_top(args.top)) if p)
+        payload = {'merge_base': mb, 'upstream': json_report_object(up), 'fork': json_report_object(fk)}
+    else:
+        c = snap(args.rev)
+        rendered = '\n\n'.join(p for p in (f'snapshot at {args.rev}', DensityTable((('snapshot', c.tally),)).render(), c.render_coverage(), c.render_top(args.top)) if p)
+        payload = {'snapshot': json_report_object(c)}
+    print(rendered)
+    if args.json: args.json.write_text(json.dumps(payload, indent=1))
     return 0
 if __name__ == '__main__': raise SystemExit(main())
-
-def count_table_render(label: str, tally: Tally) -> str: return '\n'.join([f'change in counts ({label}): read these first when code was deleted as well as added', *[f'  {measure.family_name:<24}{tally[measure]:>+8}' for measure in NodeCount.members()], f"  {'code lines':<24}{tally.code_lines:>+8}"])

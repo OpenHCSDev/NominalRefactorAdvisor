@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import builtins
 import itertools
 from abc import ABC, ABCMeta, abstractmethod
@@ -89,13 +88,17 @@ class ResolvedClassMro(ClassMroResolution):
         bases.append(self.declaration_type)
         return None
     def require_mro_type(self) -> DeclarationMroType[CompactIndexedClass]: return self.declaration_type
-OpenClassMro = declare_record('OpenClassMro', _bases=(ClassMroResolution,), namespace={'mro_type': ConstantProperty[None](None), 'known_prefix': lambda self, authority, symbol: authority.single_base_prefix(symbol)})
-MissingDeclaration = declare_member('MissingDeclaration', (OpenClassMro,))
-UnresolvedBases = declare_member('UnresolvedBases', (OpenClassMro,))
-DynamicClassDeclaration = declare_member('DynamicClassDeclaration', (OpenClassMro,))
-HierarchyViolation = declare_member('HierarchyViolation', (OpenClassMro,), known_prefix=lambda self, authority, symbol: ())
-CyclicHierarchy = declare_member('CyclicHierarchy', (HierarchyViolation,))
-InconsistentHierarchy = declare_member('InconsistentHierarchy', (HierarchyViolation,))
+@dataclass(frozen=True)
+class OpenClassMro(ClassMroResolution):
+    mro_type = ConstantProperty[None](None)
+    def known_prefix(self, authority, symbol): return authority.single_base_prefix(symbol)
+class MissingDeclaration(OpenClassMro): pass
+class UnresolvedBases(OpenClassMro): pass
+class DynamicClassDeclaration(OpenClassMro): pass
+class HierarchyViolation(OpenClassMro):
+    def known_prefix(self, authority, symbol): return ()
+class CyclicHierarchy(HierarchyViolation): pass
+class InconsistentHierarchy(HierarchyViolation): pass
 
 class MroBasePolicy(ABC):
     @abstractmethod
@@ -112,8 +115,13 @@ class MroBasePolicy(ABC):
         return None
     def is_opaque(self, entry: type) -> bool: return False
     def stops_lookup(self, entry: type, member_name: str) -> bool: return self.is_opaque(entry) if (native := NativeStandIn.stops(entry, member_name)) is None else native
-RuntimeProofBases = declare_member('RuntimeProofBases', (MroBasePolicy,), creation_is_static=lambda self, declaration: (declaration.mro_bases_are_static or declaration.mro_bases_are_named_or_subscripted) and (not declaration.class_keyword_names) and declaration.class_decorators_are_promotion_safe and (not declaration.has_class_creation_hook))
-ProvedCreationBases = declare_record('ProvedCreationBases', [('keeps_order', 'Callable[[CompactIndexedClass, tuple[CompactIndexedClass, ...]], bool]')], _bases=(RuntimeProofBases,), namespace={'creation_may_keep_order': lambda self, declaration: (declaration.mro_bases_are_static or declaration.mro_bases_are_named_or_subscripted) and declaration.class_decorators_are_promotion_safe, 'creation_keeps_order': lambda self, declaration, ancestry: self.keeps_order(declaration, ancestry)})
+class RuntimeProofBases(MroBasePolicy):
+    def creation_is_static(self, declaration): return (declaration.mro_bases_are_static or declaration.mro_bases_are_named_or_subscripted) and (not declaration.class_keyword_names) and declaration.class_decorators_are_promotion_safe and (not declaration.has_class_creation_hook)
+@dataclass(frozen=True)
+class ProvedCreationBases(RuntimeProofBases):
+    keeps_order: Callable[[CompactIndexedClass, tuple[CompactIndexedClass, ...]], bool]
+    def creation_may_keep_order(self, declaration): return (declaration.mro_bases_are_static or declaration.mro_bases_are_named_or_subscripted) and declaration.class_decorators_are_promotion_safe
+    def creation_keeps_order(self, declaration, ancestry): return self.keeps_order(declaration, ancestry)
 
 @dataclass
 class DeclaredBases(MroBasePolicy):

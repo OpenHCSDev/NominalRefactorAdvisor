@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import copy
 import weakref
@@ -53,8 +52,7 @@ class ClassScopeDependency(AttributedStrEnum):
         append = stack.append
         while stack:
             cur = pop()
-            cur_type = type(cur)
-            if cur_type is name_type:
+            if (cur_type := type(cur)) is name_type:
                 nid: str = cur.id  # type: ignore[attr-defined]
                 if nid == "super":
                     if admit_zero_arg_super: super_name_ids.append(id(cur))
@@ -88,8 +86,7 @@ class ClassScopeDependency(AttributedStrEnum):
             if has_super and has_class_cell and has_private: break
             node_dict = cur.__dict__
             for field_name in cur_type._fields:
-                child = node_dict.get(field_name)
-                if type(child) is list_type:
+                if type((child := node_dict.get(field_name))) is list_type:
                     for item in child:
                         if isinstance(item, ast_type) and type(item) not in skip_types: append(item)
                 elif isinstance(child, ast_type) and type(child) not in skip_types: append(child)
@@ -180,8 +177,7 @@ class ModuleLexicalDependencyProjection:
         load_type = ast.Load
         store_type = ast.Store
         del_type = ast.Del
-        stmt_type = type(statement)
-        if stmt_type is ast.Assign or stmt_type is ast.AnnAssign:
+        if (stmt_type := type(statement)) is ast.Assign or stmt_type is ast.AnnAssign:
             complex_assign_types = (
                 ast.Lambda,
                 ast.ListComp,
@@ -209,8 +205,7 @@ class ModuleLexicalDependencyProjection:
                 ok = True
                 while stack:
                     cur = stack_pop()
-                    cur_type = type(cur)
-                    if cur_type is name_type:
+                    if (cur_type := type(cur)) is name_type:
                         if type(cur.ctx) is load_type:  # type: ignore[attr-defined]
                             names.add(cur.id)  # type: ignore[attr-defined]
                         continue
@@ -219,10 +214,8 @@ class ModuleLexicalDependencyProjection:
                         break
                     node_dict = cur.__dict__
                     for field_name in cur_type._fields:
-                        child = node_dict.get(field_name)
-                        if child is None: continue
-                        child_type = type(child)
-                        if child_type is list_type:
+                        if (child := node_dict.get(field_name)) is None: continue
+                        if type(child) is list_type:
                             for item in child:
                                 if isinstance(item, ast_type): stack_append(item)
                         elif isinstance(child, ast_type): stack_append(child)
@@ -276,8 +269,7 @@ class ModuleLexicalDependencyProjection:
                 ok = True
                 while outer_stack:
                     cur = outer_stack.pop()
-                    cur_type = type(cur)
-                    if cur_type is name_type:
+                    if (cur_type := type(cur)) is name_type:
                         if type(cur.ctx) is load_type:  # type: ignore[attr-defined]
                             outer_reads.add(cur.id)  # type: ignore[attr-defined]
                         continue
@@ -286,10 +278,8 @@ class ModuleLexicalDependencyProjection:
                         break
                     node_dict = cur.__dict__
                     for field_name in cur_type._fields:
-                        child = node_dict.get(field_name)
-                        if child is None: continue
-                        child_type = type(child)
-                        if child_type is list_type:
+                        if (child := node_dict.get(field_name)) is None: continue
+                        if type(child) is list_type:
                             for item in child:
                                 if isinstance(item, ast_type): outer_stack.append(item)
                         elif isinstance(child, ast_type): outer_stack.append(child)
@@ -301,8 +291,7 @@ class ModuleLexicalDependencyProjection:
                     b_append = body_stack.append
                     while body_stack:
                         cur = b_pop()
-                        cur_type = type(cur)
-                        if cur_type is name_type:
+                        if (cur_type := type(cur)) is name_type:
                             ctx_type = type(cur.ctx)  # type: ignore[attr-defined]
                             if ctx_type is load_type:
                                 body_reads.add(cur.id)  # type: ignore[attr-defined]
@@ -324,10 +313,8 @@ class ModuleLexicalDependencyProjection:
                                 break
                         node_dict = cur.__dict__
                         for field_name in cur_type._fields:
-                            child = node_dict.get(field_name)
-                            if child is None: continue
-                            child_type = type(child)
-                            if child_type is list_type:
+                            if (child := node_dict.get(field_name)) is None: continue
+                            if type(child) is list_type:
                                 for item in child:
                                     if isinstance(item, ast_type): b_append(item)
                             elif isinstance(child, ast_type): b_append(child)
@@ -393,7 +380,10 @@ class FunctionBindingABC(FunctionBindingsABC):
     selection_type: ClassVar[type[FunctionNamedBindingsABC]]
     def selected_names(self) -> frozenset[str]: return frozenset((self.binding_name,))
 
-FunctionNamedBindingsABC = declare_record('FunctionNamedBindingsABC', [('binding_names', 'frozenset[str]')], _bases=(FunctionBindingsABC,), namespace={'selected_names': lambda self: self.binding_names})
+@dataclass(frozen=True)
+class FunctionNamedBindingsABC(FunctionBindingsABC):
+    binding_names: frozenset[str]
+    def selected_names(self): return self.binding_names
 
 class ParameterBindingSelection(FunctionBindingsABC):
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
@@ -406,8 +396,11 @@ class ParameterBindingSelection(FunctionBindingsABC):
         without_binding.args = arguments
         return without_binding
 
-FunctionParameterBindings = declare_record('FunctionParameterBindings', _bases=(ParameterBindingSelection, FunctionNamedBindingsABC))
-FunctionParameterBinding = declare_record('FunctionParameterBinding', _bases=(FunctionBindingABC, ParameterBindingSelection), namespace={'selection_type': FunctionParameterBindings})
+@dataclass(frozen=True)
+class FunctionParameterBindings(ParameterBindingSelection, FunctionNamedBindingsABC): pass
+@dataclass(frozen=True)
+class FunctionParameterBinding(FunctionBindingABC, ParameterBindingSelection):
+    selection_type = FunctionParameterBindings
 
 class LocalBindingSelection(FunctionBindingsABC):
     @cached_property
@@ -429,8 +422,13 @@ class LocalBindingSelection(FunctionBindingsABC):
         for read in references:
             if (read.lineno - 1, read.col_offset) < ((span := spans[read.id]).end_line_index, span.end_byte): raise ValueError(f'Local binding {read.id!r} is read before its initializer completes')
 
-FunctionLocalBindings = declare_record('FunctionLocalBindings', _bases=(LocalBindingSelection, FunctionNamedBindingsABC))
-FunctionLocalBinding = declare_record('FunctionLocalBinding', _bases=(FunctionBindingABC, LocalBindingSelection), namespace={'selection_type': FunctionLocalBindings, 'assignment': property(lambda self: self.assignments_by_name[self.binding_name])})
+@dataclass(frozen=True)
+class FunctionLocalBindings(LocalBindingSelection, FunctionNamedBindingsABC): pass
+@dataclass(frozen=True)
+class FunctionLocalBinding(FunctionBindingABC, LocalBindingSelection):
+    selection_type = FunctionLocalBindings
+    @property
+    def assignment(self): return self.assignments_by_name[self.binding_name]
 
 @dataclass(frozen=True)
 class FunctionBindingSelections(FunctionBindingsABC):
@@ -446,16 +444,14 @@ class FunctionBindingSelections(FunctionBindingsABC):
             selection.require_reference_order(tuple((read for read in references if read.id in names)))
 
 @dataclass(frozen=True)
-class _AnnotatedAssignmentReads(StatementValueQuestion[None]):
+class _TypeAliasAnnotatedAssignmentReads(StatementValueQuestion[None]):
     collector: _DeclarationDependencyCollector
     target: ast.expr
-    def _visit_value(self, value: ast.expr) -> None: self.collector.visit(value)
+    def _visit_value(self, value): return (self.collector.visit_annotation(value), None)[1]
     def supplied(self, value: SuppliedValue) -> None:
         self._visit_value(value.value)
         self.collector.visit(self.target)
     def bare(self, value: NoStatementValue) -> None: """A bare annotation reads no value and binds no target."""
-
-_TypeAliasAnnotatedAssignmentReads = declare_record('_TypeAliasAnnotatedAssignmentReads', _bases=(_AnnotatedAssignmentReads,), namespace={'_visit_value': lambda self, value: (self.collector.visit_annotation(value), None)[1]})
 
 class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeContext):
     def visit_unordered_annotations(self, roots: tuple[ast.expr, ...]) -> None:
@@ -516,7 +512,7 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
             self._visit_annotation(node.value)
         self._record_class_binding((node.name.id,), LexicalNameResolution.INTERNAL)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        reads_cls = _TypeAliasAnnotatedAssignmentReads if ExpressionReference.decoded(node.annotation).terminal_name == 'TypeAlias' else _AnnotatedAssignmentReads
+        reads_cls = _TypeAliasAnnotatedAssignmentReads if ExpressionReference.decoded(node.annotation).terminal_name == 'TypeAlias' else _TypeAliasAnnotatedAssignmentReads
         StatementValue.of(node).answer(reads_cls(self, node.target))
         self._visit_annotation(node.annotation, evaluation_sensitive=self.scopes[-1].records_variable_annotations)
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -599,20 +595,6 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
     def visit_If(self, node: ast.If) -> None:
         self.visit(node.test)
         self._visit_alternatives((node.body, node.orelse))
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        self.visit(node.test)
-        self._visit_alternatives(((node.body,), (node.orelse,)))
-    def _visit_short_circuit(self, expressions: list[ast.expr]) -> None:
-        alternatives = []
-        scope = self._active_class_scope
-        for expression in expressions:
-            self.visit(expression)
-            if scope is not None: alternatives.append(dict(scope.bindings))
-        if scope is not None: scope.join(alternatives)
-    def visit_BoolOp(self, node: ast.BoolOp) -> None: self._visit_short_circuit(node.values)
-    def visit_Compare(self, node: ast.Compare) -> None:
-        self.visit(node.left)
-        self._visit_short_circuit(node.comparators)
     def _visit_unproved_control_flow(self, node: ast.AST) -> None:
         if (scope := self._active_class_scope) is None:
             self.generic_visit(node)

@@ -268,8 +268,7 @@ def _inspect_free_function_module(tree: ast.Module, *, module_name: str='', is_p
                         if len(node.names) == 1: single_alias_module_imports[parts[0]] = node
                     else: dotted_chains.add(parts)
             case ast.ImportFrom() if owner_module:
-                resolved = _resolve_import_from(node)
-                if _import_matches_module(resolved, owner_module):
+                if _import_matches_module((resolved := _resolve_import_from(node)), owner_module):
                     if any(alias.name == '*' for alias in node.names):
                         refusal = f'wildcard import from `{resolved}` at line {node.lineno} blocks proving callers of moved functions.'
                         return

@@ -12,14 +12,13 @@ from metaclass_registry import AutoRegisterMeta, extract_key_from_class_name
 from nominal_refactor_advisor import ast_field_decoders, ast_projection
 from nominal_refactor_advisor.ast_projection import LOOP_STATEMENT_NODES
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_member
 from nominal_refactor_advisor.codemod_declaration_source import PythonExpressionSourceFormatter
 from nominal_refactor_advisor.codemod_foreign_family_source import FunctionRewriteAuthority, ImportedClassReference
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceFileCreation, SourceLineSpan, SourceTextGeometry, SourceTextMutation, SourceTextSpan, SourceTextSpanReplacement
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceFileCreation, SourceTextGeometry, SourceTextMutation, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.declared_receivers import DeclaredInstance, ElementStep, ReceiverPath
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -110,9 +109,6 @@ class ProbeSite(ABC):
 class CollectionProbeSite(ProbeSite):
     decoder: type[CollectionDecoder]
     @staticmethod
-    def drops_cleanly(probe: ast.Compare, conjunction: ast.BoolOp) -> bool:
-        return not any(isinstance(n, ast.Call) for v in conjunction.values[:next(i for i, v in enumerate(conjunction.values) if v is probe)] for n in ast.walk(v))
-    @staticmethod
     def dropped_operand(geometry: SourceTextGeometry, probe: ast.Compare, conjunction: ast.BoolOp) -> SourceTextSpanReplacement:
         values = conjunction.values
         index = next(i for i, v in enumerate(values) if v is probe)
@@ -120,143 +116,6 @@ class CollectionProbeSite(ProbeSite):
         if index == 0: end, _ = geometry.required_node_offsets(values[1])
         else: _, start = geometry.required_node_offsets(values[index - 1])
         return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='')
-    def renamed_field_reads(self, authority: OptionalAstFieldAuthority, scope: ast.AST, skip: ast.AST) -> tuple[SourceTextSpanReplacement, ...]:
-        skipped = {id(n) for n in ast.walk(skip)}
-        field_reads = tuple(n for n in ast.walk(scope) if id(n) not in skipped and isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == self.variable)
-        read_owners = {id(n.value) for n in field_reads}
-        for node in ast.walk(scope):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id == self.variable and id(node) not in skipped and id(node) not in read_owners:
-                raise authority.refusal(node, f'`{self.variable}` is used as an ast node, not by field')
-        replacements = []
-        for node in field_reads:
-            if node.attr not in self.decoder.present_attributes: raise authority.refusal(node, f'`{self.variable}.{node.attr}` has no answer on the present element of {self.decoder.collection_owner}')
-            if node.attr in self.decoder.field_names():
-                _, end = authority.geometry.required_node_offsets(node)
-                replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=end - len(node.attr), end_offset=end, replacement_source=self.decoder.present_field))
-        return tuple(replacements)
-
-@dataclass(frozen=True)
-class QuantifiedProbeSite(CollectionProbeSite):
-    call: ast.Call
-    iterable: ast.expr
-    remainder: tuple[ast.expr, ...]
-    @classmethod
-    def at(cls, probe, authority):
-        parents, decoder = authority.parents, authority.decoder
-        generator, elt_probe, remainder = parents.get(probe), probe, ()
-        if isinstance(generator, ast.BoolOp) and isinstance(generator.op, ast.And):
-            if generator.values[0] is not probe: return None
-            remainder, elt_probe, generator = tuple(generator.values[1:]), generator, parents.get(generator)
-        match generator:
-            case ast.GeneratorExp(elt=elt, generators=[ast.comprehension(target=ast.Name(id=name), iter=iterable, ifs=[])]) if elt is elt_probe: pass
-            case _: return None
-        match (call := parents.get(generator)):
-            case ast.Call(func=ast.Name(id='any'), args=[only], keywords=[]) if only is generator and not remainder: variable = cls.probed(probe, decoder, absent=True)
-            case ast.Call(func=ast.Name(id='all'), args=[only], keywords=[]) if only is generator: variable = cls.probed(probe, decoder, absent=False)
-            case _: return None
-        return cls(decoder, probe, variable, call, iterable, remainder) if variable == name and authority.iterates_elements(iterable) else None
-    def replacements(self, authority):
-        geometry = authority.geometry
-        start, end = geometry.required_node_offsets(self.call)
-        if geometry.span_contains_comment(SourceTextSpan(start, end)): raise authority.refusal(self.call, 'the quantifier holds a comment')
-        iterable_source = authority.source_of(self.iterable)
-        absent = f'{self.decoder.collected(iterable_source)}.{self.decoder.absent}'
-        candidate = authority.truth_of(self.call, absent) if isinstance(self.call.func, ast.Name) and self.call.func.id == 'any' else f'not {absent}' if not self.remainder else f"not {absent} and all({' and '.join(authority.source_of(p) for p in self.remainder)} for {self.variable} in {iterable_source})"
-        replacement = authority.fit.fitted(candidate, start, end)
-        if candidate.startswith('not ') and not authority.holds_boolean_operand(self.call): replacement = f'({replacement})'
-        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement),)
-
-@dataclass(frozen=True)
-class ComprehensionFilterProbeSite(CollectionProbeSite):
-    comprehension_node: ast.AST
-    clause: ast.comprehension
-    condition: ast.expr
-    @classmethod
-    def at(cls, probe, authority):
-        parents, decoder = authority.parents, authority.decoder
-        condition: ast.AST = probe
-        parent = parents.get(probe)
-        if isinstance(parent, ast.BoolOp) and isinstance(parent.op, ast.And):
-            if not cls.drops_cleanly(probe, parent): return None
-            condition, parent = parent, parents.get(parent)
-        if not isinstance(parent, ast.comprehension) or not any(c is condition for c in parent.ifs): return None
-        variable = cls.probed(probe, decoder, absent=False)
-        match parent.target:
-            case ast.Name(id=name) if name == variable and authority.iterates_elements(parent.iter): return cls(decoder, probe, name, parents[parent], parent, condition)
-        return None
-    def replacements(self, authority):
-        geometry = authority.geometry
-        iter_s, iter_e = geometry.required_node_offsets(self.clause.iter)
-        cond_s, cond_e = geometry.required_node_offsets(self.condition)
-        if geometry.span_contains_comment(SourceTextSpan(iter_s, cond_e)): raise authority.refusal(self.probe, 'the filter holds a comment')
-        edits = [SourceTextSpanReplacement.from_offsets(start_offset=iter_s, end_offset=iter_e, replacement_source=f'{self.decoder.collected(authority.source_of(self.clause.iter))}.{self.decoder.present}')]
-        if self.condition is self.probe:
-            idx = next(i for i, c in enumerate(self.clause.ifs) if c is self.condition)
-            prev = self.clause.ifs[idx - 1] if idx else self.clause.iter
-            rem_start = geometry.required_node_offsets(prev)[1]
-            if (sep := re.fullmatch('((?:\\s*\\))*)\\s+if\\s+', geometry.source[rem_start:cond_s])) is None: raise authority.refusal(self.probe, 'the filter is not a bare `if`')
-            edits.append(SourceTextSpanReplacement.from_offsets(start_offset=rem_start + len(sep.group(1)), end_offset=cond_e, replacement_source=''))
-        else:
-            assert isinstance(self.condition, ast.BoolOp)
-            edits.append(self.dropped_operand(geometry, self.probe, self.condition))
-        edits.extend(self.renamed_field_reads(authority, self.comprehension_node, self.probe))
-        return (authority.fitted_rewrite(self.comprehension_node, edits),)
-
-@dataclass(frozen=True)
-class AnyPresentProbeSite(CollectionProbeSite):
-    generator: ast.GeneratorExp
-    conjunction: ast.BoolOp
-    @classmethod
-    def at(cls, probe, authority):
-        parents = authority.parents
-        if not (isinstance((conj := parents.get(probe)), ast.BoolOp) and isinstance(conj.op, ast.And) and cls.drops_cleanly(probe, conj)): return None
-        match (gen := parents.get(conj)):
-            case ast.GeneratorExp(elt=elt, generators=[ast.comprehension(target=ast.Name(id=name), iter=iterable, ifs=[])]) if elt is conj: pass
-            case _: return None
-        match parents.get(gen):
-            case ast.Call(func=ast.Name(id='any'), args=[only], keywords=[]) if only is gen: pass
-            case _: return None
-        return cls(authority.decoder, probe, name, gen, conj) if cls.probed(probe, authority.decoder, absent=False) == name and authority.iterates_elements(iterable) else None
-    def replacements(self, authority):
-        geometry = authority.geometry
-        start, end = geometry.required_node_offsets(self.generator)
-        if geometry.span_contains_comment(SourceTextSpan(start, end)): raise authority.refusal(self.probe, 'the quantifier holds a comment')
-        clause, = self.generator.generators
-        is_, ie = geometry.required_node_offsets(clause.iter)
-        return (authority.fitted_rewrite(self.generator, [self.dropped_operand(geometry, self.probe, self.conjunction), SourceTextSpanReplacement.from_offsets(start_offset=is_, end_offset=ie, replacement_source=f'{self.decoder.collected(authority.source_of(clause.iter))}.{self.decoder.present}'), *self.renamed_field_reads(authority, self.generator, self.probe)]),)
-
-@dataclass(frozen=True)
-class LoopGuardProbeSite(CollectionProbeSite):
-    loop: ast.For
-    guard: ast.If
-    @classmethod
-    def at(cls, probe, authority):
-        parents = authority.parents
-        guard = parents.get(probe)
-        loop = parents.get(guard) if guard is not None else None
-        match (guard, loop):
-            case [ast.If(test=test, body=[ast.Continue() | ast.Return()], orelse=[]), ast.For(target=ast.Name(id=name), iter=iterable, body=[first, _, *_])] if test is probe and first is guard: pass
-            case _: return None
-        return cls(authority.decoder, probe, name, loop, guard) if cls.probed(probe, authority.decoder, absent=True) == name and authority.iterates_elements(iterable) else None
-    def replacements(self, authority):
-        geometry = authority.geometry
-        if geometry.span_contains_comment(SourceTextSpan(*geometry.line_span_offsets(self.guard.lineno, self.guard.end_lineno or self.guard.lineno))): raise authority.refusal(self.guard, 'the guard holds a comment')
-        deleted = geometry.statement_deletion_span(SourceLineSpan(self.guard.lineno, self.guard.end_lineno or self.guard.lineno))
-        del_s, del_e = geometry.line_span_offsets(deleted.start_line, deleted.end_line)
-        iter_s, iter_e = geometry.required_node_offsets(self.loop.iter)
-        iter_src = authority.source_of(self.loop.iter)
-        edits = [SourceTextSpanReplacement.from_offsets(start_offset=del_s, end_offset=del_e, replacement_source='')]
-        exit_stmt, = self.guard.body
-        if isinstance(exit_stmt, ast.Continue):
-            edits.append(SourceTextSpanReplacement.from_offsets(start_offset=iter_s, end_offset=iter_e, replacement_source=authority.formatted(f'{self.decoder.collected(iter_src)}.{self.decoder.present}', iter_s)))
-        else:
-            if (coll := self.decoder.collection_variable) in authority.bound_names: raise authority.refusal(self.loop, f'`{coll}` is already bound in the function')
-            ls = geometry.line_offsets[self.loop.lineno - 1]
-            ind = geometry.source[ls:ls + self.loop.col_offset]
-            edits.append(SourceTextSpanReplacement.from_offsets(start_offset=ls, end_offset=ls, replacement_source=f'{ind}{coll} = {self.decoder.collected(iter_src)}\n{ind}if {coll}.{self.decoder.absent}:\n{ind}    {authority.source_of(exit_stmt)}\n'))
-            edits.append(SourceTextSpanReplacement.from_offsets(start_offset=iter_s, end_offset=iter_e, replacement_source=f'{coll}.{self.decoder.present}'))
-        for stmt in self.loop.body[1:]: edits.extend(self.renamed_field_reads(authority, stmt, self.probe))
-        return tuple(edits)
 
 @dataclass(frozen=True)
 class SingleNodeProbeSite(ProbeSite):
@@ -479,15 +338,13 @@ class FallbackTernaryProbeSite(SingleNodeProbeSite):
         if geometry.span_contains_comment(SourceTextSpan(start, end)): raise authority.refusal(self.expression, 'the fallback ternary holds a comment')
         decoded = self.decoder.single(authority.source_of(self.subject))
         if self.guards:
-            guard_parts = [f'({authority.source_of(g)})' if isinstance(g, _WRAP_PARENS_TYPES) else authority.source_of(g) for g in self.guards]
-            decoded = f"({decoded} if {' and '.join(guard_parts)} else ())"
+            decoded = f"({decoded} if {' and '.join([f'({authority.source_of(g)})' if isinstance(g, _WRAP_PARENS_TYPES) else authority.source_of(g) for g in self.guards])} else ())"
         fallback_src = authority.source_of(self.fallback)
         if _same_expression(self.value_expr, self.probe.left): candidate = f'next(iter({decoded}), {fallback_src})'
         else:
             name = _check_fresh_present_name(authority, self.decoder, self.expression, (self.value_expr,))
             vs, ve = geometry.required_node_offsets(self.value_expr)
-            val_src = _rename_attr_reads_in_text(geometry, (self.value_expr,), vs, geometry.source[vs:ve], self.subject, self.field, name)
-            candidate = f'next(({val_src} for {name} in {decoded}), {fallback_src})'
+            candidate = f'next(({_rename_attr_reads_in_text(geometry, (self.value_expr,), vs, geometry.source[vs:ve], self.subject, self.field, name)} for {name} in {decoded}), {fallback_src})'
         return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=authority.fit.fitted(candidate, start, end)),)
 
 @dataclass(frozen=True)
@@ -503,8 +360,7 @@ class SingleNodeComprehensionFilterProbeSite(SingleNodeProbeSite):
     @classmethod
     def at(cls, probe, authority):
         parents, condition, pre_g, post_g = authority.parents, probe, (), ()
-        parent = parents.get(probe)
-        if isinstance(parent, ast.BoolOp) and isinstance(parent.op, ast.And):
+        if isinstance((parent := parents.get(probe)), ast.BoolOp) and isinstance(parent.op, ast.And):
             idx = next(i for i, v in enumerate(parent.values) if v is probe)
             pre_g, post_g, condition, parent = tuple(parent.values[:idx]), tuple(parent.values[idx + 1:]), parent, parents.get(parent)
         if not isinstance(parent, ast.comprehension) or not any(c is condition for c in parent.ifs) or not isinstance((comp := parents.get(parent)), (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) or (proved := cls.proved_subject(probe, authority, absent=False)) is None: return None
@@ -621,8 +477,7 @@ class PairedProbeSite(SingleNodeProbeSite):
                 absent = isinstance(op, ast.And)
                 return cls.adjacent(authority, probe, cls.proved_subject(probe, authority, absent=absent), values, probe, 'and' if absent else 'or')
             case ast.IfExp(test=test) if test is probe:
-                splice = SpliceProbeSite.at(probe, authority)
-                if splice is None or not splice.starred: return None
+                if (splice := SpliceProbeSite.at(probe, authority)) is None or not splice.starred: return None
                 match authority.parents.get(authority.parents.get(parent)):
                     case ast.Tuple(elts=items) | ast.List(elts=items) | ast.Set(elts=items) | ast.Call(args=items):
                         return cls.adjacent(authority, probe, (splice.subject, splice.field), items, authority.parents[parent], '*')
@@ -789,12 +644,45 @@ class OptionalAstFieldDecoder(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def _is_variadic_arg_filter(cls, iterable: ast.expr, caller: OptionalAstFieldAuthority) -> bool: return False
 
-CollectionDecoder = declare_member('CollectionDecoder', (OptionalAstFieldDecoder,), _annotations={'element_type': 'ClassVar[type[ast.AST]]', 'collection_owner': 'ClassVar[str]', 'present': 'ClassVar[str]', 'absent': 'ClassVar[str]', 'present_field': 'ClassVar[str]', 'present_attributes': 'ClassVar[frozenset[str]]', 'collection_variable': 'ClassVar[str]', 'shapes': 'ClassVar[tuple[type[ProbeSite], ...]]'}, shapes=(*CollectionProbeSite.__subclasses__(), IfPresentProbeSite, EarlyExitAbsentProbeSite, SpliceProbeSite, FallbackTernaryProbeSite, SingleNodeComprehensionFilterProbeSite, DisjunctiveAbsentProbeSite, PresenceTestProbeSite), collected_classes=classmethod(lambda cls: frozenset((cls.element_type.__name__,))), collected=classmethod(lambda cls, iterable_source: f'{cls.collection_owner}.of({iterable_source})'))
-KeywordNameDecoder = declare_member('KeywordNameDecoder', (CollectionDecoder,), fields={ast.keyword: 'arg'}, owners=(ast_projection.CallKeyword, *ast_projection.CallKeyword.__subclasses__(), ast_projection.CallKeywords), element_type=ast.keyword, collection_owner='CallKeywords', present='named', absent='splats', present_field='name', present_attributes=frozenset(('arg', 'value', 'node')), collection_variable='keywords', collects=classmethod(lambda cls, collection, authority: collection.attr == 'keywords'), single=classmethod(lambda cls, subject_source: f'CallKeyword.decoded({subject_source}).names'))
+class CollectionDecoder(OptionalAstFieldDecoder):
+    element_type: ClassVar[type[ast.AST]]
+    collection_owner: ClassVar[str]
+    present: ClassVar[str]
+    absent: ClassVar[str]
+    present_field: ClassVar[str]
+    present_attributes: ClassVar[frozenset[str]]
+    collection_variable: ClassVar[str]
+    shapes: ClassVar[tuple[type[ProbeSite], ...]] = (*CollectionProbeSite.__subclasses__(), IfPresentProbeSite, EarlyExitAbsentProbeSite, SpliceProbeSite, FallbackTernaryProbeSite, SingleNodeComprehensionFilterProbeSite, DisjunctiveAbsentProbeSite, PresenceTestProbeSite)
+    @classmethod
+    def collected_classes(cls): return frozenset((cls.element_type.__name__,))
+    @classmethod
+    def collected(cls, iterable_source): return f'{cls.collection_owner}.of({iterable_source})'
+class KeywordNameDecoder(CollectionDecoder):
+    fields = {ast.keyword: 'arg'}
+    owners = (ast_projection.CallKeyword, *ast_projection.CallKeyword.__subclasses__(), ast_projection.CallKeywords)
+    element_type = ast.keyword
+    collection_owner = 'CallKeywords'
+    present = 'named'
+    absent = 'splats'
+    present_field = 'name'
+    present_attributes = frozenset(('arg', 'value', 'node'))
+    collection_variable = 'keywords'
+    @classmethod
+    def collects(cls, collection, authority): return collection.attr == 'keywords'
+    @classmethod
+    def single(cls, subject_source): return f'CallKeyword.decoded({subject_source}).names'
 _TRY_NODE_NAMES = frozenset(('Try', 'TryStar'))
 _IMPORT_NODE_NAMES = frozenset(('Import', 'ImportFrom'))
-ExceptHandlerDecoder = declare_member('ExceptHandlerDecoder', (OptionalAstFieldDecoder,), collected_classes=classmethod(lambda cls: frozenset(('ExceptHandler',))), collects=classmethod(lambda cls, c, a: c.attr == 'handlers' and bool((oc := a.classes_of(c.value, c))) and oc <= _TRY_NODE_NAMES))
-CaptureNameDecoder = declare_member('CaptureNameDecoder', (ExceptHandlerDecoder,), fields={ast.ExceptHandler: 'name', ast.MatchAs: 'name', ast.MatchStar: 'name', ast.MatchMapping: 'rest'}, owners=(ast_field_decoders.capture_names,), single=classmethod(lambda cls, s: f'capture_names({s})'))
+class ExceptHandlerDecoder(OptionalAstFieldDecoder):
+    @classmethod
+    def collected_classes(cls): return frozenset(('ExceptHandler',))
+    @classmethod
+    def collects(cls, c, a): return c.attr == 'handlers' and bool((oc := a.classes_of(c.value, c))) and (oc <= _TRY_NODE_NAMES)
+class CaptureNameDecoder(ExceptHandlerDecoder):
+    fields = {ast.ExceptHandler: 'name', ast.MatchAs: 'name', ast.MatchStar: 'name', ast.MatchMapping: 'rest'}
+    owners = (ast_field_decoders.capture_names,)
+    @classmethod
+    def single(cls, s): return f'capture_names({s})'
 
 class DeclaredAnnotationDecoder(CollectionDecoder):
     fields = {ast.arg: 'annotation', ast.FunctionDef: 'returns', ast.AsyncFunctionDef: 'returns'}
@@ -823,18 +711,76 @@ class DeclaredAnnotationDecoder(CollectionDecoder):
             case ast.GeneratorExp(elt=ast.Name(id=en), generators=[ast.comprehension(target=ast.Name(id=tn), iter=ast.Tuple(elts=[ast.Attribute(value=o1, attr='vararg' | 'kwarg'), ast.Attribute(value=o2, attr='vararg' | 'kwarg')]), ifs=[ast.Compare(left=ast.Name(id=in_), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)])])]) if en == tn == in_ and _same_expression(o1, o2) and caller.classes_of(o1, iterable) == frozenset(('arguments',)): return True
         return False
 
-VariadicParameterDecoder = declare_member('VariadicParameterDecoder', (OptionalAstFieldDecoder,), fields={ast.arguments: 'vararg'}, paired_fields=('vararg', 'kwarg'), owners=(ast_field_decoders.variadic_parameters,), shapes=(PairedProbeSite, PairedIfPresentProbeSite, PairedAnyPresentProbeSite), field_names=classmethod(lambda cls: frozenset(cls.paired_fields)), classes_with=classmethod(lambda cls, field: frozenset(('arguments',)) if field in cls.paired_fields else frozenset()), single=classmethod(lambda cls, s: f'variadic_parameters({s})'))
-VarargParameterDecoder = declare_member('VarargParameterDecoder', (OptionalAstFieldDecoder,), fields={ast.arguments: 'vararg'}, owners=(ast_field_decoders.vararg_parameters,), single=classmethod(lambda cls, s: f'vararg_parameters({s})'))
-KwargParameterDecoder = declare_member('KwargParameterDecoder', (OptionalAstFieldDecoder,), fields={ast.arguments: 'kwarg'}, owners=(ast_field_decoders.kwarg_parameters,), single=classmethod(lambda cls, s: f'kwarg_parameters({s})'))
-ImportAliasDecoder = declare_member('ImportAliasDecoder', (OptionalAstFieldDecoder,), fields={ast.alias: 'asname'}, owners=(ast_field_decoders.alias_names,), collected_classes=classmethod(lambda cls: frozenset(('alias',))), collects=classmethod(lambda cls, c, a: c.attr == 'names' and bool((oc := a.classes_of(c.value, c))) and oc <= _IMPORT_NODE_NAMES), single=classmethod(lambda cls, s: f'alias_names({s})'))
-OptionalValueDecoder = declare_member('OptionalValueDecoder', (OptionalAstFieldDecoder,), fields={ast.Return: 'value', ast.AnnAssign: 'value', ast.Yield: 'value'}, owners=(ast_field_decoders.optional_values,), single=classmethod(lambda cls, s: f'optional_values({s})'))
-ImportModuleDecoder = declare_member('ImportModuleDecoder', (OptionalAstFieldDecoder,), fields={ast.ImportFrom: 'module'}, owners=(ast_field_decoders.import_modules,), single=classmethod(lambda cls, s: f'import_modules({s})'))
-ExceptionTypeDecoder = declare_member('ExceptionTypeDecoder', (ExceptHandlerDecoder,), fields={ast.ExceptHandler: 'type'}, owners=(ast_field_decoders.exception_types,), single=classmethod(lambda cls, s: f'exception_types({s})'))
-MatchGuardDecoder = declare_member('MatchGuardDecoder', (OptionalAstFieldDecoder,), fields={ast.match_case: 'guard'}, owners=(ast_field_decoders.match_guards,), collected_classes=classmethod(lambda cls: frozenset(('match_case',))), collects=classmethod(lambda cls, c, a: c.attr == 'cases' and bool((oc := a.classes_of(c.value, c))) and oc <= frozenset(('Match',))), single=classmethod(lambda cls, s: f'match_guards({s})'))
-MatchPatternDecoder = declare_member('MatchPatternDecoder', (OptionalAstFieldDecoder,), fields={ast.MatchAs: 'pattern'}, owners=(ast_field_decoders.match_patterns,), single=classmethod(lambda cls, s: f'match_patterns({s})'))
+class VariadicParameterDecoder(OptionalAstFieldDecoder):
+    fields = {ast.arguments: 'vararg'}
+    paired_fields = ('vararg', 'kwarg')
+    owners = (ast_field_decoders.variadic_parameters,)
+    shapes = (PairedProbeSite, PairedIfPresentProbeSite, PairedAnyPresentProbeSite)
+    @classmethod
+    def field_names(cls): return frozenset(cls.paired_fields)
+    @classmethod
+    def classes_with(cls, field): return frozenset(('arguments',)) if field in cls.paired_fields else frozenset()
+    @classmethod
+    def single(cls, s): return f'variadic_parameters({s})'
+class VarargParameterDecoder(OptionalAstFieldDecoder):
+    fields = {ast.arguments: 'vararg'}
+    owners = (ast_field_decoders.vararg_parameters,)
+    @classmethod
+    def single(cls, s): return f'vararg_parameters({s})'
+class KwargParameterDecoder(OptionalAstFieldDecoder):
+    fields = {ast.arguments: 'kwarg'}
+    owners = (ast_field_decoders.kwarg_parameters,)
+    @classmethod
+    def single(cls, s): return f'kwarg_parameters({s})'
+class ImportAliasDecoder(OptionalAstFieldDecoder):
+    fields = {ast.alias: 'asname'}
+    owners = (ast_field_decoders.alias_names,)
+    @classmethod
+    def collected_classes(cls): return frozenset(('alias',))
+    @classmethod
+    def collects(cls, c, a): return c.attr == 'names' and bool((oc := a.classes_of(c.value, c))) and (oc <= _IMPORT_NODE_NAMES)
+    @classmethod
+    def single(cls, s): return f'alias_names({s})'
+class OptionalValueDecoder(OptionalAstFieldDecoder):
+    fields = {ast.Return: 'value', ast.AnnAssign: 'value', ast.Yield: 'value'}
+    owners = (ast_field_decoders.optional_values,)
+    @classmethod
+    def single(cls, s): return f'optional_values({s})'
+class ImportModuleDecoder(OptionalAstFieldDecoder):
+    fields = {ast.ImportFrom: 'module'}
+    owners = (ast_field_decoders.import_modules,)
+    @classmethod
+    def single(cls, s): return f'import_modules({s})'
+class ExceptionTypeDecoder(ExceptHandlerDecoder):
+    fields = {ast.ExceptHandler: 'type'}
+    owners = (ast_field_decoders.exception_types,)
+    @classmethod
+    def single(cls, s): return f'exception_types({s})'
+class MatchGuardDecoder(OptionalAstFieldDecoder):
+    fields = {ast.match_case: 'guard'}
+    owners = (ast_field_decoders.match_guards,)
+    @classmethod
+    def collected_classes(cls): return frozenset(('match_case',))
+    @classmethod
+    def collects(cls, c, a): return c.attr == 'cases' and bool((oc := a.classes_of(c.value, c))) and (oc <= frozenset(('Match',)))
+    @classmethod
+    def single(cls, s): return f'match_guards({s})'
+class MatchPatternDecoder(OptionalAstFieldDecoder):
+    fields = {ast.MatchAs: 'pattern'}
+    owners = (ast_field_decoders.match_patterns,)
+    @classmethod
+    def single(cls, s): return f'match_patterns({s})'
 _LOCATED_AST_BASES: tuple[type[ast.AST], ...] = (ast.stmt, ast.expr, ast.excepthandler, ast.arg, ast.keyword, ast.alias, ast.pattern, ast.type_param)
-EndLineDecoder = declare_member('EndLineDecoder', (OptionalAstFieldDecoder,), fields=dict.fromkeys(_LOCATED_AST_BASES, 'end_lineno'), owners=(ast_field_decoders.end_line_numbers,), single=classmethod(lambda cls, s: f'end_line_numbers({s})'))
-EndColumnDecoder = declare_member('EndColumnDecoder', (OptionalAstFieldDecoder,), fields=dict.fromkeys(_LOCATED_AST_BASES, 'end_col_offset'), owners=(ast_field_decoders.end_column_offsets,), single=classmethod(lambda cls, s: f'end_column_offsets({s})'))
+class EndLineDecoder(OptionalAstFieldDecoder):
+    fields = dict.fromkeys(_LOCATED_AST_BASES, 'end_lineno')
+    owners = (ast_field_decoders.end_line_numbers,)
+    @classmethod
+    def single(cls, s): return f'end_line_numbers({s})'
+class EndColumnDecoder(OptionalAstFieldDecoder):
+    fields = dict.fromkeys(_LOCATED_AST_BASES, 'end_col_offset')
+    owners = (ast_field_decoders.end_column_offsets,)
+    @classmethod
+    def single(cls, s): return f'end_column_offsets({s})'
 
 @dataclass(frozen=True)
 class ProjectDecoderOwners:
@@ -1165,8 +1111,7 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
         return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.formatted(rewritten, start) if '\n' in rewritten else self.fit.fitted(rewritten, start, end))
     def formatted(self, expression: str, start: int) -> str:
         if '\n' not in expression: return expression
-        ls = self.geometry.line_offsets[self.geometry.line_number_for_offset(start) - 1]
-        prefix = self.geometry.source[ls:start]
+        prefix = self.geometry.source[self.geometry.line_offsets[self.geometry.line_number_for_offset(start) - 1]:start]
         ind = prefix[:len(prefix) - len(prefix.lstrip())]
         return PythonExpressionSourceFormatter(self.line_length - (len(prefix) - len(ind))).replacement_source(ast.parse(expression.strip(), mode='eval').body, line_prefix=ind)
     def source_of(self, node: ast.AST) -> str:
@@ -1292,8 +1237,7 @@ class PendingDecoderMigration:
     def route_for(self, file_path: str, symbol: str, decoder: type[OptionalAstFieldDecoder]) -> RoutedConsumer | None: return next((r for r in self.routes if r.key == (file_path, symbol) and r.decoder is decoder), None)
     def refusal_for(self, file_path: str, symbol: str) -> str:
         if (reasons := self._scan[1].get((file_path, symbol))): return '; '.join(reasons)
-        holder = 'no routable consumer' if not self.routes else f'{Path(self.routes[0].file_path).name}:{self.routes[0].symbol}'
-        return f'routed by the recipe declaring {self.owners.generated_module} ({holder})'
+        return f'routed by the recipe declaring {self.owners.generated_module} ({('no routable consumer' if not self.routes else f'{Path(self.routes[0].file_path).name}:{self.routes[0].symbol}')})'
     def recipe_operations(self, file_path: str, symbol: str) -> tuple[RouteOptionalAstFieldProbesOperation, ...]:
         if not self.routes or self.routes[0].key != (file_path, symbol): return ()
         holder, *rest = self.routes

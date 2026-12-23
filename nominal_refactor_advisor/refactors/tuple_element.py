@@ -13,15 +13,13 @@ from nominal_refactor_advisor.declaration_dependencies import ClassScopeDependen
 from nominal_refactor_advisor.refactors.function_operations import FunctionBindingProjectionOperationABC
 from nominal_refactor_advisor.refactors.function_projection_targets import FunctionReturnProjectionTarget, ResolvedFunctionProjectionTarget
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True)
-class ReturnedTupleSourceAuthority:
+class ProjectedReturnedTupleSourceAuthority:
     source: FunctionReturnProjectionTarget
     source_text: str
     @cached_property
     def geometry(self) -> SourceTextGeometry: return SourceTextGeometry(self.source_text)
-    binding_frame = AliasProperty[ast.FunctionDef | ast.AsyncFunctionDef]('source.node')
     @cached_property
     def source_globals(self) -> frozenset[ast.Name]: return frozenset(ModuleLexicalDependencyProjection.from_module(ast.Module(body=[self.binding_frame], type_ignores=[])).external_name_references)
     @cached_property
@@ -49,9 +47,6 @@ class ReturnedTupleSourceAuthority:
                 raise ValueError(f'Tuple element name {original.id!r} changes its lexical bound/free role; supply its binding projection or destination binding first')
         start, end = self.geometry.required_node_offsets(expression)
         return self.source_text[start:end]
-
-@dataclass(frozen=True)
-class ProjectedReturnedTupleSourceAuthority(ReturnedTupleSourceAuthority):
     receiving_function: ast.FunctionDef | ast.AsyncFunctionDef
     @property
     def binding_frame(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
@@ -60,7 +55,7 @@ class ProjectedReturnedTupleSourceAuthority(ReturnedTupleSourceAuthority):
         return frame
 
 @dataclass(frozen=True, kw_only=True)
-class CopyReturnedTupleElementsOperation(SourceReprovedOperation):
+class CopyProjectedReturnedTupleElementsOperation(SourceReprovedOperation):
     destinations: tuple[SourceRewriteTarget, ...]
     return_line: int
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
@@ -80,12 +75,8 @@ class CopyReturnedTupleElementsOperation(SourceReprovedOperation):
             raise ValueError('Tuple destination must end in an explicit `return ...` placeholder')
         returned.required_placeholder()
         return returned
-    def source_authority(self, snapshot: CodemodSourceSnapshot, source: FunctionReturnProjectionTarget, destinations: tuple[ResolvedFunctionProjectionTarget, ...]) -> ReturnedTupleSourceAuthority: return ReturnedTupleSourceAuthority(source, snapshot.sources_by_file_path[source.source_path])
-
-@dataclass(frozen=True, kw_only=True)
-class CopyProjectedReturnedTupleElementsOperation(CopyReturnedTupleElementsOperation):
     projections: tuple[FunctionBindingProjectionOperationABC, ...]
-    def source_authority(self, snapshot: CodemodSourceSnapshot, source: FunctionReturnProjectionTarget, destinations: tuple[ResolvedFunctionProjectionTarget, ...]) -> ReturnedTupleSourceAuthority:
+    def source_authority(self, snapshot: CodemodSourceSnapshot, source: FunctionReturnProjectionTarget, destinations: tuple[ResolvedFunctionProjectionTarget, ...]) -> ProjectedReturnedTupleSourceAuthority:
         if not self.projections: raise ValueError('Projected tuple copy requires explicit binding projections')
         receiving = destinations[0].node
         signature = ast.dump(receiving.args, include_attributes=False)

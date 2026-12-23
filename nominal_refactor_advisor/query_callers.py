@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
@@ -11,8 +10,21 @@ from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import CallableDecl, LabelledKind, UseAccess
 EdgeSite = tuple[str, str, str, int, str]
 '(callee scope, caller scope, source path, line, expression) of one edge an edge kind finds.'
-ReportedKind = declare_member('ReportedKind', (LabelledKind,), _annotations={'meaning': 'ClassVar[str]'}, members=classmethod(lambda cls: cast(tuple[type[Self], ...], tuple(cls.__registry__.values()))))
-CallerEdge = declare_record('CallerEdge', [('callee', 'str'), ('caller', 'str'), ('src_path', 'str'), ('line', 'int'), ('expr', 'str'), ('kind', 'type[CallerEdgeKind]')], namespace={'location': lambda self, index: f'{index.relpath(self.src_path)}:{self.line}', 'report_line': lambda self, index: f'{self.location(index)}  {self.caller} -> {self.callee}  [{self.kind.label}] :: {self.expr}', 'report_payload': lambda self, index: {'caller': self.caller, 'callee': self.callee, 'location': self.location(index), 'edge': self.kind.label, 'expr': self.expr}})
+class ReportedKind(LabelledKind):
+    meaning: ClassVar[str]
+    @classmethod
+    def members(cls): return cast(tuple[type[Self], ...], tuple(cls.__registry__.values()))
+@dataclass(frozen=True)
+class CallerEdge:
+    callee: str
+    caller: str
+    src_path: str
+    line: int
+    expr: str
+    kind: type[CallerEdgeKind]
+    def location(self, index): return f'{index.relpath(self.src_path)}:{self.line}'
+    def report_line(self, index): return f'{self.location(index)}  {self.caller} -> {self.callee}  [{self.kind.label}] :: {self.expr}'
+    def report_payload(self, index): return {'caller': self.caller, 'callee': self.callee, 'location': self.location(index), 'edge': self.kind.label, 'expr': self.expr}
 
 class CallerEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
     @classmethod
@@ -67,35 +79,6 @@ class TypedReceiverEdge(CallerEdgeKind):
                     declaring[key] = index._declaring_method(resolved_cls, m_name) if resolved_cls else ''
                 if (target_scope := declaring[key]) in target_scopes and target_scope != caller_scope: yield (target_scope, caller_scope, src_path, line, f'{owner_hint}.{m_name}')
 
-class ConstructorEdge(CallerEdgeKind):
-    label = 'constructor'
-    meaning = 'constructing a class runs the `__init__`/`__post_init__` its MRO declares'
-    _CONSTRUCTION_MEMBERS: ClassVar[tuple[str, ...]] = ('__init__', '__post_init__')
-    @classmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
-        for cls_rec in index.classes_by_fqn.values():
-            src_path = index.module_source_path(cls_rec.owner_module)
-            for member in cls._CONSTRUCTION_MEMBERS:
-                if (target_scope := index._declaring_method(cls_rec.fqn, member)): yield (target_scope, cls_rec.fqn, src_path, cls_rec.start_line, f'{cls_rec.short_name}(...) runs {member}')
-
-class CallableInstanceEdge(CallerEdgeKind):
-    label = 'callable-instance'
-    meaning = 'constructing a class whose MRO declares `__call__` is taken to call the instance (collators, hooks and callbacks are called by the library they are handed to)'
-    @classmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
-        for cls_rec in index.classes_by_fqn.values():
-            if (target_scope := index._declaring_method(cls_rec.fqn, '__call__')):
-                yield (target_scope, cls_rec.fqn, index.module_source_path(cls_rec.owner_module), cls_rec.start_line, f'{cls_rec.short_name} instance called')
-
-class ClsConstructionEdge(CallerEdgeKind):
-    label = 'cls-construction'
-    meaning = 'a classmethod calling its own class receiver (`cls(...)`) constructs that class or any subclass it was called through'
-    @classmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
-        for mod in index.modules:
-            for scope, line, owner in mod.receiver_constructions:
-                for constructed in (owner, *(sub.fqn for sub in index.all_subclasses(owner))): yield (constructed, scope, mod.source_path, line, 'cls(...)')
-
 class SuperCallEdge(CallerEdgeKind):
     label = 'super'
     meaning = '`super().m(...)` runs the next declaration of `m` after the enclosing class in its MRO'
@@ -136,31 +119,6 @@ class DefaultFactoryEdge(CallerEdgeKind):
                 if anc_fqn != cls_rec.fqn and lambda_lines:
                     yield (anc_fqn, cls_rec.fqn, index.module_source_path(index.classes_by_fqn[anc_fqn].owner_module), min(lambda_lines), f"{cls_rec.short_name}(...) runs {anc_fqn.rsplit('.', 1)[-1]} field factories")
                 for src_path, line, field_name, factory in named[anc_fqn]: yield (factory, cls_rec.fqn, src_path, line, f'{field_name}: default_factory')
-
-class OverrideDispatchEdge(CallerEdgeKind):
-    label = 'override-dispatch'
-    meaning = 'a call that resolves to a base method may run any subclass override of it (a conservative over-approximation of dynamic dispatch)'
-    @classmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
-        declared = {cls_rec.fqn: frozenset((member[0] for member in cls_rec.members if member[5])) for cls_rec in index.classes_by_fqn.values()}
-        for cls_rec in index.classes_by_fqn.values():
-            src_path = index.module_source_path(cls_rec.owner_module)
-            ancestors = index.c3_mro(cls_rec.fqn)[1:]
-            for member in cls_rec.members:
-                if member[5] and (base_owner := next((anc_fqn for anc_fqn in ancestors if member[0] in declared.get(anc_fqn, frozenset())), '')):
-                    yield (f'{cls_rec.fqn}.{member[0]}', f'{base_owner}.{member[0]}', src_path, member[2], f"override of {base_owner.rsplit('.', 1)[-1]}.{member[0]}")
-
-class EnclosingDefEdge(CallerEdgeKind):
-    label = 'enclosing-def'
-    meaning = 'a function defined inside another is taken to run when its enclosing function does'
-    @classmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
-        callable_scopes = StaticCallers.callable_scopes(index)
-        for src_path, sites in index.call_sites_by_path.items():
-            first_lines: dict[str, int] = {}
-            for _leaf, _dotted, line, scope, _loop, _expr in sites: first_lines.setdefault(scope, line)
-            for scope, line in first_lines.items():
-                if (parent := scope.rpartition('.')[0]) in callable_scopes and scope not in callable_scopes: yield (scope, parent, src_path, line, f"nested def {scope.rsplit('.', 1)[-1]}")
 
 @dataclass(frozen=True)
 class StaticCallers:

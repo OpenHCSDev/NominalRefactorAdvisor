@@ -1,17 +1,19 @@
 from __future__ import annotations
+from nominal_refactor_advisor.relocation_escape_observations import scan_site_family
+from nominal_refactor_advisor.restated_fact_observations import restating_site
+from dataclasses import dataclass
 import ast
 from collections.abc import Iterator, Mapping, Sequence
 import re
 from nominal_refactor_advisor.ast_field_decoders import exception_types
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._relocation_escapes import GroupMembershipEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule
 from nominal_refactor_advisor.semantic_match import base_simple_name
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _KNOWN_NON_EXCEPTION_BASES = frozenset({'object', 'ABC', 'Protocol', 'Generic', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'NamedTuple', 'TypedDict', 'dict', 'list', 'tuple', 'set', 'frozenset', 'str', 'int', 'float', 'bytes'})
@@ -24,7 +26,9 @@ def _builtin_exception_names() -> frozenset[str]:
     return frozenset(names)
 
 _BUILTIN_EXCEPTION_NAMES = _builtin_exception_names()
-ClassBaseHierarchyFacts = declare_record('ClassBaseHierarchyFacts', [('class_bases', 'tuple[tuple[str, tuple[str, ...]], ...]')])
+@dataclass(frozen=True)
+class ClassBaseHierarchyFacts:
+    class_bases: tuple[tuple[str, tuple[str, ...]], ...]
 
 def _provably_non_exception_class_names(all_defs: dict[str, list[tuple[str, ...]]]) -> frozenset[str]:
     cache: dict[str, bool] = {}
@@ -42,21 +46,22 @@ def _provably_non_exception_class_names(all_defs: dict[str, list[tuple[str, ...]
         return res
     return frozenset((name for name in all_defs if _is_non_exc(name, frozenset())))
 
-class NonExceptionExceptHandlerSiteFamily(ScanSiteFamily[RestatingSite, ClassBaseHierarchyFacts]):
-    item_type = ScanModule
-    @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> ClassBaseHierarchyFacts:
-        if 'class ' not in parsed_module.source: return ClassBaseHierarchyFacts(())
-        return ClassBaseHierarchyFacts(tuple(((n.name, tuple((leaf for b in n.bases if (leaf := base_simple_name(b))))) for n in ast.walk(parsed_module.module) if isinstance(n, ast.ClassDef))))
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or 'except' not in parsed_module.source: return
-        for node in ast.walk(parsed_module.module):
-            if not isinstance(node, (ast.Try, ast.TryStar)): continue
-            for h in node.handlers:
-                for exc in exception_types(h):
-                    names = (exc.id,) if isinstance(exc, ast.Name) else tuple((nid for e in exc.elts if (nid := ExpressionReference.decoded(e).identifier))) if isinstance(exc, ast.Tuple) else ()
-                    for name in names: yield cls.site(parsed_module, h, name, name, (name,))
+def _non_exception_except_handler_site_family_facts(parsed_module: ParsedModule) -> ClassBaseHierarchyFacts:
+    if 'class ' not in parsed_module.source:
+        return ClassBaseHierarchyFacts(())
+    return ClassBaseHierarchyFacts(tuple(((n.name, tuple((leaf for b in n.bases if (leaf := base_simple_name(b))))) for n in ast.walk(parsed_module.module) if isinstance(n, ast.ClassDef))))
+def _non_exception_except_handler_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or 'except' not in parsed_module.source:
+        return
+    for node in ast.walk(parsed_module.module):
+        if not isinstance(node, (ast.Try, ast.TryStar)):
+            continue
+        for h in node.handlers:
+            for exc in exception_types(h):
+                names = (exc.id,) if isinstance(exc, ast.Name) else tuple((nid for e in exc.elts if (nid := ExpressionReference.decoded(e).identifier))) if isinstance(exc, ast.Tuple) else ()
+                for name in names:
+                    yield restating_site(parsed_module, h, name, name, (name,))
+NonExceptionExceptHandlerSiteFamily = scan_site_family('NonExceptionExceptHandlerSiteFamily', _non_exception_except_handler_site_family_sites, _non_exception_except_handler_site_family_facts, item_type=ScanModule)
 
 class NonExceptionExceptHandlerDetector(GroupMembershipEscapeDetector[ClassBaseHierarchyFacts]):
     module_projection_family = NonExceptionExceptHandlerSiteFamily

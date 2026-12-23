@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -23,15 +22,24 @@ from nominal_refactor_advisor.refactors.class_overlap import MovedClosure, Reloc
 from nominal_refactor_advisor.refactors.hidden_imports import PromoteHiddenImportsOperation
 from nominal_refactor_advisor.refactors.module_move import ImportedNameOwner, RelocateSymbolsToModuleOperation, RelocateSymbolsToNewModuleOperation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-HubEdge = declare_record('HubEdge', [('refusal', 'ClosesCycle'), ('names', 'tuple[str, ...]')], namespace={'reader': AliasProperty[str]('refusal.hidden.module.module_name'), 'hub_of': staticmethod(lambda refusal: refusal.hidden.bindings[0].module if isinstance(refusal.hidden.statement, ast.ImportFrom) else None)})
+@dataclass(frozen=True)
+class HubEdge:
+    refusal: ClosesCycle
+    names: tuple[str, ...]
+    reader = AliasProperty[str]('refusal.hidden.module.module_name')
+    @staticmethod
+    def hub_of(refusal): return refusal.hidden.bindings[0].module if isinstance(refusal.hidden.statement, ast.ImportFrom) else None
 
 class ReadsBack(NeedsInput):
     shape = ''
     def __init__(self, hub: str, closure: MovedClosure, below: tuple[str, ...], pins: str) -> None: super().__init__(f'{self.head(hub, closure, below)}: {pins}', NeededInput.SOURCE_CHANGE)
     def head(self, hub: str, closure: MovedClosure, below: tuple[str, ...]) -> str: return self.shape.format(hub=hub, roots=', '.join((f'`{root}`' for root in closure.roots)), below=', '.join((f'`{module}`' for module in below)))
-DraggedReadsBack = declare_member('DraggedReadsBack', (ReadsBack,), shape="`{hub}`'s {roots} read nothing back themselves; declarations they drag along do")
-SoleReaderKept = declare_member('SoleReaderKept', (ReadsBack,), shape='{roots} read back only from {below}, which cannot take them')
-OneReaderReadsBack = declare_member('OneReaderReadsBack', (ReadsBack,), shape='{roots} read back toward {below} alone')
+class DraggedReadsBack(ReadsBack):
+    shape = "`{hub}`'s {roots} read nothing back themselves; declarations they drag along do"
+class SoleReaderKept(ReadsBack):
+    shape = '{roots} read back only from {below}, which cannot take them'
+class OneReaderReadsBack(ReadsBack):
+    shape = '{roots} read back toward {below} alone'
 
 class CentralClassReadsBack(ReadsBack):
     limit = 10
@@ -39,8 +47,15 @@ class CentralClassReadsBack(ReadsBack):
         self.through = through
         super().__init__(hub, closure, through, pins)
     def head(self, hub: str, closure: MovedClosure, below: tuple[str, ...]) -> str: return f"{', '.join((f'`{root}`' for root in closure.roots))} read back through {len(self.through)} modules, more than {self.limit}: a central class, its readers' layering is the input"
-HubFanReadsBack = declare_member('HubFanReadsBack', (ReadsBack,), shape='{roots} read back toward {below}: a hub fan, inverting it is a design input')
-HubPlan = declare_record('HubPlan', [('hub', 'str'), ('dissolved', 'tuple[HubEdge, ...]'), ('needs', 'tuple[tuple[ClosesCycle, NeedsInput], ...]')], _bases=(ABC,), namespace={'evaluate_plan_recipe': lambda self, context, owner, finding: owner.stopped_evaluation(NeedsInput('; '.join((f'{refusal.hidden.location}: {need}' for refusal, need in self.needs)), *(kind for _refusal, need in self.needs for kind in need.needs))), 'synthesis_priority': lambda self: 0})
+class HubFanReadsBack(ReadsBack):
+    shape = '{roots} read back toward {below}: a hub fan, inverting it is a design input'
+@dataclass(frozen=True)
+class HubPlan(ABC):
+    hub: str
+    dissolved: tuple[HubEdge, ...]
+    needs: tuple[tuple[ClosesCycle, NeedsInput], ...]
+    def evaluate_plan_recipe(self, context, owner, finding): return owner.stopped_evaluation(NeedsInput('; '.join((f'{refusal.hidden.location}: {need}' for refusal, need in self.needs)), *(kind for _refusal, need in self.needs for kind in need.needs)))
+    def synthesis_priority(self): return 0
 HubOperationT = TypeVar('HubOperationT', bound=RepositorySourceReprovedOperation)
 
 @dataclass(frozen=True)
@@ -54,7 +69,16 @@ class ExecutableHubPlan(HubPlan, Generic[HubOperationT]):
         try: recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=self.recipe_reason(operation)).with_proved_operation(operation, context)
         except ValueError as error: return owner.stopped_evaluation(error)
         return owner.executable_evaluation(recipe)
-HubCut = declare_record('HubCut', [('file_path', 'str'), ('moved', 'tuple[str, ...]'), ('destination', 'str')], _bases=(ExecutableHubPlan['CutHiddenCycleOperation'],), namespace={'yield_per_declaration': property(lambda self: len(self.dissolved) / len(self.moved)), 'operation': lambda self: CutHiddenCycleOperation(target=SourceRewriteTarget(file_path=self.file_path, qualname=self.moved[0]), moved=self.moved, destination=self.destination), 'recipe_reason': lambda self, operation: f'Moving {len(self.moved)} declaration(s) to `{self.destination}` lets {len(self.dissolved)} hidden import(s) load with no cycle.', 'synthesis_priority': lambda self: 1})
+@dataclass(frozen=True)
+class HubCut(ExecutableHubPlan['CutHiddenCycleOperation']):
+    file_path: str
+    moved: tuple[str, ...]
+    destination: str
+    @property
+    def yield_per_declaration(self): return len(self.dissolved) / len(self.moved)
+    def operation(self): return CutHiddenCycleOperation(target=SourceRewriteTarget(file_path=self.file_path, qualname=self.moved[0]), moved=self.moved, destination=self.destination)
+    def recipe_reason(self, operation): return f'Moving {len(self.moved)} declaration(s) to `{self.destination}` lets {len(self.dissolved)} hidden import(s) load with no cycle.'
+    def synthesis_priority(self): return 1
 
 @dataclass(frozen=True, kw_only=True)
 class CutHiddenCycleOperation(RelocationStep, RepositorySourceReprovedOperation):
@@ -88,8 +112,14 @@ class CutHiddenCycleOperation(RelocationStep, RepositorySourceReprovedOperation)
         snapshot = context.execution_snapshot()
         snapshot = snapshot.with_source_file_creations(uncreated) if (uncreated := tuple((creation for creation in self.source_file_creations(context) if creation.file_path not in snapshot.sources_by_file_path))) else snapshot
         return self.required_reproof(lambda: self._cut_outcome(snapshot)[1])
-HubStays = declare_record('HubStays', _bases=(HubPlan,))
-HubRetype = declare_record('HubRetype', [('reads', 'tuple[TypeOnlyRead, ...]')], _bases=(ExecutableHubPlan[RetypeTypeOnlyReadsOperation],), namespace={'operation': lambda self: RetypeTypeOnlyReadsOperation.of(self.reads), 'recipe_reason': lambda self, operation: f'Annotating with a base below each reader lets {len(self.dissolved)} guarded import(s) load with no cycle: {operation.described}.', 'synthesis_priority': lambda self: 2 + len(self.reads)})
+@dataclass(frozen=True)
+class HubStays(HubPlan): pass
+@dataclass(frozen=True)
+class HubRetype(ExecutableHubPlan[RetypeTypeOnlyReadsOperation]):
+    reads: tuple[TypeOnlyRead, ...]
+    def operation(self): return RetypeTypeOnlyReadsOperation.of(self.reads)
+    def recipe_reason(self, operation): return f'Annotating with a base below each reader lets {len(self.dissolved)} guarded import(s) load with no cycle: {operation.described}.'
+    def synthesis_priority(self): return 2 + len(self.reads)
 
 @dataclass(frozen=True)
 class HiddenImportCuts:

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 import ast
 import hashlib
 import os
@@ -18,7 +18,8 @@ from nominal_refactor_advisor.ast_tools import ParsedModule, SourceModule, is_sq
 from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import _summarize_module, compile_summary_request
-from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleCompilationOutcome, ModuleSummary, ModuleSummaryInput, ModuleSummaryPreparation, ModuleSummaryRequest, PendingModuleSummary, SourceModuleSummaryRequest, SourceSummaryInput, SummaryInput, query_runtime_identity
+from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleCompilationOutcome, ModuleSummary, ModuleSummaryInput, ModuleSummaryRequest, PendingModuleSummary, SourceModuleSummaryRequest, SourceSummaryInput, SummaryInput, query_runtime_identity
+from nominal_refactor_advisor.query_compilation import PositionedModuleSummary
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_records import QueryModuleRecord, query_cache_revision
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput, _RootSyntaxStamps, _SourceSyntaxStamp, decode_pickle_record
@@ -220,20 +221,20 @@ class _ModuleSummaries:
     def clear_transient_trees(self) -> None: self._trees.clear()
     def source_inputs_for(self, identity: PythonModulePathIdentity, roots: frozenset[str], *, source_digest: str) -> SourceSummaryInput: return SourceSummaryInput.from_source(identity, roots, source_digest=source_digest, producer_revision=query_cache_revision(_summarize_module.__module__))
     def inputs_for(self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str], *, source_digest: str) -> ModuleSummaryInput: return ModuleSummaryInput.from_digest(identity, syntax_digest, roots, source_digest=source_digest, producer_revision=query_cache_revision(_summarize_module.__module__))
-    def prepare_tree(self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str], *, source_text: QuerySourceText) -> tuple[ModuleSummaryInput, ModuleSummaryPreparation]:
+    def prepare_tree(self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str], *, source_text: QuerySourceText) -> tuple[ModuleSummaryInput, PositionedModuleSummary]:
         syntax = ModuleSummaryInput.syntax_bytes(tree)
         return ((inputs := self.inputs_for(identity, hashlib.sha256(syntax).hexdigest(), roots, source_digest=source_text.digest)), summary if (summary := self.get(inputs)) is not None else ModuleSummaryRequest(inputs=inputs, syntax=syntax, source_text=source_text))
-    def iter_prepared(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
+    def iter_prepared(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> Iterator[tuple[_QuerySource, PositionedModuleSummary]]:
         for source in sources: yield (source, source.prepare_summary(self, roots))
     def worker_compiler(self) -> Callable[[PendingModuleSummary], ModuleCompilationOutcome]: return compile_summary_request
     def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
         if syntax: self._syntax[summary.inputs.cache_key] = syntax
     def before_parallel_compile(self) -> None: """Hook before forking worker processes for independent module compilation."""
     def flush_published(self) -> None: """Persist any staged compiled records."""
-    def complete(self, preparations: Sequence[ModuleSummaryPreparation]) -> tuple[ModuleSummary, ...]:
+    def complete(self, preparations: Sequence[PositionedModuleSummary]) -> tuple[ModuleSummary, ...]:
         compiled, _skipped = self.complete_with_skips(preparations)
         return tuple((preparation.finish(compiled) for preparation in preparations))
-    def complete_with_skips(self, preparations: Sequence[ModuleSummaryPreparation]) -> tuple[dict[SummaryInput, ModuleSummary], tuple[ForeignSyntaxSkip, ...]]:
+    def complete_with_skips(self, preparations: Sequence[PositionedModuleSummary]) -> tuple[dict[SummaryInput, ModuleSummary], tuple[ForeignSyntaxSkip, ...]]:
         requests = {request.inputs: request for preparation in preparations for request in preparation.pending()}
         CliProgress.phase(f"Summaries: {len(preparations)} modules; {len(requests)} need compilation{(' (for a known file, pass --root <file.py> to compile 1 module)' if len(preparations) > 1 and len(requests) >= 50 else '')}")
         if not requests: return ({}, ())
@@ -300,7 +301,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         if raw.source_text.digest != inputs.source_digest: raise ValueError(f'Module summary source mismatch for {inputs.cache_key}')
         if ResidentRepoStore.is_enabled(): ResidentRepoStore.put_query_record(inputs.cache_bucket_name, inputs.cache_key, inputs, inputs.source_digest, raw)
         return raw
-    def iter_prepared(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
+    def iter_prepared(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> Iterator[tuple[_QuerySource, PositionedModuleSummary]]:
         prefetch_keys: list[tuple[str, str]] = []
         seen_keys: set[tuple[str, str]] = set()
         resident_enabled = ResidentRepoStore.is_enabled()
@@ -384,7 +385,10 @@ class _CachedModuleSummaries(_ModuleSummaries):
         CliProgress.phase(f'Cache reads: {self.lookups} record lookups in {self.seconds:.3f}s')
         self.reported_at = time.perf_counter()
 
-_BoundQuerySummary = declare_record('_BoundQuerySummary', [('record', 'QueryModuleRecord'), ('summary', 'ModuleSummary')])
+@dataclass(frozen=True)
+class _BoundQuerySummary:
+    record: QueryModuleRecord
+    summary: ModuleSummary
 
 class _QuerySource(ABC):
     def __init__(self, identity: PythonModulePathIdentity, source_path: str) -> None:
@@ -393,12 +397,12 @@ class _QuerySource(ABC):
         self._prefetched_cache: tuple[frozenset[str], SourceSummaryInput] | None = None
     def prefetched_inputs(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> SummaryInput | None: return None
     @abstractmethod
-    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation: """Authenticate this source before independent compilation starts."""
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> PositionedModuleSummary: """Authenticate this source before independent compilation starts."""
     mtime_ns = ConstantProperty[int](0)
     @property
     @abstractmethod
     def byte_size(self) -> int: ...
-    def _prepare_source_text(self, summaries: _ModuleSummaries, roots: frozenset[str], source_text: QuerySourceText) -> ModuleSummaryPreparation:
+    def _prepare_source_text(self, summaries: _ModuleSummaries, roots: frozenset[str], source_text: QuerySourceText) -> PositionedModuleSummary:
         inputs = summaries.source_inputs_for(self.identity, roots, source_digest=source_text.digest)
         return summary if (summary := summaries.get(inputs)) is not None else SourceModuleSummaryRequest(inputs=inputs, source_text=source_text, source_path=self.source_path)
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary: return _BoundQuerySummary(summary.at_source(self.source_path, mtime_ns=self.mtime_ns, byte_size=self.byte_size), summary)
@@ -419,7 +423,7 @@ class _DiskQuerySource(_QuerySource):
         inputs = summaries.source_inputs_for(self.identity, roots, source_digest=stamp.source_digest if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size) else self._disk_source_text.digest)
         self._prefetched_cache = (roots, inputs)
         return inputs
-    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> PositionedModuleSummary:
         if (cached := self._prefetched_cache) is not None and cached[0] == roots:
             if (summary := summaries.get((inputs := cached[1]))) is not None: return summary
             if (source_text := self._disk_source_text).digest == inputs.source_digest: return SourceModuleSummaryRequest(inputs=inputs, source_text=source_text, source_path=self.source_path)
@@ -445,7 +449,7 @@ class _CapturedQuerySource(_CapturedSourceTextBase):
     def __init__(self, module: ParsedModule) -> None:
         super().__init__(module)
         self.module = module
-    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> PositionedModuleSummary:
         _inputs, summary = summaries.prepare_tree(self.identity, self.module.module, roots, source_text=QuerySourceText(self._source_text))
         return summary
 
@@ -456,7 +460,7 @@ class CapturedSourceQuerySource(_CapturedSourceTextBase):
         inputs = summaries.source_inputs_for(self.identity, roots, source_digest=self._query_source_text.digest)
         self._prefetched_cache = (roots, inputs)
         return inputs
-    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> PositionedModuleSummary:
         if (cached := self._prefetched_cache) is not None and cached[0] == roots:
             inputs = cached[1]
             return summary if (summary := summaries.get(inputs)) is not None else SourceModuleSummaryRequest(inputs=inputs, source_text=self._query_source_text, source_path=self.source_path)
@@ -470,7 +474,7 @@ class _RecordedQuerySource(_QuerySource):
     mtime_ns = AliasProperty[int]('record.mtime_ns')
     byte_size = AliasProperty[int]('record.byte_size')
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary: return _BoundQuerySummary(self.record, summary) if summary is self.summary else super().bind(summary)
-    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> PositionedModuleSummary:
         if self.summary.inputs.repo_roots == roots: return self.summary
         inputs = self.summary.inputs.recontext_inputs(self.identity, roots)
         return self.summary.inputs.recontext_request(inputs, self.summary, summaries.syntax_for, self.source_path) if (summary := summaries.get(inputs)) is None else summary

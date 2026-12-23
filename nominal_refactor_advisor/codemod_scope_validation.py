@@ -9,7 +9,6 @@ All Python lexical-scope resolution queries the single shared authority
 `LEXICAL_SCOPE_BINDING_AUTHORITY`, and `TypeCheckingGuardProjection`).
 """
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
 import io
@@ -24,7 +23,7 @@ from nominal_refactor_advisor.codemod_import_scopes import TypeCheckingGuardProj
 from nominal_refactor_advisor.codemod_source_edits import Include
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection, ModuleNameReferenceSurface
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, _collect_scope_bindings
-from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
+from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection
 from nominal_refactor_advisor.local_dataflow import pattern_bound_names, target_binding_names
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements, ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -38,13 +37,19 @@ class CodemodLexicalScopeError(NeedsInput):
         self.issues = issues
     @property
     def undefined_names(self) -> tuple[str, ...]: return tuple(dict.fromkeys((issue.name for _file_path, issue in self.issues if issue.kind == 'undefined_name')))
-LexicalScopeIssue = declare_record('LexicalScopeIssue', [('scope', 'str'), ('kind', 'str'), ('name', 'str'), ('line', 'int')], namespace={'identity': property(lambda self: (self.scope, self.kind, self.name))})
+@dataclass(frozen=True)
+class LexicalScopeIssue:
+    scope: str
+    kind: str
+    name: str
+    line: int
+    @property
+    def identity(self): return (self.scope, self.kind, self.name)
 
 def _type_checking_guards(parsed: ParsedModule, references: tuple[TypeCheckingGuardReference, ...]) -> frozenset[ast.If]: return frozenset() if not references else frozenset((node for _, node in parsed.syntax_index.indexed_nodes_of_type(ast.If) if any((reference.matches(node.test) for reference in references))))
 
 def _branch_always_exits(stmts: Sequence[ast.stmt]) -> bool:
-    if not stmts: return False
-    return bool(isinstance(stmts[-1], (ast.Return, ast.Raise, ast.Break, ast.Continue)))
+    return False if not stmts else bool(isinstance(stmts[-1], (ast.Return, ast.Raise, ast.Break, ast.Continue)))
 
 def _scope_qualname(parents: AstParentIndex, node: ast.AST) -> str:
     parts: list[str] = []
@@ -194,7 +199,7 @@ class _ModuleScopeContext:
         references = TypeCheckingGuardProjection.from_module(tree).references
         runtime_bound: set[str] = set()
         _collect_scope_bindings(tree.body, runtime_bound, skip_if_body=(lambda test: any((ref.matches(test) for ref in references))) if references else None)
-        return cls(runtime_globals=frozenset(runtime_bound) | _BUILTIN_AND_MODULE_NAMES, annotation_globals=ScopeBindingProjection.from_nodes(tree.body, node=tree).local_names | _BUILTIN_AND_MODULE_NAMES, names_checked=not any((alias.name == '*' for node in parsed.fact(ModuleImportStatements).imports for alias in node.names)), future_annotations=_has_future_annotations(tree), type_checking_guard_sources=frozenset((reference.source for reference in references)))
+        return cls(runtime_globals=frozenset(runtime_bound) | _BUILTIN_AND_MODULE_NAMES, annotation_globals=FunctionBindingProjection.from_nodes(tree.body, node=tree).local_names | _BUILTIN_AND_MODULE_NAMES, names_checked=not any((alias.name == '*' for node in parsed.fact(ModuleImportStatements).imports for alias in node.names)), future_annotations=_has_future_annotations(tree), type_checking_guard_sources=frozenset((reference.source for reference in references)))
     @cached_property
     def type_checking_references(self) -> tuple[TypeCheckingGuardReference, ...]: return tuple((TypeCheckingGuardReference(ast.parse(source, mode='eval').body) for source in sorted(self.type_checking_guard_sources)))
     def issues_in(self, parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:

@@ -301,7 +301,7 @@ class AstAnnotationResolver:
         returns: list[ast.Return] = []
         stack: list[ast.AST] = list(fn.body)
         while stack:
-            if isinstance((node := stack.pop()), NestedScope.members): continue
+            if isinstance((node := stack.pop()), NestedScope.__args__): continue
             if isinstance(node, YIELD_EXPRESSION_NODES): return None
             if isinstance(node, ast.Return):
                 returns.append(node)

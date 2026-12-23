@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.patterns import PatternId
 from collections.abc import Iterator
 from collections import defaultdict
 from dataclasses import dataclass
@@ -17,11 +17,41 @@ from nominal_refactor_advisor.relation_factorization import ExactSearchLimitExce
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CertificationLevel
 from nominal_refactor_advisor.json_reports import SemanticRecord
-_FindingCluster = declare_record('_FindingCluster', [('subsystem', 'str'), ('findings', 'tuple[RefactorFinding, ...]'), ('evidence', 'tuple[SourceLocation, ...]')], namespace={'from_findings': classmethod(lambda cls, findings, root: cls(subsystem=SubsystemNameProjection(findings, root).name(), findings=findings, evidence=_FINDING_PROJECTION.combined_evidence(findings)))})
-RefactorExecutionEdge = declare_record('RefactorExecutionEdge', [('left_finding_id', 'str'), ('right_finding_id', 'str'), ('weight', 'int'), ('reasons', 'tuple[str, ...]')], _bases=(SemanticRecord,))
-RefactorExecutionClassSurface = declare_record('RefactorExecutionClassSurface', [('class_id', 'str'), ('subsystem', 'str'), ('finding_ids', 'tuple[str, ...]'), ('finding_count', 'int'), ('evidence_file_count', 'int'), ('evidence_site_count', 'int'), ('symbol_root_count', 'int'), ('internal_edge_count', 'int'), ('internal_edge_weight', 'int'), ('graph_density', 'float'), ('supporting_findings', 'tuple[str, ...]'), ('evidence', 'tuple[SourceLocation, ...]')], _bases=(RefactorPatternEvidenceCarrier,))
-RefactorExecutionClass = declare_record('RefactorExecutionClass', _bases=(RefactorExecutionClassSurface,))
-RefactorExecutionPlanReport = declare_record('RefactorExecutionPlanReport', [('classes', 'tuple[RefactorExecutionClass, ...]'), ('edges', 'tuple[RefactorExecutionEdge, ...]'), ('total_finding_count', 'int'), ('connected_component_count', 'int')], _bases=(SemanticRecord,))
+@dataclass(frozen=True)
+class _FindingCluster:
+    subsystem: str
+    findings: tuple[RefactorFinding, ...]
+    evidence: tuple[SourceLocation, ...]
+    @classmethod
+    def from_findings(cls, findings, root): return cls(subsystem=SubsystemNameProjection(findings, root).name(), findings=findings, evidence=_FINDING_PROJECTION.combined_evidence(findings))
+@dataclass(frozen=True)
+class RefactorExecutionEdge(SemanticRecord):
+    left_finding_id: str
+    right_finding_id: str
+    weight: int
+    reasons: tuple[str, ...]
+@dataclass(frozen=True)
+class RefactorExecutionClassSurface(RefactorPatternEvidenceCarrier):
+    class_id: str
+    subsystem: str
+    finding_ids: tuple[str, ...]
+    finding_count: int
+    evidence_file_count: int
+    evidence_site_count: int
+    symbol_root_count: int
+    internal_edge_count: int
+    internal_edge_weight: int
+    graph_density: float
+    supporting_findings: tuple[str, ...]
+    evidence: tuple[SourceLocation, ...]
+@dataclass(frozen=True)
+class RefactorExecutionClass(RefactorExecutionClassSurface): pass
+@dataclass(frozen=True)
+class RefactorExecutionPlanReport(SemanticRecord):
+    classes: tuple[RefactorExecutionClass, ...]
+    edges: tuple[RefactorExecutionEdge, ...]
+    total_finding_count: int
+    connected_component_count: int
 _MetricValueT = TypeVar('_MetricValueT')
 
 class FindingProjection:
@@ -103,10 +133,26 @@ def _cluster_findings(findings: list[RefactorFinding], root: Path) -> list[_Find
     grouped: dict[int, list[RefactorFinding]] = defaultdict(list)
     for index, finding in enumerate(findings): grouped[find(index)].append(finding)
     return sorted([_FindingCluster.from_findings(sorted_tuple(group_findings, key=lambda finding: (SubsystemNameProjection((finding,), root).name(), finding.pattern_id, finding.title)), root) for group_findings in grouped.values()], key=lambda cluster: (cluster.subsystem, len(cluster.findings)))
-_FindingRelation = declare_record('_FindingRelation', [('weight', 'int'), ('reasons', 'tuple[str, ...]'), ('authority', '_FindingRelationAuthority')], namespace={'is_execution_edge': property(lambda self: self.weight >= 3 and self.authority.is_proven)})
-_FindingRelationAuthority = declare_record('_FindingRelationAuthority', [('shared_paths', 'frozenset[Path]'), ('shared_symbol_roots', 'frozenset[str]')], namespace={'is_proven': property(lambda self: bool(self.shared_paths or self.shared_symbol_roots)), 'between': classmethod(lambda cls, left, right: cls(shared_paths=left.paths & right.paths, shared_symbol_roots=left.symbol_roots & right.symbol_roots))})
+@dataclass(frozen=True)
+class _FindingRelation:
+    weight: int
+    reasons: tuple[str, ...]
+    authority: _FindingRelationAuthority
+    @property
+    def is_execution_edge(self): return self.weight >= 3 and self.authority.is_proven
+@dataclass(frozen=True)
+class _FindingRelationAuthority:
+    shared_paths: frozenset[Path]
+    shared_symbol_roots: frozenset[str]
+    @property
+    def is_proven(self): return bool(self.shared_paths or self.shared_symbol_roots)
+    @classmethod
+    def between(cls, left, right): return cls(shared_paths=left.paths & right.paths, shared_symbol_roots=left.symbol_roots & right.symbol_roots)
 _FindingRelationAuthorityAxis = Enum('_FindingRelationAuthorityAxis', {'EVIDENCE_PATH': 'evidence_path', 'SYMBOL_ROOT': 'symbol_root'}, module=__name__)
-_FindingRelationAuthorityKey = declare_record('_FindingRelationAuthorityKey', [('axis', '_FindingRelationAuthorityAxis'), ('value', 'Path | str')])
+@dataclass(frozen=True)
+class _FindingRelationAuthorityKey:
+    axis: _FindingRelationAuthorityAxis
+    value: Path | str
 
 @dataclass(frozen=True)
 class _FindingRelationFacts:
@@ -208,8 +254,17 @@ class ExecutionClassInputAuthority:
         possible_edge_count = len(finding_ids) * max(len(finding_ids) - 1, 0) // 2
         return _ExecutionClassInput(class_id=hashlib.blake2s('|'.join(finding_ids).encode('utf-8'), digest_size=5).hexdigest(), subsystem=self.cluster.subsystem, finding_ids=finding_ids, finding_count=len(finding_ids), evidence_file_count=len(file_paths), evidence_site_count=len(self.cluster.evidence), symbol_root_count=len(symbol_roots), internal_edge_count=len(internal_edges), internal_edge_weight=sum((edge.weight for edge in internal_edges)), graph_density=0.0 if possible_edge_count == 0 else round(len(internal_edges) / possible_edge_count, 3), pattern_evidence=RefactorPatternEvidence(sorted_tuple({finding.pattern_id for finding in self.cluster.findings})), supporting_findings=tuple(_FINDING_PROJECTION.dedupe_preserve_order((finding.title for finding in self.cluster.findings))), evidence=self.cluster.evidence, file_paths=file_paths)
     def symbol_roots(self) -> frozenset[str]: return frozenset((root_symbol for finding in self.cluster.findings for root_symbol in self.relation_graph.facts_by_finding_id[finding.stable_id].symbol_roots))
-_ExecutionClassInput = declare_record('_ExecutionClassInput', [('file_paths', 'frozenset[Path]')], _bases=(RefactorExecutionClassSurface,))
-ExecutionPartitionAxis = declare_record('ExecutionPartitionAxis', [('pattern', 'PatternId'), ('evidence_file', 'Path')], _bases=(SemanticRecord,), namespace={'sort_key': property(lambda self: (self.pattern.value, self.pattern.display_name, self.evidence_file.as_posix())), 'subsystem_label': property(lambda self: f'{self.evidence_file.as_posix()}::pattern_{self.pattern.value}')})
+@dataclass(frozen=True)
+class _ExecutionClassInput(RefactorExecutionClassSurface):
+    file_paths: frozenset[Path]
+@dataclass(frozen=True)
+class ExecutionPartitionAxis(SemanticRecord):
+    pattern: PatternId
+    evidence_file: Path
+    @property
+    def sort_key(self): return (self.pattern.value, self.pattern.display_name, self.evidence_file.as_posix())
+    @property
+    def subsystem_label(self): return f'{self.evidence_file.as_posix()}::pattern_{self.pattern.value}'
 
 @dataclass(frozen=True)
 class ExecutionPartitionPlanner(SemanticRecord):

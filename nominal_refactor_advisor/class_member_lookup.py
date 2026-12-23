@@ -1,11 +1,16 @@
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
 from functools import cached_property
 from nominal_refactor_advisor.class_mro import DeclarationMroType
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.native_declarations import ClassNamespaceDeclaration, QualifiedDeclaration
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
-ClassNamespaceDelta = declare_record('ClassNamespaceDelta', [('declaration', 'ClassNamespaceDeclaration'), ('added_names', 'frozenset[str]', frozenset()), ('removed_names', 'frozenset[str]', frozenset())], namespace={'member_binding_names': property(lambda self: self.declaration.member_binding_names - self.removed_names | self.added_names)})
+@dataclass(frozen=True)
+class ClassNamespaceDelta:
+    declaration: ClassNamespaceDeclaration
+    added_names: frozenset[str] = frozenset()
+    removed_names: frozenset[str] = frozenset()
+    @property
+    def member_binding_names(self): return self.declaration.member_binding_names - self.removed_names | self.added_names
 
 @dataclass(frozen=True)
 class ClassMemberLookupProof:

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import cached_property
@@ -58,7 +58,10 @@ class SequenceViews(Generic[ItemT]):
     @staticmethod
     def of(sequence: Sequence[ItemT]) -> SequenceViews[ItemT]: return sequence.views if isinstance(sequence, DeferredBatchSequence) else SequenceViews(sequence)
 
-IdentityHandleMultiplicityProjection = declare_record('IdentityHandleMultiplicityProjection', [('unambiguous_declarations_by_handle', 'dict[IdentityHandleT, IdentityDeclarationT]'), ('ambiguous_handles', 'frozenset[IdentityHandleT]')], _bases=(Generic[IdentityHandleT, IdentityDeclarationT],))
+@dataclass(frozen=True)
+class IdentityHandleMultiplicityProjection(Generic[IdentityHandleT, IdentityDeclarationT]):
+    unambiguous_declarations_by_handle: dict[IdentityHandleT, IdentityDeclarationT]
+    ambiguous_handles: frozenset[IdentityHandleT]
 
 class UniqueIdentityIndexAuthority(Generic[IdentityHandleT, IdentityDeclarationT, IdentityValueT]):
     _declarations_by_handle: dict[IdentityHandleT, IdentityDeclarationT]

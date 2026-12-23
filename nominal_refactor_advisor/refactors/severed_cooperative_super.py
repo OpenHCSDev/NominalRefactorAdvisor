@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -14,8 +13,18 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_match import as_ast
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
-SeveredCooperativeSuperSpec = declare_record('SeveredCooperativeSuperSpec', [('file_path', 'str'), ('line', 'int'), ('subclass_qualname', 'str'), ('method_name', 'str'), ('mixin_qualname', 'str')], _bases=(CodemodPayloadRecord,))
-SeveredCooperativeSuperSite = declare_record('SeveredCooperativeSuperSite', [('spec', 'SeveredCooperativeSuperSpec'), ('mixin_file_path', 'str'), ('mixin_method_line', 'int')])
+@dataclass(frozen=True)
+class SeveredCooperativeSuperSpec(CodemodPayloadRecord):
+    file_path: str
+    line: int
+    subclass_qualname: str
+    method_name: str
+    mixin_qualname: str
+@dataclass(frozen=True)
+class SeveredCooperativeSuperSite:
+    spec: SeveredCooperativeSuperSpec
+    mixin_file_path: str
+    mixin_method_line: int
 
 def _strip_leading_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
     if body:
@@ -163,8 +172,7 @@ class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
                             star_item = f"*{('await ' if isinstance(subclass_method, ast.AsyncFunctionDef) else '')}{_call_src}"
                             if not _elts: replacement = f'({star_item},)'
                             else:
-                                elt_sources = [geometry.source[geometry.required_node_offsets(_elt)[0]:geometry.required_node_offsets(_elt)[1]] for _elt in _elts]
-                                replacement = f"({star_item}, {', '.join(elt_sources)})"
+                                replacement = f"({star_item}, {', '.join([geometry.source[geometry.required_node_offsets(_elt)[0]:geometry.required_node_offsets(_elt)[1]] for _elt in _elts])})"
                             ast.parse(replacement, mode='eval')
                             return (geometry.nominal_edit(file_path=file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement),), rationale=rationale),)
                     raise NeedsInput(f'override `{subclass_method.name}` does not return a literal tuple; compose with `{mixin_qualname}.{mixin_method.name}` in source', NeededInput.SOURCE_CHANGE)

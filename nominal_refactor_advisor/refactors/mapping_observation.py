@@ -50,7 +50,6 @@ class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
     @cached_property
     def after_geometry(self) -> SourceTextGeometry: return SourceTextGeometry(self.after.module.source)
 
-
 @dataclass(frozen=True, kw_only=True)
 class RequireDictionaryCopyMappingOperation(SourceReprovedOperation):
     call_spans: tuple[SourceByteSpan, ...]

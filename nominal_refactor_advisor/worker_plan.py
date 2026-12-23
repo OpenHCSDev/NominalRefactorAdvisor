@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -35,7 +34,8 @@ WorkResultT = TypeVar('WorkResultT')
 
 def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext | None: return None if threading.current_thread() is not threading.main_thread() else multiprocessing.get_context('fork') if sys.platform.startswith('linux') else None
 
-ParentBatchAllocation = declare_member('ParentBatchAllocation', parent_batch_count=ConstantProperty[int](1))
+class ParentBatchAllocation:
+    parent_batch_count = ConstantProperty[int](1)
 
 def _claim_work_chunk(work_r: int) -> int | None:
     if not (raw := os.read(work_r, 4)): return None
@@ -102,13 +102,11 @@ def fork_run_tasks(
         if flush_sqlite: _flush_loaded_family_sqlite_stores()
         return results
     gc_was_enabled = gc.isenabled()
-    froze_here = gc_was_enabled and gc.get_freeze_count() == 0
-    if froze_here:
+    if (froze_here := (gc_was_enabled and gc.get_freeze_count() == 0)):
         _, gen1, gen2 = gc.get_count()
         if gen1 > 0 or gen2 > 0: gc.collect()
         gc.freeze()
-    disabled_gc = gc_was_enabled and gc.get_freeze_count() == 0
-    if disabled_gc: gc.disable()
+    if (disabled_gc := (gc_was_enabled and gc.get_freeze_count() == 0)): gc.disable()
     parent_rss_kib = NraHostProcesses._resident_kib(os.getpid()) or 0
     children: dict[int, tuple[int, int, bytearray]] = {}
     ordered: list[WorkResultT | None] = [None] * len(tasks)
@@ -351,10 +349,17 @@ class NraHostProcesses:
     def resident_kib(self) -> int: return sum(self.resident_kib_by_pid.values())
     def own_resident_kib(self) -> int: return self.resident_kib_by_pid[os.getpid()]
 
-AnalysisMemoryBudget = declare_member('AnalysisMemoryBudget', (ABC,), available_kib=abstractmethod(lambda self, host_available_kib: None))
+class AnalysisMemoryBudget(ABC):
+    @abstractmethod
+    def available_kib(self, host_available_kib): return None
 
-SharedHostMemoryBudget = declare_member('SharedHostMemoryBudget', (AnalysisMemoryBudget,), available_kib=lambda self, host_available_kib: host_available_kib * (processes := NraHostProcesses.read()).own_resident_kib() // max(1, processes.resident_kib()))
-AdmittedJobMemoryBudget = declare_record('AdmittedJobMemoryBudget', [('peak_kib', 'int'), ('owner_pid', 'int')], _bases=(AnalysisMemoryBudget,), namespace={'available_kib': lambda self, host_available_kib: 0 if os.getpid() != self.owner_pid else min(host_available_kib, max(0, self.peak_kib - ProcessTreeMemory.read(self.owner_pid).proportional_kib))})
+class SharedHostMemoryBudget(AnalysisMemoryBudget):
+    def available_kib(self, host_available_kib): return host_available_kib * (processes := NraHostProcesses.read()).own_resident_kib() // max(1, processes.resident_kib())
+@dataclass(frozen=True)
+class AdmittedJobMemoryBudget(AnalysisMemoryBudget):
+    peak_kib: int
+    owner_pid: int
+    def available_kib(self, host_available_kib): return 0 if os.getpid() != self.owner_pid else min(host_available_kib, max(0, self.peak_kib - ProcessTreeMemory.read(self.owner_pid).proportional_kib))
 
 class WorkerMemoryBudget:
     current: ClassVar[AnalysisMemoryBudget] = SharedHostMemoryBudget()
@@ -390,8 +395,16 @@ class WorkerMemoryCost:
         staged.write_text(str(recorded), encoding='ascii')
         staged.replace(self.record)
 
-QueryWorkerMemoryCost = declare_record('QueryWorkerMemoryCost', [('_RECORD_DIRECTORY', 'ClassVar[str]', 'query-worker-private-peak')], _bases=(WorkerMemoryCost,))
-SynthesisWorkerMemoryCost = declare_record('SynthesisWorkerMemoryCost', [('_RECORD_DIRECTORY', 'ClassVar[str]', 'synthesis-worker-private-peak'), ('_MIN_WORKER_KIB', 'ClassVar[int]', 1048576), ('_COW_LARGE_PARENT_KIB', 'ClassVar[int]', 262144), ('_COW_FLOOR_NUMERATOR', 'ClassVar[int]', 3), ('_COW_FLOOR_DENOMINATOR', 'ClassVar[int]', 2)], _bases=(WorkerMemoryCost,))
+@dataclass(frozen=True)
+class QueryWorkerMemoryCost(WorkerMemoryCost):
+    _RECORD_DIRECTORY: ClassVar[str] = 'query-worker-private-peak'
+@dataclass(frozen=True)
+class SynthesisWorkerMemoryCost(WorkerMemoryCost):
+    _RECORD_DIRECTORY: ClassVar[str] = 'synthesis-worker-private-peak'
+    _MIN_WORKER_KIB: ClassVar[int] = 1048576
+    _COW_LARGE_PARENT_KIB: ClassVar[int] = 262144
+    _COW_FLOOR_NUMERATOR: ClassVar[int] = 3
+    _COW_FLOOR_DENOMINATOR: ClassVar[int] = 2
 
 @dataclass(frozen=True)
 class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
@@ -442,7 +455,11 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
     @property
     def process_map_chunksize(self) -> int: return 1 if not self.uses_process_pool else max(1, self.work_item_count // (self.effective_worker_count * 2))
 
-ReceivingAnalysisWorkerPlan = declare_member('ReceivingAnalysisWorkerPlan', (DetectorAnalysisWorkerPlan,), memory_cost_type=QueryWorkerMemoryCost, _worker_capacity=AliasProperty[int]('memory_worker_ceiling'), parent_batch_count=property(lambda self: int(not self.uses_process_pool)))
+class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
+    memory_cost_type = QueryWorkerMemoryCost
+    _worker_capacity = AliasProperty[int]('memory_worker_ceiling')
+    @property
+    def parent_batch_count(self): return int(not self.uses_process_pool)
 
 class RecipeSynthesisWorkerPlan(DetectorAnalysisWorkerPlan):
     memory_cost_type = SynthesisWorkerMemoryCost
@@ -461,8 +478,7 @@ class RecipeSynthesisWorkerPlan(DetectorAnalysisWorkerPlan):
         try: memory = HostMemory.read()
         except OSError: return count
         own_kib = NraHostProcesses._resident_kib(os.getpid()) or 0
-        if memory.available_kib < memory.critical_floor_kib() + self.memory_cost.kib(own_kib) * 2: return 1
-        return count
+        return 1 if memory.available_kib < memory.critical_floor_kib() + self.memory_cost.kib(own_kib) * 2 else count
 
 def _flush_loaded_family_sqlite_stores() -> None:
     if (ast_tools_module := sys.modules.get(f'{__package__}.ast_tools')) is not None: ast_tools_module.flush_family_sqlite_stores()

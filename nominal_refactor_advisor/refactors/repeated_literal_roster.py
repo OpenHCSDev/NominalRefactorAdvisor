@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 import hashlib
@@ -133,9 +132,6 @@ def _top_level_binding_counts(module_node: ast.Module) -> Mapping[str, int]:
     return result
 
 def _top_level_binding_count(module_node: ast.Module, name: str) -> int: return _top_level_binding_counts(module_node).get(name, 0)
-
-
-
 
 def _base_roster_constant_name(container_kind: str, literals: tuple[str, ...]) -> tuple[str, str]:
     digest = hashlib.sha256(json.dumps([container_kind, list(literals)]).encode('utf-8')).hexdigest()[:6].upper()
@@ -283,8 +279,21 @@ class ExtractRepeatedLiteralRosterProof:
         if self.insertion_line is None or self.declaration_source is None: return (value_edit,)
         spacing = DestinationInsertionSpacing.from_source(source, self.insertion_line, inserted_source_is_import_block=False, boundary=SourceInsertionBoundary.ONE_BLANK_LINE)
         return (SourceInsertion(file_path=self.file_path, insertion_line=self.insertion_line, inserted_lines=SourceTargetEditor.source_lines(f'{spacing.leading_separator}{self.declaration_source}{spacing.trailing_separator}'), leading_boundary=SourceInsertionBoundary.ONE_BLANK_LINE, layer=SourceInsertionLayer.MODULE_CONSTANT, declared_member_names=(self.constant_name,), rationale=rationale), value_edit)
-DeriveRepeatedLiteralRosterOperation = declare_record('DeriveRepeatedLiteralRosterOperation', [('operation_key_value', 'ClassVar[str]', 'derive_repeated_literal_roster'), ('target', 'SourceRewriteTarget'), ('site_file_path', 'str'), ('literals_json', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := DeriveRepeatedLiteralRosterProof.proved(snapshot, self.site_file_path, _parse_literals_json(self.literals_json), self.target)).edits(snapshot, self.rationale_text(proof.rationale()))})
-ExtractRepeatedLiteralRosterOperation = declare_record('ExtractRepeatedLiteralRosterOperation', [('operation_key_value', 'ClassVar[str]', 'extract_repeated_literal_roster'), ('site_file_path', 'str'), ('container_kind', 'str'), ('literals_json', 'str'), ('constant_name', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := ExtractRepeatedLiteralRosterProof.proved(snapshot, self.site_file_path, self.container_kind, _parse_literals_json(self.literals_json), self.constant_name)).edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class DeriveRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'derive_repeated_literal_roster'
+    target: SourceRewriteTarget
+    site_file_path: str
+    literals_json: str
+    def source_edits_from_snapshot(self, snapshot): return (proof := DeriveRepeatedLiteralRosterProof.proved(snapshot, self.site_file_path, _parse_literals_json(self.literals_json), self.target)).edits(snapshot, self.rationale_text(proof.rationale()))
+@dataclass(frozen=True, kw_only=True)
+class ExtractRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'extract_repeated_literal_roster'
+    site_file_path: str
+    container_kind: str
+    literals_json: str
+    constant_name: str
+    def source_edits_from_snapshot(self, snapshot): return (proof := ExtractRepeatedLiteralRosterProof.proved(snapshot, self.site_file_path, self.container_kind, _parse_literals_json(self.literals_json), self.constant_name)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 def _covered_class_family_for_roster(class_index: CompactClassFamilyIndex, literals: tuple[str, ...]) -> str | None:
     if len((literal_set := frozenset(literals))) < 2: return None

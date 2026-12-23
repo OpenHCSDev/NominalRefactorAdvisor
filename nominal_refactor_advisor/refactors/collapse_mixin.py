@@ -15,7 +15,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, Find
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceSpanEdit
 from nominal_refactor_advisor.class_overlap import InconsistentDeclaredC3, c3_merge as _c3_merge
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
@@ -1199,7 +1199,7 @@ def _intervening_mro_refusal(snapshot: CodemodSourceSnapshot, mixin: OverlapClas
         if (shadowed := sorted(folded_members & anc_members)):
             return f"folding `{mixin.qualname}`'s {', '.join(shadowed)} into `{owner.qualname}` moves them ahead of left-hand MRO ancestor `{af.qualname}`, inverting precedence and shadowing `{af.qualname}`."
         if anc_sym in index.classes_by_symbol and mixin_declared and (anc_cls := _optional_overlap_class(snapshot, anc_sym)) is not None:
-            for fn in FunctionDefinition.within(anc_cls.node.body):
+            for fn in ast_within(anc_cls.node.body, FunctionDefinition):
                 fh, fa = _super_calls_in_stmts(fn.body)
                 if not fh: continue
                 if fn.name in mixin_declared: return f'left-hand MRO ancestor `{af.qualname}.{fn.name}` cooperatively calls `super()` into `{mixin.qualname}`; collapsing `{mixin.qualname}` into `{owner.qualname}` breaks that `super()` chain.'
@@ -1346,7 +1346,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         except ValueError as exc: raise NeedsInput(f'sole consumer `{direct_subs[0].symbol}` is not a rewritable `class` statement ({exc}); collapse-mixin requires a `class` statement consumer.', NeededInput.OPERATION) from exc
         mixin_members, owner_members = _declared_member_names(mixin.node), _declared_member_names(owner.node)
         NeedsInput.fail_if('__init_subclass__' in mixin_members, f'`{mixin.qualname}` defines `__init_subclass__`; collapsing it into `{owner.qualname}` would drop `__init_subclass__` execution and class-header keyword handling for `{owner.qualname}` itself.', NeededInput.PROOF)
-        for st in FunctionDefinition.within(mixin.node.body):
+        for st in ast_within(mixin.node.body, FunctionDefinition):
             for dec in st.decorator_list:
                 if not (leaf := _decorator_leaf_name(dec)): continue
                 NeedsInput.fail_if(leaf in _SEMANTIC_BOUNDARY_MEMBER_DECORATORS, f'`{mixin.qualname}.{st.name}` declares `@{leaf}`; `{mixin.qualname}` is a distinct `{leaf}` owner/producer boundary and cannot be collapsed into `{owner.qualname}`.', NeededInput.PROOF)

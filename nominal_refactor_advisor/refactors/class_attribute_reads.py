@@ -6,14 +6,13 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_projection import EXIT_STATEMENT_NODES, SCOPE_DECLARATION_NODES, CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import FunctionDefinitionNode, ParsedModule, ParsedModuleFact, ParsedModuleSet, ParsedModuleSetFact
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.class_mro import NativeMroBase, native_root_type
 from nominal_refactor_advisor.class_overlap import ClassReceiverBound
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.foreign_family import AssignmentStatement, LiteralSequence, NestedScope
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, NestedScope, _SequenceDisplay
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -44,25 +43,29 @@ def _class_owner_symbol(module: ParsedModule, parents: Mapping[ast.AST, ast.AST]
         cursor = parents.get(cursor)
     return f"{module.module_name}.{'.'.join(reversed(parts))}" if isinstance(cursor, ast.Module) else None
 
-
-_ModuleKeyExtractorReads = declare_record('_ModuleKeyExtractorReads', [('has_reads', 'bool')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(has_reads=False) if _KEY_EXTRACTOR_ATTRIBUTE not in module.source else cls(has_reads=any((isinstance(n, ast.Attribute) and n.attr == _KEY_EXTRACTOR_ATTRIBUTE and isinstance(n.ctx, ast.Load) or (isinstance(n, ast.Constant) and n.value == _KEY_EXTRACTOR_ATTRIBUTE) for n in ast.walk(module.module)))))})
-_KeyExtractorAttributeReads = declare_record('_KeyExtractorAttributeReads', [('has_reads', 'bool')], _bases=(ParsedModuleSetFact,), namespace={'derive': classmethod(lambda cls, modules: cls(has_reads=any(m.fact(_ModuleKeyExtractorReads).has_reads for m in modules)))})
-
 @dataclass(frozen=True)
-class _ModuleBaseListReads(ParsedModuleFact):
-    reads: tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]
+class _ModuleKeyExtractorReads(ParsedModuleFact):
+    has_reads: bool
     @classmethod
-    def derive(cls, module: ParsedModule) -> _ModuleBaseListReads:
-        if not any(a in module.source for a in BASES_ATTRIBUTES) or not (reads := tuple(BaseListReads.found(module.module))): return cls(())
-        parents = module.syntax_index.parent_index
-        return cls(tuple((module, read, parents.get(read)) for read in reads))
+    def derive(cls, module): return cls(has_reads=False) if _KEY_EXTRACTOR_ATTRIBUTE not in module.source else cls(has_reads=any((isinstance(n, ast.Attribute) and n.attr == _KEY_EXTRACTOR_ATTRIBUTE and isinstance(n.ctx, ast.Load) or (isinstance(n, ast.Constant) and n.value == _KEY_EXTRACTOR_ATTRIBUTE) for n in ast.walk(module.module))))
+@dataclass(frozen=True)
+class _KeyExtractorAttributeReads(ParsedModuleSetFact):
+    has_reads: bool
+    @classmethod
+    def derive(cls, modules): return cls(has_reads=any((m.fact(_ModuleKeyExtractorReads).has_reads for m in modules)))
+
+def _module_base_list_reads_fact(module: ParsedModule) -> tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]:
+    if not any((a in module.source for a in BASES_ATTRIBUTES)) or not (reads := tuple(BaseListReads.found(module.module))):
+        return ()
+    parents = module.syntax_index.parent_index
+    return tuple(((module, read, parents.get(read)) for read in reads))
 
 @dataclass(frozen=True)
 class BaseListReads(ParsedModuleSetFact):
     reads: tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]
     @classmethod
     def derive(cls, modules: ParsedModuleSet) -> BaseListReads:
-        return cls(tuple(item for m in modules for item in m.fact(_ModuleBaseListReads).reads))
+        return cls(tuple(item for m in modules for item in m.fact(_module_base_list_reads_fact)))
     @staticmethod
     def found(tree: ast.AST) -> Iterator[ast.expr]:
         for node in ast.walk(tree):
@@ -247,7 +250,7 @@ class ClassAttributeReaders:
         while parent is not None and parent is not scope:
             if isinstance(parent, ast.If) and cursor in parent.body and self._is_dataclass_guard_for(module, parent.test, receiver.id): return True
             for attr_name in _STATEMENT_BLOCK_ATTRS:
-                if (stmts := getattr(parent, attr_name, ())) and self._prior_exiting_dataclass_guard(module, stmts, cursor, receiver.id): return True
+                if isinstance((stmts := getattr(parent, attr_name, None)), list) and self._prior_exiting_dataclass_guard(module, stmts, cursor, receiver.id): return True
             cursor = parent
             parent = parents.get(cursor)
         return self._prior_exiting_dataclass_guard(module, scope.body, cursor, receiver.id)
@@ -264,7 +267,7 @@ class ClassAttributeReaders:
         if len((statements := sources.bindings.get(parameter_node.id, ()))) != 1 or (assignment := AssignmentStatement.decoded(statements[0])) is None or assignment.single_name != parameter_node.id or len((calls := tuple(c for v in assignment.values for c in ExpressionReference.decoded(v).calls))) != 1 or self.named(module, (call := calls[0]).func) not in ('typing.TypeVar', 'typing_extensions.TypeVar') or len(call.args) != 1 or CallKeywords.of(call.keywords).splats or len((bounds := [kw.value for kw in call.keywords if kw.arg == 'bound'])) != 1:
             return None
         bound = bounds[0]
-        if (bound_literals := LiteralSequence.decoded(ast.Tuple(elts=[bound])).literals) is not None:
+        if (bound_literals := _SequenceDisplay.decoded(ast.Tuple(elts=[bound])).literals) is not None:
             try: bound = ast.copy_location(ast.parse(str(bound_literals[0].value), mode='eval').body, bound)
             except SyntaxError: return None
         if any(len(sources.bindings.get(bn.id, ())) != 1 for bn in ExpressionReference.decoded(bound).name_nodes): return None
@@ -339,8 +342,7 @@ class ClassAttributeReaders:
         for stmt in class_node.body:
             if not (isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name): continue
             if positional_index is not None and positional_index < len((pos := (*stmt.args.posonlyargs, *stmt.args.args))): return pos[positional_index].annotation
-            if kwonly_name is not None: return next((kw.annotation for kw in stmt.args.kwonlyargs if kw.arg == kwonly_name), None)
-            return None
+            return next((kw.annotation for kw in stmt.args.kwonlyargs if kw.arg == kwonly_name), None) if kwonly_name is not None else None
         return None
     def is_non_type_vars_receiver(self, module: ParsedModule, read: ast.expr, receiver: ast.expr) -> bool:
         if not (isinstance(read, ast.Call) and isinstance(receiver, ast.Name)) or (scope := self._enclosing_function(module, read)) is None or self._is_comprehension_shadowed((parents := module.syntax_index.parent_index), receiver, scope, receiver.id):
@@ -494,8 +496,7 @@ class ClassAttributeReaders:
         return isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names
     def _receiver_type_family(self, module: ParsedModule, expr: ast.expr, receiver: ast.Name, scope: ast.FunctionDef | ast.AsyncFunctionDef | None) -> str | None:
         if (family := self.annotated_family(module, expr, receiver)) is not None: return family
-        rhs = self._single_assigned_local_rhs(module, scope, receiver.id) if scope is not None else None
-        match rhs:
+        match (self._single_assigned_local_rhs(module, scope, receiver.id) if scope is not None else None):
             case ast.Call(func=ast.Name(id=fn_name)):
                 for stmt in module.module.body:
                     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == fn_name:
@@ -562,7 +563,7 @@ class ClassAttributeReaders:
     def _in_own_function_scope(scope: ast.FunctionDef | ast.AsyncFunctionDef, parents: Mapping[ast.AST, ast.AST], node: ast.AST) -> bool:
         current = parents.get(node)
         while current is not None and current is not scope:
-            if isinstance(current, NestedScope.members) or (isinstance(current, ast.comprehension) and any(b is node for b in ast.walk(current.target))): return False
+            if isinstance(current, NestedScope.__args__) or (isinstance(current, ast.comprehension) and any(b is node for b in ast.walk(current.target))): return False
             current = parents.get(current)
         return current is scope
     @staticmethod

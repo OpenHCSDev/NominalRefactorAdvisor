@@ -1,4 +1,7 @@
 from __future__ import annotations
+from nominal_refactor_advisor.relocation_escape_observations import scan_site_family
+from nominal_refactor_advisor.restated_fact_observations import restating_site
+from nominal_refactor_advisor.restated_fact_observations import site_family, restating_site
 import ast
 import builtins
 import inspect
@@ -10,8 +13,7 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.ast_projection import AstNameFamily, CallKeywords, ExpressionReference, iter_ast_preorder, visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ModuleSyntaxIndex, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassHeader, CompactModuleClassProjectionFamily, module_import_aliases
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjectionFamily, module_import_aliases, CompactModuleClassProjection
 from nominal_refactor_advisor.class_mro import ClassMroAuthority, DeclaredBases
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeActionKey, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -22,7 +24,7 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassIndexMultiProjectionDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactMultiModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, ContextualGlobalCacheContract, DetectorConfig, FocusedCompactScopeContext, IssueDetector, PerModuleIssueDetector, RequireAnyTargetProjectionMixin, _contextual_global_rows_digest, _stable_context_signature_payload, _typed_family_items, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, GroupMembershipEscapeDetector, ScanJoinedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
-from nominal_refactor_advisor.foreign_family import AttributeAccess, ClassDefinition, FunctionDefinition, NameExpression
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.models import AggregateSiteCountMetrics, ForeignTypeSwitchMetrics, MappingMetrics, RefactorFinding, RepeatedModuleExpressionMetrics
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_families import ModuleExpressionShapeFamily, TypeTestModuleFamily
@@ -43,9 +45,9 @@ from nominal_refactor_advisor.refactors.repeated_module_expression import Repeat
 from nominal_refactor_advisor.refactors.severed_cooperative_super import _classify_method_body_default, _is_abstract_method
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
 from nominal_refactor_advisor.refactors.target_deletion import DeleteSelectedTargetsOperation, _collect_private_helper_references
-from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily, base_names, qualified
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule, base_names, qualified
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
 from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
@@ -56,31 +58,60 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression, Le
 from pathlib import Path
 from typing import ClassVar, Self, TypeVar, cast
 
-ShadowedSiblingMixinSite = declare_record('ShadowedSiblingMixinSite', [('subclass_file_path', 'str'), ('subclass_line', 'int'), ('subclass_qualname', 'str'), ('method_name', 'str'), ('base_file_path', 'str'), ('base_method_line', 'int'), ('base_qualname', 'str'), ('mixin_file_path', 'str'), ('mixin_method_line', 'int'), ('mixin_qualname', 'str')], namespace={'describe': lambda self: f'`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to base default `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin `{self.mixin_qualname}.{self.method_name}`, silently disabling the mixin; have `{self.mixin_qualname}` inherit from `{self.base_qualname}` (or place it ahead of `{self.base_qualname}` in the base list).'})
-FieldShadowedSiblingMixinSite = declare_record('FieldShadowedSiblingMixinSite', _bases=(ShadowedSiblingMixinSite,), namespace={'describe': lambda self: f'`{self.subclass_qualname}.{self.method_name}` inherits dataclass field `{self.base_qualname}.{self.method_name}` which shadows sibling mixin method `{self.mixin_qualname}.{self.method_name}` at runtime (instance attribute hides callable); rename the field or the method.'})
-AbstractMethodShadowedSiblingMixinSite = declare_record('AbstractMethodShadowedSiblingMixinSite', _bases=(ShadowedSiblingMixinSite,), namespace={'describe': lambda self: f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to `@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving `{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); place `{self.mixin_qualname}` (or its owning base) ahead of `{self.base_qualname}` in `{self.subclass_qualname}`'s base list."})
-ClassMethodStubSite = declare_record('ClassMethodStubSite', [('class_symbol', 'str'), ('method_name', 'str'), ('is_abstract', 'bool'), ('is_noop_stub', 'bool'), ('is_raise_only', 'bool'), ('is_property', 'bool', False), ('is_default_literal_return', 'bool', False)], _bases=(RestatingSite,), namespace={'is_concrete_implementation': lambda self: not self.is_abstract and not self.is_raise_only, 'is_shadowing_base_default': lambda self: self.is_noop_stub or self.is_raise_only or self.is_default_literal_return, 'is_shadowed_by_base_default': lambda self, winner: not self.is_raise_only if winner.is_raise_only else not self.is_shadowing_base_default()})
+@dataclass(frozen=True)
+class ShadowedSiblingMixinSite:
+    subclass_file_path: str
+    subclass_line: int
+    subclass_qualname: str
+    method_name: str
+    base_file_path: str
+    base_method_line: int
+    base_qualname: str
+    mixin_file_path: str
+    mixin_method_line: int
+    mixin_qualname: str
+    def describe(self): return f'`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to base default `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin `{self.mixin_qualname}.{self.method_name}`, silently disabling the mixin; have `{self.mixin_qualname}` inherit from `{self.base_qualname}` (or place it ahead of `{self.base_qualname}` in the base list).'
+@dataclass(frozen=True)
+class FieldShadowedSiblingMixinSite(ShadowedSiblingMixinSite):
+    def describe(self): return f'`{self.subclass_qualname}.{self.method_name}` inherits dataclass field `{self.base_qualname}.{self.method_name}` which shadows sibling mixin method `{self.mixin_qualname}.{self.method_name}` at runtime (instance attribute hides callable); rename the field or the method.'
+@dataclass(frozen=True)
+class AbstractMethodShadowedSiblingMixinSite(ShadowedSiblingMixinSite):
+    def describe(self): return f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to `@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving `{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); place `{self.mixin_qualname}` (or its owning base) ahead of `{self.base_qualname}` in `{self.subclass_qualname}`'s base list."
+@dataclass(frozen=True)
+class ClassMethodStubSite(RestatingSite):
+    class_symbol: str
+    method_name: str
+    is_abstract: bool
+    is_noop_stub: bool
+    is_raise_only: bool
+    is_property: bool = False
+    is_default_literal_return: bool = False
+    def is_concrete_implementation(self): return not self.is_abstract and (not self.is_raise_only)
+    def is_shadowing_base_default(self): return self.is_noop_stub or self.is_raise_only or self.is_default_literal_return
+    def is_shadowed_by_base_default(self, winner): return not self.is_raise_only if winner.is_raise_only else not self.is_shadowing_base_default()
 _PROPERTY_DECORATOR_NAMES = frozenset({'property', 'cached_property'})
-class ClassMethodStubProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassMethodStubSite]:
-        if 'class ' not in parsed_module.source: return
-        def _walk(stmts: Sequence[ast.stmt], class_stack: list[str]) -> Iterator[ClassMethodStubSite]:
-            for node in stmts:
-                if isinstance(node, ast.ClassDef):
-                    class_stack.append(node.name)
-                    yield from _walk(node.body, class_stack)
-                    class_stack.pop()
-                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and class_stack:
-                    class_symbol = f"{parsed_module.module_name}.{'.'.join(class_stack)}"
-                    is_noop, is_raise, is_lit = _classify_method_body_default(node)
-                    yield ClassMethodStubSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{class_symbol}.{node.name}', group=class_symbol, detail=(node.name,), class_symbol=class_symbol, method_name=node.name, is_abstract=_is_abstract_method(node), is_noop_stub=is_noop, is_raise_only=is_raise, is_property=any((ast.unparse(dec).rsplit('.', 1)[-1] in _PROPERTY_DECORATOR_NAMES for dec in node.decorator_list)), is_default_literal_return=is_lit)
-                elif isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While, ast.Match)):
-                    for child in ast.iter_child_nodes(node):
-                        if isinstance(child, ast.stmt): yield from _walk((child,), class_stack)
-                        elif isinstance(child, (ast.ExceptHandler, ast.match_case)): yield from _walk(child.body, class_stack)
-        yield from _walk(parsed_module.module.body, [])
+def _class_method_stub_projection_family_sites(parsed_module: ParsedModule) -> Iterator[ClassMethodStubSite]:
+    if 'class ' not in parsed_module.source:
+        return
+
+    def _walk(stmts: Sequence[ast.stmt], class_stack: list[str]) -> Iterator[ClassMethodStubSite]:
+        for node in stmts:
+            if isinstance(node, ast.ClassDef):
+                class_stack.append(node.name)
+                yield from _walk(node.body, class_stack)
+                class_stack.pop()
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and class_stack:
+                class_symbol = f"{parsed_module.module_name}.{'.'.join(class_stack)}"
+                is_noop, is_raise, is_lit = _classify_method_body_default(node)
+                yield ClassMethodStubSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{class_symbol}.{node.name}', group=class_symbol, detail=(node.name,), class_symbol=class_symbol, method_name=node.name, is_abstract=_is_abstract_method(node), is_noop_stub=is_noop, is_raise_only=is_raise, is_property=any((ast.unparse(dec).rsplit('.', 1)[-1] in _PROPERTY_DECORATOR_NAMES for dec in node.decorator_list)), is_default_literal_return=is_lit)
+            elif isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While, ast.Match)):
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, ast.stmt):
+                        yield from _walk((child,), class_stack)
+                    elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
+                        yield from _walk(child.body, class_stack)
+    yield from _walk(parsed_module.module.body, [])
+ClassMethodStubProjectionFamily = site_family('ClassMethodStubProjectionFamily', _class_method_stub_projection_family_sites, focused_report_local_only=False)
 def _resolved_c3_mros(class_index: CompactClassFamilyIndex, symbols: Sequence[str] | None=None) -> dict[str, tuple[str, ...]]:
     authority = ClassMroAuthority(class_index.classes_by_symbol, DeclaredBases())
     return {symbol: tuple((decl.symbol for decl in authority.lookup_prefix(symbol))) or (symbol,) for symbol in (class_index.classes_by_symbol if symbols is None else symbols)}
@@ -186,7 +217,11 @@ class BaseMethodShadowsSiblingMixinDetector(CompactClassIndexMultiProjectionDete
         return [self.build_finding(site.describe(), (SourceLocation(site.subclass_file_path, site.subclass_line, f'{site.subclass_qualname}.{site.method_name}'), SourceLocation(site.base_file_path, site.base_method_line, f'{site.base_qualname}.{site.method_name}'), SourceLocation(site.mixin_file_path, site.mixin_method_line, f'{site.mixin_qualname}.{site.method_name}'))) for site in _find_shadowed_sites_from_compact(CompactClassFamilyIndex.require(context), ClassMethodStubProjectionFamily.modules_in(projections_by_family))]
 _TRIVIAL_BASE_NAMES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'NamedTuple', 'TypedDict', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'Exception', 'BaseException'})
 _SAFE_METHOD_DECORATORS = frozenset((sub.decorator_name for sub in MethodBindingKind.__subclasses__() if sub.decorator_name))
-PrivateNameReads = declare_record('PrivateNameReads', [('names', 'frozenset[str]'), ('defined_classes', 'frozenset[str]', frozenset()), ('class_bases', 'tuple[tuple[str, tuple[str, ...]], ...]', ())])
+@dataclass(frozen=True)
+class PrivateNameReads:
+    names: frozenset[str]
+    defined_classes: frozenset[str] = frozenset()
+    class_bases: tuple[tuple[str, tuple[str, ...]], ...] = ()
 def _non_trivial_bases(bases: Sequence[ast.expr]) -> tuple[str, ...]:
     return tuple(sorted({s for b in bases if (s := base_simple_name(b)) and s not in _TRIVIAL_BASE_NAMES}))
 def _private_name_reference_probe(root: ast.AST) -> PrivateNameReads:
@@ -209,31 +244,30 @@ def _private_name_reference_probe(root: ast.AST) -> PrivateNameReads:
     return PrivateNameReads(frozenset(names), frozenset(defined_classes), tuple(class_bases))
 def _collect_private_methods(body: Sequence[ast.stmt], prefix: str='') -> list[tuple[str, FunctionDefinition, tuple[str, ...]]]:
     found: list[tuple[str, FunctionDefinition, tuple[str, ...]]] = []
-    for cls_node in ClassDefinition.within(body):
-        if any((any((n.id == 'Protocol' for n in NameExpression.within((sub,)))) or any((a.attr == 'Protocol' for a in AttributeAccess.within((sub,)))) for base in cls_node.bases for sub in ast.walk(base))): continue
+    for cls_node in ast_within(body, ast.ClassDef):
+        if any((any((n.id == 'Protocol' for n in ast_within((sub,), ast.Name))) or any((a.attr == 'Protocol' for a in ast_within((sub,), ast.Attribute))) for base in cls_node.bases for sub in ast.walk(base))): continue
         qualname = f'{prefix}.{cls_node.name}' if prefix else cls_node.name
         direct_bases = _non_trivial_bases(cls_node.bases)
-        found.extend(((qualname, fn, direct_bases) for fn in FunctionDefinition.within(cls_node.body) if fn.name.startswith('_') and not fn.name.startswith('__') and all((len((ns := tuple(NameExpression.within((dec,))))) == 1 and ns[0].id in _SAFE_METHOD_DECORATORS for dec in fn.decorator_list))))
+        found.extend(((qualname, fn, direct_bases) for fn in ast_within(cls_node.body, FunctionDefinition) if fn.name.startswith('_') and not fn.name.startswith('__') and all((len((ns := tuple(ast_within((dec,), ast.Name)))) == 1 and ns[0].id in _SAFE_METHOD_DECORATORS for dec in fn.decorator_list))))
         found.extend(_collect_private_methods(cls_node.body, qualname))
     return found
-class DeadPrivateFunctionSiteFamily(ScanSiteFamily[RestatingSite, PrivateNameReads]):
-    item_type = ScanModule
-    @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> PrivateNameReads: return _private_name_reference_probe(parsed_module.module)
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path): return
-        for node in FunctionDefinition.within(parsed_module.module.body):
-            if (name := node.name).startswith('_') and not (name.startswith('__') and name.endswith('__')) and not node.decorator_list: yield cls.site(parsed_module, node, name, name, (name,))
-class DeadPrivateMethodSiteFamily(ScanSiteFamily[RestatingSite, PrivateNameReads]):
-    item_type = DeadPrivateFunctionSiteFamily.item_type
-    @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> PrivateNameReads: return DeadPrivateFunctionSiteFamily.facts(parsed_module)
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path): return
-        for qname, fn_node, direct_bases in _collect_private_methods(parsed_module.module.body):
-            yield cls.site(parsed_module, cast(ast.stmt, fn_node), f'{qname}.{fn_node.name}', fn_node.name, (qname, fn_node.name, *direct_bases))
+def _dead_private_function_site_family_facts(parsed_module: ParsedModule) -> PrivateNameReads:
+    return _private_name_reference_probe(parsed_module.module)
+def _dead_private_function_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path):
+        return
+    for node in ast_within(parsed_module.module.body, FunctionDefinition):
+        if (name := node.name).startswith('_') and (not (name.startswith('__') and name.endswith('__'))) and (not node.decorator_list):
+            yield restating_site(parsed_module, node, name, name, (name,))
+DeadPrivateFunctionSiteFamily = scan_site_family('DeadPrivateFunctionSiteFamily', _dead_private_function_site_family_sites, _dead_private_function_site_family_facts, item_type=ScanModule)
+def _dead_private_method_site_family_facts(parsed_module: ParsedModule) -> PrivateNameReads:
+    return DeadPrivateFunctionSiteFamily.facts(parsed_module)
+def _dead_private_method_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path):
+        return
+    for qname, fn_node, direct_bases in _collect_private_methods(parsed_module.module.body):
+        yield restating_site(parsed_module, cast(ast.stmt, fn_node), f'{qname}.{fn_node.name}', fn_node.name, (qname, fn_node.name, *direct_bases))
+DeadPrivateMethodSiteFamily = scan_site_family('DeadPrivateMethodSiteFamily', _dead_private_method_site_family_sites, _dead_private_method_site_family_facts, item_type=DeadPrivateFunctionSiteFamily.item_type)
 def _referenced_in_snapshot(snapshot, names: frozenset[str]) -> set[str]: return _collect_private_helper_references(snapshot.module_nodes_by_file_path.values(), names)
 class DeadPrivateFunctionDetector(ScanJoinedEscapeDetector[RestatingSite, PrivateNameReads, frozenset[str]], PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, RefactorConcept):
     supports_focused_report_scope = True
@@ -308,7 +342,10 @@ class DeadPrivateMethodDetector(ScanJoinedEscapeDetector[RestatingSite, PrivateN
                 return self.rejected_evaluation(f'`{cq}` is not one class in {fp}', (NeededInput.PROOF,))
             recipe = recipe.with_proved_operation(DeleteClassMemberOperation(target=SourceRewriteTarget(target_id=tids[0], file_path=fp, qualname=cq), member_name=mname, rationale=f'Delete unreferenced private method `{cq}.{mname}`.'), context)
         return self.executable_evaluation(recipe)
-TargetContextFacts = declare_record('TargetContextFacts', [('declared_methods', 'frozenset[str]'), ('nonempty_first_arg_methods', 'frozenset[str]')])
+@dataclass(frozen=True)
+class TargetContextFacts:
+    declared_methods: frozenset[str]
+    nonempty_first_arg_methods: frozenset[str]
 def _empty_collection_probe(node: ast.AST):
     match node:
         case ast.Tuple(): return len(node.elts) == 0
@@ -332,25 +369,25 @@ def _target_context_visitor(_root):
     def _visit(_node):
         match _node:
             case ast.ClassDef() as node:
-                _s_declared.update((fn.name for fn in FunctionDefinition.within(node.body) if not fn.name.startswith('_')))
+                _s_declared.update((fn.name for fn in ast_within(node.body, FunctionDefinition) if not fn.name.startswith('_')))
                 visit_children(node, _visit)
             case ast.With() as node: _h__inspect_with(node)
             case ast.AsyncWith() as node: _h__inspect_with(node)
             case _: visit_children(_node, _visit)
     _visit(_root)
     return (_s_declared, _s_empty_calls, _s_nonempty)
-class EmptyLiteralTargetCallSiteFamily(ScanSiteFamily[RestatingSite, TargetContextFacts]):
-    item_type = ScanModule
-    @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> TargetContextFacts:
-        if 'class ' not in (source := parsed_module.source) and 'with ' not in source: return TargetContextFacts(frozenset(), frozenset())
-        _visitor_declared, _, _visitor_nonempty = _target_context_visitor(parsed_module.module)
-        return TargetContextFacts(frozenset(_visitor_declared), frozenset(_visitor_nonempty))
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or 'with ' not in parsed_module.source: return
-        _, _visitor_empty_calls, _ = _target_context_visitor(parsed_module.module)
-        for call_node, method_name in _visitor_empty_calls: yield cls.site(parsed_module, call_node, method_name, method_name, (ast.unparse(call_node),))
+def _empty_literal_target_call_site_family_facts(parsed_module: ParsedModule) -> TargetContextFacts:
+    if 'class ' not in (source := parsed_module.source) and 'with ' not in source:
+        return TargetContextFacts(frozenset(), frozenset())
+    _visitor_declared, _, _visitor_nonempty = _target_context_visitor(parsed_module.module)
+    return TargetContextFacts(frozenset(_visitor_declared), frozenset(_visitor_nonempty))
+def _empty_literal_target_call_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or 'with ' not in parsed_module.source:
+        return
+    _, _visitor_empty_calls, _ = _target_context_visitor(parsed_module.module)
+    for call_node, method_name in _visitor_empty_calls:
+        yield restating_site(parsed_module, call_node, method_name, method_name, (ast.unparse(call_node),))
+EmptyLiteralTargetCallSiteFamily = scan_site_family('EmptyLiteralTargetCallSiteFamily', _empty_literal_target_call_site_family_sites, _empty_literal_target_call_site_family_facts, item_type=ScanModule)
 class EmptyLiteralTargetCallDetector(GroupMembershipEscapeDetector[TargetContextFacts]):
     module_projection_family = EmptyLiteralTargetCallSiteFamily
     supports_focused_report_scope = True
@@ -378,8 +415,7 @@ _UNAMBIGUOUS_JIT_KERNEL_DECORATORS = AstNameFamily.from_names(frozenset({'njit',
 _QUALIFIED_JIT_KERNEL_DECORATORS: frozenset[str] = frozenset({'numba.jit', 'numba.njit', 'numba.vectorize', 'numba.guvectorize', 'numba.cfunc', 'numba.stencil', 'numba.cuda.jit', 'triton.jit', 'jax.jit', 'taichi.kernel'})
 _EXPRESSION_KEY_TOKEN_RE = re.compile("(?:attr|id)='([^']+)'")
 def _resolved_decorator_name(decorator: ast.expr, import_aliases: Mapping[str, str]) -> str:
-    target = decorator.func if isinstance(decorator, ast.Call) else decorator
-    chain = ExpressionReference.decoded(target).attribute_chain
+    chain = ExpressionReference.decoded((decorator.func if isinstance(decorator, ast.Call) else decorator)).attribute_chain
     return '.'.join((import_aliases.get(chain[0], chain[0]), *chain[1:])) if chain else ''
 def _jit_kernel_function_indices(module: ParsedModule, index: ModuleSyntaxIndex) -> frozenset[int]:
     decorated = [(fn_index, tuple(fn_node.decorator_list)) for fn_index, fn_node in (*index.indexed_nodes_of_type(ast.FunctionDef), *index.indexed_nodes_of_type(ast.AsyncFunctionDef)) if fn_node.decorator_list]
@@ -401,7 +437,13 @@ class LongConditionFactoringLeadDetector(PerModuleIssueDetector, SourceDesignLea
             op_name = 'and' if isinstance(test.op, ast.And) else 'or'
             findings.append(self.build_finding(f'decision in {symbol} has {len(original_terms)} direct {op_name} terms in source order {original_terms}; trace the owning class and fold into a named method or rule family while preserving short-circuit effects.', (SourceLocation(module.file_path, node.lineno, symbol),)))
         return findings
-RepeatedLiteralRosterMetrics = declare_record('RepeatedLiteralRosterMetrics', [('module_name', 'str'), ('container_kind', 'str'), ('literals', 'tuple[str, ...]')], _bases=(AggregateSiteCountMetrics,), namespace={'aggregate_identity_key': lambda self: f'roster={self.module_name}:{self.container_kind}:{self.literals!r}', 'action_key_child_subject': lambda self: f'{self.container_kind}:{self.literals!r}'})
+@dataclass(frozen=True)
+class RepeatedLiteralRosterMetrics(AggregateSiteCountMetrics):
+    module_name: str
+    container_kind: str
+    literals: tuple[str, ...]
+    def aggregate_identity_key(self): return f'roster={self.module_name}:{self.container_kind}:{self.literals!r}'
+    def action_key_child_subject(self): return f'{self.container_kind}:{self.literals!r}'
 class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthesizer, PerModuleIssueDetector):
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_ROSTER_LEAD, 'Repeated literal roster duplicates membership outside its owner', 'Identical local literal containers restate one family, capability, or schema across sites. Derive them from the owning family or hoist them to one declared constant.', 'derive from the owning family or hoist to one shared constant', 'two or more literal string containers of at least three values (at least two distinct) with identical values and container kind within a module', (CapabilityTag.PROVENANCE,), (ObservationTag.PARTIAL_VIEW,))
 
@@ -428,8 +470,7 @@ class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthe
         for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Set), *index.indexed_nodes_of_type(ast.Tuple), *index.indexed_nodes_of_type(ast.List))):
             if node in literal_slices or len((values := node.elts)) < 2 or (not all((isinstance(v, ast.Constant) and isinstance(v.value, str) for v in values))): continue
             literals = tuple((v.value for v in values))
-            distinct = set(literals)
-            if len(distinct) < 2: continue
+            if len((distinct := set(literals))) < 2: continue
             if isinstance(node, ast.Set):
                 if len(distinct) != len(literals): continue
                 literals = tuple(sorted(literals))
@@ -496,14 +537,11 @@ class ForeignClassRelations:
         names_by_shape: dict[tuple[object, ...], set[str]] = defaultdict(set)
         for name in names:
             mod_name, _, attr = name.rpartition('.')
-            mod = sys.modules.get(mod_name)
-            if mod is not None and isinstance((declared := vars(mod).get(attr)), type):
+            if (mod := sys.modules.get(mod_name)) is not None and isinstance((declared := vars(mod).get(attr)), type):
                 classes_by_name[name] = declared
                 if (mfields := vars(declared).get('__match_args__', ())):
-                    shape = (declared.__bases__, mfields, tuple(((fn, repr(ft)) for fn, ft in inspect.get_annotations(declared).items())))
-                    names_by_shape[shape].add(name)
-        twins = {n: frozenset(ns - {n}) for ns in names_by_shape.values() if len(ns) > 1 for n in ns}
-        return cls(twins, classes_by_name, frozenset(names - classes_by_name.keys()))
+                    names_by_shape[(declared.__bases__, mfields, tuple(((fn, repr(ft)) for fn, ft in inspect.get_annotations(declared).items())))].add(name)
+        return cls({n: frozenset(ns - {n}) for ns in names_by_shape.values() if len(ns) > 1 for n in ns}, classes_by_name, frozenset(names - classes_by_name.keys()))
 
     def groups(self, sites: tuple[TypeTestShape, ...]) -> tuple[tuple[TypeTestShape, ...], ...]:
         if self.unresolved_names: return (sites,)
@@ -588,7 +626,10 @@ class ForeignTypeSwitchDetector(CompactMultiModuleProjectionDetectorMixin, Issue
         else: lines.append('Sites connect through an identical tested class, one lexical tested subject, or a shared declared non-object ancestor. This connection does not prove a closed family or a required migration.')
         if (misses := relations.misses(type_sets)): lines.append(f'{sum((type_sets[ts] for ts, _ in misses))} sites test a class without its same-shape twin (possible missed case): ' + _counted_list(sorted(((m, type_sets[m[0]]) for m in misses), key=lambda i: -i[1]), lambda m: f'{_type_set_text(m[0])} without {_type_set_text(m[1])}', 'type sets'))
         return self.build_finding('\n'.join(lines), tuple((SourceLocation(s.file_path, s.lineno, s.symbol) for s in sites)), metrics=ForeignTypeCohortMetrics(foreign_owner=owner, type_names=tuple(sorted({n for s in sites for n in s.type_names})), site_count=len(sites), module_count=len(modules)))
-ModuleNameCandidateSite = declare_record('ModuleNameCandidateSite', [('target_module', 'str'), ('is_direct_import', 'bool')], _bases=(RestatingSite,))
+@dataclass(frozen=True)
+class ModuleNameCandidateSite(RestatingSite):
+    target_module: str
+    is_direct_import: bool
 def _scan_top_level_imports_and_exports(body: Sequence[ast.stmt]) -> tuple[dict[str, tuple[ast.stmt, str, bool]], set[str], frozenset[str], set[str]]:
     bindings: dict[str, tuple[ast.stmt, str, bool]] = {}
     duplicate_bounds: set[str] = set()
@@ -616,50 +657,57 @@ def _scan_top_level_imports_and_exports(body: Sequence[ast.stmt]) -> tuple[dict[
     return (bindings, duplicate_bounds, frozenset(exported), from_imported_modules)
 _USAGE_LEAF_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Constant, ast.Load, ast.Store, ast.Del, ast.Import, ast.ImportFrom, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal))
 def _is_name_only_binding(bound: str, candidates: dict[str, tuple[ast.stmt, str, bool]], read_chains: Sequence[tuple[str, ...]]) -> bool: return bound in candidates and bool(read_chains) and all((chain and chain[-1] == '__name__' for chain in read_chains))
-class ImportOnlyForModuleNameSiteFamily(ScanSiteFamily[ModuleNameCandidateSite, str]):
-    item_type = ScanModule
-    @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> str: return parsed_module.module_name
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[ModuleNameCandidateSite]:
-        if '__name__' not in parsed_module.source: return
-        bindings, duplicate_bounds, exported, from_imported_modules = _scan_top_level_imports_and_exports(parsed_module.module.body)
-        if not (candidates := {bound: info for bound, info in bindings.items() if bound not in duplicate_bounds and bound not in exported}): return
-        _candidates = frozenset(candidates)
-        _uses: dict[str, list[tuple[str, ...]]] = {name: [] for name in _candidates}
-        _rebound: set[str] = set()
-        skip_types = _USAGE_LEAF_SKIP_TYPES
-        iter_children = ast.iter_child_nodes
-        stack: list[ast.AST] = list(parsed_module.module.body)
-        while stack:
-            if (node_type := type((node := stack.pop()))) in skip_types: continue
-            if node_type is ast.Attribute:
-                assert isinstance(node, ast.Attribute)
-                attrs: list[str] = [node.attr]
-                current: ast.expr = node.value
-                while type(current) is ast.Attribute:
-                    attrs.append(current.attr)
-                    current = current.value
-                if type(current) is ast.Name and current.id in _candidates:
-                    if isinstance(current.ctx, ast.Load): _uses[current.id].append(tuple(reversed(attrs)))
-                    else: _rebound.add(current.id)
-                    continue
-                if type(current) not in skip_types: stack.append(current)
+def _import_only_for_module_name_site_family_facts(parsed_module: ParsedModule) -> str:
+    return parsed_module.module_name
+def _import_only_for_module_name_site_family_sites(parsed_module: ParsedModule) -> Iterator[ModuleNameCandidateSite]:
+    if '__name__' not in parsed_module.source:
+        return
+    bindings, duplicate_bounds, exported, from_imported_modules = _scan_top_level_imports_and_exports(parsed_module.module.body)
+    if not (candidates := {bound: info for bound, info in bindings.items() if bound not in duplicate_bounds and bound not in exported}):
+        return
+    _candidates = frozenset(candidates)
+    _uses: dict[str, list[tuple[str, ...]]] = {name: [] for name in _candidates}
+    _rebound: set[str] = set()
+    skip_types = _USAGE_LEAF_SKIP_TYPES
+    iter_children = ast.iter_child_nodes
+    stack: list[ast.AST] = list(parsed_module.module.body)
+    while stack:
+        if (node_type := type((node := stack.pop()))) in skip_types:
+            continue
+        if node_type is ast.Attribute:
+            assert isinstance(node, ast.Attribute)
+            attrs: list[str] = [node.attr]
+            current: ast.expr = node.value
+            while type(current) is ast.Attribute:
+                attrs.append(current.attr)
+                current = current.value
+            if type(current) is ast.Name and current.id in _candidates:
+                if isinstance(current.ctx, ast.Load):
+                    _uses[current.id].append(tuple(reversed(attrs)))
+                else:
+                    _rebound.add(current.id)
                 continue
-            if node_type is ast.Name:
-                assert isinstance(node, ast.Name)
-                if node.id in _candidates:
-                    if isinstance(node.ctx, ast.Load): _uses[node.id].append(())
-                    else: _rebound.add(node.id)
-                continue
-            stack.extend(iter_children(node))
-        uses, rebound = (_uses, _rebound)
-        eagerly_loaded_modules = set(from_imported_modules)
-        for bound, (_stmt, target_module, is_direct) in bindings.items():
-            if is_direct and (not _is_name_only_binding(bound, candidates, (read_chains := uses.get(bound, ())))): eagerly_loaded_modules.add(target_module)
-        for bound, (stmt, target_module, is_direct_import) in candidates.items():
-            if not (bound in rebound or not (read_chains := uses[bound]) or any((loaded == target_module or loaded.startswith(f'{target_module}.') for loaded in eagerly_loaded_modules))) and all((chain and chain[-1] == '__name__' for chain in read_chains)):
-                yield ModuleNameCandidateSite(file_path=parsed_module.file_path, lineno=stmt.lineno, symbol=bound, group=target_module, detail=(bound, target_module), target_module=target_module, is_direct_import=is_direct_import)
+            if type(current) not in skip_types:
+                stack.append(current)
+            continue
+        if node_type is ast.Name:
+            assert isinstance(node, ast.Name)
+            if node.id in _candidates:
+                if isinstance(node.ctx, ast.Load):
+                    _uses[node.id].append(())
+                else:
+                    _rebound.add(node.id)
+            continue
+        stack.extend(iter_children(node))
+    uses, rebound = (_uses, _rebound)
+    eagerly_loaded_modules = set(from_imported_modules)
+    for bound, (_stmt, target_module, is_direct) in bindings.items():
+        if is_direct and (not _is_name_only_binding(bound, candidates, (read_chains := uses.get(bound, ())))):
+            eagerly_loaded_modules.add(target_module)
+    for bound, (stmt, target_module, is_direct_import) in candidates.items():
+        if not (bound in rebound or not (read_chains := uses[bound]) or any((loaded == target_module or loaded.startswith(f'{target_module}.') for loaded in eagerly_loaded_modules))) and all((chain and chain[-1] == '__name__' for chain in read_chains)):
+            yield ModuleNameCandidateSite(file_path=parsed_module.file_path, lineno=stmt.lineno, symbol=bound, group=target_module, detail=(bound, target_module), target_module=target_module, is_direct_import=is_direct_import)
+ImportOnlyForModuleNameSiteFamily = scan_site_family('ImportOnlyForModuleNameSiteFamily', _import_only_for_module_name_site_family_sites, _import_only_for_module_name_site_family_facts, item_type=ScanModule)
 class ImportOnlyForModuleNameDetector(FileScopedEscapeDetector[ModuleNameCandidateSite, str, frozenset[str]]):
     supports_focused_report_scope = True
     module_projection_family = ImportOnlyForModuleNameSiteFamily
@@ -676,9 +724,30 @@ class ImportOnlyForModuleNameDetector(FileScopedEscapeDetector[ModuleNameCandida
     finding_spec = restated.spec(PatternId.IMPORT_ONLY_FOR_MODULE_NAME, 'Module imported solely to read `.__name__`', 'verified module-path resolution without eager runtime import', 'a top-level non-stdlib `import` (or `from pkg import submod` naming a scanned module) whose only runtime reads anywhere in the module end in `.__name__`', (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
     def restates(self, site: ModuleNameCandidateSite, context: frozenset[str]) -> bool: return site.is_direct_import or site.target_module in context
     def describe(self, sites: Sequence[ModuleNameCandidateSite], context: frozenset[str]) -> str: return f"{len(sites)} non-stdlib module import(s) are read solely for `.__name__`: {_listed((f'`{site.symbol}` -> `{site.target_module}`' for site in sites))}."
-CompactOptionalArgCall = declare_record('CompactOptionalArgCall', [('enclosing_class_symbol', 'str'), ('has_self', 'bool'), ('has_cls', 'bool'), ('in_init', 'bool'), ('receiver_parts', 'tuple[str, ...]'), ('method_name', 'str'), ('passed_keywords', 'frozenset[str]'), ('bound_locals', 'frozenset[str]'), ('bound_init_self_attrs', 'frozenset[str]'), ('excluded_self_attrs', 'frozenset[str]'), ('assigned_locals', 'frozenset[str]'), ('assigned_self_attrs', 'frozenset[str]')], _bases=(RestatingSite,), namespace={'targets_enclosing_class': lambda self: bool(self.enclosing_class_symbol) and len(self.receiver_parts) == 1 and ((self.receiver_parts[0] == 'self' and self.has_self) or (self.receiver_parts[0] == 'cls' and self.has_cls))})
-OmittedOptionalArgProjectionSite = declare_record('OmittedOptionalArgProjectionSite', [('module_name', 'str'), ('methods', 'tuple[_OptionalKwargMethod, ...]'), ('direct_self_attrs', 'tuple[tuple[str, frozenset[str]], ...]'), ('calls', 'tuple[CompactOptionalArgCall, ...]')], _bases=(RestatingSite,))
-OptionalKwargMethodCatalogSite = declare_record('OptionalKwargMethodCatalogSite', [('methods', 'tuple[_OptionalKwargMethod, ...]')], _bases=(RestatingSite,))
+@dataclass(frozen=True)
+class CompactOptionalArgCall(RestatingSite):
+    enclosing_class_symbol: str
+    has_self: bool
+    has_cls: bool
+    in_init: bool
+    receiver_parts: tuple[str, ...]
+    method_name: str
+    passed_keywords: frozenset[str]
+    bound_locals: frozenset[str]
+    bound_init_self_attrs: frozenset[str]
+    excluded_self_attrs: frozenset[str]
+    assigned_locals: frozenset[str]
+    assigned_self_attrs: frozenset[str]
+    def targets_enclosing_class(self): return bool(self.enclosing_class_symbol) and len(self.receiver_parts) == 1 and (self.receiver_parts[0] == 'self' and self.has_self or (self.receiver_parts[0] == 'cls' and self.has_cls))
+@dataclass(frozen=True)
+class OmittedOptionalArgProjectionSite(RestatingSite):
+    module_name: str
+    methods: tuple[_OptionalKwargMethod, ...]
+    direct_self_attrs: tuple[tuple[str, frozenset[str]], ...]
+    calls: tuple[CompactOptionalArgCall, ...]
+@dataclass(frozen=True)
+class OptionalKwargMethodCatalogSite(RestatingSite):
+    methods: tuple[_OptionalKwargMethod, ...]
 _COMPOUND_STMT_TYPES: tuple[type[ast.AST], ...] = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.Match)
 def _walk_omitted_arg_block(statements: Sequence[ast.stmt], *, file_path: str, function_name: str, caller_symbol: str, enclosing_class_symbol: str, has_self: bool, has_cls: bool, in_init: bool, bound_locals: frozenset[str], bound_init_self_attrs: frozenset[str], excluded_self_attrs: frozenset[str], out: list[CompactOptionalArgCall]) -> None:
     cur_locals, cur_init_self, cur_excluded_self = (set(bound_locals), set(bound_init_self_attrs), set(excluded_self_attrs))
@@ -733,51 +802,52 @@ def _collect_module_optional_kwarg_methods(parsed_module: ParsedModule) -> list[
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.decorator_list and item.args.kwonlyargs and not item.name.startswith('_') and _is_class_or_static_method(item) and (kw_names := _optional_none_kwonly_names(item)):
                 methods.append(_OptionalKwargMethod(owner_symbol=class_symbol, owner_file_path=parsed_module.file_path, owner_line=item.lineno, method_name=item.name, optional_kwonly_names=kw_names))
     return methods
-class OmittedOptionalArgProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = False
-    cache_payload_max_bytes = 500000
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[OmittedOptionalArgProjectionSite]:
-        if _is_test_path(parsed_module.file_path): return
-        methods: list[_OptionalKwargMethod] = []
-        direct_self_attrs: list[tuple[str, frozenset[str]]] = []
-        calls: list[CompactOptionalArgCall] = []
-        def _walk(stmts: Sequence[ast.stmt], class_stack: list[str], prefix_stack: list[str]) -> None:
-            for node in stmts:
-                if isinstance(node, ast.ClassDef):
-                    class_stack.append(node.name); prefix_stack.append(node.name)
-                    direct_self_attrs.append((f"{parsed_module.module_name}.{'.'.join(class_stack)}", _collect_class_self_attrs(node)))
-                    _walk(node.body, class_stack, prefix_stack)
-                    prefix_stack.pop(); class_stack.pop()
-                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    enclosing_cls = f"{parsed_module.module_name}.{'.'.join(class_stack)}" if class_stack else ''
-                    if class_stack and len(prefix_stack) == len(class_stack) and node.decorator_list and node.args.kwonlyargs and not node.name.startswith('_') and _is_class_or_static_method(node) and (kw_names := _optional_none_kwonly_names(node)):
-                        methods.append(_OptionalKwargMethod(owner_symbol=enclosing_cls, owner_file_path=parsed_module.file_path, owner_line=node.lineno, method_name=node.name, optional_kwonly_names=kw_names))
-                    if not node.name.startswith('test_'):
-                        all_pos = (*node.args.posonlyargs, *node.args.args)
-                        first_p = all_pos[0].arg if enclosing_cls and all_pos else ''
-                        _walk_omitted_arg_block(node.body, file_path=parsed_module.file_path, function_name=node.name, caller_symbol=f"{''.join((f'{p}.' for p in prefix_stack))}{node.name}", enclosing_class_symbol=enclosing_cls, has_self=first_p == 'self', has_cls=first_p == 'cls', in_init=node.name == '__init__', bound_locals=_function_parameter_names(node), bound_init_self_attrs=frozenset(), excluded_self_attrs=frozenset(), out=calls)
-                    prefix_stack.append(node.name)
-                    _walk(node.body, class_stack, prefix_stack)
-                    prefix_stack.pop()
-                elif isinstance(node, _COMPOUND_STMT_TYPES):
-                    for child in ast.iter_child_nodes(node):
-                        if isinstance(child, ast.stmt): _walk((child,), class_stack, prefix_stack)
-                        elif isinstance(child, (ast.ExceptHandler, ast.match_case)): _walk(child.body, class_stack, prefix_stack)
-        _walk(parsed_module.module.body, [], [])
-        if methods or direct_self_attrs or calls:
-            yield OmittedOptionalArgProjectionSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), module_name=parsed_module.module_name, methods=tuple(methods), direct_self_attrs=tuple(direct_self_attrs), calls=tuple(calls))
-class OptionalKwargMethodCatalogFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[OptionalKwargMethodCatalogSite]:
-        if (methods := _collect_module_optional_kwarg_methods(parsed_module)):
-            yield OptionalKwargMethodCatalogSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), methods=tuple(methods))
+def _omitted_optional_arg_projection_family_sites(parsed_module: ParsedModule) -> Iterator[OmittedOptionalArgProjectionSite]:
+    if _is_test_path(parsed_module.file_path):
+        return
+    methods: list[_OptionalKwargMethod] = []
+    direct_self_attrs: list[tuple[str, frozenset[str]]] = []
+    calls: list[CompactOptionalArgCall] = []
+
+    def _walk(stmts: Sequence[ast.stmt], class_stack: list[str], prefix_stack: list[str]) -> None:
+        for node in stmts:
+            if isinstance(node, ast.ClassDef):
+                class_stack.append(node.name)
+                prefix_stack.append(node.name)
+                direct_self_attrs.append((f"{parsed_module.module_name}.{'.'.join(class_stack)}", _collect_class_self_attrs(node)))
+                _walk(node.body, class_stack, prefix_stack)
+                prefix_stack.pop()
+                class_stack.pop()
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                enclosing_cls = f"{parsed_module.module_name}.{'.'.join(class_stack)}" if class_stack else ''
+                if class_stack and len(prefix_stack) == len(class_stack) and node.decorator_list and node.args.kwonlyargs and (not node.name.startswith('_')) and _is_class_or_static_method(node) and (kw_names := _optional_none_kwonly_names(node)):
+                    methods.append(_OptionalKwargMethod(owner_symbol=enclosing_cls, owner_file_path=parsed_module.file_path, owner_line=node.lineno, method_name=node.name, optional_kwonly_names=kw_names))
+                if not node.name.startswith('test_'):
+                    all_pos = (*node.args.posonlyargs, *node.args.args)
+                    first_p = all_pos[0].arg if enclosing_cls and all_pos else ''
+                    _walk_omitted_arg_block(node.body, file_path=parsed_module.file_path, function_name=node.name, caller_symbol=f"{''.join((f'{p}.' for p in prefix_stack))}{node.name}", enclosing_class_symbol=enclosing_cls, has_self=first_p == 'self', has_cls=first_p == 'cls', in_init=node.name == '__init__', bound_locals=_function_parameter_names(node), bound_init_self_attrs=frozenset(), excluded_self_attrs=frozenset(), out=calls)
+                prefix_stack.append(node.name)
+                _walk(node.body, class_stack, prefix_stack)
+                prefix_stack.pop()
+            elif isinstance(node, _COMPOUND_STMT_TYPES):
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, ast.stmt):
+                        _walk((child,), class_stack, prefix_stack)
+                    elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
+                        _walk(child.body, class_stack, prefix_stack)
+    _walk(parsed_module.module.body, [], [])
+    if methods or direct_self_attrs or calls:
+        yield OmittedOptionalArgProjectionSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), module_name=parsed_module.module_name, methods=tuple(methods), direct_self_attrs=tuple(direct_self_attrs), calls=tuple(calls))
+OmittedOptionalArgProjectionFamily = site_family('OmittedOptionalArgProjectionFamily', _omitted_optional_arg_projection_family_sites, focused_report_local_only=False, cache_payload_max_bytes=500000)
+def _optional_kwarg_method_catalog_family_sites(parsed_module: ParsedModule) -> Iterator[OptionalKwargMethodCatalogSite]:
+    if (methods := _collect_module_optional_kwarg_methods(parsed_module)):
+        yield OptionalKwargMethodCatalogSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), methods=tuple(methods))
+OptionalKwargMethodCatalogFamily = site_family('OptionalKwargMethodCatalogFamily', _optional_kwarg_method_catalog_family_sites, focused_report_local_only=False)
 class OmittedOptionalCapabilityArgDetector(SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept, CompactClassIndexMultiProjectionDetector, IssueDetector):
     supports_focused_report_scope = True
     module_projection_families = (OmittedOptionalArgProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.OMITTED_OPTIONAL_CAPABILITY_ARG, 'Class capability call omits optional kwarg already bound in caller scope (IMPL-12)', 'Calling a class/static capability helper without forwarding an optional `= None` keyword argument that is already bound locally or on `self` silently degrades behavior to the fallback path.', 'either pass the already-bound argument explicitly or derive the capability on the receiver base class', 'class-resolved `@classmethod`/`@staticmethod` call omitting a keyword-only `= None` parameter already definitely bound in the caller', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.METHOD_ROLE,))
-    def _findings_from_calls(self, *, caller_modules: Sequence[RestatingSiteModule], methods_map: dict[tuple[str, str], _OptionalKwargMethod], direct_self_map: dict[str, frozenset[str]], class_projections: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex, includes_path: Callable[[Path], bool] | None=None) -> list[RefactorFinding]:
+    def _findings_from_calls(self, *, caller_modules: Sequence[RestatingSiteModule], methods_map: dict[tuple[str, str], _OptionalKwargMethod], direct_self_map: dict[str, frozenset[str]], class_projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex, includes_path: Callable[[Path], bool] | None=None) -> list[RefactorFinding]:
         if not methods_map: return []
         method_names = frozenset((name for _, name in methods_map))
         class_resolver = CompactClassReferenceResolver.from_index(class_projections, class_index)
@@ -831,10 +901,9 @@ class OmittedOptionalCapabilityArgDetector(SourceContextFindingRecipeSynthesizer
         with suspend_cyclic_gc():
             CollectedFamilyCacheContext.preload_family_batches(caller_candidates, OmittedOptionalArgProjectionFamily)
             caller_modules = tuple((p for m in caller_candidates for p in collect_family_items(m, OmittedOptionalArgProjectionFamily)))
-            matching_calls = [(proj.file_path, call) for mod in caller_modules for proj in mod.sites for call in proj.calls if call.method_name in all_method_names]
-            if not matching_calls: return []
+            if not (matching_calls := [(proj.file_path, call) for mod in caller_modules for proj in mod.sites for call in proj.calls if call.method_name in all_method_names]): return []
             enclosing_classes = {call.enclosing_class_symbol for _, call in matching_calls if call.enclosing_class_symbol}
-            class_projections = CompactModuleClassHeader.from_modules(modules.modules) if any((not call.targets_enclosing_class() for _, call in matching_calls)) else ()
+            class_projections = CompactModuleClassProjection.from_modules(modules.modules) if any((not call.targets_enclosing_class() for _, call in matching_calls)) else ()
             class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         direct_self_map = {cs: attrs for mod in caller_modules for proj in mod.sites for cs, attrs in proj.direct_self_attrs}
         if enclosing_classes and (needed_files := {ac.file_path for cs in enclosing_classes if cs in class_index.classes_by_symbol for anc in class_index.ancestor_symbols(cs) if (ac := class_index.classes_by_symbol.get(anc)) is not None and ac.symbol not in direct_self_map}):
@@ -854,11 +923,22 @@ class OmittedOptionalCapabilityArgDetector(SourceContextFindingRecipeSynthesizer
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(file_path, call_loc.line, call_loc.line)
         target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)
         proof = PassAvailableOptionalArgProof.proved(snapshot, target, call_loc.line, param_name)
-        op = PassAvailableOptionalArgOperation(target=target, call_line=call_loc.line, param_name=param_name)
-        return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
+        return self.prove_operation_for_finding(finding, snapshot, PassAvailableOptionalArgOperation(target=target, call_line=call_loc.line, param_name=param_name), proof.rationale())
 _DISPATCH_DECORATOR_NAMES = frozenset({'singledispatch', 'singledispatchmethod'})
-OwnedSingleDispatchSite = declare_record('OwnedSingleDispatchSite', [('module_name', 'str'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('registered_targets', 'tuple[tuple[tuple[str, ...], int], ...]')], _bases=(RestatingSite,))
-OwnedSingleDispatchCandidate = declare_record('OwnedSingleDispatchCandidate', [('file_path', 'str'), ('line', 'int'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('owned_target_symbols', 'tuple[str, ...]'), ('registration_lines', 'tuple[int, ...]')])
+@dataclass(frozen=True)
+class OwnedSingleDispatchSite(RestatingSite):
+    module_name: str
+    dispatcher_name: str
+    decorator_name: str
+    registered_targets: tuple[tuple[tuple[str, ...], int], ...]
+@dataclass(frozen=True)
+class OwnedSingleDispatchCandidate:
+    file_path: str
+    line: int
+    dispatcher_name: str
+    decorator_name: str
+    owned_target_symbols: tuple[str, ...]
+    registration_lines: tuple[int, ...]
 def _decorator_simple_name(decorator: ast.expr) -> str | None: return decorator.id if isinstance(decorator, ast.Name) else decorator.attr if isinstance(decorator, ast.Attribute) else None
 def _extract_registered_type_chains(expr: ast.expr) -> tuple[tuple[str, ...], ...]:
     return (*_extract_registered_type_chains(expr.left), *_extract_registered_type_chains(expr.right)) if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr) else tuple((_item for elt in expr.elts for _item in _extract_registered_type_chains(elt))) if isinstance(expr, ast.Tuple) else _extract_registered_type_chains(expr.slice) if isinstance(expr, ast.Subscript) and _decorator_simple_name(expr.value) == 'Union' else (chain,) if (chain := ExpressionReference.decoded(expr).attribute_chain) else ()
@@ -892,9 +972,9 @@ def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSin
                         for chain in _extract_registered_type_chains(ann): registered_by_dispatcher[target_name].append((chain, stmt.lineno))
     _visit_block(module.module.body)
     return tuple((OwnedSingleDispatchSite(file_path=module.file_path, lineno=line, symbol=dispatcher_name, group=dispatcher_name, detail=tuple(('.'.join(chain) for chain, _ln in regs)), module_name=module.module_name, dispatcher_name=dispatcher_name, decorator_name=decorator_name, registered_targets=tuple(regs)) for dispatcher_name, (line, decorator_name, _is_method) in sorted(dispatchers.items(), key=lambda item: (item[1][0], item[0])) if (regs := registered_by_dispatcher.get(dispatcher_name, ()))))
-class OwnedSingleDispatchProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnedSingleDispatchSite]: yield from _collect_module_singledispatch_sites(parsed_module)
+def _owned_single_dispatch_projection_family_sites(parsed_module: ParsedModule) -> Iterator[OwnedSingleDispatchSite]:
+    yield from _collect_module_singledispatch_sites(parsed_module)
+OwnedSingleDispatchProjectionFamily = site_family('OwnedSingleDispatchProjectionFamily', _owned_single_dispatch_projection_family_sites)
 class OwnedSingleDispatchDetector(CompactMultiProjectionCandidateDetector[OwnedSingleDispatchCandidate], OwnedSingleDispatchFindingRecipeSynthesizer):
     supports_focused_report_scope = True
     module_projection_families = (OwnedSingleDispatchProjectionFamily, CompactModuleClassProjectionFamily)
@@ -905,7 +985,7 @@ class OwnedSingleDispatchDetector(CompactMultiProjectionCandidateDetector[OwnedS
         site_modules = tuple((RestatingSiteModule(module_name=mod.module_name, sites=_collect_module_singledispatch_sites(mod)) for mod in target_modules))
         if not any((mod.sites for mod in site_modules)): return []
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        return [self._finding_for_candidate(candidate) for candidate in self._candidates_from_sites(site_modules, class_index, CompactClassReferenceResolver.from_index(CompactModuleClassHeader.from_modules(target_modules), class_index))]
+        return [self._finding_for_candidate(candidate) for candidate in self._candidates_from_sites(site_modules, class_index, CompactClassReferenceResolver.from_index(CompactModuleClassProjection.from_modules(target_modules), class_index))]
     def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[OwnedSingleDispatchCandidate]:
         return self._candidates_from_sites(OwnedSingleDispatchProjectionFamily.modules_in(projections_by_family), (index := CompactClassFamilyIndex.require(context)), CompactClassReferenceResolver.from_index(CompactModuleClassProjectionFamily.modules_in(projections_by_family), index))
     @staticmethod
@@ -952,39 +1032,43 @@ def _find_cpu_staged_pretrained_calls(body: Sequence[ast.stmt]) -> list[tuple[as
                     hits.append((assigned[0], f'{assigned[1]}.from_pretrained(...) -> {chain[0]}.to(...)'))
     for stmt in body: _walk(stmt)
     return hits
-class CpuStagedPretrainedLoadSiteFamily(RestatingSiteFamily):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or 'from_pretrained' not in parsed_module.source: return
-        for definition in scoped_definitions(parsed_module):
-            if definition.node.name.startswith('test_'): continue
-            seen_lines: set[int] = set()
-            for call_node, label in _find_cpu_staged_pretrained_calls(definition.node.body):
-                if call_node.lineno not in seen_lines:
-                    seen_lines.add(call_node.lineno)
-                    yield cls.site(parsed_module, call_node, definition.qualname, definition.node.name, (label,))
+def _cpu_staged_pretrained_load_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or 'from_pretrained' not in parsed_module.source:
+        return
+    for definition in scoped_definitions(parsed_module):
+        if definition.node.name.startswith('test_'):
+            continue
+        seen_lines: set[int] = set()
+        for call_node, label in _find_cpu_staged_pretrained_calls(definition.node.body):
+            if call_node.lineno not in seen_lines:
+                seen_lines.add(call_node.lineno)
+                yield restating_site(parsed_module, call_node, definition.qualname, definition.node.name, (label,))
+CpuStagedPretrainedLoadSiteFamily = site_family('CpuStagedPretrainedLoadSiteFamily', _cpu_staged_pretrained_load_site_family_sites)
 class CpuStagedPretrainedLoadDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = CpuStagedPretrainedLoadSiteFamily
     restated = RestatedFact(fact='This `.from_pretrained(...).to(device)` call omits `device_map=` and `low_cpu_mem_usage=True`, materializing multi-GB model weights on host CPU RAM before copying them to the accelerator (IMPL-13 / BOUND-2).', owner="Direct accelerator model loading belongs to `from_pretrained(..., low_cpu_mem_usage=True, device_map={'': str(device)})` (or the repo's shared model loader).", factoring="Pass `low_cpu_mem_usage=True, device_map={'': str(device)}` directly to `.from_pretrained(...)` and drop the trailing `.to(device)` call (or call the repo's shared direct-GPU loader).")
     finding_spec = restated.spec(PatternId.CPU_STAGED_PRETRAINED_LOAD, 'Pretrained model staged on CPU before `.to(device)`', "direct-device loading via `low_cpu_mem_usage=True, device_map={'': str(device)}`", 'HuggingFace model `from_pretrained(...).to(device)` call omitting `device_map` and `low_cpu_mem_usage`', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         return f"`{sites[0].symbol}` stages pretrained weights on host CPU ({_listed((detail for site in sites for detail in site.detail))}) without `device_map=` or `low_cpu_mem_usage=True` — load straight onto the target device with `low_cpu_mem_usage=True, device_map={{'': str(device)}}`."
-class StateDictCpuHashSiteFamily(RestatingSiteFamily):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or 'state_dict' not in parsed_module.source: return
-        for definition in scoped_definitions(parsed_module):
-            if definition.node.name.startswith('test_') or definition.node.name in _EXEMPT_STATE_DICT_HASH_OWNERS: continue
-            has_hash_builder = False
-            first_raw_loop: tuple[ast.For, str] | None = None
-            for root in definition.node.body:
-                for node in iter_ast_preorder(root):
-                    if isinstance(node, ast.Call) and (ExpressionReference.decoded(node.func).terminal_name or '') in _HASH_BUILDER_NAMES: has_hash_builder = True
-                    elif isinstance(node, ast.For) and first_raw_loop is None and '.state_dict()' in (iter_src := ast.unparse(node.iter)):
-                        terms = {ExpressionReference.decoded(n.func).terminal_name or '' for s in node.body for n in iter_ast_preorder(s) if isinstance(n, ast.Call)}
-                        if terms & _HASH_FEED_NAMES and not (terms & _ON_DEVICE_REDUCTION_ATTRS): first_raw_loop = (node, iter_src)
-            if has_hash_builder and first_raw_loop is not None:
-                yield cls.site(parsed_module, first_raw_loop[0], definition.qualname, definition.node.name, (first_raw_loop[1],))
+def _state_dict_cpu_hash_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or 'state_dict' not in parsed_module.source:
+        return
+    for definition in scoped_definitions(parsed_module):
+        if definition.node.name.startswith('test_') or definition.node.name in _EXEMPT_STATE_DICT_HASH_OWNERS:
+            continue
+        has_hash_builder = False
+        first_raw_loop: tuple[ast.For, str] | None = None
+        for root in definition.node.body:
+            for node in iter_ast_preorder(root):
+                if isinstance(node, ast.Call) and (ExpressionReference.decoded(node.func).terminal_name or '') in _HASH_BUILDER_NAMES:
+                    has_hash_builder = True
+                elif isinstance(node, ast.For) and first_raw_loop is None and ('.state_dict()' in (iter_src := ast.unparse(node.iter))):
+                    terms = {ExpressionReference.decoded(n.func).terminal_name or '' for s in node.body for n in iter_ast_preorder(s) if isinstance(n, ast.Call)}
+                    if terms & _HASH_FEED_NAMES and (not terms & _ON_DEVICE_REDUCTION_ATTRS):
+                        first_raw_loop = (node, iter_src)
+        if has_hash_builder and first_raw_loop is not None:
+            yield restating_site(parsed_module, first_raw_loop[0], definition.qualname, definition.node.name, (first_raw_loop[1],))
+StateDictCpuHashSiteFamily = site_family('StateDictCpuHashSiteFamily', _state_dict_cpu_hash_site_family_sites)
 class StateDictCpuHashDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = StateDictCpuHashSiteFamily
     restated = RestatedFact(fact='Iterating `model.state_dict()` to hash raw tensor bytes copies multi-GB model weights from CUDA to CPU on every run instead of indexing immutable weight files by content digest (IMPL-13 / BOUND-2).', owner='Model-weight cache identity belongs to a file-digest index over the checkpoint files (`FileDigestIndexCache`) or a batched on-device reduction.', factoring='Replace the `for ..., tensor in model.state_dict().items()` byte-hashing loop with `FileDigestIndexCache` over the checkpoint safetensors/weight files (or an on-device batched reduction).')
@@ -1020,8 +1104,36 @@ class RepeatedLeafMixinDetector(CompactClassRepositoryCandidateDetector[Repeated
         return self.prove_operation_for_finding(finding, context, operation, f'Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves inherit it once from their shared base.')
 _ENUM_BASE_LEAF_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag'})
 _ENUM_VALUE_ATTR_NAMES: frozenset[str] = frozenset({'value'})
-ShadowEnumLeafBinding = declare_record('ShadowEnumLeafBinding', [('leaf_symbol', 'str'), ('leaf_qualname', 'str'), ('leaf_file_path', 'str'), ('leaf_line', 'int'), ('enum_member_name', 'str')])
-ShadowEnumStrategySite = declare_record('ShadowEnumStrategySite', [('base_symbol', 'str'), ('base_qualname', 'str'), ('base_file_path', 'str'), ('base_line', 'int'), ('enum_symbol', 'str'), ('enum_qualname', 'str'), ('enum_file_path', 'str'), ('enum_line', 'int'), ('key_attribute', 'str'), ('leaf_bindings', 'tuple[ShadowEnumLeafBinding, ...]'), ('intermediate_symbols', 'tuple[str, ...]'), ('total_enum_members', 'int'), ('is_stateless', 'bool'), ('is_same_file', 'bool'), ('is_registration_authority', 'bool')], namespace={'deleted_class_count': property(lambda self: 1 + len(self.intermediate_symbols) + len(self.leaf_bindings)), 'touched_file_paths': lambda self: frozenset({self.base_file_path, self.enum_file_path, *(binding.leaf_file_path for binding in self.leaf_bindings)}), 'describe': lambda self: f"{('Stateless shadow-enum strategy' if self.is_stateless else 'Shadow-enum strategy')} `{self.base_qualname}` maps {len(self.leaf_bindings)}/{self.total_enum_members} concrete leaves 1:1 onto `{self.enum_qualname}` via `{self.key_attribute}`; {(f'fold its methods directly onto `{self.enum_qualname}` and delete the {self.deleted_class_count} shadow classes (`nra codemod collapse-shadow-enum-strategy`)' if self.is_stateless else f'fold stateless dispatch onto `{self.enum_qualname}` (moving mutable state to the owner) or remove the redundant `{self.enum_qualname}` key enum')}.", 'evidence': lambda self: (SourceLocation(self.base_file_path, self.base_line, self.base_qualname), SourceLocation(self.enum_file_path, self.enum_line, self.enum_qualname), *(SourceLocation(binding.leaf_file_path, binding.leaf_line, f'{binding.leaf_qualname}.{self.key_attribute}') for binding in self.leaf_bindings[:4])), 'metrics': lambda self: MappingMetrics(mapping_site_count=len(self.leaf_bindings), field_count=self.deleted_class_count, mapping_name=self.base_qualname, identity_field_names=(self.key_attribute,))})
+@dataclass(frozen=True)
+class ShadowEnumLeafBinding:
+    leaf_symbol: str
+    leaf_qualname: str
+    leaf_file_path: str
+    leaf_line: int
+    enum_member_name: str
+@dataclass(frozen=True)
+class ShadowEnumStrategySite:
+    base_symbol: str
+    base_qualname: str
+    base_file_path: str
+    base_line: int
+    enum_symbol: str
+    enum_qualname: str
+    enum_file_path: str
+    enum_line: int
+    key_attribute: str
+    leaf_bindings: tuple[ShadowEnumLeafBinding, ...]
+    intermediate_symbols: tuple[str, ...]
+    total_enum_members: int
+    is_stateless: bool
+    is_same_file: bool
+    is_registration_authority: bool
+    @property
+    def deleted_class_count(self): return 1 + len(self.intermediate_symbols) + len(self.leaf_bindings)
+    def touched_file_paths(self): return frozenset({self.base_file_path, self.enum_file_path, *(binding.leaf_file_path for binding in self.leaf_bindings)})
+    def describe(self): return f"{('Stateless shadow-enum strategy' if self.is_stateless else 'Shadow-enum strategy')} `{self.base_qualname}` maps {len(self.leaf_bindings)}/{self.total_enum_members} concrete leaves 1:1 onto `{self.enum_qualname}` via `{self.key_attribute}`; {(f'fold its methods directly onto `{self.enum_qualname}` and delete the {self.deleted_class_count} shadow classes (`nra codemod collapse-shadow-enum-strategy`)' if self.is_stateless else f'fold stateless dispatch onto `{self.enum_qualname}` (moving mutable state to the owner) or remove the redundant `{self.enum_qualname}` key enum')}."
+    def evidence(self): return (SourceLocation(self.base_file_path, self.base_line, self.base_qualname), SourceLocation(self.enum_file_path, self.enum_line, self.enum_qualname), *(SourceLocation(binding.leaf_file_path, binding.leaf_line, f'{binding.leaf_qualname}.{self.key_attribute}') for binding in self.leaf_bindings[:4]))
+    def metrics(self): return MappingMetrics(mapping_site_count=len(self.leaf_bindings), field_count=self.deleted_class_count, mapping_name=self.base_qualname, identity_field_names=(self.key_attribute,))
 def _enum_member_names(cls: CompactIndexedClass) -> frozenset[str] | None:
     return frozenset(direct_members) if len((direct_members := cls.direct_enum_member_names)) >= 2 else names if any((base.rsplit('.', 1)[-1] in _ENUM_BASE_LEAF_NAMES for base in cls.declared_base_names)) and len((names := frozenset((name for name, expr_text in cls.direct_assignment_expressions if expr_text is not None and (not name.startswith('_')))))) >= 2 else None
 def _enum_key_and_member(val: LexicalValueReference) -> tuple[str, str] | None:
@@ -1081,27 +1193,35 @@ def find_shadow_enum_strategies(class_index: CompactClassFamilyIndex) -> tuple[S
         by_exact.setdefault((leaf_set, site.key_attribute, site.enum_symbol), []).append(entry)
     deduped = [max(group, key=lambda item: (item[0].is_registration_authority, -item[2] if item[0].is_registration_authority else item[2], item[0].base_symbol)) for group in by_exact.values()]
     return tuple(sorted([site for site, leaf_set, _depth in deduped if not any((other_site is not site and other_site.key_attribute == site.key_attribute and (other_site.enum_symbol == site.enum_symbol) and (leaf_set < other_leaf_set) for other_site, other_leaf_set, _other_depth in deduped))], key=lambda site: (site.base_file_path, site.base_line, site.base_symbol)))
-ShadowEnumStrategyDetector = declare_member('ShadowEnumStrategyDetector', (CompactClassRepositoryCandidateDetector[ShadowEnumStrategySite],), detector_id='shadow_enum_strategy', finding_spec=finding_spec_template(PatternId.SHADOW_ENUM_STRATEGY, 'Shadow-enum strategy hierarchy mirrors an existing Enum 1:1 (IMPL-2)', "A strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum via a class-attribute key restates the Enum's nominal cases across N+1 classes and a lookup registry. Fold stateless methods directly onto the Enum and delete the shadow hierarchy (`nra codemod collapse-shadow-enum-strategy`).", 'behavior owned directly on the Enum with the shadow strategy hierarchy deleted', 'strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,)), finding_renderer=CandidateFindingRenderer(summary=lambda candidate: candidate.describe(), evidence=lambda candidate: candidate.evidence(), metrics=lambda candidate: candidate.metrics()), _candidates_from_compact_context=lambda self, context, config: find_shadow_enum_strategies(context.class_index), detect_focused_report_scope=lambda self, modules, config, includes_path: [] if not (in_scope_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))) else self._normalize_findings([self._finding_for_candidate(candidate) for candidate in tuple((site for site in find_shadow_enum_strategies(CompactClassFamilyIndex.from_modules(modules.modules)) if site.touched_file_paths() & in_scope_paths))], config))
+class ShadowEnumStrategyDetector(CompactClassRepositoryCandidateDetector[ShadowEnumStrategySite]):
+    detector_id = 'shadow_enum_strategy'
+    finding_spec = finding_spec_template(PatternId.SHADOW_ENUM_STRATEGY, 'Shadow-enum strategy hierarchy mirrors an existing Enum 1:1 (IMPL-2)', "A strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum via a class-attribute key restates the Enum's nominal cases across N+1 classes and a lookup registry. Fold stateless methods directly onto the Enum and delete the shadow hierarchy (`nra codemod collapse-shadow-enum-strategy`).", 'behavior owned directly on the Enum with the shadow strategy hierarchy deleted', 'strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,))
+    finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.describe(), evidence=lambda candidate: candidate.evidence(), metrics=lambda candidate: candidate.metrics())
+    def _candidates_from_compact_context(self, context, config): return find_shadow_enum_strategies(context.class_index)
+    def detect_focused_report_scope(self, modules, config, includes_path): return [] if not (in_scope_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))) else self._normalize_findings([self._finding_for_candidate(candidate) for candidate in tuple((site for site in find_shadow_enum_strategies(CompactClassFamilyIndex.from_modules(modules.modules)) if site.touched_file_paths() & in_scope_paths))], config)
 _NEUTRAL_BASES = frozenset({'object', 'ABC', 'Generic', 'Protocol'})
-class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = True
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        index = parsed_module.syntax_index
-        for cls_index, node in index.indexed_nodes_of_type(ast.ClassDef):
-            if not node.name.endswith('Mixin') or node.keywords or [base for base in base_names(node) if base not in _NEUTRAL_BASES] or any(FunctionDefinition.within(node.body)): continue
-            instance_fields: list[str] = []
-            has_assign = False
-            for _node in node.body:
-                match _node:
-                    case ast.Assign(): has_assign = True
-                    case ast.AnnAssign():
-                        if not (name := ExpressionReference.decoded(_node.target).identifier): continue
-                        if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar': instance_fields.append(name)
-            _body_probe_has_assign, _body_probe_instance_fields = (has_assign, instance_fields)
-            if _body_probe_has_assign or len(_body_probe_instance_fields) != 1: continue
-            cls_symbol = qualified(index.lexical_symbol(cls_index), node.name)
-            yield cls.site(parsed_module, node, cls_symbol, cls_symbol, (_body_probe_instance_fields[0],))
+def _single_field_marker_mixin_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    index = parsed_module.syntax_index
+    for cls_index, node in index.indexed_nodes_of_type(ast.ClassDef):
+        if not node.name.endswith('Mixin') or node.keywords or [base for base in base_names(node) if base not in _NEUTRAL_BASES] or any(ast_within(node.body, FunctionDefinition)):
+            continue
+        instance_fields: list[str] = []
+        has_assign = False
+        for _node in node.body:
+            match _node:
+                case ast.Assign():
+                    has_assign = True
+                case ast.AnnAssign():
+                    if not (name := ExpressionReference.decoded(_node.target).identifier):
+                        continue
+                    if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar':
+                        instance_fields.append(name)
+        _body_probe_has_assign, _body_probe_instance_fields = (has_assign, instance_fields)
+        if _body_probe_has_assign or len(_body_probe_instance_fields) != 1:
+            continue
+        cls_symbol = qualified(index.lexical_symbol(cls_index), node.name)
+        yield restating_site(parsed_module, node, cls_symbol, cls_symbol, (_body_probe_instance_fields[0],))
+SingleFieldMarkerMixinSiteFamily = site_family('SingleFieldMarkerMixinSiteFamily', _single_field_marker_mixin_site_family_sites, focused_report_local_only=True)
 class SingleFieldMarkerMixinDetector(SingleFamilyRestatedFactDetector, ClassTargetFindingRecipeSynthesizer):
     module_projection_family = SingleFieldMarkerMixinSiteFamily
     recipe_reason = 'Fold single-field marker mixin into its sole concrete owner.'

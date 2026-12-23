@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
@@ -22,7 +21,10 @@ class AssignmentReplacementOperationABC(SourceReprovedOperation, SourcePayloadOp
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         return (authority := self.source_authority(snapshot)).physical_edits(file_path=authority.file_path, replacements=(authority.replacement(self.selected_name, self.assignment_source),), rationale=self.rationale or f'Replace assignment {self.selected_name!r}.')
 
-ReplaceModuleAssignmentOperation = declare_record('ReplaceModuleAssignmentOperation', _bases=(AssignmentReplacementOperationABC,), kw_only=True, namespace={'selected_name': AliasProperty[str]('assignment_source.name'), 'source_authority': lambda self, snapshot: AssignmentReplacementSource(source=snapshot.sources_by_file_path[(path := self.required_source_path(snapshot, self.operation_key()))], node=snapshot.module_nodes_by_file_path[path], file_path=path)})
+@dataclass(frozen=True, kw_only=True)
+class ReplaceModuleAssignmentOperation(AssignmentReplacementOperationABC):
+    selected_name = AliasProperty[str]('assignment_source.name')
+    def source_authority(self, snapshot): return AssignmentReplacementSource(source=snapshot.sources_by_file_path[(path := self.required_source_path(snapshot, self.operation_key()))], node=snapshot.module_nodes_by_file_path[path], file_path=path)
 
 @dataclass(frozen=True, kw_only=True)
 class ReplaceScopeAssignmentOperation(AssignmentReplacementOperationABC):

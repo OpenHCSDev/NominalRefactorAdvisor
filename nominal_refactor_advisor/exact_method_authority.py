@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -34,7 +33,35 @@ class ClosedLeafMethodAuthorityViolation(AttributedStrEnum):
     _predicate: ClosedLeafMethodAuthorityPredicate
     explanation = AliasProperty('_explanation')
     def is_violated_by(self, proof: ClosedLeafMethodAuthorityProof) -> bool: return self._predicate(proof)
-ClosedLeafMethodAuthorityProof = declare_record('ClosedLeafMethodAuthorityProof', [('authority_symbol', 'str'), ('authority_simple_name', 'str'), ('participant_symbols', 'tuple[str, ...]'), ('common_direct_base_symbols', 'tuple[str, ...]'), ('common_declared_nominal_base_names', 'tuple[str, ...]'), ('authority_direct_child_symbols', 'tuple[str, ...]'), ('non_leaf_participant_symbols', 'tuple[str, ...]'), ('incompletely_resolved_symbols', 'tuple[str, ...]'), ('method_ownership_sensitive_symbols', 'tuple[str, ...]'), ('authority_lineage_member_names', 'tuple[str, ...]'), ('competing_ancestor_member_names', 'tuple[str, ...]'), ('promoted_method_names', 'tuple[str, ...]'), ('receiver_member_names', 'tuple[str, ...]')], namespace={'participant_symbol_set': cached_property(lambda self: frozenset(self.participant_symbols)), 'promoted_method_name_set': cached_property(lambda self: frozenset(self.promoted_method_names)), 'authority_lineage_member_name_set': cached_property(lambda self: frozenset(self.authority_lineage_member_names)), 'common_declared_nominal_base_simple_names': cached_property(lambda self: frozenset((name.rsplit('.', 1)[-1] for name in self.common_declared_nominal_base_names))), 'violations': cached_property(lambda self: tuple((violation for violation in ClosedLeafMethodAuthorityViolation if violation.is_violated_by(self)))), 'is_proven': property(lambda self: not self.violations), 'rejection_reason': property(lambda self: '; '.join((violation.explanation for violation in self.violations)))})
+@dataclass(frozen=True)
+class ClosedLeafMethodAuthorityProof:
+    authority_symbol: str
+    authority_simple_name: str
+    participant_symbols: tuple[str, ...]
+    common_direct_base_symbols: tuple[str, ...]
+    common_declared_nominal_base_names: tuple[str, ...]
+    authority_direct_child_symbols: tuple[str, ...]
+    non_leaf_participant_symbols: tuple[str, ...]
+    incompletely_resolved_symbols: tuple[str, ...]
+    method_ownership_sensitive_symbols: tuple[str, ...]
+    authority_lineage_member_names: tuple[str, ...]
+    competing_ancestor_member_names: tuple[str, ...]
+    promoted_method_names: tuple[str, ...]
+    receiver_member_names: tuple[str, ...]
+    @cached_property
+    def participant_symbol_set(self): return frozenset(self.participant_symbols)
+    @cached_property
+    def promoted_method_name_set(self): return frozenset(self.promoted_method_names)
+    @cached_property
+    def authority_lineage_member_name_set(self): return frozenset(self.authority_lineage_member_names)
+    @cached_property
+    def common_declared_nominal_base_simple_names(self): return frozenset((name.rsplit('.', 1)[-1] for name in self.common_declared_nominal_base_names))
+    @cached_property
+    def violations(self): return tuple((violation for violation in ClosedLeafMethodAuthorityViolation if violation.is_violated_by(self)))
+    @property
+    def is_proven(self): return not self.violations
+    @property
+    def rejection_reason(self): return '; '.join((violation.explanation for violation in self.violations))
 
 @dataclass(frozen=True)
 class CompactExactMethodOrbit:
@@ -76,8 +103,21 @@ class ExactMethodOrbitComponent:
     def statement_count(self) -> int: return sum((orbit.methods[0].statement_count for orbit in self.orbits))
     @property
     def method_line_count(self) -> int: return sum((orbit.methods[0].line_count for orbit in self.orbits))
-ExactMethodRoleComponent = declare_record('ExactMethodRoleComponent', _bases=(ExactMethodOrbitComponent,), namespace={'line': property(lambda self: min(self.line_numbers)), 'compression_certificate': cached_property(lambda self: ExactMethodRoleCompressionProfile(class_count=len(self.participant_class_names), method_line_count=self.method_line_count).compression_certificate), 'evidence_locations': cached_property(lambda self: tuple((SourceLocation(self.file_path, line, method_symbol) for line, method_symbol in zip(self.line_numbers, self.method_symbols, strict=True))))})
-ExactMirroredLeafRoleComponent = declare_record('ExactMirroredLeafRoleComponent', [('role_name', 'str'), ('classes', 'tuple[CompactIndexedClass, ...]'), ('method_orbits', 'tuple[CompactExactMethodOrbit, ...]')], namespace={'authority_name': property(lambda self: CLASS_NAME_ALGEBRA.pascal_identifier(self.role_name))})
+@dataclass(frozen=True)
+class ExactMethodRoleComponent(ExactMethodOrbitComponent):
+    @property
+    def line(self): return min(self.line_numbers)
+    @cached_property
+    def compression_certificate(self): return ExactMethodRoleCompressionProfile(class_count=len(self.participant_class_names), method_line_count=self.method_line_count).compression_certificate
+    @cached_property
+    def evidence_locations(self): return tuple((SourceLocation(self.file_path, line, method_symbol) for line, method_symbol in zip(self.line_numbers, self.method_symbols, strict=True)))
+@dataclass(frozen=True)
+class ExactMirroredLeafRoleComponent:
+    role_name: str
+    classes: tuple[CompactIndexedClass, ...]
+    method_orbits: tuple[CompactExactMethodOrbit, ...]
+    @property
+    def authority_name(self): return CLASS_NAME_ALGEBRA.pascal_identifier(self.role_name)
 
 @dataclass(frozen=True)
 class ParallelMirroredLeafFamilyComponent:
@@ -97,7 +137,17 @@ class ParallelMirroredLeafFamilyComponent:
     def leaf_classes(self) -> tuple[CompactIndexedClass, ...]: return tuple((indexed_class for role in self.roles for indexed_class in role.classes))
     @cached_property
     def evidence_locations(self) -> tuple[SourceLocation, ...]: return tuple((SourceLocation(root.file_path, root.line, root.symbol) for root in self.roots)) + tuple((SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.symbol) for indexed_class in self.leaf_classes))
-ExactLeafMethodAncestorPromotionComponent = declare_record('ExactLeafMethodAncestorPromotionComponent', [('authority', 'CompactIndexedClass'), ('proof', 'ClosedLeafMethodAuthorityProof')], _bases=(ExactMethodOrbitComponent,), namespace={'line': AliasProperty[int]('authority.line'), 'authority_symbol': AliasProperty[str]('authority.symbol'), 'authority_name': AliasProperty[str]('authority.qualname'), 'compression_certificate': cached_property(lambda self: ExistingAuthorityMethodPromotionCompressionProfile(class_count=len(self.participant_class_symbols), method_line_count=self.method_line_count).compression_certificate), 'evidence_locations': cached_property(lambda self: (SourceLocation(self.file_path, self.authority.line, self.authority_symbol), *(SourceLocation(self.file_path, line, method_symbol) for line, method_symbol in zip(self.line_numbers, self.method_symbols, strict=True))))})
+@dataclass(frozen=True)
+class ExactLeafMethodAncestorPromotionComponent(ExactMethodOrbitComponent):
+    authority: CompactIndexedClass
+    proof: ClosedLeafMethodAuthorityProof
+    line = AliasProperty[int]('authority.line')
+    authority_symbol = AliasProperty[str]('authority.symbol')
+    authority_name = AliasProperty[str]('authority.qualname')
+    @cached_property
+    def compression_certificate(self): return ExistingAuthorityMethodPromotionCompressionProfile(class_count=len(self.participant_class_symbols), method_line_count=self.method_line_count).compression_certificate
+    @cached_property
+    def evidence_locations(self): return (SourceLocation(self.file_path, self.authority.line, self.authority_symbol), *(SourceLocation(self.file_path, line, method_symbol) for line, method_symbol in zip(self.line_numbers, self.method_symbols, strict=True)))
 
 @dataclass(frozen=True)
 class ExactLeafMethodAncestorPromotionComponentBuilder:

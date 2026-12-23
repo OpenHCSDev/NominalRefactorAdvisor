@@ -1,4 +1,8 @@
 from __future__ import annotations
+from nominal_refactor_advisor.restated_fact_observations import site_family, restating_site
+from nominal_refactor_advisor.ast_tools import collected_family
+from nominal_refactor_advisor.ast_tools import _site_items_have_sites
+from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge
 import ast
 import math
 from collections import Counter, defaultdict
@@ -8,9 +12,8 @@ from functools import cached_property
 from nominal_refactor_advisor.ast_annotation_types import _dotted_name, _extract_imports, _parse_annotation_expr
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, match_guards, match_patterns, optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, PresenceSiteModuleFamilyMixin, ScanCache, suspend_cyclic_gc, walk_function_body_nodes
-from nominal_refactor_advisor.class_families.declarative import declare_record
-from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ScanCache, suspend_cyclic_gc, walk_function_body_nodes
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, InstalledDeclaredIdentityFamily
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
@@ -22,11 +25,10 @@ from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, C
 from nominal_refactor_advisor.detectors._class_overlap import FocusedClassOverlapDetectorBase, _focused_header_overlap_state, _hydrate_overlap_verdicts
 from nominal_refactor_advisor.detectors._hidden_imports import CompactHiddenImportCandidateDetector
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan, HiddenImportModuleFamily
 from nominal_refactor_advisor.models import DeclaredBasePickMetrics, FindingMetrics, HiddenImportCycleMetrics, ImpactDelta, RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.product_factorization import ProductFactorizationCandidate, focused_product_factorization_seed_symbols, product_factorization_candidates
@@ -39,7 +41,7 @@ from nominal_refactor_advisor.refactors.product_mixins import plan_from_bundles
 from nominal_refactor_advisor.refactors.type_only_readers import ContractBaseCandidate, DeclareContractBaseOperation
 from nominal_refactor_advisor.relocation_escape_observations import FunctionNode, qualified, statements_after_docstring
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.role_suffixes import AstNodeVisitorDispatch
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_match import is_ast
@@ -195,8 +197,27 @@ def _literals(test: ast.expr) -> tuple[ast.expr, tuple[str, ...], bool] | None:
             if (values := tuple((e.value for e in elements if isinstance(e, ast.Constant) and isinstance(e.value, str)))) and len(values) == len(elements): return (left, values, isinstance(op, ast.NotIn))
         case ast.Call(func=ast.Attribute(value=subject, attr='startswith'), args=[ast.Constant(value=str() as prefix)]): return (subject, (prefix + '*',), False)
     return None
-StringKeySite = declare_record('StringKeySite', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('key', 'str'), ('subject', 'str'), ('arms', 'tuple[tuple[str, str], ...]'), ('default', 'str'), ('boundary', 'bool')], _bases=(LinenoSymbolObservationMixin,), namespace={'closed': property(lambda self: self.default == REFUSES), 'location': property(lambda self: SourceLocation(self.file_path, self.lineno, self.symbol)), 'literals': property(lambda self: frozenset((literal for literal, _branch in self.arms))), 'branch': lambda self, literal: dict(self.arms).get(literal, self.default)})
-StringKeySiteModule = declare_record('StringKeySiteModule', [('module_name', 'str'), ('sites', 'tuple[StringKeySite, ...]')])
+@dataclass(frozen=True)
+class StringKeySite(LinenoSymbolObservationMixin):
+    file_path: str
+    lineno: int
+    symbol: str
+    key: str
+    subject: str
+    arms: tuple[tuple[str, str], ...]
+    default: str
+    boundary: bool
+    @property
+    def closed(self): return self.default == REFUSES
+    @property
+    def location(self): return SourceLocation(self.file_path, self.lineno, self.symbol)
+    @property
+    def literals(self): return frozenset((literal for literal, _branch in self.arms))
+    def branch(self, literal): return dict(self.arms).get(literal, self.default)
+@dataclass(frozen=True)
+class StringKeySiteModule:
+    module_name: str
+    sites: tuple[StringKeySite, ...]
 def _iter_module_functions(stmts: list[ast.stmt]) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
     stack: list[list[ast.stmt]] = [stmts]
     while stack:
@@ -215,108 +236,118 @@ def _iter_module_functions(stmts: list[ast.stmt]) -> Iterator[ast.FunctionDef | 
                 if stmt.orelse: stack.append(stmt.orelse)
                 if stmt.finalbody: stack.append(stmt.finalbody)
             elif isinstance(stmt, ast.Match): stack.extend((case.body for case in stmt.cases))
-class StringKeySiteFamily(PresenceSiteModuleFamilyMixin, ShapeFamily[StringKeySiteModule]):
-    item_type = StringKeySiteModule
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[StringKeySiteModule]: return [StringKeySiteModule(parsed_module.module_name, tuple(cls.sites(parsed_module)))]
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[StringKeySite]:
-        ast_ctx = _StdlibAstModuleContext(parsed_module)
-        for function in _iter_module_functions(parsed_module.module.body):
-            decoder = function.name in DECODER_NAMES
-            nested: set[int] = set()
-            init_vars, init_seqs = ast_ctx.initial_scope(function)
-            for node, ast_vars in cls._walk_statements(function.body, ast_ctx, init_vars, init_seqs):
-                if isinstance(node, ast.If) and id(node) not in nested: site = cls.chain(parsed_module, function, node, nested, decoder, ast_ctx, ast_vars)
-                elif isinstance(node, ast.Match): site = cls.matched(parsed_module, function, node, decoder, ast_ctx, ast_vars)
-                else: continue
-                if site is not None: yield site
-    @classmethod
-    def _walk_statements(cls, body: list[ast.stmt], ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str], ast_seqs: frozenset[str]) -> Iterator[tuple[ast.stmt, frozenset[str]]]:
-        cur_vars = ast_vars
-        cur_seqs = ast_seqs
-        for stmt in body:
-            match stmt:
-                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): continue
-                case ast.AnnAssign(target=ast.Name(id=name), annotation=ann):
-                    if ast_ctx.imports_ast:
-                        if ast_ctx.is_ast_class_expr(ann): cur_vars = cur_vars | {name}
-                        elif ast_ctx.is_ast_sequence_annotation(ann): cur_seqs = cur_seqs | {name}
-                case ast.Assign(targets=[ast.Name(id=name)], value=value):
-                    if ast_ctx.imports_ast:
-                        if ast_ctx.expr_is_ast_node(value, cur_vars): cur_vars = cur_vars | {name}
-                        elif ast_ctx.expr_is_ast_sequence(value, cur_vars, cur_seqs): cur_seqs = cur_seqs | {name}
-                case ast.If(test=test, body=if_body, orelse=orelse):
-                    yield (stmt, cur_vars)
-                    narrowed = cur_vars | ast_ctx.narrowed_ast_vars(test) if ast_ctx.imports_ast else cur_vars
-                    yield from cls._walk_statements(if_body, ast_ctx, narrowed, cur_seqs)
-                    yield from cls._walk_statements(orelse, ast_ctx, cur_vars, cur_seqs)
-                case ast.For(target=target, iter=iter_expr, body=loop_body, orelse=orelse) | ast.AsyncFor(target=target, iter=iter_expr, body=loop_body, orelse=orelse):
-                    loop_vars = cur_vars
-                    if ast_ctx.imports_ast and ast_ctx.expr_is_ast_sequence(iter_expr, cur_vars, cur_seqs):
-                        match target:
-                            case ast.Name(id=loop_name): loop_vars = cur_vars | {loop_name}
-                    yield from cls._walk_statements(loop_body, ast_ctx, loop_vars, cur_seqs)
-                    yield from cls._walk_statements(orelse, ast_ctx, cur_vars, cur_seqs)
-                case ast.While(body=loop_body, orelse=orelse):
-                    yield from cls._walk_statements(loop_body, ast_ctx, cur_vars, cur_seqs)
-                    yield from cls._walk_statements(orelse, ast_ctx, cur_vars, cur_seqs)
-                case ast.With(body=with_body) | ast.AsyncWith(body=with_body): yield from cls._walk_statements(with_body, ast_ctx, cur_vars, cur_seqs)
-                case ast.Try(body=try_body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=try_body, handlers=handlers, orelse=orelse, finalbody=finalbody):
-                    yield from cls._walk_statements(try_body, ast_ctx, cur_vars, cur_seqs)
-                    for handler in handlers: yield from cls._walk_statements(handler.body, ast_ctx, cur_vars, cur_seqs)
-                    yield from cls._walk_statements(orelse, ast_ctx, cur_vars, cur_seqs)
-                    yield from cls._walk_statements(finalbody, ast_ctx, cur_vars, cur_seqs)
-                case ast.Match(subject=subject, cases=cases):
-                    yield (stmt, cur_vars)
-                    for case in cases:
-                        case_vars = cur_vars | ast_ctx.match_case_ast_vars(subject, case.pattern) if ast_ctx.imports_ast else cur_vars
-                        yield from cls._walk_statements(case.body, ast_ctx, case_vars, cur_seqs)
-    @staticmethod
-    def _site(parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.stmt, subject: ast.expr, arms: list[tuple[str, list[ast.stmt]]], default: list[ast.stmt] | None, decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
-        return None if not arms or not _key(subject) or ast_ctx.is_ast_attribute_subject(subject, ast_vars) else StringKeySite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{parsed_module.module_name}.{function.name}', key=_key(subject), subject=ast.unparse(subject), arms=tuple(sorted(((literal, _behaviour(body)) for literal, body in arms))), default=FALLS_THROUGH if default is None else REFUSES if len(default) == 1 and isinstance(default[0], ast.Raise) else _behaviour(default), boundary=decoder or _raw_read(subject) or all((_builds_a_class(body) for _literal, body in arms)))
-    @classmethod
-    def chain(cls, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.If, nested: set[int], decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
-        arms: list[tuple[str, list[ast.stmt]]] = []
-        subject_text: str | None = None
-        subject: ast.expr | None = None
-        current: ast.If | None = node
-        default: list[ast.stmt] | None = None
-        while current is not None:
-            if (found := _literals(current.test)) is None or (found[2] and arms):
-                default = [current]
-                break
-            tested, literals, negated = found
-            if subject_text is None: subject_text, subject = (ast.unparse(tested), tested)
-            elif ast.unparse(tested) != subject_text:
-                default = [current]
-                break
-            if negated:
-                arms.extend(((literal, current.orelse) for literal in literals))
-                default = current.body
-                break
-            arms.extend(((literal, current.body) for literal in literals))
-            nested.add(id(current))
-            match current.orelse:
-                case [ast.If() as following]: current = following
-                case []: current = None
-                case orelse: default, current = (orelse, None)
-        return None if subject is None else cls._site(parsed_module, function, node, subject, arms, default, decoder, ast_ctx, ast_vars)
-    @classmethod
-    def matched(cls, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.Match, decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
-        arms: list[tuple[str, list[ast.stmt]]] = []
-        default: list[ast.stmt] | None = None
-        for case in node.cases:
-            if (literals := cls.pattern_literals(case.pattern)): arms.extend(((literal, case.body) for literal in literals))
-            elif isinstance(case.pattern, ast.MatchAs) and (not match_patterns(case.pattern)) and (not match_guards(case)): default = case.body
-        return cls._site(parsed_module, function, node, node.subject, arms, default, decoder, ast_ctx, ast_vars)
-    @staticmethod
-    def pattern_literals(pattern: ast.pattern) -> tuple[str, ...]:
-        match pattern:
-            case ast.MatchValue(value=ast.Constant(value=str() as literal)): return (literal,)
-            case ast.MatchOr(patterns=patterns):
-                return found if len((found := tuple((p.value.value for p in patterns if isinstance(p, ast.MatchValue) and isinstance(p.value, ast.Constant) and isinstance(p.value.value, str))))) == len(patterns) else ()
-        return ()
+def _string_key_site_family_collect(parsed_module: ParsedModule) -> list[StringKeySiteModule]:
+    return [StringKeySiteModule(parsed_module.module_name, tuple(_string_key_site_family_sites(parsed_module)))]
+def _string_key_site_family_sites(parsed_module: ParsedModule) -> Iterator[StringKeySite]:
+    ast_ctx = _StdlibAstModuleContext(parsed_module)
+    for function in _iter_module_functions(parsed_module.module.body):
+        decoder = function.name in DECODER_NAMES
+        nested: set[int] = set()
+        init_vars, init_seqs = ast_ctx.initial_scope(function)
+        for node, ast_vars in _string_key_site_family__walk_statements(function.body, ast_ctx, init_vars, init_seqs):
+            if isinstance(node, ast.If) and id(node) not in nested:
+                site = _string_key_site_family_chain(parsed_module, function, node, nested, decoder, ast_ctx, ast_vars)
+            elif isinstance(node, ast.Match):
+                site = _string_key_site_family_matched(parsed_module, function, node, decoder, ast_ctx, ast_vars)
+            else:
+                continue
+            if site is not None:
+                yield site
+def _string_key_site_family__walk_statements(body: list[ast.stmt], ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str], ast_seqs: frozenset[str]) -> Iterator[tuple[ast.stmt, frozenset[str]]]:
+    cur_vars = ast_vars
+    cur_seqs = ast_seqs
+    for stmt in body:
+        match stmt:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                continue
+            case ast.AnnAssign(target=ast.Name(id=name), annotation=ann):
+                if ast_ctx.imports_ast:
+                    if ast_ctx.is_ast_class_expr(ann):
+                        cur_vars = cur_vars | {name}
+                    elif ast_ctx.is_ast_sequence_annotation(ann):
+                        cur_seqs = cur_seqs | {name}
+            case ast.Assign(targets=[ast.Name(id=name)], value=value):
+                if ast_ctx.imports_ast:
+                    if ast_ctx.expr_is_ast_node(value, cur_vars):
+                        cur_vars = cur_vars | {name}
+                    elif ast_ctx.expr_is_ast_sequence(value, cur_vars, cur_seqs):
+                        cur_seqs = cur_seqs | {name}
+            case ast.If(test=test, body=if_body, orelse=orelse):
+                yield (stmt, cur_vars)
+                yield from _string_key_site_family__walk_statements(if_body, ast_ctx, cur_vars | ast_ctx.narrowed_ast_vars(test) if ast_ctx.imports_ast else cur_vars, cur_seqs)
+                yield from _string_key_site_family__walk_statements(orelse, ast_ctx, cur_vars, cur_seqs)
+            case ast.For(target=target, iter=iter_expr, body=loop_body, orelse=orelse) | ast.AsyncFor(target=target, iter=iter_expr, body=loop_body, orelse=orelse):
+                loop_vars = cur_vars
+                if ast_ctx.imports_ast and ast_ctx.expr_is_ast_sequence(iter_expr, cur_vars, cur_seqs):
+                    match target:
+                        case ast.Name(id=loop_name):
+                            loop_vars = cur_vars | {loop_name}
+                yield from _string_key_site_family__walk_statements(loop_body, ast_ctx, loop_vars, cur_seqs)
+                yield from _string_key_site_family__walk_statements(orelse, ast_ctx, cur_vars, cur_seqs)
+            case ast.While(body=loop_body, orelse=orelse):
+                yield from _string_key_site_family__walk_statements(loop_body, ast_ctx, cur_vars, cur_seqs)
+                yield from _string_key_site_family__walk_statements(orelse, ast_ctx, cur_vars, cur_seqs)
+            case ast.With(body=with_body) | ast.AsyncWith(body=with_body):
+                yield from _string_key_site_family__walk_statements(with_body, ast_ctx, cur_vars, cur_seqs)
+            case ast.Try(body=try_body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=try_body, handlers=handlers, orelse=orelse, finalbody=finalbody):
+                yield from _string_key_site_family__walk_statements(try_body, ast_ctx, cur_vars, cur_seqs)
+                for handler in handlers:
+                    yield from _string_key_site_family__walk_statements(handler.body, ast_ctx, cur_vars, cur_seqs)
+                yield from _string_key_site_family__walk_statements(orelse, ast_ctx, cur_vars, cur_seqs)
+                yield from _string_key_site_family__walk_statements(finalbody, ast_ctx, cur_vars, cur_seqs)
+            case ast.Match(subject=subject, cases=cases):
+                yield (stmt, cur_vars)
+                for case in cases:
+                    yield from _string_key_site_family__walk_statements(case.body, ast_ctx, cur_vars | ast_ctx.match_case_ast_vars(subject, case.pattern) if ast_ctx.imports_ast else cur_vars, cur_seqs)
+def _string_key_site_family__site(parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.stmt, subject: ast.expr, arms: list[tuple[str, list[ast.stmt]]], default: list[ast.stmt] | None, decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
+    return None if not arms or not _key(subject) or ast_ctx.is_ast_attribute_subject(subject, ast_vars) else StringKeySite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{parsed_module.module_name}.{function.name}', key=_key(subject), subject=ast.unparse(subject), arms=tuple(sorted(((literal, _behaviour(body)) for literal, body in arms))), default=FALLS_THROUGH if default is None else REFUSES if len(default) == 1 and isinstance(default[0], ast.Raise) else _behaviour(default), boundary=decoder or _raw_read(subject) or all((_builds_a_class(body) for _literal, body in arms)))
+def _string_key_site_family_chain(parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.If, nested: set[int], decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
+    arms: list[tuple[str, list[ast.stmt]]] = []
+    subject_text: str | None = None
+    subject: ast.expr | None = None
+    current: ast.If | None = node
+    default: list[ast.stmt] | None = None
+    while current is not None:
+        if (found := _literals(current.test)) is None or (found[2] and arms):
+            default = [current]
+            break
+        tested, literals, negated = found
+        if subject_text is None:
+            subject_text, subject = (ast.unparse(tested), tested)
+        elif ast.unparse(tested) != subject_text:
+            default = [current]
+            break
+        if negated:
+            arms.extend(((literal, current.orelse) for literal in literals))
+            default = current.body
+            break
+        arms.extend(((literal, current.body) for literal in literals))
+        nested.add(id(current))
+        match current.orelse:
+            case [ast.If() as following]:
+                current = following
+            case []:
+                current = None
+            case orelse:
+                default, current = (orelse, None)
+    return None if subject is None else _string_key_site_family__site(parsed_module, function, node, subject, arms, default, decoder, ast_ctx, ast_vars)
+def _string_key_site_family_matched(parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.Match, decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
+    arms: list[tuple[str, list[ast.stmt]]] = []
+    default: list[ast.stmt] | None = None
+    for case in node.cases:
+        if (literals := _string_key_site_family_pattern_literals(case.pattern)):
+            arms.extend(((literal, case.body) for literal in literals))
+        elif isinstance(case.pattern, ast.MatchAs) and (not match_patterns(case.pattern)) and (not match_guards(case)):
+            default = case.body
+    return _string_key_site_family__site(parsed_module, function, node, node.subject, arms, default, decoder, ast_ctx, ast_vars)
+def _string_key_site_family_pattern_literals(pattern: ast.pattern) -> tuple[str, ...]:
+    match pattern:
+        case ast.MatchValue(value=ast.Constant(value=str() as literal)):
+            return (literal,)
+        case ast.MatchOr(patterns=patterns):
+            return found if len((found := tuple((p.value.value for p in patterns if isinstance(p, ast.MatchValue) and isinstance(p.value, ast.Constant) and isinstance(p.value.value, str))))) == len(patterns) else ()
+    return ()
+StringKeySiteFamily = collected_family('StringKeySiteFamily', _string_key_site_family_collect, item_type=StringKeySiteModule, report_presence_predicate=_site_items_have_sites)
 @dataclass(frozen=True)
 class StringFamily:
     key: str
@@ -428,24 +459,27 @@ def _shallow_borrowed_with_collector(_roots, param_names: frozenset[str]):
             case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)
     return (entered, rebound_names)
-class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if 'with ' not in parsed_module.source: return
-        for definition in scoped_definitions(parsed_module):
-            node = definition.node
-            decorators = frozenset() if not node.decorator_list else frozenset((ast.unparse(decorator).split('(', 1)[0].rsplit('.', 1)[-1] for decorator in node.decorator_list))
-            if node.name.startswith('test_') or decorators & _CM_DECORATOR_NAMES: continue
-            has_receiver = is_ast(definition.owner, ast.ClassDef) and 'staticmethod' not in decorators
-            eligible: dict[str, str] = {arg.arg: ann_leaf for pos, arg in enumerate((*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)) if not (pos == 0 and has_receiver or arg.arg in _REUSABLE_CONTEXT_NAMES) if (ann_leaf := next((ast.unparse(annotation).split('[', 1)[0].rsplit('.', 1)[-1] for annotation in declared_annotations(arg)), '')) not in _REUSABLE_CONTEXT_ANNOTATIONS}
-            if not eligible: continue
-            _collector_entered, _collector_rebound_names = _shallow_borrowed_with_collector(node.body, frozenset(eligible))
-            fn_symbol = definition.qualname
-            seen_names: set[str] = set()
-            for with_node, param_name in _collector_entered:
-                if param_name in _collector_rebound_names or param_name in seen_names: continue
-                seen_names.add(param_name)
-                yield cls.site(parsed_module, with_node, fn_symbol, f'{fn_symbol}:{param_name}', (param_name, eligible[param_name]))
+def _borrowed_context_manager_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if 'with ' not in parsed_module.source:
+        return
+    for definition in scoped_definitions(parsed_module):
+        node = definition.node
+        decorators = frozenset() if not node.decorator_list else frozenset((ast.unparse(decorator).split('(', 1)[0].rsplit('.', 1)[-1] for decorator in node.decorator_list))
+        if node.name.startswith('test_') or decorators & _CM_DECORATOR_NAMES:
+            continue
+        has_receiver = is_ast(definition.owner, ast.ClassDef) and 'staticmethod' not in decorators
+        eligible: dict[str, str] = {arg.arg: ann_leaf for pos, arg in enumerate((*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)) if not (pos == 0 and has_receiver or arg.arg in _REUSABLE_CONTEXT_NAMES) if (ann_leaf := next((ast.unparse(annotation).split('[', 1)[0].rsplit('.', 1)[-1] for annotation in declared_annotations(arg)), '')) not in _REUSABLE_CONTEXT_ANNOTATIONS}
+        if not eligible:
+            continue
+        _collector_entered, _collector_rebound_names = _shallow_borrowed_with_collector(node.body, frozenset(eligible))
+        fn_symbol = definition.qualname
+        seen_names: set[str] = set()
+        for with_node, param_name in _collector_entered:
+            if param_name in _collector_rebound_names or param_name in seen_names:
+                continue
+            seen_names.add(param_name)
+            yield restating_site(parsed_module, with_node, fn_symbol, f'{fn_symbol}:{param_name}', (param_name, eligible[param_name]))
+BorrowedContextManagerSiteFamily = site_family('BorrowedContextManagerSiteFamily', _borrowed_context_manager_site_family_sites)
 class BorrowedContextManagerEntryDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = BorrowedContextManagerSiteFamily
     restated = RestatedFact(fact="The function enters `with <param>:` (or `async with <param>:`) on a parameter it did not construct, invoking `__exit__` on return and silently closing or tearing down the caller's open handle.", owner="The owner of a context manager's lifecycle is the scope that constructs it (or an explicit sub-context factory like `param.reading()` / `param.transaction()`), never a callee borrowing an already-open handle.", factoring='Remove the borrowed `with <param>:` wrapper and use the already-open parameter directly (letting the constructing caller own `with`), or acquire a dedicated scoped handle via a method on the parameter.')
@@ -476,26 +510,27 @@ def _noop_stmt_probe(node: ast.AST, param_names: frozenset[str]):
             return True if not (returned := optional_values(node)) else _noop_expr_probe(returned[0], param_names)
         case _: return False
 def _is_noop_stub_method(method: FunctionNode, param_names: frozenset[str]) -> bool: return True if not (body := [stmt for stmt in statements_after_docstring(method.body) if not is_ast(stmt, ast.Delete)]) else False if len(body) != 1 else _noop_stmt_probe(body[0], param_names)
-class DispatchTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = True
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if not (classes := tuple((index := parsed_module.syntax_index).indexed_nodes_of_type(ast.ClassDef))): return
-        noop_method_names: set[str] = {stmt.name for _cls_index, class_node in classes for stmt in FunctionDefinition.within(class_node.body) if _is_trampoline_method_name(stmt.name) and _is_noop_stub_method(stmt, frozenset(_non_receiver_param_names(stmt)))}
-        for cls_index, class_node in classes:
-            cls_symbol = qualified(index.lexical_symbol(cls_index), class_node.name)
-            for stmt in FunctionDefinition.within(class_node.body):
-                if (name := stmt.name).startswith('__') and name.endswith('__'): continue
-                param_names = _non_receiver_param_names(stmt)
-                if name.startswith('handle_handle_'):
-                    yield cls.site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('double-prefixed', str(len(param_names)), ''))
-                    continue
-                if not _is_trampoline_method_name(name) or len(param_names) < _MIN_TRAMPOLINE_PARAMS: continue
-                if (suspicious := tuple((param for param in param_names if (True if param.startswith('_') and param != '_' else len(param) >= 2 and param[0].isupper() and any((ch.islower() for ch in param)))))):
-                    yield cls.site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('class-or-helper-bag', str(len(param_names)), ', '.join(suspicious[:6])))
-                    continue
-                if name in noop_method_names and (not _is_noop_stub_method(stmt, frozenset(param_names))):
-                    yield cls.site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('noop-base-scope-dump', str(len(param_names)), ', '.join(param_names[:6])))
+def _dispatch_trampoline_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if not (classes := tuple((index := parsed_module.syntax_index).indexed_nodes_of_type(ast.ClassDef))):
+        return
+    noop_method_names: set[str] = {stmt.name for _cls_index, class_node in classes for stmt in ast_within(class_node.body, FunctionDefinition) if _is_trampoline_method_name(stmt.name) and _is_noop_stub_method(stmt, frozenset(_non_receiver_param_names(stmt)))}
+    for cls_index, class_node in classes:
+        cls_symbol = qualified(index.lexical_symbol(cls_index), class_node.name)
+        for stmt in ast_within(class_node.body, FunctionDefinition):
+            if (name := stmt.name).startswith('__') and name.endswith('__'):
+                continue
+            param_names = _non_receiver_param_names(stmt)
+            if name.startswith('handle_handle_'):
+                yield restating_site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('double-prefixed', str(len(param_names)), ''))
+                continue
+            if not _is_trampoline_method_name(name) or len(param_names) < _MIN_TRAMPOLINE_PARAMS:
+                continue
+            if (suspicious := tuple((param for param in param_names if (True if param.startswith('_') and param != '_' else len(param) >= 2 and param[0].isupper() and any((ch.islower() for ch in param)))))):
+                yield restating_site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('class-or-helper-bag', str(len(param_names)), ', '.join(suspicious[:6])))
+                continue
+            if name in noop_method_names and (not _is_noop_stub_method(stmt, frozenset(param_names))):
+                yield restating_site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('noop-base-scope-dump', str(len(param_names)), ', '.join(param_names[:6])))
+DispatchTrampolineSiteFamily = site_family('DispatchTrampolineSiteFamily', _dispatch_trampoline_site_family_sites, focused_report_local_only=True)
 class DispatchTrampolineMethodDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = DispatchTrampolineSiteFamily
     restated = RestatedFact(fact='The dispatch hook relocates an entire caller block by shoveling caller locals, class objects, or private helper functions into its parameter list (or stacking `handle_handle_*` prefixes) instead of declaring a cohesive method on the family owner.', owner="The owner is the class family or the consumer's real domain record: each subclass should supply only its own missing domain data or focused behavior without capturing the caller's environment.", factoring='Delete the trampoline hook; return or compute only the family-owned domain value (or pass a single typed context object if multiple collaborators genuinely share it) and keep caller orchestration at the consumer.')
@@ -504,7 +539,13 @@ class DispatchTrampolineMethodDetector(SingleFamilyRestatedFactDetector):
         site = sites[0]
         kind, arity, sample = site.detail
         return f"`{site.symbol}` is a `{kind}` dispatch trampoline taking {arity} non-receiver parameter(s){(f' (captured: {sample})' if sample else '')}."
-HiddenImportCycleCandidate = declare_record('HiddenImportCycleCandidate', [('hub', 'str'), ('file_path', 'str'), ('readers', 'tuple[str, ...]'), ('reader_locations', 'tuple[SourceLocation, ...]', ()), ('cut_edges', 'tuple[CycleCutEdge, ...]', ())])
+@dataclass(frozen=True)
+class HiddenImportCycleCandidate:
+    hub: str
+    file_path: str
+    readers: tuple[str, ...]
+    reader_locations: tuple[SourceLocation, ...] = ()
+    cut_edges: tuple[CycleCutEdge, ...] = ()
 @ScanCache.cached
 def _focused_hidden_import_plan(modules: ParsedModuleSet) -> CompactHiddenImportPlan:
     with suspend_cyclic_gc():
@@ -580,37 +621,45 @@ def _iter_scoped_functions(node: ast.AST, prefix: str) -> Iterator[tuple[str, Fu
             yield (sym, ch)
             yield from _iter_scoped_functions(ch, sym)
         elif isinstance(ch, ast.stmt) or isinstance(ch, (ast.ExceptHandler, ast.match_case)): yield from _iter_scoped_functions(ch, prefix)
-class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = True
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        for fn_sym, fn in _iter_scoped_functions(parsed_module.module, parsed_module.module_name):
-            if fn.name in _DECODER_NAMES or fn.name.startswith(_DECODER_PREFIXES): continue
-            assigned: list[tuple[ast.stmt, str, ast.Call]] = []
-            attr_ids: dict[str, set[int]] = {}
-            load_ids: dict[str, set[int]] = {}
-            for node in walk_function_body_nodes(fn.body):
-                match node:
-                    case ast.Assign(targets=[ast.Name(id=vn)], value=ast.Call() as c) | ast.AnnAssign(target=ast.Name(id=vn), value=ast.Call() as c): assigned.append((node, vn, c))
-                    case ast.Attribute(value=ast.Name(id=vn) as v): attr_ids.setdefault(vn, set()).add(id(v))
-                    case ast.Name(id=vn, ctx=ast.Load()): load_ids.setdefault(vn, set()).add(id(node))
-            for stmt, vname, call in assigned:
-                if call.args or not call.keywords or not (leaf := ExpressionReference.decoded(call.func).terminal_name) or not ((st := leaf.lstrip('_')) and st[0].isupper()): continue
-                counts: Counter[str] = Counter()
-                uses_sentinel = False
-                for kw in call.keywords:
-                    src, kw_sent = ('', False)
-                    match kw.value:
-                        case ast.Subscript(value=val, slice=ast.Constant(value=str())): src = _fast_expr_source(val)
-                        case ast.Call(func=ast.Attribute(value=val, attr='get'), args=[ast.Constant(value=str()), *_]): src = _fast_expr_source(val)
-                        case ast.Call(func=ast.Name(id='_require_mapping_key') | ast.Attribute(attr='_require_mapping_key'), args=[arg0, ast.Constant(value=str()), *_]): src, kw_sent = (_fast_expr_source(arg0), True)
-                    if kw_sent or any((isinstance(ch, ast.Name) and ch.id in _SENTINEL_NAMES for ch in ast.walk(kw.value))): uses_sentinel = True
-                    if src: counts[src] += 1
-                max_keys = max(counts.values(), default=0)
-                if uses_sentinel and max_keys >= 1:
-                    yield cls.site(parsed_module, stmt, f'{fn_sym}.{vname}', f'{fn_sym}:{stmt.lineno}', (leaf, vname, str(max_keys), 'missing-key-sentinel'))
-                elif max_keys >= _MIN_RAW_MAPPING_KEYS and (aids := attr_ids.get(vname)) and load_ids.get(vname, set()) <= aids:
-                    yield cls.site(parsed_module, stmt, f'{fn_sym}.{vname}', f'{fn_sym}:{stmt.lineno}', (leaf, vname, str(max_keys), 'local-unpack'))
+def _inline_wire_hand_map_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    for fn_sym, fn in _iter_scoped_functions(parsed_module.module, parsed_module.module_name):
+        if fn.name in _DECODER_NAMES or fn.name.startswith(_DECODER_PREFIXES):
+            continue
+        assigned: list[tuple[ast.stmt, str, ast.Call]] = []
+        attr_ids: dict[str, set[int]] = {}
+        load_ids: dict[str, set[int]] = {}
+        for node in walk_function_body_nodes(fn.body):
+            match node:
+                case ast.Assign(targets=[ast.Name(id=vn)], value=ast.Call() as c) | ast.AnnAssign(target=ast.Name(id=vn), value=ast.Call() as c):
+                    assigned.append((node, vn, c))
+                case ast.Attribute(value=ast.Name(id=vn) as v):
+                    attr_ids.setdefault(vn, set()).add(id(v))
+                case ast.Name(id=vn, ctx=ast.Load()):
+                    load_ids.setdefault(vn, set()).add(id(node))
+        for stmt, vname, call in assigned:
+            if call.args or not call.keywords or (not (leaf := ExpressionReference.decoded(call.func).terminal_name)) or (not ((st := leaf.lstrip('_')) and st[0].isupper())):
+                continue
+            counts: Counter[str] = Counter()
+            uses_sentinel = False
+            for kw in call.keywords:
+                src, kw_sent = ('', False)
+                match kw.value:
+                    case ast.Subscript(value=val, slice=ast.Constant(value=str())):
+                        src = _fast_expr_source(val)
+                    case ast.Call(func=ast.Attribute(value=val, attr='get'), args=[ast.Constant(value=str()), *_]):
+                        src = _fast_expr_source(val)
+                    case ast.Call(func=ast.Name(id='_require_mapping_key') | ast.Attribute(attr='_require_mapping_key'), args=[arg0, ast.Constant(value=str()), *_]):
+                        src, kw_sent = (_fast_expr_source(arg0), True)
+                if kw_sent or any((isinstance(ch, ast.Name) and ch.id in _SENTINEL_NAMES for ch in ast.walk(kw.value))):
+                    uses_sentinel = True
+                if src:
+                    counts[src] += 1
+            max_keys = max(counts.values(), default=0)
+            if uses_sentinel and max_keys >= 1:
+                yield restating_site(parsed_module, stmt, f'{fn_sym}.{vname}', f'{fn_sym}:{stmt.lineno}', (leaf, vname, str(max_keys), 'missing-key-sentinel'))
+            elif max_keys >= _MIN_RAW_MAPPING_KEYS and (aids := attr_ids.get(vname)) and (load_ids.get(vname, set()) <= aids):
+                yield restating_site(parsed_module, stmt, f'{fn_sym}.{vname}', f'{fn_sym}:{stmt.lineno}', (leaf, vname, str(max_keys), 'local-unpack'))
+InlineWireHandMapSiteFamily = site_family('InlineWireHandMapSiteFamily', _inline_wire_hand_map_site_family_sites, focused_report_local_only=True)
 class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = InlineWireHandMapSiteFamily
     restated = RestatedFact(fact="The consumer hand-constructs a local wire record from raw mapping `.get(...)`/`['key']` reads (or `_MISSING_KEY`/`_require_mapping_key`) only to unpack its fields immediately, duplicating the record's boundary schema outside its decoder.", owner='The owner is the wire record class itself (`.from_wire(...)` / `.from_mapping(...)` / `FieldCodec.decode(...)`), which should decode once at the ingestion boundary.', factoring='Move raw mapping extraction into a single `@classmethod` decoder (`from_mapping` / `from_wire`) or `FieldCodec.decode` on the record class and call it once at the boundary instead of hand-mapping keys inline.')
@@ -618,44 +667,59 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         cname, vname, kcnt, kind = sites[0].detail
         return f'`{vname} = {cname}(...)` inline-maps {kcnt} raw key(s) ({kind}) outside a boundary decoder.'
-CompactLiteralKwargCall = declare_record('CompactLiteralKwargCall', [('enclosing_classes', 'tuple[str, ...]'), ('col_offset', 'int'), ('func_parts', 'tuple[str, ...]'), ('literal_kwargs', 'tuple[tuple[str, int | float | bool, str], ...]')], _bases=(RestatingSite,))
-OwnerDefaultProjectionSite = declare_record('OwnerDefaultProjectionSite', [('module_name', 'str'), ('owner_defaults', 'tuple[OwnerDefaultConstant, ...]'), ('literal_calls', 'tuple[CompactLiteralKwargCall, ...]')], _bases=(RestatingSite,))
-class OwnerDefaultLiteralOverrideProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnerDefaultProjectionSite]:
-        if _is_test_path(parsed_module.file_path): return
-        cls_prefix: list[str] = []
-        scope_parts: list[str] = []
-        enclosing: list[str] = []
-        defaults: list[OwnerDefaultConstant] = []
-        calls: list[CompactLiteralKwargCall] = []
-        def _visit(node: ast.AST) -> None:
-            match node:
-                case ast.ClassDef():
-                    cls_prefix.append(node.name)
-                    qn = '.'.join(cls_prefix)
-                    if not scope_parts or len(scope_parts) == len(cls_prefix) - 1:
-                        defaults.extend(_extract_class_owner_defaults(node, owner_symbol=f'{parsed_module.module_name}.{qn}', owner_qualname=qn, owner_file_path=parsed_module.file_path).values())
-                    scope_parts.append(node.name)
-                    enclosing.append(f"{parsed_module.module_name}.{'.'.join(scope_parts)}")
-                    for ch in node.body: _visit(ch)
-                    enclosing.pop()
-                    scope_parts.pop()
-                    cls_prefix.pop()
-                case ast.FunctionDef() | ast.AsyncFunctionDef():
-                    scope_parts.append(node.name)
-                    for ch in node.body: _visit(ch)
-                    scope_parts.pop()
-                case ast.Call():
-                    if (parts := ExpressionReference.decoded(node.func).attribute_chain) and node.keywords and (kws := tuple(((kw.arg, d[0], d[1]) for kw in node.keywords if kw.arg and (d := _decode_scalar_literal(kw.value))))):
-                        lbl = '.'.join(scope_parts) or '<module>'
-                        calls.append(CompactLiteralKwargCall(file_path=parsed_module.file_path, lineno=node.lineno, symbol=lbl, group=lbl, detail=parts, enclosing_classes=tuple(enclosing), col_offset=node.col_offset, func_parts=parts, literal_kwargs=kws))
-                    for ch in ast.iter_child_nodes(node): _visit(ch)
-                case _:
-                    for ch in ast.iter_child_nodes(node): _visit(ch)
-        for stmt in parsed_module.module.body: _visit(stmt)
-        if defaults or calls: yield OwnerDefaultProjectionSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), module_name=parsed_module.module_name, owner_defaults=tuple(defaults), literal_calls=tuple(calls))
+@dataclass(frozen=True)
+class CompactLiteralKwargCall(RestatingSite):
+    enclosing_classes: tuple[str, ...]
+    col_offset: int
+    func_parts: tuple[str, ...]
+    literal_kwargs: tuple[tuple[str, int | float | bool, str], ...]
+@dataclass(frozen=True)
+class OwnerDefaultProjectionSite(RestatingSite):
+    module_name: str
+    owner_defaults: tuple[OwnerDefaultConstant, ...]
+    literal_calls: tuple[CompactLiteralKwargCall, ...]
+def _owner_default_literal_override_projection_family_sites(parsed_module: ParsedModule) -> Iterator[OwnerDefaultProjectionSite]:
+    if _is_test_path(parsed_module.file_path):
+        return
+    cls_prefix: list[str] = []
+    scope_parts: list[str] = []
+    enclosing: list[str] = []
+    defaults: list[OwnerDefaultConstant] = []
+    calls: list[CompactLiteralKwargCall] = []
+
+    def _visit(node: ast.AST) -> None:
+        match node:
+            case ast.ClassDef():
+                cls_prefix.append(node.name)
+                qn = '.'.join(cls_prefix)
+                if not scope_parts or len(scope_parts) == len(cls_prefix) - 1:
+                    defaults.extend(_extract_class_owner_defaults(node, owner_symbol=f'{parsed_module.module_name}.{qn}', owner_qualname=qn, owner_file_path=parsed_module.file_path).values())
+                scope_parts.append(node.name)
+                enclosing.append(f"{parsed_module.module_name}.{'.'.join(scope_parts)}")
+                for ch in node.body:
+                    _visit(ch)
+                enclosing.pop()
+                scope_parts.pop()
+                cls_prefix.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                scope_parts.append(node.name)
+                for ch in node.body:
+                    _visit(ch)
+                scope_parts.pop()
+            case ast.Call():
+                if (parts := ExpressionReference.decoded(node.func).attribute_chain) and node.keywords and (kws := tuple(((kw.arg, d[0], d[1]) for kw in node.keywords if kw.arg and (d := _decode_scalar_literal(kw.value))))):
+                    lbl = '.'.join(scope_parts) or '<module>'
+                    calls.append(CompactLiteralKwargCall(file_path=parsed_module.file_path, lineno=node.lineno, symbol=lbl, group=lbl, detail=parts, enclosing_classes=tuple(enclosing), col_offset=node.col_offset, func_parts=parts, literal_kwargs=kws))
+                for ch in ast.iter_child_nodes(node):
+                    _visit(ch)
+            case _:
+                for ch in ast.iter_child_nodes(node):
+                    _visit(ch)
+    for stmt in parsed_module.module.body:
+        _visit(stmt)
+    if defaults or calls:
+        yield OwnerDefaultProjectionSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), module_name=parsed_module.module_name, owner_defaults=tuple(defaults), literal_calls=tuple(calls))
+OwnerDefaultLiteralOverrideProjectionFamily = site_family('OwnerDefaultLiteralOverrideProjectionFamily', _owner_default_literal_override_projection_family_sites, focused_report_local_only=False)
 class OwnerDefaultLiteralOverrideDetector(FindingRecipeSynthesizer, NominalBoundaryConcept, CompactClassIndexMultiProjectionDetector, IssueDetector):
     module_projection_families = (OwnerDefaultLiteralOverrideProjectionFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
@@ -753,20 +817,29 @@ class ManualProductEnumerationDetector(FocusedClassOverlapDetectorBase[ProductFa
             base_pick = finding.metrics.picked_base
             owner_name = finding.metrics.base_pick_owner_name(finding.authority_evidence)
             NeedsInput.fail_if(not (explicit_axes := (() if base_pick is None else base_pick.explicit_product_axes())), plan.owner_pick_hint(owner_name), NeededInput.OWNER_PICK)
-            picks_by_members = {tuple(sorted(axis_pick.members)): axis_pick for axis_pick in explicit_axes}
-            operation = plan.with_picks(plan.axes[0].anchor, picks_by_members)
+            operation = plan.with_picks(plan.axes[0].anchor, {tuple(sorted(axis_pick.members)): axis_pick for axis_pick in explicit_axes})
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-product-mixins', reason=finding.summary).with_proved_operation(operation, context)
         except (NeedsInput, CodemodOperationPreflightError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 LISTED = 6
-StringFamilyMetrics = declare_record('StringFamilyMetrics', [('key', 'str'), ('members', 'tuple[tuple[str, ...], ...]'), ('methods', 'tuple[str, ...]'), ('minimum', 'int'), ('lower_bound', 'int'), ('exact', 'bool'), ('confidence', 'float')], _bases=(FindingMetrics,), namespace={'impact_delta': property(lambda self: ImpactDelta(lower_bound_removable_loc=(arms := (len(self.methods) * sum((len(member) for member in self.members)))), upper_bound_removable_loc=2 * arms, loci_of_change_before=arms, loci_of_change_after=1))})
+@dataclass(frozen=True)
+class StringFamilyMetrics(FindingMetrics):
+    key: str
+    members: tuple[tuple[str, ...], ...]
+    methods: tuple[str, ...]
+    minimum: int
+    lower_bound: int
+    exact: bool
+    confidence: float
+    @property
+    def impact_delta(self): return ImpactDelta(lower_bound_removable_loc=(arms := (len(self.methods) * sum((len(member) for member in self.members)))), upper_bound_removable_loc=2 * arms, loci_of_change_before=arms, loci_of_change_after=1)
 class StringKeyedFamilyDetector(
     CompactMultiModuleProjectionDetectorMixin,
     IssueDetector,
     SourceDesignLeadRecipeSynthesizer,
 ):
     source_change_reason = 'declare the cross-module nominal class family for this string axis and migrate callers in source'
-    module_projection_families = (StringKeySiteFamily, DeclaredIdentityFamily)
+    module_projection_families = (StringKeySiteFamily, InstalledDeclaredIdentityFamily)
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(
@@ -789,7 +862,7 @@ class StringKeyedFamilyDetector(
         )
         return {
             StringKeySiteFamily: matching,
-            DeclaredIdentityFamily: None,
+            InstalledDeclaredIdentityFamily: None,
         }
     compact_shared_group_context_builder = staticmethod(DeclaredIdentities.from_projection_groups)
     finding_spec = finding_spec_template(PatternId.STRING_KEYED_FAMILY, 'A string key restates a family at several sites', "Each site that compares the key with string literals restates which strings belong to the family and what each one does; a member added later must be found at every site, and two sites can disagree. The strings no site tells apart are one member spelled several ways; the fewest members that keep every site's answer is the chromatic number of the graph joining literals some site sends to different branches (paper1 Thm 3.2).", 'a class family with one member per literal group and one method per selecting site, the strings kept only in the boundary decoder', "a key compared with string literals in two or more functions, two or more literals in all, the sites' literals overlapping", (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.STRING_DISPATCH,))

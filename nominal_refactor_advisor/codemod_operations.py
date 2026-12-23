@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import ClassVar, TYPE_CHECKING
@@ -58,4 +57,6 @@ class RefactorRecipeOperation(SourceRewritePlanItem, DiscriminatedPayloadRecord,
         _ = (net_loc_delta, classes_delta)
         return ()
 
-SourcePayloadOperation = declare_record('SourcePayloadOperation', [('source', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class SourcePayloadOperation(RefactorRecipeOperation):
+    source: str

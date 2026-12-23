@@ -1,10 +1,11 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from pathlib import Path
 from nominal_refactor_advisor.source_identity import resolved_source_path_text, source_path_text
-ExactSourcePathResolution = declare_member('ExactSourcePathResolution', matching_paths=staticmethod(lambda requested_path, projection: tuple((candidate for candidate in projection.paths if candidate == requested_path))))
+class ExactSourcePathResolution:
+    @staticmethod
+    def matching_paths(requested_path, projection): return tuple((candidate for candidate in projection.paths if candidate == requested_path))
 
 class NormalizedSourcePathResolution(ExactSourcePathResolution):
     @classmethod
@@ -27,11 +28,24 @@ class RelativeSuffixSourcePathResolution(ResolvedSourcePathResolution):
         requested = Path(requested_path)
         suffix = f'/{requested.as_posix()}'
         return tuple((candidate for candidate, candidate_posix in projection.normalized_rows if not requested.is_absolute() and candidate_posix.endswith(suffix)))
-SourcePathCandidateSet = declare_record('SourcePathCandidateSet', [('paths', 'tuple[str, ...]')], namespace={'from_paths': classmethod(lambda cls, candidate_paths: _source_path_candidate_set(candidate_paths)), 'normalized_rows': cached_property(lambda self: tuple(((candidate, source_path_text(candidate)) for candidate in self.paths))), 'resolved_rows': cached_property(lambda self: tuple(((candidate, resolved_source_path_text(candidate)) for candidate in self.paths)))})
+@dataclass(frozen=True)
+class SourcePathCandidateSet:
+    paths: tuple[str, ...]
+    @classmethod
+    def from_paths(cls, candidate_paths): return _source_path_candidate_set(candidate_paths)
+    @cached_property
+    def normalized_rows(self): return tuple(((candidate, source_path_text(candidate)) for candidate in self.paths))
+    @cached_property
+    def resolved_rows(self): return tuple(((candidate, resolved_source_path_text(candidate)) for candidate in self.paths))
 
 @lru_cache(maxsize=128)
 def _source_path_candidate_set(candidate_paths: tuple[str, ...]) -> SourcePathCandidateSet: return SourcePathCandidateSet(tuple(sorted(set(candidate_paths))))
-SourcePathCandidateAuthority = declare_record('SourcePathCandidateAuthority', [('requested_path', 'str'), ('candidate_set', 'SourcePathCandidateSet')], namespace={'from_source_index': classmethod(lambda cls, requested_path, source_index: cls(requested_path=requested_path, candidate_set=SourcePathCandidateSet.from_paths(source_index.target_file_paths)))})
+@dataclass(frozen=True)
+class SourcePathCandidateAuthority:
+    requested_path: str
+    candidate_set: SourcePathCandidateSet
+    @classmethod
+    def from_source_index(cls, requested_path, source_index): return cls(requested_path=requested_path, candidate_set=SourcePathCandidateSet.from_paths(source_index.target_file_paths))
 
 @dataclass(frozen=True)
 class SourcePathResolutionAuthority(SourcePathCandidateAuthority):

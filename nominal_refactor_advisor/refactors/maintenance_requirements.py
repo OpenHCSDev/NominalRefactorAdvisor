@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import abstractmethod
 from collections.abc import Mapping
@@ -15,11 +14,24 @@ from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonReport
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
-CallRequirementResolution = declare_record('CallRequirementResolution', [('consumer', 'str'), ('provider', 'str'), ('call_count', 'int')], _bases=(DataclassJsonReport,))
-DeclaredCallRequirementResolution = declare_record('DeclaredCallRequirementResolution', _bases=(CallRequirementResolution,))
-AbsentDeclarationRequirementResolution = declare_record('AbsentDeclarationRequirementResolution', [('scope', 'str'), ('absent_qualname', 'str')], _bases=(DataclassJsonReport,))
-InheritanceRequirementResolution = declare_record('InheritanceRequirementResolution', [('consumer', 'str'), ('provider', 'str'), ('inherited', 'bool')], _bases=(DataclassJsonReport,))
-IterationCallRequirementResolution = declare_record('IterationCallRequirementResolution', _bases=(CallRequirementResolution,))
+@dataclass(frozen=True)
+class CallRequirementResolution(DataclassJsonReport):
+    consumer: str
+    provider: str
+    call_count: int
+@dataclass(frozen=True)
+class DeclaredCallRequirementResolution(CallRequirementResolution): pass
+@dataclass(frozen=True)
+class AbsentDeclarationRequirementResolution(DataclassJsonReport):
+    scope: str
+    absent_qualname: str
+@dataclass(frozen=True)
+class InheritanceRequirementResolution(DataclassJsonReport):
+    consumer: str
+    provider: str
+    inherited: bool
+@dataclass(frozen=True)
+class IterationCallRequirementResolution(CallRequirementResolution): pass
 
 @dataclass(frozen=True, kw_only=True)
 class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
@@ -74,8 +86,7 @@ class ForbidInheritanceOperation(InheritanceRequirementOperation):
 class RequireCallOutsideIterationOperation(DeclaredCallSelection, MaintenanceRequirementOperation):
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> IterationCallRequirementResolution:
         consumer_id, consumer = self.target_digest(snapshot)
-        provider_id = self.callee.required_target_id(snapshot.source_index)
-        provider = snapshot.source_index.target_by_id[provider_id]
+        provider = snapshot.source_index.target_by_id[self.callee.required_target_id(snapshot.source_index)]
         calls = DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)
         consumer_node = snapshot.ast_target_nodes_by_id[consumer_id]
         parents = AstParentIndex.of(consumer_node).parent_by_node

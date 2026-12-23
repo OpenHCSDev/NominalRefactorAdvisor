@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -26,7 +25,7 @@ from nominal_refactor_advisor.deadline import ScanDeadlineExceeded, resume_activ
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorLifetime
 from nominal_refactor_advisor.heavy_run_envelope import LocalHeavyAnswer, HeavyRequest, HeavyRequestOwner, code_identity
-from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost, WorkloadMemoryCost, repository_of
+from nominal_refactor_advisor.heavy_run_memory_cost import WorkloadMemoryCost, repository_of
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionBudget, AdmissionLane, ForecastAdmissionBudget, HostMemoryReservations
 from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
@@ -51,7 +50,13 @@ class HeavyRun:
             if op_token is not None: cls._operation.reset(op_token)
             cls._depth.reset(token)
 
-HeavyRunConfig = declare_record('HeavyRunConfig', [('app_name', 'str', 'nra'), ('code', 'str', field(default_factory=code_identity))], _bases=(ZMQConfig,), namespace={'_runtime_socket_base': staticmethod(lambda: uid_runtime if (uid_runtime := Path(f'/run/user/{os.getuid()}')).is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK) else Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir())), 'socket_root': lambda self: self._runtime_socket_base() / f"nra-heavy-run-{hashlib.sha256(f'{str(advisor_cache_layout.persistent_cache_home().resolve())}:{self.code}'.encode()).hexdigest()[:12]}"})
+@dataclass(frozen=True)
+class HeavyRunConfig(ZMQConfig):
+    app_name: str = 'nra'
+    code: str = field(default_factory=code_identity)
+    @staticmethod
+    def _runtime_socket_base(): return uid_runtime if (uid_runtime := Path(f'/run/user/{os.getuid()}')).is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK) else Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir())
+    def socket_root(self): return self._runtime_socket_base() / f"nra-heavy-run-{hashlib.sha256(f'{str(advisor_cache_layout.persistent_cache_home().resolve())}:{self.code}'.encode()).hexdigest()[:12]}"
 
 @dataclass(eq=False)
 class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
@@ -148,16 +153,6 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
             if on_main and prev_term is not None and hasattr(signal, 'SIGTERM'): signal.signal(signal.SIGTERM, prev_term)
 
 @dataclass(frozen=True)
-class ExternalCommandBudget(AdmissionBudget):
-    consumer_limit_kib: int
-    launcher_overhead_kib: int
-    def __post_init__(self) -> None:
-        if self.consumer_limit_kib <= 0: raise ValueError('The aggregate consumer ceiling must be positive')
-        if self.launcher_overhead_kib <= 0: raise ValueError('The launcher overhead must be positive')
-    @property
-    def required_kib(self) -> int: return self.consumer_limit_kib + self.launcher_overhead_kib
-
-@dataclass(frozen=True)
 class HostAdmissionLease:
     reservations: HostMemoryReservations
     execution_id: str
@@ -173,11 +168,7 @@ class HostAdmissionLease:
         repository = repository_of(directory)
         lane = request.admission_lane
         memory_identity = request.memory_workload_identity(lambda: receipt_inputs)
-        return cls(reservations=reservations, execution_id=request.operation.hex, repository=repository, directory=directory, lane=lane, required_kib=(WorkloadMemoryCost.for_workload(repository, memory_identity, lane=lane, module_count=receipt_inputs.module_count) if memory_identity else HeavyJobMemoryCost.at(repository)).forecast_kib(0))
-    @classmethod
-    def for_external_command(cls, directory: Path, budget: ExternalCommandBudget, *, lane: AdmissionLane) -> Self:
-        resource_directory = str(directory.resolve())
-        return cls(reservations=HostMemoryReservations.here(), execution_id=OperationIdentity.new().hex, repository=repository_of(resource_directory), directory=resource_directory, lane=lane, required_kib=budget.required_kib, admission_budget=budget)
+        return cls(reservations=reservations, execution_id=request.operation.hex, repository=repository, directory=directory, lane=lane, required_kib=(WorkloadMemoryCost.for_workload(repository, memory_identity, lane=lane, module_count=receipt_inputs.module_count) if memory_identity else WorkloadMemoryCost.at(repository)).forecast_kib(0))
     @contextmanager
     def held(self, *, operation: OperationIdentity | None=None) -> Iterator[None]:
         announced = False

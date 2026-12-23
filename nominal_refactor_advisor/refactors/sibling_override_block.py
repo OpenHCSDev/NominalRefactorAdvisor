@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
 import textwrap
@@ -19,11 +18,36 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 _BUILTIN_NAMES = frozenset(dir(builtins))
 _MIN_BLOCK_DUMP_LEN = 200
-SiblingBlockOccurrenceSpec = declare_record('SiblingBlockOccurrenceSpec', [('file_path', 'str'), ('class_qualname', 'str'), ('method_name', 'str'), ('first_stmt_line', 'int')], _bases=(CodemodPayloadRecord,))
-SiblingOverrideBlockSite = declare_record('SiblingOverrideBlockSite', [('ancestor_file_path', 'str'), ('ancestor_qualname', 'str'), ('ancestor_line', 'int'), ('method_name', 'str'), ('output_var', 'str'), ('input_params', 'tuple[str, ...]'), ('occurrences', 'tuple[SiblingBlockOccurrenceSpec, ...]')])
-MethodBindingKind = declare_member('MethodBindingKind', decorator_name='', decorator_lines=lambda self: (), receiver_from_params=lambda self, params: params[0] if params else 'self', signature_params=lambda self, receiver_name, input_params: (receiver_name, *input_params), call_prefix=lambda self, receiver_name, owner_name: receiver_name)
-_ClassMethodBinding = declare_member('_ClassMethodBinding', (MethodBindingKind,), decorator_name='classmethod', decorator_lines=lambda self: ('@classmethod',))
-_StaticMethodBinding = declare_member('_StaticMethodBinding', (MethodBindingKind,), decorator_name='staticmethod', decorator_lines=lambda self: ('@staticmethod',), receiver_from_params=lambda self, params: '', signature_params=lambda self, receiver_name, input_params: input_params, call_prefix=lambda self, receiver_name, owner_name: owner_name)
+@dataclass(frozen=True)
+class SiblingBlockOccurrenceSpec(CodemodPayloadRecord):
+    file_path: str
+    class_qualname: str
+    method_name: str
+    first_stmt_line: int
+@dataclass(frozen=True)
+class SiblingOverrideBlockSite:
+    ancestor_file_path: str
+    ancestor_qualname: str
+    ancestor_line: int
+    method_name: str
+    output_var: str
+    input_params: tuple[str, ...]
+    occurrences: tuple[SiblingBlockOccurrenceSpec, ...]
+class MethodBindingKind:
+    decorator_name = ''
+    def decorator_lines(self): return ()
+    def receiver_from_params(self, params): return params[0] if params else 'self'
+    def signature_params(self, receiver_name, input_params): return (receiver_name, *input_params)
+    def call_prefix(self, receiver_name, owner_name): return receiver_name
+class _ClassMethodBinding(MethodBindingKind):
+    decorator_name = 'classmethod'
+    def decorator_lines(self): return ('@classmethod',)
+class _StaticMethodBinding(MethodBindingKind):
+    decorator_name = 'staticmethod'
+    def decorator_lines(self): return ('@staticmethod',)
+    def receiver_from_params(self, params): return ''
+    def signature_params(self, receiver_name, input_params): return input_params
+    def call_prefix(self, receiver_name, owner_name): return owner_name
 _DECORATOR_BINDINGS: dict[str, MethodBindingKind] = {cls.decorator_name: cls() for cls in MethodBindingKind.__subclasses__() if cls.decorator_name}
 NON_INSTANCE_METHOD_DECORATORS: frozenset[str] = frozenset(_DECORATOR_BINDINGS)
 
@@ -77,7 +101,13 @@ def _module_global_names(module_node: ast.Module) -> frozenset[str]:
     return frozenset(names)
 
 def _ordered_method_params(func: FunctionNode) -> tuple[str, ...]: return tuple((a.arg for a in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs, *variadic_parameters(func.args))))
-_ExtractedBlockCandidate = declare_record('_ExtractedBlockCandidate', [('s1', 'ast.stmt'), ('s2', 'ast.stmt'), ('output_var', 'str'), ('input_params', 'tuple[str, ...]'), ('key_dump', 'tuple[str, str]')])
+@dataclass(frozen=True)
+class _ExtractedBlockCandidate:
+    s1: ast.stmt
+    s2: ast.stmt
+    output_var: str
+    input_params: tuple[str, ...]
+    key_dump: tuple[str, str]
 
 def _chained_blocks_in_method(func: FunctionNode, mod_globals: frozenset[str]) -> tuple[_ExtractedBlockCandidate, ...]:
     if isinstance(func, ast.AsyncFunctionDef) or (body_len := len((body := _strip_docstring(func.body)))) < 3: return ()

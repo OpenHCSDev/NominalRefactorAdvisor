@@ -9,7 +9,6 @@ from nominal_refactor_advisor.assignment_projection import AssignmentStatementNa
 from nominal_refactor_advisor.ast_projection import ExpressionReference, StatementValue
 from nominal_refactor_advisor.ast_tools import ParsedModule, REGISTRATION_CALL_FAMILY, REGISTRATION_DECORATOR_FAMILY, eager_name_load_collector_collect
 from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, NominalReferences
 from nominal_refactor_advisor.codemod import PatchTargetOperation
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
@@ -26,7 +25,7 @@ from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAutho
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY, PythonEnumDeclarationAuthority
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.models import RefactorFinding, RegistrationMetrics
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
@@ -134,7 +133,10 @@ class RegistryEntries(ABC):
         if self.class_names != tuple((node.name for node in sorted(self.class_nodes, key=lambda node: node.lineno))): raise ValueError('Registry order must match class declaration order')
         for entry in self.entries: entry.require_relocatable_key(self.module)
         if len(frozenset((keys := self.mapping_key_values))) != len(keys): raise ValueError('Registry keys must be unique')
-DirectManualRegistryEntry = declare_record('DirectManualRegistryEntry', [('registry_name', 'str'), ('removal_node', 'ast.stmt')], _bases=(SourceClassKeyEntry,))
+@dataclass(frozen=True)
+class DirectManualRegistryEntry(SourceClassKeyEntry):
+    registry_name: str
+    removal_node: ast.stmt
 @dataclass(frozen=True)
 class DirectManualRegistryComponent(RegistryEntries):
     module: ast.Module
@@ -537,7 +539,7 @@ class AutoRegisterMroOrderingDerivation:
     def has_plain_root_bases(root_node: ast.ClassDef) -> bool: return all((ExpressionReference.decoded(base).terminal_name in {'ABC', 'Generic', 'object'} for base in root_node.bases)) and (not any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == '__init_subclass__' for statement in root_node.body)))
     @classmethod
     def ordering_projection(cls, root_node: ast.ClassDef) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.Call, str] | None:
-        matches = tuple(((statement, node, ordering_field_name) for statement in FunctionDefinition.within(root_node.body) for node in ast.walk(statement) if isinstance(node, ast.Call) and (ordering_field_name := cls.registry_ordering_field_name(node)) is not None))
+        matches = tuple(((statement, node, ordering_field_name) for statement in ast_within(root_node.body, FunctionDefinition) for node in ast.walk(statement) if isinstance(node, ast.Call) and (ordering_field_name := cls.registry_ordering_field_name(node)) is not None))
         return matches[0] if len(matches) == 1 else None
     @staticmethod
     def registry_ordering_field_name(node: ast.Call) -> str | None:
@@ -553,7 +555,9 @@ class DeriveAutoRegisterMroOrderingOperation(DerivationBackedReprovedOperationAB
         if not root_target.node_kind.is_class: raise ValueError('MRO ordering authority target must be a class')
         return (AuthorityClaim(claimed_symbol=(authority_name := AutoRegisterMroOrderingDerivation.resolution_class_name_for(root_target.name)), authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root_target.file_path, qualname=authority_name),)
     def required_derivation(self, context: CodemodSelectorContext) -> AutoRegisterMroOrderingDerivation: return AutoRegisterMroOrderingDerivation.discover(context, self.target)
-ManualRegistryRecipeParts = declare_record('ManualRegistryRecipeParts', [('anchor_target', 'AstTargetDigest')])
+@dataclass(frozen=True)
+class ManualRegistryRecipeParts:
+    anchor_target: AstTargetDigest
 class ManualClassRegistrationFindingRecipeSynthesizer(SourceContextFindingRecipeSynthesizer, AutoRegisterClassRegistryConcept):
     def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         try: parts = self.recipe_parts_for_finding(finding, context)

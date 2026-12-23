@@ -3,7 +3,7 @@ import ast
 import re
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_payload import StringArrayPayloadValueCodec, codemod_payload_field
-from nominal_refactor_advisor.foreign_family import ImportFromStatement
+from nominal_refactor_advisor.foreign_family import ast_within
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -62,7 +62,7 @@ class NormalizeRelativeImportsOperation(RepositorySourceReprovedOperation):
         source_lines = snapshot.sources_by_file_path[canonical_path].splitlines()
         edits: list[NominalSourceEdit] = []
         rationale = self.rationale_text(f'Normalize relative imports in {file_path!r} to absolute module paths.')
-        for node in ImportFromStatement.within(ast.walk(parsed.module)):
+        for node in ast_within(ast.walk(parsed.module), ast.ImportFrom):
             if node.level <= 0: continue
             if (resolved := identity.resolve_import_from_module(imported_module=node.module, level=node.level)) is None:
                 raise NeedsInput(f'{file_path}:{node.lineno} relative import cannot be resolved in package {identity.import_name!r}', NeededInput.PROOF)
