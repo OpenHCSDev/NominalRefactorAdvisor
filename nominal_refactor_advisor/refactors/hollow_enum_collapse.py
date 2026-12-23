@@ -708,7 +708,7 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
                         if imp not in base_extra_imports: base_extra_imports.append(imp)
             if base_extra_imports:
                 edits.append(_append_import_lines_edit(base.file_path, base_parsed.source, base_tree, base_bindings.import_nodes, tuple(base_extra_imports), frozenset(deleted_lines_by_file.get(base.file_path, ())), rationale))
-        if (net_est := len(enum_lines) + len(base_extra_imports) - total_deleted_lines) > 0 or (net_est == 0 and len(specs) < 4):
+        if (net_est := len(enum_lines) + len(base_extra_imports) - total_deleted_lines) > 0:
             raise NeedsInput(f'collapsing {len(specs)} hollow leaf(ves) of `{base.qualname}` is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=base_start, end_line=base_end, replacement_lines=enum_lines, rationale=rationale))
         all_names = frozenset(member_by_leaf) | {base.facts.simple_name}

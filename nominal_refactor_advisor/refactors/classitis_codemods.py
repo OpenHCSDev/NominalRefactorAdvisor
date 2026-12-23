@@ -45,6 +45,7 @@ class _BodyMethodDecl:
     body_lines: tuple[str, ...]
     body_nodes: tuple[ast.stmt, ...]
     bound_local_names: frozenset[str]
+    call_args_src: str = ''
     def sig_key(self) -> tuple[str, str, tuple[str, ...], tuple[str, ...], bool, bool]:
         return (self.kind, self.recv_name, self.param_names, self.kwonly_names, self.has_vararg, self.has_kwarg)
 
@@ -97,10 +98,10 @@ def _extract_dispatchable_method_decl(node: ast.FunctionDef, source: str, source
         if isinstance(sub, ast.Call) and name_id(sub.func) == 'super': return None
     if (blines := _extract_dedented_body_lines(body, source_lines)) is None: return None
     if (fmt := _format_func_params(node, source, kind=kind, uses_recv=True)) is None: return None
-    sig_params_src, _, _, extra_names, kwonly_names, has_vararg, has_kwarg = fmt
+    sig_params_src, _, call_args_src, extra_names, kwonly_names, has_vararg, has_kwarg = fmt
     ret_ann_src = _source_segment_single_line(source, node.returns) if node.returns is not None else ''
     if '\n' in ret_ann_src: ret_ann_src = ''
-    return _BodyMethodDecl(name=node.name, kind=kind, recv_name=args.args[0].arg, param_names=extra_names, kwonly_names=kwonly_names, has_vararg=has_vararg, has_kwarg=has_kwarg, sig_params_src=sig_params_src, return_type_src=ret_ann_src, body_lines=blines, body_nodes=tuple(body), bound_local_names=_bound_names_in_fn(node))
+    return _BodyMethodDecl(name=node.name, kind=kind, recv_name=args.args[0].arg, param_names=extra_names, kwonly_names=kwonly_names, has_vararg=has_vararg, has_kwarg=has_kwarg, sig_params_src=sig_params_src, return_type_src=ret_ann_src, body_lines=blines, body_nodes=tuple(body), bound_local_names=_bound_names_in_fn(node), call_args_src=call_args_src)
 
 def _single_line_end_col(node: PositionedAstNode) -> int | None:
     end_lines, end_cols = end_line_numbers(node), end_column_offsets(node)
@@ -889,7 +890,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                             if imp_line not in base_extra_imports: base_extra_imports.append(imp_line)
         base_span_len = base_end - base_start + 1
         net_est = (len(out) - base_span_len) + len(base_extra_imports) - total_deleted_lines
-        if net_est > 0 or (net_est == 0 and len(specs) < 4):
+        if net_est > 0:
             raise NeedsInput(f'collapsing {len(specs)} leaf(ves) of `{base.qualname}` is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=base_start, end_line=base_end, replacement_lines=tuple(f'{ln}\n' for ln in out), rationale=rationale))
         all_leaf_names = frozenset(specs_by_leaf)
