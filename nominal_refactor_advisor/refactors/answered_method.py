@@ -751,14 +751,16 @@ class AnsweredMethod:
     def spelled_in_strings(self) -> tuple[str, ...]:
         return self.string_spelling(self.name)
     def string_spelling(self, name: str) -> tuple[str, ...]:
-        word = re.compile(f'(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])')
-        found: list[str] = []
-        for parsed in self.snapshot.parsed_modules:
-            if name not in parsed.source:
-                continue
-            index = parsed.fact(ModuleNodeIndex)
-            found.extend(f'{parsed.file_path}:{c.lineno}' for c in index.string_constants if word.search(CompactValueExpression.project(c).constant_string or '') and not _is_docstring(c, index.parents))
-        return tuple(found)
+        def _build() -> tuple[str, ...]:
+            word = re.compile(f'(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])')
+            found: list[str] = []
+            for parsed in self.snapshot.parsed_modules:
+                if name not in parsed.source:
+                    continue
+                entries = parsed.fact(_ModuleNonDocstringStringsFact).entries
+                found.extend(f'{parsed.file_path}:{lineno}' for lineno, text in entries if name in text and word.search(text))
+            return tuple(found)
+        return self.snapshot.retained_operation_derivation(('answered_method_string_spelling', name), _build)
     def lookups_reaching_family(self) -> tuple[str, ...]:
         found: list[str] = []
         receivers: list[TypedReceiver] = []
@@ -766,14 +768,16 @@ class AnsweredMethod:
         namespaces: list[TypedReceiver] = []
         unbounded_namespaces: list[TypedReceiver] = []
         passed_name_sites: list[tuple[TypedReceiver, _LookupNames]] = []
-        reachable_modules = self._reachable_lookup_modules()
-        total_modules = len(reachable_modules)
+        lookup_index = _snapshot_dynamic_lookup_index(self.snapshot)
+        reachable_paths = self._family_reachable_file_paths
+        entries = lookup_index.entries if reachable_paths is None else tuple(e for e in lookup_index.entries if e.file_path in reachable_paths)
+        total_entries = len(entries)
         last_progress = monotonic()
-        for idx, parsed in enumerate(reachable_modules, start=1):
+        for idx, entry in enumerate(entries, start=1):
             if (now := monotonic()) - last_progress >= 1.0:
-                CodemodProgress.phase(f'reflective lookup for {self.name!r}: scanning {idx}/{total_modules} ({parsed.file_path})')
+                CodemodProgress.phase(f'reflective lookup for {self.name!r}: scanning {idx}/{total_entries} ({entry.file_path})')
                 last_progress = now
-            sites = parsed.fact(_DynamicAttributeLookupFact)
+            sites = entry.fact
             found.extend(sites.unconditional_wheres)
             found.extend(recv.where for recv, names in sites.field_lookups if names.reaches(self))
             for recv, names in self.namespace_reads(sites):
@@ -785,7 +789,9 @@ class AnsweredMethod:
                     found.append(recv.where)
                 else:
                     namespaces.append(recv)
-            for recv, names in sites.receivers:
+            if (closed_hits := entry.closed_receivers_by_name.get(self.name)):
+                receivers.extend(closed_hits)
+            for recv, names in entry.other_receivers:
                 if isinstance(names, (_PassedName, _FieldNames, _AttributeName)):
                     passed_name_sites.append((recv, names))
                 else:
@@ -946,40 +952,144 @@ def _function_returns(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[
     return found
 
 
+@dataclass(frozen=True, slots=True)
+class _ModuleNonDocstringStringsFact(ParsedModuleFact):
+    entries: tuple[tuple[int, str], ...]
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleNonDocstringStringsFact:
+        index = module.fact(ModuleNodeIndex)
+        items = tuple((c.lineno, s) for c in index.string_constants if (s := CompactValueExpression.project(c).constant_string) and not _is_docstring(c, index.parents))
+        return cls(items)
+
+
+@dataclass(frozen=True, slots=True)
+class _SnapshotDynamicLookupEntry:
+    file_path: str
+    fact: _DynamicAttributeLookupFact
+    closed_receivers_by_name: Mapping[str, tuple[TypedReceiver, ...]]
+    other_receivers: tuple[tuple[TypedReceiver, _LookupNames], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _SnapshotDynamicLookupIndex:
+    entries: tuple[_SnapshotDynamicLookupEntry, ...]
+
+
+def _snapshot_dynamic_lookup_index(snapshot: CodemodSourceSnapshot) -> _SnapshotDynamicLookupIndex:
+    def _build() -> _SnapshotDynamicLookupIndex:
+        entries: list[_SnapshotDynamicLookupEntry] = []
+        for parsed in snapshot.parsed_modules:
+            sites = parsed.fact(_DynamicAttributeLookupFact)
+            if not (sites.unconditional_wheres or sites.namespaces or sites.receivers or sites.field_lookups):
+                continue
+            closed_by_name: dict[str, list[TypedReceiver]] = {}
+            other: list[tuple[TypedReceiver, _LookupNames]] = []
+            for recv, names in sites.receivers:
+                if isinstance(names, _ClosedNames):
+                    for nm in names.names:
+                        closed_by_name.setdefault(nm, []).append(recv)
+                else:
+                    other.append((recv, names))
+            entries.append(_SnapshotDynamicLookupEntry(
+                file_path=parsed.file_path,
+                fact=sites,
+                closed_receivers_by_name={k: tuple(v) for k, v in closed_by_name.items()},
+                other_receivers=tuple(other),
+            ))
+        return _SnapshotDynamicLookupIndex(tuple(entries))
+    return snapshot.retained_operation_derivation(('answered_method_dynamic_lookup_index',), _build)
+
+
+@dataclass(frozen=True, slots=True)
+class _SnapshotAttributeSpellFacts:
+    unbounded: bool
+    literal_names: frozenset[str]
+    joined_patterns: tuple[re.Pattern[str], ...]
+    unvalued_field_sources: tuple[tuple[str, str], ...]
+    dynamic_setattr_unbounded: bool
+    dynamic_setattr_literals: frozenset[str]
+    dynamic_setattr_patterns: tuple[re.Pattern[str], ...]
+
+
+def _record_value_spell_expr(value: ast.expr, literals: set[str], patterns: list[re.Pattern[str]]) -> bool:
+    if (lits := CompactValueExpression.project(value).constant_strings):
+        literals.update(lits)
+        return False
+    if not isinstance(value, ast.JoinedStr):
+        return True
+    pattern = ''.join('.*' if isinstance(p, ast.FormattedValue) else ''.join(map(re.escape, CompactValueExpression.project(p).constant_strings)) for p in value.values)
+    patterns.append(re.compile(pattern, re.DOTALL))
+    return False
+
+
+def _snapshot_attribute_spell_facts(snapshot: CodemodSourceSnapshot, attribute: str) -> _SnapshotAttributeSpellFacts:
+    def _build() -> _SnapshotAttributeSpellFacts:
+        unbounded = False
+        literals: set[str] = set()
+        patterns: list[re.Pattern[str]] = []
+        unvalued: list[tuple[str, str]] = []
+        dyn_unbounded = False
+        dyn_literals: set[str] = set()
+        dyn_patterns: list[re.Pattern[str]] = []
+        for parsed in snapshot.parsed_modules:
+            if attribute not in parsed.source and 'setattr' not in parsed.source:
+                continue
+            syntax = parsed.syntax_index
+            if attribute in parsed.source:
+                for _idx, cls_node in syntax.indexed_nodes_of_type(ast.ClassDef):
+                    for stmt in cls_node.body:
+                        if (assign := AssignmentStatement.decoded(stmt)) is not None and assign.single_name == attribute:
+                            if assign.values:
+                                for v in assign.values:
+                                    if _record_value_spell_expr(v, literals, patterns):
+                                        unbounded = True
+                            else:
+                                unvalued.append((f'{parsed.module_name}.{cls_node.name}', attribute))
+                parents = parsed.fact(ModuleNodeIndex).parents
+                for fn in (*(f for _i, f in syntax.indexed_nodes_of_type(ast.FunctionDef)), *(f for _i, f in syntax.indexed_nodes_of_type(ast.AsyncFunctionDef))):
+                    if fn.name == attribute and isinstance(parents.get(fn), ast.ClassDef):
+                        for ret in _function_returns(fn):
+                            for val in ast.iter_child_nodes(ret):
+                                if _record_value_spell_expr(cast(ast.expr, val), literals, patterns):
+                                    unbounded = True
+                for assign_node in (*(n for _i, n in syntax.indexed_nodes_of_type(ast.Assign)), *(n for _i, n in syntax.indexed_nodes_of_type(ast.AnnAssign)), *(n for _i, n in syntax.indexed_nodes_of_type(ast.AugAssign))):
+                    if (assign := AssignmentStatement.decoded(assign_node)) is not None and any(isinstance(t, ast.Attribute) and t.attr == attribute for t in assign.targets):
+                        for v in assign.values:
+                            if _record_value_spell_expr(v, literals, patterns):
+                                unbounded = True
+            if 'setattr' in parsed.source:
+                for _idx, call_node in syntax.indexed_nodes_of_type(ast.Call):
+                    call = ExpressionReference.decoded(call_node)
+                    if call.callee.attribute_chain == ('setattr',) and len(call.arguments) == 3:
+                        names = CompactValueExpression.project(call.arguments[1]).constant_strings
+                        if names:
+                            if attribute in names and _record_value_spell_expr(call.arguments[2], literals, patterns):
+                                unbounded = True
+                        elif _record_value_spell_expr(call.arguments[2], dyn_literals, dyn_patterns):
+                            dyn_unbounded = True
+        return _SnapshotAttributeSpellFacts(
+            unbounded=unbounded,
+            literal_names=frozenset(literals),
+            joined_patterns=tuple(patterns),
+            unvalued_field_sources=tuple(unvalued),
+            dynamic_setattr_unbounded=dyn_unbounded,
+            dynamic_setattr_literals=frozenset(dyn_literals),
+            dynamic_setattr_patterns=tuple(dyn_patterns),
+        )
+    return snapshot.retained_operation_derivation(('answered_method_attribute_spell_facts', attribute), _build)
+
+
 def _attribute_may_spell(method: AnsweredMethod, attribute: str) -> bool:
-    dynamic_reaches: bool | None = None
-    for parsed in method.snapshot.parsed_modules:
-        if attribute not in parsed.source:
-            continue
-        syntax = parsed.syntax_index
-        for _idx, cls_node in syntax.indexed_nodes_of_type(ast.ClassDef):
-            for stmt in cls_node.body:
-                if (assign := AssignmentStatement.decoded(stmt)) is not None and assign.single_name == attribute:
-                    if assign.values:
-                        if any(_value_spells_name(v, method.name) for v in assign.values):
-                            return True
-                    elif (given := method._field_literal_names((f'{parsed.module_name}.{cls_node.name}', attribute))) is None or method.name in given:
-                        return True
-        parents = parsed.fact(ModuleNodeIndex).parents
-        for fn in (*(f for _i, f in syntax.indexed_nodes_of_type(ast.FunctionDef)), *(f for _i, f in syntax.indexed_nodes_of_type(ast.AsyncFunctionDef))):
-            if fn.name == attribute and isinstance(parents.get(fn), ast.ClassDef) and any(_value_spells_name(cast(ast.expr, val), method.name) for ret in _function_returns(fn) for val in ast.iter_child_nodes(ret)):
-                return True
-        for assign_node in (*(n for _i, n in syntax.indexed_nodes_of_type(ast.Assign)), *(n for _i, n in syntax.indexed_nodes_of_type(ast.AnnAssign)), *(n for _i, n in syntax.indexed_nodes_of_type(ast.AugAssign))):
-            if (assign := AssignmentStatement.decoded(assign_node)) is not None and any(isinstance(t, ast.Attribute) and t.attr == attribute for t in assign.targets) and any(_value_spells_name(v, method.name) for v in assign.values):
-                return True
-        if 'setattr' in parsed.source:
-            for _idx, call_node in syntax.indexed_nodes_of_type(ast.Call):
-                call = ExpressionReference.decoded(call_node)
-                if call.callee.attribute_chain == ('setattr',) and len(call.arguments) == 3:
-                    names = CompactValueExpression.project(call.arguments[1]).constant_strings
-                    if names:
-                        attr_match = attribute in names
-                    else:
-                        if dynamic_reaches is None:
-                            dynamic_reaches = bool(method.string_spelling(attribute))
-                        attr_match = dynamic_reaches
-                    if attr_match and _value_spells_name(call.arguments[2], method.name):
-                        return True
+    facts = _snapshot_attribute_spell_facts(method.snapshot, attribute)
+    if facts.unbounded or method.name in facts.literal_names:
+        return True
+    if any(p.fullmatch(method.name) is not None for p in facts.joined_patterns):
+        return True
+    for src in facts.unvalued_field_sources:
+        if (given := method._field_literal_names(src)) is None or method.name in given:
+            return True
+    if (facts.dynamic_setattr_unbounded or method.name in facts.dynamic_setattr_literals or any(p.fullmatch(method.name) is not None for p in facts.dynamic_setattr_patterns)) and bool(method.string_spelling(attribute)):
+        return True
     return False
 
 

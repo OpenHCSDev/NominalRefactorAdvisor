@@ -661,6 +661,69 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     return (rows, excluded)
 
 
+def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *, already_emitted_bases: frozenset[str] = frozenset()) -> list[_CollapseRow]:
+    """Emit upward `collapse-sole-subclass` leads for 1-child bases skipped by downward `collapse-mixin` (concrete/constructed bases + uncalled bases with runtime refs)."""
+    index = ctx.index
+    rows: list[_CollapseRow] = []
+    seen_children: set[str] = set()
+    wire_or_reg = frozenset({'WireRecord', 'DeclaredFamily', 'FamilyMember', 'DeclaredChoice', 'TitledChoice', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum', 'NamedTuple', 'TypedDict'})
+    for base_rec in index.classes_by_fqn.values():
+        if base_rec.is_dynamic_factory or '.' in base_rec.local_qualname or base_rec.fqn in already_emitted_bases:
+            continue
+        dsubs = index.direct_subclasses.get(base_rec.fqn, ())
+        if len(dsubs) != 1:
+            continue
+        child_rec = dsubs[0]
+        if child_rec.is_dynamic_factory or '.' in child_rec.local_qualname or child_rec.fqn in seen_children:
+            continue
+        if _class_has_non_collapsible_ancestor(index, child_rec, allow_unreg_df=False, allow_protocol=True, allow_exception=True):
+            continue
+        if any(m[0] == '__init_subclass__' for m in child_rec.members) or any(mk in child_rec.short_name for mk in _OPEN_COLLAPSE_EXCLUSION_MARKERS):
+            continue
+        rel = index.relpath(index.module_source_path(child_rec.owner_module))
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        if not _is_class_stmt_line(index, base_rec) or not _is_class_stmt_line(index, child_rec):
+            continue
+        # Check whether base is directly constructed
+        base_refs = index.references_to(base_rec.fqn, short_name='')
+        base_called = (base_rec.fqn in ctx.constructed_fqns) or any(k == 'call' for _, _, _, k, _ in base_refs)
+        child_methods = {m[0] for m in child_rec.members if m[5]}
+        child_fields = [m for m in child_rec.members if m[1] == 'field']
+        child_other_attrs = [m for m in child_rec.members if m[1] in ('attr', 'classvar')]
+        base_members = {m[0] for m in base_rec.members}
+        base_anc_methods = {m[0] for af in index.c3_mro(base_rec.fqn)[1:] if (a := index.classes_by_fqn.get(af)) is not None for m in a.members if m[5]}
+        b_dc = bool(base_rec.dataclass_flags and base_rec.dataclass_flags[0])
+        c_dc = bool(child_rec.dataclass_flags and child_rec.dataclass_flags[0])
+        if b_dc and c_dc and base_rec.dataclass_flags[:2] != child_rec.dataclass_flags[:2]:
+            continue
+        if b_dc and not c_dc and child_fields:
+            continue
+        if base_called:
+            if len(child_rec.raw_bases) != 1:
+                continue
+            if (c_dc and not b_dc) or child_other_attrs:
+                continue
+            if (child_methods & base_members) or (child_methods & base_anc_methods):
+                continue
+            if child_fields:
+                if not (b_dc and c_dc):
+                    continue
+                if any(af.rsplit('.', 1)[-1] in wire_or_reg for af in index.c3_mro(base_rec.fqn)):
+                    continue
+        if base_rec.owner_module != child_rec.owner_module:
+            if any(im != base_rec.owner_module and _module_reaches(ctx.imports_by_module, base_rec.owner_module, im, cache=ctx.reach_cache) for im in ctx.importers_by_fqn.get(child_rec.fqn, ())):
+                continue
+        child_abs = str(index.module_source_path(child_rec.owner_module))
+        child_loc = max(child_rec.stop_line - child_rec.start_line + 1, 1)
+        same_file = base_rec.owner_module == child_rec.owner_module
+        est_del = -max(1, min(child_loc, 10))
+        seen_children.add(child_rec.fqn)
+        rows.append(_CollapseRow(f'{rel}:{child_rec.start_line}', est_del, -1, child_abs, f'nra codemod collapse-sole-subclass --root {index.root} {rel} {child_rec.local_qualname}', ('collapse-sole-subclass', child_abs, child_rec.local_qualname), child_rec.fqn, child_rec.local_qualname, extra={'base_fqn': base_rec.fqn, 'child_loc': child_loc, 'same_file': same_file, 'base_called': base_called}))
+    rows.sort(key=lambda r: (0 if r.extra['same_file'] else 1, 0 if not r.extra['base_called'] else 1, r.estimated_net_loc, -int(r.extra['child_loc']), r.cls_fqn))  # type: ignore[arg-type]
+    return rows
+
+
 def _find_dead_classes(ctx: _LeverageContext, subtrees: Sequence[str], *, dead_module_names: frozenset[str], excluded_specs: frozenset[str]) -> list[NetNegativeCollapseItem]:
     index = ctx.index
     sd_fqns: set[str] = set()
@@ -1063,7 +1126,8 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
             leaf_attrs = {m[0] for s in dsubs for m in s.members if not m[5] and m[0] != '__slots__'}
             leaf_meths = {m[0] for s in dsubs for m in s.members if m[5]}
             added_est = len(dsubs) + (2 if leaf_attrs else 0) + len(leaf_attrs) + len(leaf_meths) + (6 if uses_df else 1)
-            if added_est > del_lines: continue
+            max_oh_h = min(10, len(dsubs) * 2) if len(dsubs) >= 3 else 0
+            if added_est - del_lines > max_oh_h: continue
             hollow_fqns.add(base.fqn)
             hollow_rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', -(del_lines - added_est) if del_lines > added_est else -1, -len(dsubs), base_abs, f'nra codemod collapse-hollow-to-enum --root {index.root} {base_rel} {base.local_qualname}', ('collapse-hollow-to-enum', base_abs, base.local_qualname), base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(dsubs)}))
         hollow_rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
@@ -1098,7 +1162,8 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
                 l_meths = {m[0] for s in lrecs for m in s.members if m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS}
                 overhead = (len(lrecs) + 4 + 2 * len(l_attrs) + 2 * len(l_meths)) + (0 if full else 4)
                 est_net_loc = overhead - del_lines
-                if net_cls >= 0 or est_net_loc > 0: continue
+                max_oh_s = min(10, len(lrecs) * 2) if len(lrecs) >= 3 else 0
+                if net_cls >= 0 or est_net_loc > max_oh_s: continue
                 if est_net_loc >= 0: est_net_loc = -1
                 tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in lrecs)
                 rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in lrecs)
@@ -1119,16 +1184,21 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         has_vf = any(af.rsplit('.', 1)[-1] == 'ValueFamily' for af in bmro) or any(_base_tail(rb) == 'ValueFamily' for rb in base.raw_bases)
         has_reg_kind = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == 'register_kind' and m[5] for m in a.members) for af in bmro)
         uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
-        if blocked and has_vf:
-            blocked = any(af.rsplit('.', 1)[-1] in (_HOLLOW_ENUM_EXCLUDED_BASES - {'ValueFamily'}) for af in bmro)
+        has_ar = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__registry_key__' for m in a.members) for af in bmro)
+        if blocked and (has_vf or has_ar):
+            excl = _HOLLOW_ENUM_EXCLUDED_BASES - ({'ValueFamily', 'WireValue'} if has_vf else set()) - ({'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry'} if has_ar else set())
+            blocked = any(af.rsplit('.', 1)[-1] in excl for af in bmro)
         if blocked or (not has_reg_kind and (base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers)): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and (not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members)) for af in bmro): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and a.is_dataclass_class and any(not dt for _, _, dt in a.dataclass_fields) for af in bmro): continue
         has_ex_reg = has_reg_kind or has_vf or any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] in ('register', 'register_instance') and m[5] for m in a.members) for af in bmro)
         df_names = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
-        has_df_root_anc = uses_df and any((a := index.classes_by_fqn.get(af)) is not None and (any(_base_tail(rb) in df_names for rb in a.raw_bases) or a.is_nominal_family) for af in bmro[1:] if af.rsplit('.', 1)[-1] not in df_names)
-        if uses_df and not has_ex_reg and has_df_root_anc: continue
-        allow_extra_caps = has_reg_kind or (uses_df and not has_ex_reg)
+        df_root_rec = next((a for af in reversed(bmro[1:]) if af.rsplit('.', 1)[-1] not in df_names and (a := index.classes_by_fqn.get(af)) is not None and (any(_base_tail(rb) in df_names for rb in a.raw_bases) or a.is_nominal_family)), None)
+        if uses_df and not has_ex_reg:
+            reg_owner_rec = df_root_rec if df_root_rec is not None else base
+            if any(m[0] in ('members_with', 'member_named') and m[5] for m in reg_owner_rec.members): continue
+            if reg_owner_rec is not base and any(m[0] in ('members_with', 'member_named') and m[5] for m in base.members): continue
+        allow_extra_caps = has_reg_kind or uses_df or has_ar
         dsubs = sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: r.fqn)
         if len(dsubs) < 2: continue
         base_abs = str(index.module_source_path(base.owner_module))
@@ -1144,7 +1214,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
                 for anc_eb in index.c3_mro(eb):
                     if anc_eb in bmro_set or anc_eb.rsplit('.', 1)[-1] in ('object', 'ABC', 'Generic'): continue
                     ebr = index.classes_by_fqn.get(anc_eb)
-                    if ebr is None or ebr.is_dataclass_class or any(m[0] not in ('__slots__',) for m in ebr.members):
+                    if ebr is None or ebr.is_dataclass_class or any(m[5] for m in ebr.members):
                         bad_extra = True
                         break
                 if bad_extra: break
@@ -1165,7 +1235,8 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         base_oh = (2 if not base.is_dataclass_class else 0) + new_attrs + meth_overhead + (0 if has_call_m else 1) + (4 if uses_df and not has_ex_reg else 0)
         overhead = len(cands) + base_oh + extra_body_lines
         est_net_loc = overhead - del_lines
-        if est_net_loc > 0: continue
+        max_oh_f = min(10, len(cands) * 2) if len(cands) >= 3 else 0
+        if est_net_loc > max_oh_f: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
         rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in cands[:4])
@@ -1815,7 +1886,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         parser.add_argument('--min-motif-loc', type=int, default=30, help='Minimum estimated removable prod LOC for cross-module motif clusters (default: 30)')
         parser.add_argument('--min-net-loc', type=int, default=0, help='Minimum estimated LOC reduction for net-negative targets / --emit-chain (default: 0)')
         parser.add_argument('--emit-chain', '--emit-plan', dest='emit_plan', action='store_true', help="Emit one unified dependency-ordered JSON plan (`{'steps': [...]}`) combining all executable net-negative targets (fast zero-mypy class collapses first, then extract-mixin, delete-member, inline-forwarder) pipeable into `nra codemod chain --skip-unproved --plan -`")
-        parser.add_argument('--verbs', default='', help='Comma-separated subset of chain verbs for --emit-chain (delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,collapse-shadow-enum-strategy,collapse-hollow-to-enum,collapse-stateful-leaves-to-enum,collapse-hollow-subclasses,push-enum-switch,push-type-switch,merge-parallel-classes,extract-mixin,delete-member,inline-forwarder)')
+        parser.add_argument('--verbs', default='', help='Comma-separated subset of chain verbs for --emit-chain (delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,collapse-mixin,collapse-sole-subclass,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,collapse-shadow-enum-strategy,collapse-hollow-to-enum,collapse-stateful-leaves-to-enum,collapse-hollow-subclasses,push-enum-switch,push-type-switch,merge-parallel-classes,extract-mixin,delete-member,inline-forwarder)')
         parser.add_argument('--exclude-verbs', '--exclude-ops', dest='exclude_verbs', default='', help='Comma-separated chain verbs to omit from --emit-chain (e.g. --exclude-ops inline-forwarder)')
         parser.add_argument('--full', action='store_true', help=f'Run all deep cross-module leverage phases even on large repos (> {_DEFAULT_FULL_MAX_MODULES} modules)')
         parser.add_argument('--fast-only', action='store_true', help='Restrict report and --emit-chain to fast zero-mypy classitis/module collapse targets + IMPL-1/2/3 dispatch switches (skips slow adoption/parallel/monolith scans; default --limit 40 in report mode)')
@@ -1871,10 +1942,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 if any(b in index.classes_by_fqn and any(b in other_ancs for j, other_ancs in enumerate(ancs_by_base) if j != i and c.resolved_bases[j] in index.classes_by_fqn) for i, b in enumerate(c.resolved_bases)):
                     seen_restated_files.add(abs_p)
                     _add(3, ('drop-restated-bases', abs_p, c.local_qualname), 'drop-restated-bases', -1, 0, 1)
+        emitted_mixin_bases: set[str] = set()
         for sc in (_find_single_consumer_collapses(ctx, norm_sub)[0] if 'collapse-mixin' in allowed else ()):
             if f'{sc.file_path}:{sc.local_qualname}' in dropped: continue
             _add(1, sc.step, 'collapse-mixin', sc.estimated_net_loc, sc.net_classes, (10 if sc.extra['same_file'] else 0) + (6 if sc.extra['external_ref_count'] == 0 else 0))
             dropped.add(f'{sc.file_path}:{sc.local_qualname}')
+            emitted_mixin_bases.add(sc.cls_fqn)
+        for ss in (_find_sole_subclass_collapses(ctx, norm_sub, already_emitted_bases=frozenset(emitted_mixin_bases)) if 'collapse-sole-subclass' in allowed else ()):
+            if f'{ss.file_path}:{ss.local_qualname}' in dropped: continue
+            _add(1, ss.step, 'collapse-sole-subclass', ss.estimated_net_loc, ss.net_classes, (10 if ss.extra['same_file'] else 0) + (4 if not ss.extra['base_called'] else 0))
+            dropped.add(f'{ss.file_path}:{ss.local_qualname}')
         for nc in (_find_namespace_class_collapses(ctx, norm_sub) if 'collapse-namespace-class' in allowed else ()):
             _add(1, nc.step, 'collapse-namespace-class', nc.estimated_net_loc, nc.net_classes, 12); dropped.add(f'{nc.file_path}:{nc.local_qualname}')
         for sw in (_find_single_caller_wrapper_collapses(ctx, norm_sub) if 'collapse-single-caller-wrapper' in allowed else ()):

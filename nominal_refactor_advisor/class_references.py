@@ -37,7 +37,7 @@ def reads_as_type(index: int, nodes: Sequence[ast.AST], parents: Sequence[int]) 
     child = nodes[index]
     position = parents[index]
     while position >= 0:
-        if isinstance((parent := nodes[position]), (ast.arg, ast.AnnAssign)) and parent.annotation is child or (isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)) and parent.returns is child) or (isinstance(parent, ast.TypeVar) and parent.bound is child) or (isinstance(parent, ast.TypeAlias) and parent.value is child) or (isinstance(parent, ast.Subscript) and parent.slice is child and isinstance(parent.value, ast.Name) and (parent.value.id == 'type')):
+        if isinstance((parent := nodes[position]), (ast.arg, ast.AnnAssign)) and parent.annotation is child or (isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)) and parent.returns is child) or (isinstance(parent, ast.TypeVar) and parent.bound is child) or (isinstance(parent, ast.TypeAlias) and parent.value is child) or (isinstance(parent, ast.ClassDef) and child in parent.bases) or (isinstance(parent, ast.Subscript) and parent.slice is child and isinstance(parent.value, ast.Name) and (parent.value.id == 'type')):
             return True
         if isinstance(parent, ast.stmt): return False
         child, position = (parent, parents[position])
