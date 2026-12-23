@@ -1251,7 +1251,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
             reg_owner_rec = df_root_rec if df_root_rec is not None else base
             if any(m[0] in ('members_with', 'member_named') and m[5] for m in reg_owner_rec.members): continue
             if reg_owner_rec is not base and any(m[0] in ('members_with', 'member_named') and m[5] for m in base.members): continue
-        allow_extra_caps = has_reg_kind or uses_df or has_ar
+        allow_extra_caps = True
         dsubs = sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: r.fqn)
         if not dsubs: continue
         base_abs = str(index.module_source_path(base.owner_module))
@@ -1267,11 +1267,11 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
                 for anc_eb in index.c3_mro(eb):
                     if anc_eb in bmro_set or anc_eb.rsplit('.', 1)[-1] in ('object', 'ABC', 'Generic'): continue
                     ebr = index.classes_by_fqn.get(anc_eb)
-                    if ebr is None or ebr.is_dataclass_class:
+                    if ebr is None or (ebr.is_dataclass_class and any(not dt for _, _, dt in ebr.dataclass_fields)):
                         bad_extra = True
                         break
                     eb_meths = [m[0] for m in ebr.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
-                    if len(eb_meths) > 4 or any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
+                    if len(eb_meths) > 8 or any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
                         bad_extra = True
                         break
                 if bad_extra: break
@@ -1292,7 +1292,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         base_oh = (2 if not base.is_dataclass_class else 0) + new_attrs + meth_overhead + (0 if has_call_m else 1) + (4 if uses_df and not has_ex_reg else 0)
         overhead = len(cands) + base_oh + extra_body_lines
         est_net_loc = overhead - del_lines
-        max_allowed_net = 1 if len(cands) == 1 else (5 if len(cands) == 2 else min(18, 3 * len(cands)))
+        max_allowed_net = 2 if len(cands) == 1 else (8 if len(cands) == 2 else min(24, 4 * len(cands)))
         if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
@@ -1364,7 +1364,7 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
                             bad_extra = True
                             break
                         eb_meths = [m[0] for m in ebr.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
-                        if len(eb_meths) > 4 or any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
+                        if len(eb_meths) > 8 or any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
                             bad_extra = True
                             break
                     if bad_extra: break
@@ -1374,7 +1374,7 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
             # Fast O(1) skip if leaf is runtime type-tested (isinstance/issubclass/match)
             if s.fqn in type_tested_fqns: continue
             non_dunder_meths = [m[0] for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
-            if len(non_dunder_meths) > 4: continue
+            if len(non_dunder_meths) > 6: continue
             ssrc, snodes = _load_class_nodes_by_line(sp_abs, ast_cache)
             if (sn := snodes.get(s.start_line)) is None: continue
             if is_dataclass_factory_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df, allow_extra_fields=True, allow_extra_bases=True):
@@ -1388,7 +1388,7 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
         base_oh = (1 if not base.is_dataclass_class else 0) + min(len(cand_extra_f), 1 + len(cand_extra_f)) + len(cand_attrs - base_m_names) + sum(1 if mn in base_m_names else 2 for mn in cand_meths)
         leaf_oh = len(cands)
         est_net_loc = base_oh + leaf_oh - del_lines
-        max_allowed_net = 1 if len(cands) == 1 else (5 if len(cands) == 2 else min(18, 3 * len(cands)))
+        max_allowed_net = 2 if len(cands) == 1 else (8 if len(cands) == 2 else min(24, 4 * len(cands)))
         if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)

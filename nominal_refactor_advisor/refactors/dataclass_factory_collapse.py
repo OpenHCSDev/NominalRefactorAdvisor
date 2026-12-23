@@ -70,7 +70,7 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.semantic_match import base_simple_name, is_load_context, name_id
 
-_MAX_FACTORY_METHODS = 4
+_MAX_FACTORY_METHODS = 6
 _BLOCKED_BASE_NAMES: frozenset[str] = frozenset({
     'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum',
     'Exception', 'BaseException', 'Protocol', 'NamedTuple', 'TypedDict',
@@ -1416,7 +1416,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         break
                     if eext.methods:
                         eb_ref_src = leaf_direct_base_src.get(enm, '') or direct_extra_by_anc.get(esym, '')
-                        if not eb_ref_src or len(eext.methods) > _MAX_FACTORY_METHODS:
+                        if not eb_ref_src or len(eext.methods) > 8:
                             extra_ok = False
                             break
                         esrc_lines = esrc.splitlines()
@@ -1460,7 +1460,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 continue
             for own_m in (*ltriv, *lbody):
                 folded_mixin_methods.pop(own_m, None)
-            if len(ltriv) + len(lbody) + len(folded_mixin_methods) > _MAX_FACTORY_METHODS + 2:
+            if len(ltriv) + len(lbody) + len(folded_mixin_methods) > 10:
                 last_leaf_err = f'Leaf `{leaf.qualname}` exceeds max factory methods after folding extra bases.'
                 continue
             if folded_attrs:
@@ -1528,7 +1528,10 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         def _is_pure_const_expr(n: ast.expr) -> bool:
                             if isinstance(n, (ast.Constant, ast.Name)): return True
                             if isinstance(n, ast.Attribute): return _is_pure_const_expr(n.value)
+                            if isinstance(n, ast.UnaryOp): return _is_pure_const_expr(n.operand)
+                            if isinstance(n, ast.BinOp): return _is_pure_const_expr(n.left) and _is_pure_const_expr(n.right)
                             if isinstance(n, (ast.Tuple, ast.List, ast.Set)): return all(_is_pure_const_expr(e) for e in n.elts)
+                            if isinstance(n, ast.Dict): return all((k is None or _is_pure_const_expr(k)) and _is_pure_const_expr(v) for k, v in zip(n.keys, n.values))
                             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ('frozenset', 'tuple', 'set') and not n.keywords:
                                 return all(_is_pure_const_expr(a) for a in n.args)
                             return False
@@ -1702,30 +1705,30 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         needs_public_hoist = True
                 if needs_public_hoist:
                     hoist_candidates = [f for f in sp_priv_list if f.name not in base_bare_ann_names]
-                    can_public_hoist = (
-                        not custom_init_mode
-                        and bool(hoist_candidates)
-                        and all(
-                            f.name not in existing_param_names
-                            and f.name not in base_mro_member_names
-                            and f.name not in pre_surviving_desc_fields
-                            and f.name not in all_leaf_attr_method_names
-                            and not f.name.startswith('_fn_')
-                            and f.name not in ('_variant', '_state')
-                            for f in hoist_candidates
+                    if hoist_candidates:
+                        can_public_hoist = (
+                            not custom_init_mode
+                            and all(
+                                f.name not in existing_param_names
+                                and f.name not in base_mro_member_names
+                                and f.name not in pre_surviving_desc_fields
+                                and f.name not in all_leaf_attr_method_names
+                                and not f.name.startswith('_fn_')
+                                and f.name not in ('_variant', '_state')
+                                for f in hoist_candidates
+                            )
                         )
-                    )
-                    if not can_public_hoist:
-                        last_priv_err = ext_err or f'Field-adding leaf `{sp.cls_obj.qualname}` has 0 methods; its fields are public data and cannot be hidden in `_state`.'
-                        continue
-                    for hf_p in hoist_candidates:
-                        if hf_p.name not in public_hoisted_extra:
-                            public_hoisted_extra[hf_p.name] = (hf_p.annotation_src, sp.cls_obj.file_path)
-                            public_hoisted_extra_order.append(hf_p.name)
-                        else:
-                            prev_ann, _ = public_hoisted_extra[hf_p.name]
-                            if prev_ann != hf_p.annotation_src:
-                                public_hoisted_extra[hf_p.name] = ('object', base.file_path)
+                        if not can_public_hoist:
+                            last_priv_err = ext_err or f'Field-adding leaf `{sp.cls_obj.qualname}` has 0 methods; its fields are public data and cannot be hidden in `_state`.'
+                            continue
+                        for hf_p in hoist_candidates:
+                            if hf_p.name not in public_hoisted_extra:
+                                public_hoisted_extra[hf_p.name] = (hf_p.annotation_src, sp.cls_obj.file_path)
+                                public_hoisted_extra_order.append(hf_p.name)
+                            else:
+                                prev_ann, _ = public_hoisted_extra[hf_p.name]
+                                if prev_ann != hf_p.annotation_src:
+                                    public_hoisted_extra[hf_p.name] = ('object', base.file_path)
                 if sp_ovr:
                     leaf_base_overrides[sp.simple_name] = sp_ovr
                     non_req_ovr = {k: v for k, v in sp_ovr.items() if v}
