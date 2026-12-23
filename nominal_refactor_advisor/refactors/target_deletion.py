@@ -135,6 +135,8 @@ def _cross_module_symbol_ref_visitor(_root: ast.AST, target_module: str, symbol_
             case ast.Attribute():
                 if _node.attr == symbol_name and _expr_tail_name(_node.value) in _module_aliases | {_target_tail}: lines.append(_node.lineno)
                 visit_children(_node, _visit)
+            case ast.Constant():
+                if _node.value == symbol_name: lines.append(_node.lineno)
             case _: visit_children(_node, _visit)
     _visit(_root)
     return lines
