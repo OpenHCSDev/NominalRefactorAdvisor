@@ -26,7 +26,7 @@ from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as 
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 6
 _MAX_BODY_METHOD_STMTS = 45
-_MAX_BODY_METHODS_PER_LEAF = 2
+_MAX_BODY_METHODS_PER_LEAF = 3
 _MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS = 2
 _DECLARED_FAMILY_STRIPPED_KEYWORDS: frozenset[str] = frozenset({'affix', 'declared_name', 'discovery_package'})
 _ENUM_BASES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
@@ -58,8 +58,9 @@ def _extract_dedented_body_lines(stmts: Sequence[ast.stmt], source_lines: Sequen
     if s_ln < 1 or e_ln > len(source_lines): return None
     raw = list(source_lines[s_ln - 1:e_ln])
     if s_ln == e_ln and ':' in raw[0] and stmts[0].col_offset > 0:
-        # Handle single-line `def foo(self): return 1` where body starts on the def line!
-        tail = raw[0][stmts[0].col_offset:].strip()
+        # Handle single-line `def foo(self): return 1` where body starts on the def line (col_offset is UTF-8 byte offset)!
+        raw_b = raw[0].encode('utf-8')
+        tail = raw_b[stmts[0].col_offset:].decode('utf-8').strip()
         return (tail,) if tail else None
     indents = [len(ln) - len(ln.lstrip(' ')) for ln in raw if ln.strip()]
     if not indents: return None

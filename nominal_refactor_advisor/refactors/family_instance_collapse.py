@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.codemod_call_binding import _ModuleImportAndMentionFact
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -206,11 +207,10 @@ def _base_direct_classmethod_call_hit(
 
 def _fi_modules_by_mention(snapshot: CodemodSourceSnapshot) -> Mapping[str, tuple[str, ...]]:
     def _build() -> dict[str, tuple[str, ...]]:
-        ident_re = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
         by_tok: dict[str, list[str]] = defaultdict(list)
         for m in snapshot.parsed_modules:
             fp = m.file_path
-            for tok in set(ident_re.findall(m.source)):
+            for tok in m.fact(_ModuleImportAndMentionFact).mentioned_names:
                 by_tok[tok].append(fp)
         return {k: tuple(v) for k, v in by_tok.items()}
     return snapshot.retained_operation_derivation(('fi_modules_by_mention',), _build)
@@ -223,10 +223,10 @@ def _scan_and_rewrite_instance_leaf_refs(
     excluded_class_ids: frozenset[int],
     base_name: str,
     has_wire_value: bool,
-) -> tuple[str, list[_TextSpanEdit], bool, set[str]]:
-    unsafe = ''
-    spans: list[_TextSpanEdit] = []
-    needs_base_import = False
+) -> tuple[dict[str, str], dict[str, list[_TextSpanEdit]], set[str], set[str]]:
+    unsafe_by_leaf: dict[str, str] = {}
+    spans_by_leaf: dict[str, list[_TextSpanEdit]] = defaultdict(list)
+    base_imp_leaves: set[str] = set()
     referenced: set[str] = set()
     ann_depth = 0
 
@@ -239,8 +239,7 @@ def _scan_and_rewrite_instance_leaf_refs(
         ann_depth -= 1
 
     def _visit(node: ast.AST) -> None:
-        nonlocal unsafe, needs_base_import
-        if unsafe or id(node) in excluded_class_ids:
+        if id(node) in excluded_class_ids:
             return
         match node:
             case ast.Import() | ast.ImportFrom():
@@ -250,8 +249,7 @@ def _scan_and_rewrite_instance_leaf_refs(
             case ast.ClassDef():
                 for b in node.bases:
                     if (bn := name_id(b)) in active_names:
-                        unsafe = f'class `{node.name}` at line {node.lineno} subclasses `{bn}`.'
-                        return
+                        unsafe_by_leaf.setdefault(bn, f'class `{node.name}` at line {node.lineno} subclasses `{bn}`.')
                 for dec in node.decorator_list:
                     _visit(dec)
                 for kw in node.keywords:
@@ -281,7 +279,7 @@ def _scan_and_rewrite_instance_leaf_refs(
                 fn_name = name_id(node.func)
                 if fn_name in active_names:
                     if node.args or node.keywords:
-                        unsafe = f'`{fn_name}(...)` at line {node.lineno} is constructed with arguments; use `collapse-hollow-subclasses` or `collapse-stateful-leaves-to-enum`.'
+                        unsafe_by_leaf.setdefault(fn_name, f'`{fn_name}(...)` at line {node.lineno} is constructed with arguments; use `collapse-hollow-subclasses` or `collapse-stateful-leaves-to-enum`.')
                         return
                     referenced.add(fn_name)
                     return
@@ -289,40 +287,35 @@ def _scan_and_rewrite_instance_leaf_refs(
                     for arg in node.args:
                         for sub in ast.walk(arg):
                             if isinstance(sub, ast.Name) and sub.id in active_names:
-                                unsafe = f'`issubclass(..., {sub.id})` at line {node.lineno} requires `{sub.id}` to remain a class.'
-                                return
+                                unsafe_by_leaf.setdefault(sub.id, f'`issubclass(..., {sub.id})` at line {node.lineno} requires `{sub.id}` to remain a class.')
                 elif fn_name == 'isinstance' and len(node.args) == 2:
                     if (an := name_id(node.args[1])) in active_names:
-                        unsafe = f'`isinstance(..., {an})` at line {node.lineno} requires `{an}` to remain a class or use `collapse-stateful-leaves-to-enum`.'
-                        return
+                        unsafe_by_leaf.setdefault(an, f'`isinstance(..., {an})` at line {node.lineno} requires `{an}` to remain a class or use `collapse-stateful-leaves-to-enum`.')
                     for sub in ast.walk(node.args[1]):
                         if isinstance(sub, ast.Name) and sub.id in active_names:
-                            unsafe = f'`isinstance(..., {sub.id})` at line {node.lineno} requires `{sub.id}` to remain a class.'
-                            return
+                            unsafe_by_leaf.setdefault(sub.id, f'`isinstance(..., {sub.id})` at line {node.lineno} requires `{sub.id}` to remain a class.')
                 elif not has_wire_value and isinstance(node.func, ast.Attribute) and (name_id(node.func.value) or '') in ('FieldCodec', 'Codec'):
                     for arg in node.args:
                         if (an := name_id(arg)) in active_names:
-                            unsafe = f'`{ast.unparse(node.func)}({an})` at line {node.lineno} passes `{an}` to codec.'
-                            return
+                            unsafe_by_leaf.setdefault(an, f'`{ast.unparse(node.func)}({an})` at line {node.lineno} passes `{an}` to codec.')
                 visit_children(node, _visit)
             case ast.MatchClass():
                 if (cn := name_id(node.cls)) in active_names:
-                    unsafe = f'`match` class pattern `{cn}` at line {node.lineno} requires a class.'
-                    return
+                    unsafe_by_leaf.setdefault(cn, f'`match` class pattern `{cn}` at line {node.lineno} requires a class.')
                 visit_children(node, _visit)
             case ast.Name(id=ident) if ident in active_names:
                 if not is_load_context(node.ctx):
-                    unsafe = f'`{ident}` is rebound at line {node.lineno}.'
+                    unsafe_by_leaf.setdefault(ident, f'`{ident}` is rebound at line {node.lineno}.')
                     return
                 if ann_depth > 0:
-                    needs_base_import = True
-                    spans.append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(ident), base_name))
+                    base_imp_leaves.add(ident)
+                    spans_by_leaf[ident].append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(ident), base_name))
                 referenced.add(ident)
             case _:
                 visit_children(node, _visit)
 
     _visit(tree)
-    return (unsafe, spans, needs_base_import, referenced)
+    return (unsafe_by_leaf, spans_by_leaf, base_imp_leaves, referenced)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -458,22 +451,30 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         triv_order: list[str] = []
         body_order: list[str] = []
         allow_extra_caps = has_register_kind or uses_df or uses_autoreg
-        is_full_collapse = len(leaf_objs) == len(all_direct_syms)
         base_mro_set = frozenset(linearized_mro)
+        last_leaf_err = ''
         for leaf in leaf_objs:
-            NeedsInput.fail_if(index.descendant_symbols(leaf.symbol), f'Leaf `{leaf.qualname}` has subclasses.', NeededInput.PROOF)
-            NeedsInput.fail_if(leaf.facts.is_abstract, f'Leaf `{leaf.qualname}` is abstract.', NeededInput.PROOF)
-            for reason in (
-                _registered_family_refusal_reason(snapshot, leaf, allow_declared_family=True, allow_value_family=has_existing_register, allow_autoregister=uses_autoreg),
-                _open_extension_ancestor_refusal_reason(snapshot, leaf),
-            ):
-                NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
+            if index.descendant_symbols(leaf.symbol):
+                last_leaf_err = f'Leaf `{leaf.qualname}` has subclasses.'
+                continue
+            if leaf.facts.is_abstract:
+                last_leaf_err = f'Leaf `{leaf.qualname}` is abstract.'
+                continue
+            reg_l = _registered_family_refusal_reason(snapshot, leaf, allow_declared_family=True, allow_value_family=has_existing_register, allow_autoregister=uses_autoreg)
+            open_l = _open_extension_ancestor_refusal_reason(snapshot, leaf)
+            if reg_l or open_l:
+                last_leaf_err = reg_l or open_l
+                continue
             leaf_parsed = parsed_by_path[leaf.file_path]
-            NeedsInput.fail_if((sr := _string_import_refusal_reason(snapshot, leaf_parsed.module_name, leaf.facts.simple_name)), sr, NeededInput.PROOF)
+            if (sr := _string_import_refusal_reason(snapshot, leaf_parsed.module_name, leaf.facts.simple_name)):
+                last_leaf_err = sr
+                continue
             extracted = _is_callable_leaf_body_ok(leaf.node, leaf_parsed.source, base.facts.simple_name, uses_df=uses_df or has_existing_register or uses_autoreg, allow_extra_caps=allow_extra_caps)
-            NeedsInput.fail_if(extracted is None, f'Leaf `{leaf.qualname}` is not a pure-data / 1-2 method leaf.', NeededInput.PROOF)
-            assert extracted is not None
+            if extracted is None:
+                last_leaf_err = f'Leaf `{leaf.qualname}` is not a pure-data / 1-3 method leaf.'
+                continue
             lattrs, ltypes, ltriv, lbody, lextras = extracted
+            extra_err = ''
             if lextras:
                 leaf_base_src_by_simple = {base_simple_name(b): ast.unparse(b) for b in leaf.node.bases}
                 for eb_sym in leaf.facts.resolved_base_symbols:
@@ -490,17 +491,21 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                             continue
                         eb_facts = index.classes_by_symbol.get(anc_eb)
                         if eb_facts is None:
-                            raise NeedsInput(f'Leaf `{leaf.qualname}` inherits external base `{anc_eb}`; only local marker/data mixins can pass via `capabilities=`.', NeededInput.PROOF)
+                            extra_err = f'Leaf `{leaf.qualname}` inherits external base `{anc_eb}`; only local marker/data mixins can pass via `capabilities=`.'
+                            break
                         if eb_facts.method_names or eb_facts.dataclass_declaration.generates_construction:
-                            raise NeedsInput(f'Leaf `{leaf.qualname}` inherits behavioral mixin `{eb_facts.simple_name}`; only marker/data capabilities can pass via `capabilities=`.', NeededInput.PROOF)
+                            extra_err = f'Leaf `{leaf.qualname}` inherits behavioral mixin `{eb_facts.simple_name}`; only marker/data capabilities can pass via `capabilities=`.'
+                            break
                         eb_cls = OverlapClass.for_symbol(snapshot, anc_eb)
                         eb_parsed = parsed_by_path[eb_cls.file_path]
                         eb_body = _extract_class_body_attrs(eb_cls.node, eb_parsed.source)
                         if eb_body.unsupported_reason or eb_body.methods:
-                            raise NeedsInput(f'Leaf `{leaf.qualname}` inherits unsupported mixin `{eb_facts.simple_name}`; cannot fold into `capabilities=`.', NeededInput.PROOF)
+                            extra_err = f'Leaf `{leaf.qualname}` inherits unsupported mixin `{eb_facts.simple_name}`; cannot fold into `capabilities=`.'
+                            break
                         for eb_aname in eb_body.attr_order:
                             if eb_aname not in eb_body.attr_values or not eb_body.attr_is_pure.get(eb_aname, False):
-                                raise NeedsInput(f'Leaf `{leaf.qualname}` inherits non-constant mixin attr `{eb_facts.simple_name}.{eb_aname}`.', NeededInput.PROOF)
+                                extra_err = f'Leaf `{leaf.qualname}` inherits non-constant mixin attr `{eb_facts.simple_name}.{eb_aname}`.'
+                                break
                             if eb_aname not in lattrs:
                                 val_node = eb_body.attr_nodes.get(eb_aname)
                                 use_val = eb_body.attr_values[eb_aname]
@@ -511,23 +516,80 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                                         if eb_direct_src:
                                             use_val = f'{eb_direct_src}.{eb_aname}'
                                         else:
-                                            raise NeedsInput(f'Leaf `{leaf.qualname}` inherits cross-file non-literal mixin attr `{eb_facts.simple_name}.{eb_aname}`.', NeededInput.PROOF)
+                                            extra_err = f'Leaf `{leaf.qualname}` inherits cross-file non-literal mixin attr `{eb_facts.simple_name}.{eb_aname}`.'
+                                            break
                                 lattrs[eb_aname] = use_val
                                 if eb_aname not in ltypes and (at := eb_body.attr_annotations.get(eb_aname, '')):
                                     ltypes[eb_aname] = at
-            for aname in lattrs:
-                if aname not in attr_order:
-                    attr_order.append(aname)
-                if aname not in attr_types and aname in ltypes:
-                    attr_types[aname] = ltypes[aname]
-            for mname in ltriv:
-                if mname not in triv_order:
-                    triv_order.append(mname)
-            for mname in lbody:
-                if mname not in body_order:
-                    body_order.append(mname)
+                        if extra_err:
+                            break
+                    if extra_err:
+                        break
+            if extra_err:
+                last_leaf_err = extra_err
+                continue
             dname = _extract_declared_name(leaf.node, leaf.facts.simple_name, affix, _extract_class_body_attrs(leaf.node, leaf_parsed.source)) if uses_df else leaf.facts.simple_name
             specs.append(_InstanceLeafSpec(cls_obj=leaf, module_name=leaf_parsed.module_name, declared_name=dname, class_attrs=lattrs, class_attr_types=ltypes, trivial_methods=ltriv, extra_marker_bases=lextras, body_methods=lbody))
+        if not specs:
+            raise NeedsInput(last_leaf_err or f'`{base.qualname}` has no eligible leaf subclasses to collapse to instances.', NeededInput.PROOF)
+
+        # Per-leaf reference scan BEFORE computing attr/method orders so 1 unsafe leaf never kills the whole family!
+        specs_by_name = {sp.simple_name: sp for sp in specs}
+        dropped_by_mod: dict[str, set[str]] = defaultdict(set)
+        for sp in specs:
+            dropped_by_mod[sp.module_name].add(sp.simple_name)
+        frozen_dropped = {m: frozenset(ns) for m, ns in dropped_by_mod.items()}
+        all_leaf_names = frozenset(specs_by_name)
+        mention_idx = _fi_modules_by_mention(snapshot)
+        cand_ref_files = {base.file_path, *(sp.cls_obj.file_path for sp in specs)}
+        for lname in all_leaf_names:
+            cand_ref_files.update(mention_idx.get(lname, ()))
+        unsafe_leaf_reasons: dict[str, str] = {}
+        raw_ref_scans: list[tuple[ParsedModule, dict[str, list[_TextSpanEdit]], set[str], set[str]]] = []
+        for fp_ref in sorted(cand_ref_files):
+            parsed = parsed_by_path[fp_ref]
+            tree_mod = parsed.syntax_index.module
+            bindings = snapshot.retained_operation_derivation(
+                ('factory_module_bindings', fp_ref),
+                lambda p=parsed, t=tree_mod: ((b := _bindings_for_parsed_module(p, p.module_name, p.file_path)).collect_module(t), b)[1],
+            )
+            active = _active_targets_in_module(parsed=parsed, bindings=bindings, specs_by_name=specs_by_name, dropped_by_module=frozen_dropped)
+            if not active:
+                continue
+            excl = frozenset(id(parsed.syntax_index.classes_by_line[sp.cls_obj.node.lineno]) for sp in active.values() if sp.cls_obj.file_path == parsed.file_path and sp.cls_obj.node.lineno in parsed.syntax_index.classes_by_line)
+            u_map, sp_by_leaf, bimp_leaves, refd_leaves = _scan_and_rewrite_instance_leaf_refs(tree_mod, active_names=frozenset(active), excluded_class_ids=excl, base_name=base.facts.simple_name, has_wire_value=has_wire_value)
+            for lname, ureason in u_map.items():
+                unsafe_leaf_reasons.setdefault(lname, f'`{parsed.file_path}`: {ureason}')
+            if sp_by_leaf or bimp_leaves or refd_leaves:
+                raw_ref_scans.append((parsed, sp_by_leaf, bimp_leaves, refd_leaves))
+        if unsafe_leaf_reasons:
+            surviving = [sp for sp in specs if sp.simple_name not in unsafe_leaf_reasons]
+            if not surviving:
+                raise NeedsInput(next(iter(unsafe_leaf_reasons.values())), NeededInput.PROOF)
+            specs = surviving
+        surviving_names = frozenset(sp.simple_name for sp in specs)
+        is_full_collapse = len(specs) == len(all_direct_syms)
+        per_module_spans: dict[str, tuple[ParsedModule, list[_TextSpanEdit], bool, set[str]]] = {}
+        all_referenced_leaves: set[str] = set()
+        for parsed, sp_by_leaf, bimp_leaves, refd_leaves in raw_ref_scans:
+            kept_refd = refd_leaves & surviving_names
+            all_referenced_leaves.update(kept_refd)
+            kept_edits = [ed for ln, eds in sp_by_leaf.items() if ln in surviving_names for ed in eds]
+            need_bimp = bool(bimp_leaves & surviving_names)
+            if kept_edits or need_bimp:
+                per_module_spans[parsed.file_path] = (parsed, kept_edits, need_bimp, kept_refd)
+        for sp in specs:
+            for aname in sp.class_attrs:
+                if aname not in attr_order:
+                    attr_order.append(aname)
+                if aname not in attr_types and aname in sp.class_attr_types:
+                    attr_types[aname] = sp.class_attr_types[aname]
+            for mname in sp.trivial_methods:
+                if mname not in triv_order:
+                    triv_order.append(mname)
+            for mname in sp.body_methods:
+                if mname not in body_order:
+                    body_order.append(mname)
 
         base_fn_by_name = {st.name: st for st in base.node.body if isinstance(st, ast.FunctionDef)}
         base_abs_assign_by_name: dict[str, ast.Assign] = {}
@@ -596,7 +658,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 cm_triv_names.append(mname)
             any_recv = any(d.uses_recv for d in defining) or triv_variadic
             rep = merge_base_method_signature(bfn, first_d, base_parsed.source, force_uses_recv=any_recv) if (bfn is not None and not triv_variadic) else replace(first_d, uses_recv=any_recv)
-            triv_meta[mname] = (rep, all_def_t, (False if triv_variadic else all(d.is_constant_value for d in defining)), triv_variadic)
+            refs_sibling_leaf = any(isinstance(sub, ast.Name) and sub.id in surviving_names for d in defining for sub in ast.walk(d.return_expr_node))
+            triv_meta[mname] = (rep, all_def_t, (False if (triv_variadic or refs_sibling_leaf) else all(d.is_constant_value for d in defining)), triv_variadic)
 
         body_meta: dict[str, tuple[_BodyMethodDecl, bool, ast.FunctionDef | None, bool]] = {}
         for mname in body_order:
@@ -690,7 +753,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         needs_dual_method = False
         if all_demoted_cm_names:
             direct_hit = _base_direct_classmethod_call_hit(snapshot, base.facts.simple_name, base.file_path, id(base.node), all_demoted_cm_names)
-            if not is_full_collapse or direct_hit is not None:
+            base_is_concrete_df = uses_df and not base.facts.is_abstract and not any(kw.arg == 'declared_name' and isinstance(kw.value, ast.Constant) and kw.value.value is None for kw in base.node.keywords)
+            if not is_full_collapse or direct_hit is not None or base_is_concrete_df or has_df_root_anc:
                 needs_dual_method = True
 
         reg_owner = df_root_cls if (uses_df and not has_existing_register and has_df_root_anc and df_root_cls is not None) else base
@@ -707,11 +771,14 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         if uses_df and not has_existing_register and (_class_has_dataclass_flag(base.node, 'slots') or _class_has_dataclass_flag(reg_owner.node, 'slots')):
             raise NeedsInput(f'`{base.qualname}` is a `slots=True` `DeclaredFamily`; cannot bind per-instance `declared_name` via `register_instance`.', NeededInput.PROOF)
         if uses_df and not has_existing_register and not _has_dataclass_decorator(base.node):
-            for st_a in base.node.body:
-                if isinstance(st_a, ast.AnnAssign) and isinstance(st_a.target, ast.Name) and st_a.target.id in attr_order:
-                    ann_s = ast.unparse(st_a.annotation)
-                    if 'type[' in ann_s or 'Type[' in ann_s:
-                        raise NeedsInput(f'`{base.qualname}.{st_a.target.id}` has `type[...]` annotation; converting a `DeclaredFamily` with `type[...]` fields to `@dataclass` breaks `FieldCodec` wire encoding.', NeededInput.PROOF)
+            fc_files = frozenset(mention_idx.get('FieldCodec', ()))
+            touches_fc = has_wire_value or bool(fc_files & (frozenset(mention_idx.get(base.facts.simple_name, ())) | frozenset(mention_idx.get(reg_owner.facts.simple_name, ()))))
+            if touches_fc:
+                for st_a in base.node.body:
+                    if isinstance(st_a, ast.AnnAssign) and isinstance(st_a.target, ast.Name) and st_a.target.id in attr_order:
+                        ann_s = ast.unparse(st_a.annotation)
+                        if 'type[' in ann_s or 'Type[' in ann_s:
+                            raise NeedsInput(f'`{base.qualname}.{st_a.target.id}` has `type[...]` annotation; converting a `DeclaredFamily` with `type[...]` fields to `@dataclass` breaks `FieldCodec` wire encoding.', NeededInput.PROOF)
 
         used_df_apis: frozenset[str] = frozenset()
         if uses_df:
@@ -720,37 +787,6 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 raise NeedsInput(f'`{df_hit[0]}:{df_hit[1]}` {df_hit[2]}; collapsing `{base.qualname}` leaves to instances would break class-based `DeclaredFamily` consumers.', NeededInput.PROOF)
             self_cls_apis = {n.attr for tgt_n in (base.node, reg_owner.node) for n in ast.walk(tgt_n) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in ('cls', 'self')}
             used_df_apis = _collect_enum_compat_df_apis(snapshot, df_tracked) | (self_cls_apis & frozenset({'members', 'members_with', 'names', 'member_names', 'declared_names', 'by_name', 'member_named', 'recorded_member', 'decode', 'member_selected', 'external_names', 'assessment_for', 'selection_key', 'display_label', 'compact_name'}))
-
-        specs_by_name = {sp.simple_name: sp for sp in specs}
-        dropped_by_mod: dict[str, set[str]] = defaultdict(set)
-        for sp in specs:
-            dropped_by_mod[sp.module_name].add(sp.simple_name)
-        frozen_dropped = {m: frozenset(ns) for m, ns in dropped_by_mod.items()}
-        all_leaf_names = frozenset(specs_by_name)
-
-        # Scan candidate modules in O(1) via per-snapshot mention index and cached bindings
-        mention_idx = _fi_modules_by_mention(snapshot)
-        cand_ref_files = {base.file_path, *(sp.cls_obj.file_path for sp in specs)}
-        for lname in all_leaf_names:
-            cand_ref_files.update(mention_idx.get(lname, ()))
-        per_module_spans: dict[str, tuple[ParsedModule, list[_TextSpanEdit], bool, set[str]]] = {}
-        all_referenced_leaves: set[str] = set()
-        for fp_ref in sorted(cand_ref_files):
-            parsed = parsed_by_path[fp_ref]
-            tree_mod = parsed.syntax_index.module
-            bindings = snapshot.retained_operation_derivation(
-                ('factory_module_bindings', fp_ref),
-                lambda p=parsed, t=tree_mod: ((b := _bindings_for_parsed_module(p, p.module_name, p.file_path)).collect_module(t), b)[1],
-            )
-            active = _active_targets_in_module(parsed=parsed, bindings=bindings, specs_by_name=specs_by_name, dropped_by_module=frozen_dropped)
-            if not active:
-                continue
-            excl = frozenset(id(parsed.syntax_index.classes_by_line[sp.cls_obj.node.lineno]) for sp in active.values() if sp.cls_obj.file_path == parsed.file_path and sp.cls_obj.node.lineno in parsed.syntax_index.classes_by_line)
-            unsafe, sp_edits, need_bimp, refd = _scan_and_rewrite_instance_leaf_refs(tree_mod, active_names=frozenset(active), excluded_class_ids=excl, base_name=base.facts.simple_name, has_wire_value=has_wire_value)
-            NeedsInput.fail_if(unsafe, f'`{parsed.file_path}`: {unsafe}', NeededInput.PROOF)
-            all_referenced_leaves.update(refd)
-            if sp_edits or need_bimp:
-                per_module_spans[parsed.file_path] = (parsed, sp_edits, need_bimp, refd)
 
         # Build edits on base class
         base_start, base_end = _class_line_bounds(base.node)
@@ -924,9 +960,36 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             ret_s = f' -> {ast.unparse(fn_node.returns)}' if fn_node.returns is not None else ''
             return (recv, pstr_fn, with_recv, no_recv, ret_s)
 
+        def _safe_ret_ann(raw_ret: str) -> str:
+            if not raw_ret:
+                return ''
+            try:
+                ret_ast = ast.parse(raw_ret, mode='eval')
+            except SyntaxError:
+                return ''
+            if any(isinstance(n, ast.Name) and n.id not in builtins_ok and n.id not in base_bindings.all_bound and n.id != base.facts.simple_name for n in ast.walk(ret_ast)):
+                return ''
+            return f' -> {raw_ret}'
+
+        def _safe_sig_params(raw_params: str) -> str:
+            if not raw_params or ':' not in raw_params:
+                return raw_params
+            try:
+                fn_ast = ast.parse(f'def _f({raw_params}): pass').body[0]
+            except SyntaxError:
+                return raw_params
+            if not isinstance(fn_ast, ast.FunctionDef):
+                return raw_params
+            changed_ann = False
+            for a in (*fn_ast.args.posonlyargs, *fn_ast.args.args, *fn_ast.args.kwonlyargs, *(x for x in (fn_ast.args.vararg, fn_ast.args.kwarg) if x is not None)):
+                if a.annotation is not None and any(isinstance(n, ast.Name) and n.id not in builtins_ok and n.id not in base_bindings.all_bound and n.id != base.facts.simple_name for n in ast.walk(a.annotation)):
+                    a.annotation = None
+                    changed_ann = True
+            return ast.unparse(fn_ast.args) if changed_ann else raw_params
+
         for mname in triv_only_order:
             meta, all_def, all_const, is_var_t = triv_meta[mname]
-            ret_ann = f' -> {meta.return_type_src}' if meta.return_type_src else ''
+            ret_ann = _safe_ret_ann(meta.return_type_src)
             prefix = '' if meta.is_void_expr else 'return '
             bfn = base_fn_by_name.get(mname)
             blam = base_lambda_by_name.get(mname)
@@ -956,7 +1019,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     call_expr = f'{recv_t}._fn_{mname}' if all_const else f'{recv_t}._fn_{mname}({t_call_args})'
                 else:
                     recv_t = 'self'
-                    pstr = f'{recv_t}, *args, **kwargs' if is_var_t else (f'{recv_t}, {meta.sig_params_src}' if meta.sig_params_src else recv_t)
+                    sp_t = _safe_sig_params(meta.sig_params_src)
+                    pstr = f'{recv_t}, *args, **kwargs' if is_var_t else (f'{recv_t}, {sp_t}' if sp_t else recv_t)
                     call_expr = f'{recv_t}._fn_{mname}({recv_t}, *args, **kwargs)' if is_var_t else (f'{recv_t}._fn_{mname}' if all_const else f'{recv_t}._fn_{mname}({meta.call_args_src})')
                 cond_t = f'isinstance({recv_t}, {base.facts.simple_name}) and {recv_t}._fn_{mname} is not None' if is_dual_t else f'{recv_t}._fn_{mname} is not None'
                 if all_def_eff:
@@ -986,7 +1050,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         for mname in body_order:
             bmeta, all_def_b, bfn_default, is_var_b = body_meta[mname]
             blam_b = base_lambda_by_name.get(mname)
-            ret_ann = f' -> {bmeta.return_type_src}' if bmeta.return_type_src else ''
+            ret_ann = _safe_ret_ann(bmeta.return_type_src)
             is_dual_b = needs_dual_method and mname in cm_triv_names_set
             dual_dec_b = (f'{body_indent}@_DualMethod\n',) if is_dual_b else ()
             all_def_b_eff = all_def_b and is_full_collapse
@@ -1009,7 +1073,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     recv_b, pstr, cargs, super_args, ret_ann = _base_fn_sig_parts(bfn_any)
                 else:
                     recv_b = 'self'
-                    pstr = f'{recv_b}, *args, **kwargs' if is_var_b else (f'{recv_b}, {bmeta.sig_params_src}' if bmeta.sig_params_src else recv_b)
+                    sp_b = _safe_sig_params(bmeta.sig_params_src)
+                    pstr = f'{recv_b}, *args, **kwargs' if is_var_b else (f'{recv_b}, {sp_b}' if sp_b else recv_b)
                     if is_var_b:
                         cargs = f'{recv_b}, *args, **kwargs'
                     elif bmeta.call_args_src:
@@ -1243,7 +1308,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         base_raw_delta = sum(len(ls) - (e - s + 1) for s, e, ls in base_raw_spans) - (1 if only_stub and (added_fields or added_methods) else 0)
         base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(dual_class_lines) + 3 * len(anc_dual_extra_files) + len(added_fields) + len(added_methods) + len(root_added_lines) + len(base_extra_imports) + base_raw_delta
         net_est = base_added_lines_count + total_added_leaf_lines - total_deleted_leaf_lines
-        max_allowed_net = 0 if len(specs) == 1 else (3 if len(specs) == 2 else min(14, 3 * len(specs)))
+        max_allowed_net = 0 if len(specs) == 1 else (4 if len(specs) == 2 else min(16, 3 * len(specs)))
         if net_est > max_allowed_net:
             raise NeedsInput(f'collapsing {len(specs)} leaf(ves) of `{base.qualname}` to instances is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
 

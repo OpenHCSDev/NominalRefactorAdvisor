@@ -127,8 +127,9 @@ def _has_dataclass_decorator(node: ast.ClassDef) -> bool:
 
 def _coalesce_line_span_edits(file_path: str, source: str, span_edits: Sequence[_TextSpanEdit], skip_lines: frozenset[int], rationale: str) -> list[SourceSpanEdit]:
     if not span_edits: return []
+    src_bytes = source.encode('utf-8')
     line_starts = [0]
-    for ln in source.splitlines(keepends=True): line_starts.append(line_starts[-1] + len(ln))
+    for ln in src_bytes.splitlines(keepends=True): line_starts.append(line_starts[-1] + len(ln))
     active: list[tuple[int, int, int, int, str]] = []
     for it in span_edits:
         end_ln = it.end_lineno or it.lineno
@@ -146,14 +147,15 @@ def _coalesce_line_span_edits(file_path: str, source: str, span_edits: Sequence[
     edits: list[SourceSpanEdit] = []
     for c_s, c_e, items in clusters:
         base_off = line_starts[c_s - 1]
-        original = updated = source[base_off:line_starts[c_e]]
-        prev_start = len(updated) + 1
+        original_b = updated_b = src_bytes[base_off:line_starts[c_e]]
+        prev_start = len(updated_b) + 1
         for s_off, e_off, repl in sorted(items, key=lambda x: (x[0], x[1]), reverse=True):
             rel_s, rel_e = s_off - base_off, e_off - base_off
             NeedsInput.fail_if(rel_e > prev_start, f'overlapping rewrite spans on `{file_path}:{c_s}`; refactor nested call first.', NeededInput.PROOF)
-            updated = f'{updated[:rel_s]}{repl}{updated[rel_e:]}'
+            updated_b = updated_b[:rel_s] + repl.encode('utf-8') + updated_b[rel_e:]
             prev_start = rel_s
-        if updated != original:
+        if updated_b != original_b:
+            updated = updated_b.decode('utf-8')
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=c_s, end_line=c_e, replacement_lines=tuple(updated.splitlines(keepends=True)), rationale=rationale))
     return edits
 
