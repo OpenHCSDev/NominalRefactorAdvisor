@@ -22,6 +22,9 @@ from nominal_refactor_advisor.refactors.converter_chain import _build_module_def
 from nominal_refactor_advisor.query_records import matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
 from nominal_refactor_advisor.query_verbs.shared_members import SharedDeclarations, _pascal_token
+class _DualMethod:
+    def __init__(self, fn): self._fn = fn
+    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
 _CAMEL_WORD = re.compile('[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+')
 _MIN_SHARED_WORDS = 2
 _MIN_ROLE_WORD = 3
@@ -44,19 +47,24 @@ class _RoleBuckets:
     owners: list[StateSlotGroup] = field(default_factory=list)
     copies: list[StateSlotGroup] = field(default_factory=list)
 
+@dataclass(frozen=True, kw_only=True)
 class _StateOwnerForm(ABC, metaclass=AutoRegisterMeta):
     __registry_key__ = 'form_name'
     __skip_if_no_key__ = True
-    form_name: ClassVar[str]
-    @classmethod
-    @abstractmethod
-    def describe(cls, group: StateSlotGroup) -> str: ...
+    form_name: str
+    _fn_describe: object = None
+    @_DualMethod
+    def describe(cls, group: StateSlotGroup) -> str:
+        if isinstance(cls, _StateOwnerForm) and cls._fn_describe is not None: return cls._fn_describe(group)
+        raise NotImplementedError
     @classmethod
     def place_for_clustering(cls, group: StateSlotGroup, buckets: _RoleBuckets) -> None: buckets.holders.append(group)
     @classmethod
     def place_by_ownership(cls, group: StateSlotGroup, buckets: _RoleBuckets) -> None: buckets.copies.append(group)
     @classmethod
     def spelled_out_fields(cls, group: StateSlotGroup) -> tuple[StateSlotGroup, ...]: return (group,)
+    def __call__(self): return self
+    register_instance = classmethod(lambda cls, m: (_StateOwnerForm.__registry__.__setitem__(m.form_name, m), m)[1])
 class _RoleOwnerForm(_StateOwnerForm):
     @classmethod
     def place_by_ownership(cls, group, buckets): return (buckets.owners.append(group), None)[1]
@@ -72,14 +80,8 @@ class _InheritedFields(_RoleOwnerForm):
     form_name = 'base-class fields'
     @classmethod
     def describe(cls, group): return f"base {group.owner_name} already declares {', '.join(group.slots)} for its subclasses"
-class _LooseInstanceFields(_StateOwnerForm):
-    form_name = 'loose fields'
-    @classmethod
-    def describe(cls, group): return f"{group.owner_name} keeps loose fields {', '.join(group.slots)}"
-class _ClosureState(_StateOwnerForm):
-    form_name = 'closure'
-    @classmethod
-    def describe(cls, group): return f"{group.owner_name} rebinds nonlocal {', '.join(group.slots)}"
+_LooseInstanceFields = _StateOwnerForm.register_instance(_StateOwnerForm(form_name='loose fields', _fn_describe=lambda group: f"{group.owner_name} keeps loose fields {', '.join(group.slots)}"))
+_ClosureState = _StateOwnerForm.register_instance(_StateOwnerForm(form_name='closure', _fn_describe=lambda group: f"{group.owner_name} rebinds nonlocal {', '.join(group.slots)}"))
 
 @dataclass(frozen=True)
 class StateSlotGroup:

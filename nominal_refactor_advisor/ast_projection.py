@@ -210,12 +210,17 @@ def single_name_targets(statement: ast.Assign | ast.AnnAssign) -> tuple[ast.Name
 KeyT = TypeVar('KeyT')
 AnswerT = TypeVar('AnswerT')
 
+@dataclass(frozen=True, kw_only=True)
 class StatementValueQuestion(ABC, Generic[AnswerT]):
-    __slots__ = ()
-    @abstractmethod
-    def supplied(self, value: SuppliedValue) -> AnswerT: raise NotImplementedError
-    @abstractmethod
-    def bare(self, value: NoStatementValue) -> AnswerT: raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_supplied: object = None
+    _fn_bare: object = None
+    def supplied(self, value: SuppliedValue) -> AnswerT:
+        if self._fn_supplied is not None: return self._fn_supplied(self, value)
+        raise NotImplementedError
+    def bare(self, value: NoStatementValue) -> AnswerT:
+        if self._fn_bare is not None: return self._fn_bare(self, value)
+        raise NotImplementedError
 
 class StatementValue(ABC):
     statement: ValuedStatement

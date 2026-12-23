@@ -17,6 +17,7 @@ from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge, TopLevelImp
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
+from dataclasses import KW_ONLY
 ImportStatement = ast.Import | ast.ImportFrom
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 BUILTIN_NAMES = frozenset(vars(builtins))
@@ -278,38 +279,28 @@ def _forbidden_edge_violation(importing_module: str, targets: frozenset[str], bi
     ordered_loaded = sorted(loaded_all)
     return next(((importer, loaded_mod, edge) for importer, edge in active_edges for loaded_mod in ordered_loaded if edge.forbids(loaded_mod)), None)
 
+@dataclass(frozen=True)
 class HiddenImportRefusal(ABC):
     hidden: HiddenImport
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_need: object = None
     @property
-    @abstractmethod
-    def need(self) -> NeedsInput: raise NotImplementedError
+    def need(self) -> NeedsInput:
+        if self._fn_need is not None: return self._fn_need(self)
+        raise AttributeError('need')
 @dataclass(frozen=True)
 class ClosesCycle(HiddenImportRefusal):
     hidden: HiddenImport
     reaching: str
     @property
     def need(self): return NeedsInput(f'{self.hidden.location}: `{self.reaching}` already imports `{self.hidden.module.module_name}` at load; the import hides a cycle, so a declaration has to move first', NeededInput.SOURCE_CHANGE)
-@dataclass(frozen=True)
-class UnscannedImportBridge(HiddenImportRefusal):
-    hidden: HiddenImport
-    loader: str
-    unscanned: str
-    @property
-    def need(self): return NeedsInput(f'{self.hidden.location}: `{self.loader}` imports unscanned `{self.unscanned}` at load; scan the enclosing package (`--context-root`) to prove it does not reach `{self.hidden.module.module_name}`', NeededInput.PROOF)
-@dataclass(frozen=True)
-class CrossesForbiddenImportEdge(HiddenImportRefusal):
-    hidden: HiddenImport
-    importer: str
-    loaded: str
-    edge: ForbiddenImportEdge
-    @property
-    def need(self): return NeedsInput(f'{self.hidden.location}: promoting this import makes `{self.importer}` load `{self.loaded}`, violating forbidden import edge `{self.edge.source_prefix}` -> `{self.edge.target_prefix}`', NeededInput.SOURCE_CHANGE)
-@dataclass(frozen=True)
-class UnpromotableImport(HiddenImportRefusal):
-    hidden: HiddenImport
-    reason: NeedsInput
-    @property
-    def need(self): return NeedsInput(f'{self.hidden.location}: {self.reason}', *self.reason.needs)
+def _unscannedimportbridge_need(self): return NeedsInput(f'{self.hidden.location}: `{self._state[0]}` imports unscanned `{self._state[1]}` at load; scan the enclosing package (`--context-root`) to prove it does not reach `{self.hidden.module.module_name}`', NeededInput.PROOF)
+def UnscannedImportBridge(hidden: HiddenImport, loader: str, unscanned: str) -> HiddenImportRefusal: return HiddenImportRefusal(hidden=hidden, _state=(loader, unscanned), _fn_need=_unscannedimportbridge_need)
+def _crossesforbiddenimportedge_need(self): return NeedsInput(f'{self.hidden.location}: promoting this import makes `{self._state[0]}` load `{self._state[1]}`, violating forbidden import edge `{self._state[2].source_prefix}` -> `{self._state[2].target_prefix}`', NeededInput.SOURCE_CHANGE)
+def CrossesForbiddenImportEdge(hidden: HiddenImport, importer: str, loaded: str, edge: ForbiddenImportEdge) -> HiddenImportRefusal: return HiddenImportRefusal(hidden=hidden, _state=(importer, loaded, edge), _fn_need=_crossesforbiddenimportedge_need)
+def _unpromotableimport_need(self): return NeedsInput(f'{self.hidden.location}: {self._state[0]}', *self._state[0].needs)
+def UnpromotableImport(hidden: HiddenImport, reason: NeedsInput) -> HiddenImportRefusal: return HiddenImportRefusal(hidden=hidden, _state=(reason,), _fn_need=_unpromotableimport_need)
 
 @dataclass(eq=False)
 class ScannedExports:

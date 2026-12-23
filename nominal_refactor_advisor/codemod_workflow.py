@@ -40,6 +40,8 @@ from nominal_refactor_advisor.stage_proof import TrajectoryScans
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from dataclasses import KW_ONLY
+from functools import partial
 IdentityT = TypeVar('IdentityT', bound=Hashable)
 
 class CodemodWorkflowStopReason(AttributedStrEnum):
@@ -503,7 +505,9 @@ class EveryDetectorCoverage(FindingCoverage):
 @dataclass(frozen=True)
 class NamedDetectorCoverage(FindingCoverage):
     detector_ids: tuple[str, ...]
-    source: ClassVar[str]
+    _: KW_ONLY
+    mode: object = None
+    source: str | None = None
     def covers(self, finding: RefactorFinding) -> bool: return finding.detector_id in self.detector_ids
     def counted(self, count: int) -> str: return f"{count} from {self.source}'s {len(self.detector_ids)} detectors; every other detector's findings are the next full scan's"
 
@@ -525,11 +529,7 @@ class DeferredStageProofCoverage(StageProofCoverage):
     def covers(self, finding: RefactorFinding) -> bool: return super().covers(finding) and (not (finding.detector_id in self.deferred_detector_ids and any((evidence.file_path in self.stale_file_paths for evidence in finding.evidence))))
     def settled(self, scans: CodemodRefactorGoalRunner, scan: CodemodWorkflowScan) -> CodemodWorkflowScan: return scans.reproved_files(scan, detector_ids=frozenset(self.deferred_detector_ids), file_paths=self.stale_file_paths, coverage=StageProofCoverage(self.detector_ids))
 
-@dataclass(frozen=True)
-class EvidenceLocalCoverage(NamedDetectorCoverage):
-    mode = CodemodProjectedScanMode.EVIDENCE_LOCAL_PARTIAL
-    source = 'an evidence-local rerun'
-
+EvidenceLocalCoverage = partial(NamedDetectorCoverage, mode=CodemodProjectedScanMode.EVIDENCE_LOCAL_PARTIAL, source='an evidence-local rerun')
 @dataclass(frozen=True)
 class CodemodWorkflowScan:
     modules: ParsedModuleSet

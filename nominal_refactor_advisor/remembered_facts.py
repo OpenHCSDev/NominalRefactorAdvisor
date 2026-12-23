@@ -17,17 +17,8 @@ KEY_CALL = re.compile('key|digest|encode|hash|fingerprint', re.IGNORECASE)
 DIAGNOSTIC_CALL = re.compile('^(print|pprint|pformat|dumps?|format|write|writelines|log|debug|info|warning|warn|error|exception|critical)$', re.IGNORECASE)
 'Calls that serialize or emit diagnostic/provenance output rather than keys.'
 
-@dataclass(frozen=True)
-class HandBumpedRevision(TextSiteFinding):
-    site: TextSite
-    name: str
-    pattern_id = PatternId.HAND_BUMPED_REVISION
-    detector_id = 'hand_bumped_revision'
-    title = 'Diff writes a revision someone must remember to bump'
-    why = 'A revision typed beside the code it describes changes only when someone remembers: the code changes, the number does not, and every entry it keys is served stale (Paper1 Cor 4.10).'
-    capability_gap = "derive the revision from what it describes: the producer's source digest"
-    @property
-    def summary(self): return f'`{self.site.text}`: `{self.name}` is a number someone bumps by hand when the code it describes changes. Key by a digest of that code instead.'
+def _handbumpedrevision_summary(self): return f'`{self.site.text}`: `{self._state[0]}` is a number someone bumps by hand when the code it describes changes. Key by a digest of that code instead.'
+def HandBumpedRevision(site: TextSite, name: str) -> TextSiteFinding: return TextSiteFinding(site=site, _state=(name,), pattern_id=PatternId.HAND_BUMPED_REVISION, detector_id='hand_bumped_revision', title='Diff writes a revision someone must remember to bump', why='A revision typed beside the code it describes changes only when someone remembers: the code changes, the number does not, and every entry it keys is served stale (Paper1 Cor 4.10).', capability_gap="derive the revision from what it describes: the producer's source digest", _fn_summary=_handbumpedrevision_summary)
 @dataclass(frozen=True)
 class LibraryVersionInKey(TextSiteFinding):
     site: TextSite

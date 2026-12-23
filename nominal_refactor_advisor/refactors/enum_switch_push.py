@@ -23,6 +23,7 @@ from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinde
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.horizontal_collapse import _TextSpanEdit, _active_targets_in_module, _coalesce_line_span_edits
 from nominal_refactor_advisor.semantic_match import as_ast, name_id
+from dataclasses import KW_ONLY
 
 _ENUM_BASE_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
@@ -35,66 +36,71 @@ _MAPPING_TYPE_NAMES: frozenset[str] = frozenset({'dict', 'Mapping', 'MutableMapp
 
 @dataclass(frozen=True, slots=True)
 class _SwitchMode(ABC):
-    label: ClassVar[str] = ''
-    def accepts_assign_target(self, expected: str, candidate: str) -> bool: return True
-    def default_return_annotation(self, fn_return_ann: str) -> str: return ''
-    def raw_method_stem(self, spec: _EnumSwitchSpec) -> str: return spec.enclosing_fn_name.lstrip('_')
-    def estimated_net_loc(self, span: int) -> int: return -max(span - 1, 2)
-    def accepts_lead(self, spec: _EnumSwitchSpec, tree: ast.Module, valid_members: frozenset[str]) -> bool: return spec.end_line - spec.start_line + 1 >= 2
+    label: str = ''
+    _: KW_ONLY
+    _fn_default_return_annotation: object = None
+    _fn_fold_consecutive_returns: object = None
+    _fn_render_consumer_statement: object = None
+    _fn_accepts_assign_target: object = None
+    _fn_raw_method_stem: object = None
+    _fn_estimated_net_loc: object = None
+    _fn_accepts_lead: object = None
+    _fn_build_consumer_edits: object = None
+    def accepts_assign_target(self, expected: str, candidate: str) -> bool:
+        if self._fn_accepts_assign_target is not None: return self._fn_accepts_assign_target(expected, candidate)
+        return True
+    def default_return_annotation(self, fn_return_ann: str) -> str:
+        if self._fn_default_return_annotation is not None: return self._fn_default_return_annotation(fn_return_ann)
+        return ''
+    def raw_method_stem(self, spec: _EnumSwitchSpec) -> str:
+        if self._fn_raw_method_stem is not None: return self._fn_raw_method_stem(spec)
+        return spec.enclosing_fn_name.lstrip('_')
+    def estimated_net_loc(self, span: int) -> int:
+        if self._fn_estimated_net_loc is not None: return self._fn_estimated_net_loc(span)
+        return -max(span - 1, 2)
+    def accepts_lead(self, spec: _EnumSwitchSpec, tree: ast.Module, valid_members: frozenset[str]) -> bool:
+        if self._fn_accepts_lead is not None: return self._fn_accepts_lead(self, spec, tree, valid_members)
+        return spec.end_line - spec.start_line + 1 >= 2
     def fold_consecutive_returns(self, *, has_orelse_default: bool, body: list[ast.stmt], start_idx: int, end_idx: int, subject: str, enum_local_name: str, valid_members: frozenset[str], arms: list[_EnumSwitchArm], default_expr: ast.expr | None, default_raise: ast.Raise | None) -> tuple[int, ast.expr | None, ast.Raise | None]:
+        if self._fn_fold_consecutive_returns is not None: return self._fn_fold_consecutive_returns(has_orelse_default=has_orelse_default, body=body, start_idx=start_idx, end_idx=end_idx, subject=subject, enum_local_name=enum_local_name, valid_members=valid_members, arms=arms, default_expr=default_expr, default_raise=default_raise)
         return (end_idx, default_expr, default_raise)
     def render_consumer_statement(self, *, indent: str, subject_expr: str, assign_target: str, call_suffix: str) -> str:
+        if self._fn_render_consumer_statement is not None: return self._fn_render_consumer_statement(indent=indent, subject_expr=subject_expr, assign_target=assign_target, call_suffix=call_suffix)
         return f'{indent}{assign_target} = {subject_expr}{call_suffix}\n'
     def build_consumer_edits(self, *, snapshot: CodemodSourceSnapshot, consumer_parsed: ParsedModule, consumer_tree: ast.Module, spec: _EnumSwitchSpec, valid_members: frozenset[str], method_name: str, captured_params: Sequence[str], rationale: str) -> list[NominalSourceEdit]:
+        if self._fn_build_consumer_edits is not None: return self._fn_build_consumer_edits(self, snapshot=snapshot, consumer_parsed=consumer_parsed, consumer_tree=consumer_tree, spec=spec, valid_members=valid_members, method_name=method_name, captured_params=captured_params, rationale=rationale)
         suffix = f'.{method_name}' if not captured_params else f".{method_name}({', '.join(captured_params)})"
         return [SourceSpanEdit.from_replacement_lines(file_path=consumer_parsed.file_path, start_line=spec.start_line, end_line=spec.end_line, replacement_lines=(self.render_consumer_statement(indent=spec.indent, subject_expr=spec.subject_expr, assign_target=spec.assign_target, call_suffix=suffix),), rationale=rationale)]
+    def __call__(self): return self
 
-@dataclass(frozen=True, slots=True)
-class _ReturnSwitchMode(_SwitchMode):
-    label: ClassVar[str] = 'return'
-    def default_return_annotation(self, fn_return_ann: str) -> str: return fn_return_ann
-    def fold_consecutive_returns(self, *, has_orelse_default: bool, body: list[ast.stmt], start_idx: int, end_idx: int, subject: str, enum_local_name: str, valid_members: frozenset[str], arms: list[_EnumSwitchArm], default_expr: ast.expr | None, default_raise: ast.Raise | None) -> tuple[int, ast.expr | None, ast.Raise | None]:
-        return (end_idx, default_expr, default_raise) if has_orelse_default else _fold_consecutive_early_returns(body=body, start_idx=start_idx, subject=subject, enum_local_name=enum_local_name, valid_members=valid_members, arms=arms)
-    def render_consumer_statement(self, *, indent: str, subject_expr: str, assign_target: str, call_suffix: str) -> str:
-        return f'{indent}return {subject_expr}{call_suffix}\n'
-
-@dataclass(frozen=True, slots=True)
-class _AssignSwitchMode(_SwitchMode):
-    label: ClassVar[str] = 'assign'
-    def accepts_assign_target(self, expected: str, candidate: str) -> bool: return not expected or candidate == expected
-    def raw_method_stem(self, spec: _EnumSwitchSpec) -> str: return spec.assign_target.lstrip('_').lower() if spec.assign_target else spec.enclosing_fn_name.lstrip('_')
-
-@dataclass(frozen=True, slots=True)
-class _DictTableSwitchMode(_SwitchMode):
-    label: ClassVar[str] = 'dict_table'
-    def raw_method_stem(self, spec: _EnumSwitchSpec) -> str: return spec.dict_name.lstrip('_').lower() if spec.dict_name else spec.enclosing_fn_name.lstrip('_')
-    def estimated_net_loc(self, span: int) -> int: return -max(span, 2)
-    def accepts_lead(self, spec: _EnumSwitchSpec, tree: ast.Module, valid_members: frozenset[str]) -> bool:
-        reps, _ = _dict_table_usage_rewriter(tree, table_name=spec.dict_name, method_name='_', exhaustive=valid_members.issubset(frozenset(m for arm in spec.arms for m in arm.members)), decl_line=spec.start_line, decl_end_line=spec.end_line)
-        return bool(reps)
-    def build_consumer_edits(self, *, snapshot: CodemodSourceSnapshot, consumer_parsed: ParsedModule, consumer_tree: ast.Module, spec: _EnumSwitchSpec, valid_members: frozenset[str], method_name: str, captured_params: Sequence[str], rationale: str) -> list[NominalSourceEdit]:
-        edits: list[NominalSourceEdit] = []
-        exhaustive = valid_members.issubset(frozenset(m for arm in spec.arms for m in arm.members))
-        total_rewrites, any_unrewritten = 0, False
-        for parsed in snapshot.parsed_modules:
-            if spec.dict_name not in parsed.source or (mod_tree := as_ast(parsed.module, ast.Module)) is None: continue
-            if (is_owner := (parsed.file_path == consumer_parsed.file_path)): local_name = spec.dict_name
-            else:
-                b = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
-                b.collect_module(mod_tree)
-                if not (active := _active_targets_in_module(parsed=parsed, bindings=b, specs_by_name={spec.dict_name: spec.dict_name}, dropped_by_module={consumer_parsed.module_name: frozenset({spec.dict_name})})):
-                    continue
-                local_name = next(iter(active))
-            reps, unrew = _dict_table_usage_rewriter(mod_tree, table_name=local_name, method_name=method_name, exhaustive=exhaustive, decl_line=spec.start_line if is_owner else -1, decl_end_line=spec.end_line if is_owner else -1)
-            any_unrewritten = any_unrewritten or bool(unrew)
-            if reps:
-                total_rewrites += len(reps)
-                edits.extend(_coalesce_line_span_edits(parsed.file_path, parsed.source, reps, frozenset(), rationale))
-        NeedsInput.fail_if(total_rewrites == 0, f'No direct `{spec.dict_name}[x]` lookup callers found to rewrite.', NeededInput.PROOF)
-        if not any_unrewritten and spec.dict_name not in _AllExportFinder.in_module(consumer_tree).all_names:
-            edits.append(SourceSpanEdit.from_replacement_lines(file_path=consumer_parsed.file_path, start_line=spec.start_line, end_line=spec.end_line, replacement_lines=(), rationale=rationale))
-        return edits
-
+_ReturnSwitchMode = _SwitchMode(label='return', _fn_default_return_annotation=lambda fn_return_ann: fn_return_ann, _fn_fold_consecutive_returns=lambda *, has_orelse_default, body, start_idx, end_idx, subject, enum_local_name, valid_members, arms, default_expr, default_raise: (end_idx, default_expr, default_raise) if has_orelse_default else _fold_consecutive_early_returns(body=body, start_idx=start_idx, subject=subject, enum_local_name=enum_local_name, valid_members=valid_members, arms=arms), _fn_render_consumer_statement=lambda *, indent, subject_expr, assign_target, call_suffix: f'{indent}return {subject_expr}{call_suffix}\n')
+_AssignSwitchMode = _SwitchMode(label='assign', _fn_accepts_assign_target=lambda expected, candidate: not expected or candidate == expected, _fn_raw_method_stem=lambda spec: spec.assign_target.lstrip('_').lower() if spec.assign_target else spec.enclosing_fn_name.lstrip('_'))
+def __dicttableswitchmode_accepts_lead(self, spec: _EnumSwitchSpec, tree: ast.Module, valid_members: frozenset[str]) -> bool:
+    reps, _ = _dict_table_usage_rewriter(tree, table_name=spec.dict_name, method_name='_', exhaustive=valid_members.issubset(frozenset(m for arm in spec.arms for m in arm.members)), decl_line=spec.start_line, decl_end_line=spec.end_line)
+    return bool(reps)
+def __dicttableswitchmode_build_consumer_edits(self, *, snapshot: CodemodSourceSnapshot, consumer_parsed: ParsedModule, consumer_tree: ast.Module, spec: _EnumSwitchSpec, valid_members: frozenset[str], method_name: str, captured_params: Sequence[str], rationale: str) -> list[NominalSourceEdit]:
+    edits: list[NominalSourceEdit] = []
+    exhaustive = valid_members.issubset(frozenset(m for arm in spec.arms for m in arm.members))
+    total_rewrites, any_unrewritten = 0, False
+    for parsed in snapshot.parsed_modules:
+        if spec.dict_name not in parsed.source or (mod_tree := as_ast(parsed.module, ast.Module)) is None: continue
+        if (is_owner := (parsed.file_path == consumer_parsed.file_path)): local_name = spec.dict_name
+        else:
+            b = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
+            b.collect_module(mod_tree)
+            if not (active := _active_targets_in_module(parsed=parsed, bindings=b, specs_by_name={spec.dict_name: spec.dict_name}, dropped_by_module={consumer_parsed.module_name: frozenset({spec.dict_name})})):
+                continue
+            local_name = next(iter(active))
+        reps, unrew = _dict_table_usage_rewriter(mod_tree, table_name=local_name, method_name=method_name, exhaustive=exhaustive, decl_line=spec.start_line if is_owner else -1, decl_end_line=spec.end_line if is_owner else -1)
+        any_unrewritten = any_unrewritten or bool(unrew)
+        if reps:
+            total_rewrites += len(reps)
+            edits.extend(_coalesce_line_span_edits(parsed.file_path, parsed.source, reps, frozenset(), rationale))
+    NeedsInput.fail_if(total_rewrites == 0, f'No direct `{spec.dict_name}[x]` lookup callers found to rewrite.', NeededInput.PROOF)
+    if not any_unrewritten and spec.dict_name not in _AllExportFinder.in_module(consumer_tree).all_names:
+        edits.append(SourceSpanEdit.from_replacement_lines(file_path=consumer_parsed.file_path, start_line=spec.start_line, end_line=spec.end_line, replacement_lines=(), rationale=rationale))
+    return edits
+_DictTableSwitchMode = _SwitchMode(label='dict_table', _fn_raw_method_stem=lambda spec: spec.dict_name.lstrip('_').lower() if spec.dict_name else spec.enclosing_fn_name.lstrip('_'), _fn_estimated_net_loc=lambda span: -max(span, 2), _fn_accepts_lead=__dicttableswitchmode_accepts_lead, _fn_build_consumer_edits=__dicttableswitchmode_build_consumer_edits)
 _RETURN_SWITCH_MODE = _ReturnSwitchMode()
 _ASSIGN_SWITCH_MODE = _AssignSwitchMode()
 _DICT_TABLE_SWITCH_MODE = _DictTableSwitchMode()

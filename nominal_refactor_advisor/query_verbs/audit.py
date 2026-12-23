@@ -65,19 +65,25 @@ class UnitReach:
             named |= frontier
         return cls(declared=unit.classes, held_by_hop=tuple(held_by_hop), hand_sites=unit.hand_sites)
 
+@dataclass(frozen=True, kw_only=True)
 class Adoption(ABC):
     #: Whether the consumer has the class at all, whether it has it through an MRO, and
     #: whether it names a class it neither declares nor inherits.
     held: ClassVar[bool] = True
-    inherited: ClassVar[bool] = False
+    inherited: bool = False
     hand_wired: ClassVar[bool] = False
-    style: ClassVar[str]
-    meaning: ClassVar[str]
+    style: str | None = None
+    meaning: str | None = None
+    _state: tuple[object, ...] = ()
+    _fn_mark: object = None
+    _fn_admits: object = None
     @property
-    @abstractmethod
-    def mark(self) -> str: ...
-    @abstractmethod
-    def admits(self, name: str, reach: UnitReach) -> bool: ...
+    def mark(self) -> str:
+        if self._fn_mark is not None: return self._fn_mark(self)
+        raise AttributeError('mark')
+    def admits(self, name: str, reach: UnitReach) -> bool:
+        if self._fn_admits is not None: return self._fn_admits(self, name, reach)
+        raise NotImplementedError
     @classmethod
     def strongest_first(cls, hops: int) -> Iterator[Adoption]:
         yield Declares()
@@ -101,15 +107,9 @@ class Inherits(Adoption):
     meaning = 'in the MRO of a class the consumer declares'
     mark = ConstantProperty[str]('inherits')
     def admits(self, name, reach): return name in reach.held_by_hop[0]
-@dataclass(frozen=True)
-class InheritsThrough(Adoption):
-    hops: int
-    inherited = True
-    style = 'through'
-    meaning = 'in the MRO of a class reached in that many hops (a trainer or model the consumer names)'
-    @property
-    def mark(self): return f'{self.hops} hop'
-    def admits(self, name, reach): return name in reach.held_by_hop[self.hops]
+def _inheritsthrough_mark(self): return f'{self._state[0]} hop'
+def _inheritsthrough_admits(self, name, reach): return name in reach.held_by_hop[self._state[0]]
+def InheritsThrough(hops: int) -> Adoption: return Adoption(_state=(hops,), inherited=True, style='through', meaning='in the MRO of a class reached in that many hops (a trainer or model the consumer names)', _fn_mark=_inheritsthrough_mark, _fn_admits=_inheritsthrough_admits)
 @dataclass(frozen=True)
 class ByHand(Adoption):
     hand_wired = True

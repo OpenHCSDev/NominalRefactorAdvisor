@@ -764,31 +764,27 @@ class CompactFindingStream:
         for chunk in self.chunks:
             yield from chunk
 
+@dataclass(frozen=True, kw_only=True)
 class CandidateFindingRendererABC(Generic[CandidateItemT], ABC):
 
-    @abstractmethod
-    def build(self, detector: IssueDetector, candidate: CandidateItemT) -> RefactorFinding: raise NotImplementedError
+    def build(self, detector: IssueDetector, candidate: CandidateItemT) -> RefactorFinding:
+        if self._fn_build is not None: return self._fn_build(self, detector, candidate)
+        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    target_finding_type: type[RefactorFinding] | None = None
+    _fn_build_context: object = None
+    _fn_build: object = None
+    def build_context(self, candidate: CandidateItemT) -> FindingBuildContext:
+        if self._fn_build_context is not None: return self._fn_build_context(self, candidate)
+        raise AttributeError('build_context')
 @dataclass(frozen=True)
 class CallableCandidateFindingRenderer(CandidateFindingRendererABC[CandidateItemT]):
     render: Callable[[IssueDetector, CandidateItemT], RefactorFinding]
     def build(self, detector, candidate): return self.render(detector, candidate)
 
-@dataclass(frozen=True)
-class CandidateFindingRenderer(CandidateFindingRendererABC[CandidateItemT]):
-    target_finding_type: ClassVar[type[RefactorFinding]] = RefactorFinding
-    summary: CandidateSummaryRenderer[CandidateItemT]
-    evidence: CandidateEvidenceRenderer[CandidateItemT]
-    compression_certificate: OptionalCandidateCompressionRenderer[CandidateItemT] = None
-    metrics: OptionalCandidateMetricsRenderer[CandidateItemT] = None
-    projection_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None
-    authority_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None
-
-    def build_context(self, candidate: CandidateItemT) -> FindingBuildContext:
-        return FindingBuildContext(compression_certificate=None if self.compression_certificate is None else self.compression_certificate(candidate), metrics=None if self.metrics is None else self.metrics(candidate), projection_evidence=None if self.projection_evidence is None else self.projection_evidence(candidate), authority_evidence=None if self.authority_evidence is None else self.authority_evidence(candidate))
-
-    def build(self, detector: IssueDetector, candidate: CandidateItemT) -> RefactorFinding:
-        return detector.build_finding(self.summary(candidate), self.evidence(candidate), self.build_context(candidate))
-
+def _candidatefindingrenderer_build_context(self, candidate: CandidateItemT) -> FindingBuildContext: return FindingBuildContext(compression_certificate=None if self._state[2] is None else self._state[2](candidate), metrics=None if self._state[3] is None else self._state[3](candidate), projection_evidence=None if self._state[4] is None else self._state[4](candidate), authority_evidence=None if self._state[5] is None else self._state[5](candidate))
+def _candidatefindingrenderer_build(self, detector: IssueDetector, candidate: CandidateItemT) -> RefactorFinding: return detector.build_finding(self._state[0](candidate), self._state[1](candidate), self.build_context(candidate))
+def CandidateFindingRenderer(summary: CandidateSummaryRenderer[CandidateItemT], evidence: CandidateEvidenceRenderer[CandidateItemT], compression_certificate: OptionalCandidateCompressionRenderer[CandidateItemT] = None, metrics: OptionalCandidateMetricsRenderer[CandidateItemT] = None, projection_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None, authority_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None) -> CandidateFindingRendererABC[CandidateItemT]: return CandidateFindingRendererABC[CandidateItemT](_state=(summary, evidence, compression_certificate, metrics, projection_evidence, authority_evidence), target_finding_type=RefactorFinding, _fn_build_context=_candidatefindingrenderer_build_context, _fn_build=_candidatefindingrenderer_build)
 def single_candidate_evidence(candidate: Any) -> tuple[SourceLocation, ...]:
     return (candidate.evidence,)
 

@@ -4,10 +4,10 @@ from typing import ClassVar
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.registry_identity import class_name_registry_key
 from nominal_refactor_advisor.semantic_match import loaded_nominal_descendants
-from nominal_refactor_advisor.stage_proof import StageProof, ImportScopeStages
+from nominal_refactor_advisor.stage_proof import StageProof
 
 class RefactorConcept(ABC):
-    stage_proof: ClassVar[type[StageProof]] = ImportScopeStages
+    stage_proof: ClassVar[StageProof] = StageProof.IMPORT_SCOPE_STAGES
     search_nice: ClassVar[int] = 15
     @classmethod
     def concept_key(cls) -> str: return class_name_registry_key(cls.__name__.removesuffix('Concept'), cls)

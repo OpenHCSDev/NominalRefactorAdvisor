@@ -62,38 +62,44 @@ class ProbeOwnerContext:
     typed: Mapping[ReceiverSpan, ProbeOwner]
     typing: DeclaredReceiverTyping
 
+@dataclass(frozen=True, kw_only=True)
 class ProbeOwner(ABC):
-    @abstractmethod
-    def describe(self, field_name: str, context: ProbeOwnerContext) -> str: raise NotImplementedError
-    def type_checker_spans(self) -> tuple[ReceiverSpan, ...]: return ()
+    def describe(self, field_name: str, context: ProbeOwnerContext) -> str:
+        if self._fn_describe is not None: return self._fn_describe(self, field_name, context)
+        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_describe: object = None
+    _fn_class_symbols: object = None
+    _fn_is_foreign_scanned_owner: object = None
+    _fn_resolved_in: object = None
+    _fn_type_checker_spans: object = None
+    def type_checker_spans(self) -> tuple[ReceiverSpan, ...]:
+        if self._fn_type_checker_spans is not None: return self._fn_type_checker_spans(self)
+        return ()
     def resolved(self, typing: DeclaredReceiverTyping) -> ProbeOwner: return self
-    def resolved_in(self, context: ProbeOwnerContext) -> ProbeOwner: return self
-    def class_symbols(self) -> tuple[str, ...]: return ()
+    def resolved_in(self, context: ProbeOwnerContext) -> ProbeOwner:
+        if self._fn_resolved_in is not None: return self._fn_resolved_in(self, context)
+        return self
+    def class_symbols(self) -> tuple[str, ...]:
+        if self._fn_class_symbols is not None: return self._fn_class_symbols(self)
+        return ()
     def instance_class_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]: return ()
-    def is_foreign_scanned_owner(self, classes: ScannedClasses, scope: EnclosingClassScope, *, external_decoded: Callable[[str], bool]=lambda _: False) -> bool: return True
-@dataclass(frozen=True)
-class ResolvedProbeOwner(ProbeOwner):
-    qualified_name: str
-    def describe(self, field_name, context): return context.classes.describe_field(self.qualified_name, field_name)
-    def class_symbols(self): return (self.qualified_name,)
-    def is_foreign_scanned_owner(self, classes, scope, *, external_decoded=lambda _: False): return True if self.qualified_name == 'builtins.object' else external_decoded(self.qualified_name) if self.qualified_name not in classes.by_symbol else not scope.owns(self.qualified_name)
-@dataclass(frozen=True)
-class TypeCheckerProbeOwner(ProbeOwner):
-    qualified_name: str
-    inferred: str
-    def describe(self, field_name, context): return f'{context.classes.describe_field(self.qualified_name, field_name)} (the type checker infers `{self.inferred}`)'
-    def class_symbols(self): return (self.qualified_name,)
-    def is_foreign_scanned_owner(self, classes, scope, *, external_decoded=lambda _: False): return not scope.owns(self.qualified_name)
-@dataclass(frozen=True)
-class ExternalProbeOwner(ProbeOwner):
-    qualified_names: tuple[str, ...]
-    inferred: str
-    def describe(self, field_name, context): return f'owner external: the type checker infers `{self.inferred}`, which is not a scanned class'
-    def is_foreign_scanned_owner(self, classes, scope, *, external_decoded=lambda _: False): return any((external_decoded(name) for name in self.qualified_names))
-@dataclass(frozen=True)
-class UnresolvedProbeOwner(ProbeOwner):
-    reason: str
-    def describe(self, field_name, context): return f'owner unresolved: {self.reason}'
+    def is_foreign_scanned_owner(self, classes: ScannedClasses, scope: EnclosingClassScope, *, external_decoded: Callable[[str], bool]=lambda _: False) -> bool:
+        if self._fn_is_foreign_scanned_owner is not None: return self._fn_is_foreign_scanned_owner(self, classes, scope, external_decoded=external_decoded)
+        return True
+def _resolvedprobeowner_describe(self, field_name, context): return context.classes.describe_field(self._state[0], field_name)
+def _resolvedprobeowner_class_symbols(self): return (self._state[0],)
+def _resolvedprobeowner_is_foreign_scanned_owner(self, classes, scope, *, external_decoded=lambda _: False): return True if self._state[0] == 'builtins.object' else external_decoded(self._state[0]) if self._state[0] not in classes.by_symbol else not scope.owns(self._state[0])
+def ResolvedProbeOwner(qualified_name: str) -> ProbeOwner: return ProbeOwner(_state=(qualified_name,), _fn_describe=_resolvedprobeowner_describe, _fn_class_symbols=_resolvedprobeowner_class_symbols, _fn_is_foreign_scanned_owner=_resolvedprobeowner_is_foreign_scanned_owner)
+def _typecheckerprobeowner_describe(self, field_name, context): return f'{context.classes.describe_field(self._state[0], field_name)} (the type checker infers `{self._state[1]}`)'
+def _typecheckerprobeowner_class_symbols(self): return (self._state[0],)
+def _typecheckerprobeowner_is_foreign_scanned_owner(self, classes, scope, *, external_decoded=lambda _: False): return not scope.owns(self._state[0])
+def TypeCheckerProbeOwner(qualified_name: str, inferred: str) -> ProbeOwner: return ProbeOwner(_state=(qualified_name, inferred), _fn_describe=_typecheckerprobeowner_describe, _fn_class_symbols=_typecheckerprobeowner_class_symbols, _fn_is_foreign_scanned_owner=_typecheckerprobeowner_is_foreign_scanned_owner)
+def _externalprobeowner_describe(self, field_name, context): return f'owner external: the type checker infers `{self._state[1]}`, which is not a scanned class'
+def _externalprobeowner_is_foreign_scanned_owner(self, classes, scope, *, external_decoded=lambda _: False): return any((external_decoded(name) for name in self._state[0]))
+def ExternalProbeOwner(qualified_names: tuple[str, ...], inferred: str) -> ProbeOwner: return ProbeOwner(_state=(qualified_names, inferred), _fn_describe=_externalprobeowner_describe, _fn_is_foreign_scanned_owner=_externalprobeowner_is_foreign_scanned_owner)
+def _unresolvedprobeowner_describe(self, field_name, context): return f'owner unresolved: {self._state[0]}'
+def UnresolvedProbeOwner(reason: str) -> ProbeOwner: return ProbeOwner(_state=(reason,), _fn_describe=_unresolvedprobeowner_describe)
 
 class ReceiverType(ABC):
     @abstractmethod
@@ -142,19 +148,14 @@ class FailedReceiverType(ReceiverType):
     def require_namespace_unseen(self, read: str, sees: Callable[[str], bool]) -> None: raise NeedsInput(f'{read}; type checker: {self.reason}', NeededInput.PROOF)
     def untyped_detail(self) -> str: return f'the type checker gives no type for the receiver ({self.reason})'
     def owner(self, classes: ScannedClasses) -> ProbeOwner: return UnresolvedProbeOwner(f'type checker: {self.reason}')
-@dataclass(frozen=True)
-class DeclaredFamilyProbeOwner(ProbeOwner):
-    qualified_names: tuple[str, ...]
-    def describe(self, field_name, context): return '; '.join((context.classes.describe_field(name, field_name) for name in self.qualified_names))
-    def class_symbols(self): return self.qualified_names
-    def is_foreign_scanned_owner(self, classes, scope, *, external_decoded=lambda _: False): return True if not self.qualified_names or any((name == 'builtins.object' for name in self.qualified_names)) else any((external_decoded(name) for name in self.qualified_names)) if not (scanned := tuple((name for name in self.qualified_names if name in classes.by_symbol))) else not all((scope.owns(symbol) for symbol in scanned))
-@dataclass(frozen=True)
-class UndeclaredProbeOwner(ProbeOwner):
-    reason: str
-    span: ReceiverSpan
-    def describe(self, field_name, context): return context.typed[self.span].describe(field_name, context)
-    def resolved_in(self, context): return context.typed.get(self.span, self)
-    def type_checker_spans(self): return (self.span,)
+def _declaredfamilyprobeowner_describe(self, field_name, context): return '; '.join((context.classes.describe_field(name, field_name) for name in self._state[0]))
+def _declaredfamilyprobeowner_class_symbols(self): return self._state[0]
+def _declaredfamilyprobeowner_is_foreign_scanned_owner(self, classes, scope, *, external_decoded=lambda _: False): return True if not self._state[0] or any((name == 'builtins.object' for name in self._state[0])) else any((external_decoded(name) for name in self._state[0])) if not (scanned := tuple((name for name in self._state[0] if name in classes.by_symbol))) else not all((scope.owns(symbol) for symbol in scanned))
+def DeclaredFamilyProbeOwner(qualified_names: tuple[str, ...]) -> ProbeOwner: return ProbeOwner(_state=(qualified_names,), _fn_describe=_declaredfamilyprobeowner_describe, _fn_class_symbols=_declaredfamilyprobeowner_class_symbols, _fn_is_foreign_scanned_owner=_declaredfamilyprobeowner_is_foreign_scanned_owner)
+def _undeclaredprobeowner_describe(self, field_name, context): return context.typed[self._state[1]].describe(field_name, context)
+def _undeclaredprobeowner_resolved_in(self, context): return context.typed.get(self._state[1], self)
+def _undeclaredprobeowner_type_checker_spans(self): return (self._state[1],)
+def UndeclaredProbeOwner(reason: str, span: ReceiverSpan) -> ProbeOwner: return ProbeOwner(_state=(reason, span), _fn_describe=_undeclaredprobeowner_describe, _fn_resolved_in=_undeclaredprobeowner_resolved_in, _fn_type_checker_spans=_undeclaredprobeowner_type_checker_spans)
 
 @dataclass(frozen=True)
 class DeclaredPathProbeOwner(ProbeOwner):

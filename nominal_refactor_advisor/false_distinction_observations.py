@@ -235,11 +235,12 @@ class TypeTestRung:
 @dataclass(frozen=True)
 class UndistinguishedTypeArms(ABC):
     rungs: tuple[TypeTestRung, ...]
+    _state: tuple[object, ...] = ()
+    _fn_merged: object = None
+    _fn_collapsed: object = None
     @property
-    @abstractmethod
-    def merged(self) -> tuple[TypeTestRung, ...]: raise NotImplementedError
-    @abstractmethod
-    def collapsed(self, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]: raise NotImplementedError
+    def merged(self) -> tuple[TypeTestRung, ...]: return self._fn_merged(self)
+    def collapsed(self, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]: return self._fn_collapsed(self, geometry, fit)
     @property
     def subject(self) -> ast.expr: return self.rungs[0].subject
     @property
@@ -277,21 +278,14 @@ class UndistinguishedTypeArms(ABC):
     def in_scope(cls, scope: Scope) -> Iterator[UndistinguishedTypeArms]:
         for head in scope.ladder_heads(): yield from cls.in_ladder(head)
 
-@dataclass(frozen=True)
-class AdjacentTypeArms(UndistinguishedTypeArms):
-    first: int
-    last: int
-    @property
-    def merged(self) -> tuple[TypeTestRung, ...]: return self.rungs[self.first:self.last + 1]
-    def collapsed(self, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
-        start, end = geometry.required_node_offsets(self.merged[0].branch.test)
-        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=fit.fitted(f"isinstance({node_source(geometry, self.subject)}, ({', '.join((node_source(geometry, tested) for rung in self.merged for tested in rung.classes))}))", start, end)), *(self.deleted(geometry, rung) for rung in self.merged[1:]))
-@dataclass(frozen=True)
-class TypeArmsLikeElse(UndistinguishedTypeArms):
-    first: int
-    @property
-    def merged(self): return self.rungs[self.first:]
-    def collapsed(self, geometry, fit): return tuple((self.deleted(geometry, rung) for rung in self.merged))
+def _adjacenttypearms_merged(self) -> tuple[TypeTestRung, ...]: return self.rungs[self._state[0]:self._state[1] + 1]
+def _adjacenttypearms_collapsed(self, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
+    start, end = geometry.required_node_offsets(self.merged[0].branch.test)
+    return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=fit.fitted(f"isinstance({node_source(geometry, self.subject)}, ({', '.join((node_source(geometry, tested) for rung in self.merged for tested in rung.classes))}))", start, end)), *(self.deleted(geometry, rung) for rung in self.merged[1:]))
+def AdjacentTypeArms(rungs, first: int, last: int) -> UndistinguishedTypeArms: return UndistinguishedTypeArms(rungs=rungs, _state=(first, last), _fn_merged=_adjacenttypearms_merged, _fn_collapsed=_adjacenttypearms_collapsed)
+def _typearmslikeelse_merged(self): return self.rungs[self._state[0]:]
+def _typearmslikeelse_collapsed(self, geometry, fit): return tuple((self.deleted(geometry, rung) for rung in self.merged))
+def TypeArmsLikeElse(rungs, first: int) -> UndistinguishedTypeArms: return UndistinguishedTypeArms(rungs=rungs, _state=(first,), _fn_merged=_typearmslikeelse_merged, _fn_collapsed=_typearmslikeelse_collapsed)
 
 def _undistinguished_type_arms_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
     index = parsed_module.syntax_index

@@ -23,14 +23,14 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from functools import partial
 
 @ScanCache.cached
 def _base_restated_override_slot() -> list[tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex, dict[str, RestatedOverrideCandidate]] | None]: return [None]
 
 @dataclass(frozen=True)
 class RestatedOverrideCandidate(RestatedBaseCandidate): pass
-@dataclass(frozen=True)
-class OwnDictKeyReadSite(RestatingSite): pass
+OwnDictKeyReadSite = partial(RestatingSite, _variant='OwnDictKeyReadSite')
 def _is_own_namespace_expr(expr: ast.expr) -> bool: return expr.attr == '__dict__' if isinstance(expr, ast.Attribute) else isinstance(expr.func, ast.Name) and expr.func.id == 'vars' if isinstance(expr, ast.Call) else False
 
 def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
@@ -48,7 +48,7 @@ def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
                 if len(_node.ops) == 1 and len(_node.comparators) == 1 and isinstance(_node.ops[0], (ast.In, ast.NotIn)) and _is_own_namespace_expr(_node.comparators[0]): _record_key_expr(_node.left, _node.lineno)
     return keys
 
-def _own_dict_key_read_projection_family_sites(parsed_module: ParsedModule) -> Iterator[OwnDictKeyReadSite]:
+def _own_dict_key_read_projection_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
     if '__dict__' not in parsed_module.source and 'vars(' not in parsed_module.source:
         return
     for key_name, lineno in sorted(_own_dict_key_read_collector(parsed_module.module, parsed_module).items()):

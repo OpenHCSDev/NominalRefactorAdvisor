@@ -264,13 +264,16 @@ class LabelledKind(ABC):
     @classmethod
     def admits(cls, label: str, kinds: tuple[type[LabelledKind], ...]) -> bool: return issubclass(cls.__registry__[label], kinds)
 
-class DeclKind(LabelledKind, metaclass=AutoRegisterMeta): """What a top-level declaration binds; symbol records carry the member's `label`."""
+class DeclKind(LabelledKind, metaclass=AutoRegisterMeta):
+    """What a top-level declaration binds; symbol records carry the member's `label`."""
+    register_instance = classmethod(lambda cls, m: (DeclKind.__registry__.__setitem__(m.label, m), m)[1])
 
-class CallableDecl(DeclKind): pass
-class FunctionDecl(CallableDecl):
-    label = 'function'
-class AsyncFunctionDecl(CallableDecl):
-    label = 'async_function'
+@dataclass(frozen=True, kw_only=True)
+class CallableDecl(DeclKind):
+    label: str
+    def __call__(self): return self
+FunctionDecl = CallableDecl.register_instance(CallableDecl(label='function'))
+AsyncFunctionDecl = CallableDecl.register_instance(CallableDecl(label='async_function'))
 class ClassDecl(DeclKind):
     label = 'class'
 class ValueDecl(DeclKind): pass

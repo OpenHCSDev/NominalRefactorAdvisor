@@ -166,9 +166,11 @@ class HeldEnumAxis(ABC):
             if _is_field_read(left, subject, self.field_name) and (members := self.enum.member_refs(right)) is not None: return MemberIn(members, isinstance(operator, ast.IsNot | ast.NotEq | ast.NotIn))
         return None
 
+@dataclass(frozen=True, kw_only=True)
 class Guard(ABC):
-    @abstractmethod
-    def decide(self, family: Family, leaf: str) -> bool: raise NotImplementedError
+    def decide(self, family: Family, leaf: str) -> bool: return self._fn_decide(self, family, leaf)
+    _state: tuple[object, ...] = ()
+    _fn_decide: object = None
     @classmethod
     def decoded(cls, test: ast.expr, subject: str, axis: HeldEnumAxis) -> Guard:
         if isinstance(test, ast.BoolOp):
@@ -188,45 +190,28 @@ class Guard(ABC):
 def _is_name(node: ast.AST, name: str) -> bool: return isinstance(node, ast.Name) and node.id == name
 
 def _is_field_read(node: ast.AST, subject: str, field_name: str) -> bool: return isinstance(node, ast.Attribute) and node.attr == field_name and _is_name(node.value, subject)
-@dataclass(frozen=True)
-class AllOf(Guard):
-    parts: tuple[Guard, ...]
-    def decide(self, family, leaf): return all((part.decide(family, leaf) for part in self.parts))
-@dataclass(frozen=True)
-class AnyOf(Guard):
-    parts: tuple[Guard, ...]
-    def decide(self, family, leaf): return any((part.decide(family, leaf) for part in self.parts))
-@dataclass(frozen=True)
-class Negated(Guard):
-    part: Guard
-    def decide(self, family, leaf): return not self.part.decide(family, leaf)
+def _allof_decide(self, family, leaf): return all((part.decide(family, leaf) for part in self._state[0]))
+def AllOf(parts: tuple[Guard, ...]) -> Guard: return Guard(_state=(parts,), _fn_decide=_allof_decide)
+def _anyof_decide(self, family, leaf): return any((part.decide(family, leaf) for part in self._state[0]))
+def AnyOf(parts: tuple[Guard, ...]) -> Guard: return Guard(_state=(parts,), _fn_decide=_anyof_decide)
+def _negated_decide(self, family, leaf): return not self._state[0].decide(family, leaf)
+def Negated(part: Guard) -> Guard: return Guard(_state=(part,), _fn_decide=_negated_decide)
 
-@dataclass(frozen=True)
-class InstanceOf(Guard):
-    class_name: str
-    def decide(self, family: Family, leaf: str) -> bool:
-        NeedsInput.fail_if(self.class_name not in family.classes, f'isinstance against {self.class_name}, outside the family', NeededInput.PROOF)
-        return any((ancestor.name == self.class_name for ancestor in family.mro(leaf)))
-
-@dataclass(frozen=True)
-class PropertyIsNone(Guard):
-    property_name: str
-    negated: bool
-    def decide(self, family: Family, leaf: str) -> bool:
-        found = NeedsInput.require_some(family.resolved_method(leaf, self.property_name), f'{leaf} has no {self.property_name!r} to decide', NeededInput.PROOF)
-        if len((body := found.body)) == 1 and isinstance(body[0], ast.Return) and StatementValue.of(body[0]).compact_value().value_is_none_literal: return not self.negated
-        for declared_annotation in declared_annotations(found):
-            if 'None' not in ast.unparse(declared_annotation): return self.negated
-        raise NeedsInput(f'{leaf}.{self.property_name} may or may not be None', NeededInput.PROOF)
-@dataclass(frozen=True)
-class MemberIn(Guard):
-    members: frozenset[str]
-    negated: bool
-    def decide(self, family, leaf): return (NeedsInput.require_some(family.classes[leaf].member, f'{leaf} carries no enum member', NeededInput.PROOF).name in self.members) != self.negated
-@dataclass(frozen=True)
-class MemberData(Guard):
-    field_name: str
-    def decide(self, family, leaf): return bool(NeedsInput.require_some(family.classes[leaf].member, f'{leaf} carries no enum member', NeededInput.PROOF).data[self.field_name])
+def _instanceof_decide(self, family: Family, leaf: str) -> bool:
+    NeedsInput.fail_if(self._state[0] not in family.classes, f'isinstance against {self._state[0]}, outside the family', NeededInput.PROOF)
+    return any((ancestor.name == self._state[0] for ancestor in family.mro(leaf)))
+def InstanceOf(class_name: str) -> Guard: return Guard(_state=(class_name,), _fn_decide=_instanceof_decide)
+def _propertyisnone_decide(self, family: Family, leaf: str) -> bool:
+    found = NeedsInput.require_some(family.resolved_method(leaf, self._state[0]), f'{leaf} has no {self._state[0]!r} to decide', NeededInput.PROOF)
+    if len((body := found.body)) == 1 and isinstance(body[0], ast.Return) and StatementValue.of(body[0]).compact_value().value_is_none_literal: return not self._state[1]
+    for declared_annotation in declared_annotations(found):
+        if 'None' not in ast.unparse(declared_annotation): return self._state[1]
+    raise NeedsInput(f'{leaf}.{self._state[0]} may or may not be None', NeededInput.PROOF)
+def PropertyIsNone(property_name: str, negated: bool) -> Guard: return Guard(_state=(property_name, negated), _fn_decide=_propertyisnone_decide)
+def _memberin_decide(self, family, leaf): return (NeedsInput.require_some(family.classes[leaf].member, f'{leaf} carries no enum member', NeededInput.PROOF).name in self._state[0]) != self._state[1]
+def MemberIn(members: frozenset[str], negated: bool) -> Guard: return Guard(_state=(members, negated), _fn_decide=_memberin_decide)
+def _memberdata_decide(self, family, leaf): return bool(NeedsInput.require_some(family.classes[leaf].member, f'{leaf} carries no enum member', NeededInput.PROOF).data[self._state[0]])
+def MemberData(field_name: str) -> Guard: return Guard(_state=(field_name,), _fn_decide=_memberdata_decide)
 
 @dataclass
 class Rewrite:

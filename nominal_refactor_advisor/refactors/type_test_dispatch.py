@@ -43,6 +43,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceAc
 from nominal_refactor_advisor.relocation_observations import CallParamChurchRole, ChurchDispatchRole, ChurchFamilySummary, NoOpChurchRole, ParametricReturnChurchRole, effective_method_statements
 from nominal_refactor_advisor.semantic_match import as_ast, has_future_annotations as _has_future_annotations, is_docstring_stmt as _is_docstring_stmt, name_id
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
+from functools import partial
 
 _SCOPE_STOP_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _NON_NONE_BUILTIN_CALLS: frozenset[str] = frozenset({'tuple', 'list', 'set', 'frozenset', 'dict', 'str', 'int', 'float', 'bool', 'len', 'bytes', 'bytearray', 'repr', 'sum', 'abs', 'round', 'sorted', 'any', 'all', 'type', 'id', 'hash', 'ord', 'chr', 'hex', 'oct', 'bin'})
@@ -2286,18 +2287,20 @@ def _matching_existing_dispatch_methods(snapshot: CodemodSourceSnapshot, source_
 class DispatchMethodTarget(ABC):
     method_name: str
     docstring = ConstantProperty[str | None](None)
-    @abstractmethod
-    def rationale(self, proof: TypeTestDispatchProof) -> str:
-        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    docstring: object = ConstantProperty[str | None](None)
+    _fn_member_and_import_edits: object = None
+    _fn_rationale: object = None
+    _fn_consumer_replacement: object = None
+    def rationale(self, proof: TypeTestDispatchProof) -> str: return self._fn_rationale(self, proof)
     def consumer_replacement(self, proof: TypeTestDispatchProof, line_indent: str) -> str:
+        if self._fn_consumer_replacement is not None: return self._fn_consumer_replacement(self, proof, line_indent)
         call_args = ', '.join(arg.call_expr for arg in proof.captured_args)
         subject, method_name = proof.site.subject, self.method_name
         subject_src = ast.unparse(subject)
         call = f'{subject_src}.{method_name}({call_args})' if isinstance(subject, RECEIVER_EXPRESSION_NODES) else f'({subject_src}).{method_name}({call_args})'
         return proof.site.render_call_replacement(f'await {call}' if proof.is_async else call, line_indent)
-    @abstractmethod
-    def member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
-        raise NotImplementedError
+    def member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]: return self._fn_member_and_import_edits(self, proof, snapshot, geometry, param_names, rationale)
     def _append_method(self, target_cls: ResolvedClassTarget, method_src: str, geometry: object, rationale: str) -> tuple[NominalSourceEdit, ...]:
         return _class_append_edits(target_cls.file_path, geometry(target_cls.file_path), target_cls.node, method_src, member_names=(self.method_name,), rationale=rationale)  # type: ignore[operator]
     def _emit_member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, rationale: str, *, all_destinations: tuple[ResolvedClassTarget, ...], outer_aliases: tuple[tuple[str, ast.AST], ...], captured_args: tuple[CapturedArgument, ...], body_targets: Sequence[tuple[tuple[ResolvedClassTarget, ...], tuple[ast.stmt, ...], str | None]], render_body: Callable[[tuple[ast.stmt, ...], str | None, Mapping[str, str], str | None], str], render_po_stmt: Callable[[PrecedenceOverridePlan], ast.stmt], local_exclusions: frozenset[str], default_expr_stmts: tuple[ast.stmt, ...]=()) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
@@ -2334,46 +2337,34 @@ class DispatchMethodTarget(ABC):
                 retained.update(names_loaded_in(body))
         return (tuple(extra_edits), frozenset(retained))
 
-@dataclass(frozen=True)
-class ExistingDispatchMethod(DispatchMethodTarget):
-    def member_and_import_edits(self, proof, snapshot, geometry, param_names, rationale): return ((), frozenset())
-    def rationale(self, proof): return f'Reuses existing `{proof.base.qualname}.{self.method_name}` for the type test in `{proof.function.name}`.'
-
-@dataclass(frozen=True)
-class NewDispatchMethod(DispatchMethodTarget):
-    _docstring: str | None = None
-    docstring = AliasProperty[str | None]('_docstring')
-    def member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
-        base_body = proof.mro_plan.base_body_for(proof.arms, proof.default_body)
-        arm_target_pairs = [(proof.mro_plan.arm_override_targets(i, a, proof.base), a.body, None) for i, a in enumerate(proof.arms)]
-        body_targets = [((proof.base,), base_body, self._docstring), *arm_target_pairs, (proof.mro_plan.default_override_targets, proof.default_body, None)]
-        all_dests = (proof.base, *(t for ts, _, _ in arm_target_pairs for t in ts), *proof.mro_plan.default_override_targets, *(po.target for po in proof.mro_plan.precedence_overrides))
-        return self._emit_member_and_import_edits(proof, snapshot, geometry, rationale, all_destinations=all_dests, outer_aliases=proof.outer_receiver_aliases, captured_args=proof.captured_args, body_targets=body_targets, render_body=lambda body, doc, p_ann, r_ann: _render_method(proof.site.kind, self.method_name, param_names, body, is_async=proof.is_async, docstring=doc, param_annotations=p_ann, return_annotation=r_ann), render_po_stmt=lambda po: _super_precedence_statement(po.winner_target.qualname, proof.site.kind.receiver, self.method_name, param_names, is_async=proof.is_async, is_void=proof.site.is_void_method), local_exclusions=frozenset((proof.site.kind.receiver, *param_names)))
-    def rationale(self, proof: TypeTestDispatchProof) -> str:
-        targets = ', '.join(f'`{cls.qualname}`' for cls in (*(c for i, a in enumerate(proof.arms) for c in proof.mro_plan.arm_override_targets(i, a, proof.base)), *proof.mro_plan.default_override_targets))
-        return f'Pushes the type test in `{proof.function.name}` onto `{proof.base.qualname}.{self.method_name}`.' if not targets else f'Pushes the type test in `{proof.function.name}` onto `{proof.base.qualname}.{self.method_name}` with overrides on {targets}.'
-
-@dataclass(frozen=True)
-class InPlaceBaseDispatchMethod(DispatchMethodTarget):
-    override_decorators: tuple[str, ...] = ()
-    def consumer_replacement(self, proof: TypeTestDispatchProof, line_indent: str) -> str:
-        rendered = proof.site.render_in_place_default(proof.default_body, line_indent)
-        assert rendered is not None
-        return rendered
-    def member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
-        del param_names
-        override_dests = (*(t for a in proof.arms for t in a.targets), *(po.target for po in proof.mro_plan.precedence_overrides))
-        all_sig_params = _function_signature_param_names(proof.function.args)
-        fwd_args, fwd_kws = _forward_call_arguments(proof.function.args)
-        def _po_stmt(po: PrecedenceOverridePlan) -> ast.stmt:
-            call: ast.expr = ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super', ctx=ast.Load()), args=[ast.Name(id=po.winner_target.qualname, ctx=ast.Load()), ast.Name(id=proof.site.kind.receiver, ctx=ast.Load())], keywords=[]), attr=self.method_name, ctx=ast.Load()), args=copy.deepcopy(fwd_args), keywords=copy.deepcopy(fwd_kws))
-            if proof.is_async:
-                call = ast.Await(value=call)
-            return ast.Expr(value=call) if proof.site.is_void_method else ast.Return(value=call)
-        return self._emit_member_and_import_edits(proof, snapshot, geometry, rationale, all_destinations=override_dests, outer_aliases=(), captured_args=tuple(CapturedArgument.passthrough(n) for n in all_sig_params), body_targets=[(a.targets, a.body, None) for a in proof.arms], render_body=lambda body, _doc, p_ann, r_ann: _render_method_with_signature(self.override_decorators, proof.site.kind.receiver, self.method_name, proof.function.args, body, is_async=proof.is_async, param_annotations=p_ann, return_annotation=r_ann), render_po_stmt=_po_stmt, local_exclusions=frozenset((proof.site.kind.receiver, *all_sig_params)), default_expr_stmts=tuple(ast.Expr(value=e) for e in _function_signature_default_exprs(proof.function.args)))
-    def rationale(self, proof: TypeTestDispatchProof) -> str:
-        return f"Splits `{proof.base.qualname}.{self.method_name}` in place with overrides on {', '.join(f'`{c.qualname}`' for a in proof.arms for c in a.targets)}."
-
+ExistingDispatchMethod = partial(DispatchMethodTarget, _fn_member_and_import_edits=lambda self, proof, snapshot, geometry, param_names, rationale: ((), frozenset()), _fn_rationale=lambda self, proof: f'Reuses existing `{proof.base.qualname}.{self.method_name}` for the type test in `{proof.function.name}`.')
+def _newdispatchmethod_member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
+    base_body = proof.mro_plan.base_body_for(proof.arms, proof.default_body)
+    arm_target_pairs = [(proof.mro_plan.arm_override_targets(i, a, proof.base), a.body, None) for i, a in enumerate(proof.arms)]
+    body_targets = [((proof.base,), base_body, self._state[0]), *arm_target_pairs, (proof.mro_plan.default_override_targets, proof.default_body, None)]
+    all_dests = (proof.base, *(t for ts, _, _ in arm_target_pairs for t in ts), *proof.mro_plan.default_override_targets, *(po.target for po in proof.mro_plan.precedence_overrides))
+    return self._emit_member_and_import_edits(proof, snapshot, geometry, rationale, all_destinations=all_dests, outer_aliases=proof.outer_receiver_aliases, captured_args=proof.captured_args, body_targets=body_targets, render_body=lambda body, doc, p_ann, r_ann: _render_method(proof.site.kind, self.method_name, param_names, body, is_async=proof.is_async, docstring=doc, param_annotations=p_ann, return_annotation=r_ann), render_po_stmt=lambda po: _super_precedence_statement(po.winner_target.qualname, proof.site.kind.receiver, self.method_name, param_names, is_async=proof.is_async, is_void=proof.site.is_void_method), local_exclusions=frozenset((proof.site.kind.receiver, *param_names)))
+def _newdispatchmethod_rationale(self, proof: TypeTestDispatchProof) -> str:
+    targets = ', '.join(f'`{cls.qualname}`' for cls in (*(c for i, a in enumerate(proof.arms) for c in proof.mro_plan.arm_override_targets(i, a, proof.base)), *proof.mro_plan.default_override_targets))
+    return f'Pushes the type test in `{proof.function.name}` onto `{proof.base.qualname}.{self.method_name}`.' if not targets else f'Pushes the type test in `{proof.function.name}` onto `{proof.base.qualname}.{self.method_name}` with overrides on {targets}.'
+def NewDispatchMethod(method_name, _docstring: str | None = None) -> DispatchMethodTarget: return DispatchMethodTarget(method_name=method_name, _state=(_docstring,), docstring=AliasProperty[str | None]('_docstring'), _fn_member_and_import_edits=_newdispatchmethod_member_and_import_edits, _fn_rationale=_newdispatchmethod_rationale)
+def _inplacebasedispatchmethod_member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
+    del param_names
+    override_dests = (*(t for a in proof.arms for t in a.targets), *(po.target for po in proof.mro_plan.precedence_overrides))
+    all_sig_params = _function_signature_param_names(proof.function.args)
+    fwd_args, fwd_kws = _forward_call_arguments(proof.function.args)
+    def _po_stmt(po: PrecedenceOverridePlan) -> ast.stmt:
+        call: ast.expr = ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super', ctx=ast.Load()), args=[ast.Name(id=po.winner_target.qualname, ctx=ast.Load()), ast.Name(id=proof.site.kind.receiver, ctx=ast.Load())], keywords=[]), attr=self.method_name, ctx=ast.Load()), args=copy.deepcopy(fwd_args), keywords=copy.deepcopy(fwd_kws))
+        if proof.is_async:
+            call = ast.Await(value=call)
+        return ast.Expr(value=call) if proof.site.is_void_method else ast.Return(value=call)
+    return self._emit_member_and_import_edits(proof, snapshot, geometry, rationale, all_destinations=override_dests, outer_aliases=(), captured_args=tuple(CapturedArgument.passthrough(n) for n in all_sig_params), body_targets=[(a.targets, a.body, None) for a in proof.arms], render_body=lambda body, _doc, p_ann, r_ann: _render_method_with_signature(self._state[0], proof.site.kind.receiver, self.method_name, proof.function.args, body, is_async=proof.is_async, param_annotations=p_ann, return_annotation=r_ann), render_po_stmt=_po_stmt, local_exclusions=frozenset((proof.site.kind.receiver, *all_sig_params)), default_expr_stmts=tuple(ast.Expr(value=e) for e in _function_signature_default_exprs(proof.function.args)))
+def _inplacebasedispatchmethod_rationale(self, proof: TypeTestDispatchProof) -> str: return f"Splits `{proof.base.qualname}.{self.method_name}` in place with overrides on {', '.join(f'`{c.qualname}`' for a in proof.arms for c in a.targets)}."
+def _inplacebasedispatchmethod_consumer_replacement(self, proof: TypeTestDispatchProof, line_indent: str) -> str:
+    rendered = proof.site.render_in_place_default(proof.default_body, line_indent)
+    assert rendered is not None
+    return rendered
+def InPlaceBaseDispatchMethod(method_name, override_decorators: tuple[str, ...] = ()) -> DispatchMethodTarget: return DispatchMethodTarget(method_name=method_name, _state=(override_decorators,), _fn_member_and_import_edits=_inplacebasedispatchmethod_member_and_import_edits, _fn_rationale=_inplacebasedispatchmethod_rationale, _fn_consumer_replacement=_inplacebasedispatchmethod_consumer_replacement)
 def _rewrite_body_for_assigning_targets(body: tuple[ast.stmt, ...], target_names: tuple[str, ...], *, allow_target_store: bool, allow_bare_return_rewrite: bool=False) -> tuple[ast.stmt, ...] | None:
     if _is_pass_only(body):
         return (ast.Return(value=_assigning_return_expr(target_names)),)

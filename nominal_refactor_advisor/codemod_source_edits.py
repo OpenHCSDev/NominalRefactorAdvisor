@@ -29,6 +29,7 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceLineS
 from nominal_refactor_advisor.source_identity import python_source_cache_signature
 from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex, SourceTargetSpan
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from functools import partial
 @dataclass
 class TokenDelimiterScanState:
     depth: int = 0
@@ -444,6 +445,7 @@ class TextFileEdit(TextFileChange):
 @dataclass(frozen=True, kw_only=True)
 class TextFileCarryEnd(TextFileChange):
     text: str
+    _fn_rewrite: object = None
     @classmethod
     def carry(cls, operation: SourceRewritePlanItem, *, source_path: str, destination_path: str, text: str) -> tuple[TextFileCarryEnd, ...]:
         rationale = operation.rationale_text(f'Carry {source_path!r} to {destination_path!r} with the module that reads it.')
@@ -453,14 +455,9 @@ class TextFileCarryEnd(TextFileChange):
         if len(changes) != 1: raise ValueError(f'{changes[0].file_path!r} is carried more than once')
         change, = changes
         return (change.rewrite(),)
-    @abstractmethod
-    def rewrite(self) -> TextFileRewrite: ...
-@dataclass(frozen=True, kw_only=True)
-class TextFileCreation(TextFileCarryEnd):
-    def rewrite(self): return TextFileRewrite(file_path=self.file_path, before=AbsentFileText(), after=PresentFileText(self.text))
-@dataclass(frozen=True, kw_only=True)
-class TextFileRemoval(TextFileCarryEnd):
-    def rewrite(self): return TextFileRewrite(file_path=self.file_path, before=PresentFileText(self.text), after=AbsentFileText())
+    def rewrite(self) -> TextFileRewrite: return self._fn_rewrite(self)
+TextFileCreation = partial(TextFileCarryEnd, _fn_rewrite=lambda self: TextFileRewrite(file_path=self.file_path, before=AbsentFileText(), after=PresentFileText(self.text)))
+TextFileRemoval = partial(TextFileCarryEnd, _fn_rewrite=lambda self: TextFileRewrite(file_path=self.file_path, before=PresentFileText(self.text), after=AbsentFileText()))
 
 class FileText(ABC):
     @abstractmethod

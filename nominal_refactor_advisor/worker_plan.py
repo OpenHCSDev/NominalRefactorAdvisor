@@ -29,6 +29,7 @@ from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, Host
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken, ExecutionWorkingDirectory, ResidentRepoStore
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from functools import partial
 WorkItemT = TypeVar('WorkItemT')
 WorkResultT = TypeVar('WorkResultT')
 
@@ -349,17 +350,15 @@ class NraHostProcesses:
     def resident_kib(self) -> int: return sum(self.resident_kib_by_pid.values())
     def own_resident_kib(self) -> int: return self.resident_kib_by_pid[os.getpid()]
 
+@dataclass(frozen=True, kw_only=True)
 class AnalysisMemoryBudget(ABC):
-    @abstractmethod
-    def available_kib(self, host_available_kib): return None
+    def available_kib(self, host_available_kib): return self._fn_available_kib(self, host_available_kib)
+    _state: tuple[object, ...] = ()
+    _fn_available_kib: object = None
 
-class SharedHostMemoryBudget(AnalysisMemoryBudget):
-    def available_kib(self, host_available_kib): return host_available_kib * (processes := NraHostProcesses.read()).own_resident_kib() // max(1, processes.resident_kib())
-@dataclass(frozen=True)
-class AdmittedJobMemoryBudget(AnalysisMemoryBudget):
-    peak_kib: int
-    owner_pid: int
-    def available_kib(self, host_available_kib): return 0 if os.getpid() != self.owner_pid else min(host_available_kib, max(0, self.peak_kib - ProcessTreeMemory.read(self.owner_pid).proportional_kib))
+SharedHostMemoryBudget = partial(AnalysisMemoryBudget, _fn_available_kib=lambda self, host_available_kib: host_available_kib * (processes := NraHostProcesses.read()).own_resident_kib() // max(1, processes.resident_kib()))
+def _admittedjobmemorybudget_available_kib(self, host_available_kib): return 0 if os.getpid() != self._state[1] else min(host_available_kib, max(0, self._state[0] - ProcessTreeMemory.read(self._state[1]).proportional_kib))
+def AdmittedJobMemoryBudget(peak_kib: int, owner_pid: int) -> AnalysisMemoryBudget: return AnalysisMemoryBudget(_state=(peak_kib, owner_pid), _fn_available_kib=_admittedjobmemorybudget_available_kib)
 
 class WorkerMemoryBudget:
     current: ClassVar[AnalysisMemoryBudget] = SharedHostMemoryBudget()

@@ -23,6 +23,7 @@ from nominal_refactor_advisor.refactors.constant_subtype_answer import _contains
 from nominal_refactor_advisor.refactors.threaded_absence import NewNominalFamilyMethodSpecMixin, NewNominalFamilyOperationABC, _ResolvedFamilyHierarchyMixin, _is_abstract_or_stub_body, _locate_class_method, _module_exports_name, _module_top_level_bound_names, _top_level_enclosing_stmt
 from nominal_refactor_advisor.refactors.type_test_dispatch import EnclosedFunctionMixin, FunctionEnclosure, FunctionNode, InstanceDispatchKind, SourceEditProofABC, TypeTestDispatchProof, _render_method
 from nominal_refactor_advisor.relocation_observations import function_nodes
+from functools import partial
 _PURE_ITER_BUILTINS = frozenset(('tuple', 'list', 'set', 'frozenset', 'iter'))
 _SINGLE_ELEM_CONTAINER_NAMES = frozenset(('Iterable', 'Sequence', 'Collection'))
 
@@ -35,26 +36,19 @@ def _extract_zero_one_element_type(returns: ast.expr) -> ast.expr:
 @dataclass(frozen=True)
 class _ZeroOneReturnRewrite(ABC):
     node: ast.Tuple
-    @abstractmethod
-    def replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str: raise NotImplementedError
-    @abstractmethod
-    def arity(self) -> int: raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_arity: object = None
+    _fn_replacement_text: object = None
+    def replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str: return self._fn_replacement_text(self, source_geometry, absent_name, held_name)
+    def arity(self) -> int: return self._fn_arity
 
-@dataclass(frozen=True)
-class _AbsentTupleReturn(_ZeroOneReturnRewrite):
-    def replacement_text(self, source_geometry, absent_name, held_name): return f'{absent_name}()'
-    def arity(self): return 0
-
-@dataclass(frozen=True)
-class _HeldTupleReturn(_ZeroOneReturnRewrite):
-    item_expr: ast.expr
-    def replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str:
-        item_start, item_end = source_geometry.required_node_offsets(self.item_expr)
-        item_src = source_geometry.source[item_start:item_end]
-        if isinstance(self.item_expr, ast.NamedExpr): item_src = f'({item_src})'
-        return f'{held_name}({item_src})'
-    def arity(self) -> int: return 1
-
+_AbsentTupleReturn = partial(_ZeroOneReturnRewrite, _fn_arity=0, _fn_replacement_text=lambda self, source_geometry, absent_name, held_name: f'{absent_name}()')
+def __heldtuplereturn_replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str:
+    item_start, item_end = source_geometry.required_node_offsets(self._state[0])
+    item_src = source_geometry.source[item_start:item_end]
+    if isinstance(self._state[0], ast.NamedExpr): item_src = f'({item_src})'
+    return f'{held_name}({item_src})'
+def _HeldTupleReturn(node, item_expr: ast.expr) -> _ZeroOneReturnRewrite: return _ZeroOneReturnRewrite(node=node, _state=(item_expr,), _fn_arity=1, _fn_replacement_text=__heldtuplereturn_replacement_text)
 def _collect_override_zero_one_returns(function: FunctionNode, qualname: str) -> tuple[_ZeroOneReturnRewrite, ...]:
     if _is_abstract_or_stub_body(function): return ()
     rewrites: list[_ZeroOneReturnRewrite] = []

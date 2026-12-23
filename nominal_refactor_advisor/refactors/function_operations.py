@@ -16,7 +16,7 @@ from nominal_refactor_advisor.refactors.declaration_operations import Declaratio
 from nominal_refactor_advisor.codemod_call_source import DeclaredCallArgumentsRewrite, DeclaredCallExpressionRewrite, DeclaredCallRewriteABC, DeclaredCallTargetRewrite
 from nominal_refactor_advisor.codemod_declaration_source import AuthoredExpressionReadProjection, FunctionReadProjectionABC, ParameterAccessReadProjection, FunctionAliasSourceAuthority, FunctionBindingProjectionSourceAuthority, FunctionBodyPrefixSourceAuthority, FunctionBodySourceAuthority, FunctionDecoratorsSourceAuthority, FunctionRegionSourceAuthority, FunctionSignatureSourceAuthority
 from nominal_refactor_advisor.codemod_foreign_adapter_source import AdapterBindChainAuthority
-from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamilyFilterAuthority, ForeignFamilyReference
+from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamilyFilterAuthority, ImportedClassReference
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
@@ -141,7 +141,7 @@ class RouteForeignFamilyFilterOperation(SourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         parsed_module = snapshot.parsed_module_for_source_path(target.file_path)
-        reference = ForeignFamilyReference(self.family)
+        reference = ImportedClassReference(self.family)
         reference.require_declared_in_modules(snapshot.module_import_graph.known_module_names)
         authority = ForeignFamilyFilterAuthority(parsed_module=parsed_module, geometry=SourceTextGeometry(snapshot.sources_by_file_path[target.file_path]), line_length=DeclaredRoot.line_length_for(Path(target.file_path)), declaration=node, reference=reference, accept_widening=self.accept_widening)
         return (*authority.geometry.physical_edits(file_path=target.file_path, replacements=authority.replacements(), rationale=self.rationale or f'Route foreign-class filters in {target.qualname!r} through {reference.class_name}.'), *self.required_import_mutations(target.file_path, import_source=reference.import_source, default_rationale=f'Import {reference.class_name}.'))
@@ -152,7 +152,7 @@ class FoldAdapterBindChainOperation(SourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         parsed_module = snapshot.parsed_module_for_source_path(target.file_path)
-        reference = ForeignFamilyReference(self.family)
+        reference = ImportedClassReference(self.family)
         reference.require_declared_in_modules(snapshot.module_import_graph.known_module_names)
         authority = AdapterBindChainAuthority(parsed_module=parsed_module, geometry=SourceTextGeometry(snapshot.sources_by_file_path[target.file_path]), line_length=DeclaredRoot.line_length_for(Path(target.file_path)), declaration=node, reference=reference)
         return (*authority.geometry.physical_edits(file_path=target.file_path, replacements=authority.replacements(), rationale=self.rationale or f'Fold bind chains in {target.qualname!r} into {reference.class_name} property reads.'), *self.required_import_mutations(target.file_path, import_source=reference.import_source, default_rationale=f'Import {reference.class_name}.'))
@@ -165,7 +165,7 @@ class ProjectStaticCallsToAdapterOperation(SourceReprovedOperation):
         _, target = self.target_digest(snapshot)
         target.require_kind(AstTargetNodeKind.MODULE, 'Static projection rewriting requires a module target')
         projection = StaticProjection.declared_for(self.projector)
-        reference = ForeignFamilyReference(self.family)
+        reference = ImportedClassReference(self.family)
         reference.require_declared_in_modules(snapshot.module_import_graph.known_module_names)
         if projection is None or projection.family is not reference.family: raise ValueError(f'{self.projector} is not a loaded static projection of {self.family}')
         parsed_module = snapshot.parsed_module_for_source_path(target.file_path)

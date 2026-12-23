@@ -1299,20 +1299,16 @@ class _ClassHeaderCaptureProjection(NativeClassCaptureResolverABC[None]):
         # The declaration retains the reason; absence is no capture/order proof.
         pass
 
-@dataclass(frozen=True, slots=True)
-class _AnnotatedAssignmentFlow(StatementValueQuestion[None]):
-    collector: _CompactFlowCollector
-    statement: ast.AnnAssign
-    def supplied(self, value: SuppliedValue) -> None:
-        target = self.statement.target
-        result = self.collector._capture_result(value.value, CompactValueDestination.for_assignment((target,)), self.statement)
-        self.collector._record_exact_value_aliases((target,), result.lexical_reference, self.collector._visit_assignment_targets((target,), result))
-    def bare(self, value: NoStatementValue) -> None:
-        target = self.statement.target
-        self.collector._mutation_target(target)
-        if isinstance(target, ast.Name) and self.collector.owner.kind.is_function_scope:
-            self.collector._record_exact_value_aliases((target,), None, self.collector._visit_assignment_targets((target,), None))
-
+def __annotatedassignmentflow_supplied(self, value: SuppliedValue) -> None:
+    target = self._state[1].target
+    result = self._state[0]._capture_result(value.value, CompactValueDestination.for_assignment((target,)), self._state[1])
+    self._state[0]._record_exact_value_aliases((target,), result.lexical_reference, self._state[0]._visit_assignment_targets((target,), result))
+def __annotatedassignmentflow_bare(self, value: NoStatementValue) -> None:
+    target = self._state[1].target
+    self._state[0]._mutation_target(target)
+    if isinstance(target, ast.Name) and self._state[0].owner.kind.is_function_scope:
+        self._state[0]._record_exact_value_aliases((target,), None, self._state[0]._visit_assignment_targets((target,), None))
+def _AnnotatedAssignmentFlow(collector: _CompactFlowCollector, statement: ast.AnnAssign) -> StatementValueQuestion[None]: return StatementValueQuestion[None](_state=(collector, statement), _fn_supplied=__annotatedassignmentflow_supplied, _fn_bare=__annotatedassignmentflow_bare)
 class _CompactDeclarationCollector(_DeclarationCollector):
     @cached_property
     def native_outcome(self): return self.module.native_compilation.project_declarations()

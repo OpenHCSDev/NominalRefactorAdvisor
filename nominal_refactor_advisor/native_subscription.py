@@ -22,7 +22,7 @@ class InertNativeArgumentWitness:
     environment: NativeReferenceEnvironment
     read: CompactFlowValue
     @property
-    def value(self): return NativeArgumentInspection(self.environment).visit(self.environment.source.value_operation(self.read).node)
+    def value(self): return native_argument_inspection_visit(self.environment, self.environment.source.value_operation(self.read).node)
 
 class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperation):
     node = AliasProperty[ast.Subscript]('operation.node')
@@ -78,15 +78,13 @@ class BuiltinGenericAliasCapture(NativeTypeCapture, OpaqueCapturedObjectOperatio
     argument = AliasProperty[CapturedReferenceResolution]('authority.argument')
     def require_closed(self): return (self.authority.require_closed(), None)[1]
 
-class NativeArgumentInspection:
-    def __init__(self, environment: NativeReferenceEnvironment) -> None: self.environment = environment
-    def visit(self, node: ast.AST) -> object:
-        if isinstance(node, (ast.Name, ast.Attribute)): return self.environment.require_native(node, NATIVE_BUILTIN_DECLARATIONS).declaration
-        if isinstance(node, ast.Constant): return ast.literal_eval(node)
-        if isinstance(node, ast.Lambda): return lambda: None
-        if isinstance(node, ast.Tuple): return tuple((self.visit(el) for el in node.elts))
-        if isinstance(node, ast.List): return [self.visit(el) for el in node.elts]
-        if isinstance(node, ast.Subscript):
-            op = self.environment.source.node_operation(node, CompactSubscription)
-            return self.environment.subscription_authority(self.environment.context_for_owner(op.owner), op.event).require_inspected_result()
-        raise ValueError("Native argument has unproved hashing or metadata effects")
+def native_argument_inspection_visit(environment: NativeReferenceEnvironment, node: ast.AST) -> object:
+    if isinstance(node, (ast.Name, ast.Attribute)): return environment.require_native(node, NATIVE_BUILTIN_DECLARATIONS).declaration
+    if isinstance(node, ast.Constant): return ast.literal_eval(node)
+    if isinstance(node, ast.Lambda): return lambda: None
+    if isinstance(node, ast.Tuple): return tuple((native_argument_inspection_visit(environment, el) for el in node.elts))
+    if isinstance(node, ast.List): return [native_argument_inspection_visit(environment, el) for el in node.elts]
+    if isinstance(node, ast.Subscript):
+        op = environment.source.node_operation(node, CompactSubscription)
+        return environment.subscription_authority(environment.context_for_owner(op.owner), op.event).require_inspected_result()
+    raise ValueError("Native argument has unproved hashing or metadata effects")

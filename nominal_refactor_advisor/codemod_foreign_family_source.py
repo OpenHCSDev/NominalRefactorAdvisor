@@ -30,8 +30,6 @@ class ImportedClassReference:
     def require_declared_in_modules(self, known_module_names: frozenset[str]) -> None:
         if self.module_name in known_module_names: return
         NeedsInput.fail_if(self.module_name.partition('.')[0] not in frozenset((name.partition('.')[0] for name in known_module_names)), f'Foreign family `{self.import_path}` is not declared in this repository', NeededInput.SOURCE_CHANGE)
-@dataclass(frozen=True)
-class ForeignFamilyReference(ImportedClassReference):
     @cached_property
     def family(self): return getattr(import_module(self.module_name), self.class_name)
     @property
@@ -101,7 +99,7 @@ class FilterSiteABC(ABC):
 
 @dataclass(frozen=True)
 class ForeignFamilyFilterAuthority(FunctionRewriteAuthority):
-    reference: ForeignFamilyReference
+    reference: ImportedClassReference
     accept_widening: bool
     rewrite_name = 'Filter routing'
     @cached_property

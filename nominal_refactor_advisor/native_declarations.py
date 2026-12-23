@@ -195,13 +195,13 @@ class OwnerIndependentMethodDecorator(NativeDeclarationFamily):
     @abstractmethod
     def require_current_source(cls) -> None: raise NotImplementedError
 
+@dataclass(frozen=True, kw_only=True)
 class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
-    __slots__ = ()
-    native_declarations: ClassVar[tuple[NativeDeclaration, ...]] = ()
-    manager: ClassVar[str]
+    native_declarations: tuple[NativeDeclaration, ...] = ()
+    manager: str | None = None
     read_attributes: ClassVar[tuple[str, ...]] = ('__module__', '__name__', '__qualname__', '__doc__', '__annotate__', '__type_params__')
     updated_attributes: ClassVar[tuple[str, ...]] = ('__dict__',)
-    @classmethod
+    value: object | None = None
     def require_current_source(cls) -> None:
         native, = cls.native_declarations
         if type((decorator := native.declaration)) is not FunctionType: raise ValueError('Owner-independent wrapper is not an exact Python function')
@@ -217,12 +217,12 @@ class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
                 case ast.Attribute(ctx=ast.Store()) if not (child.attr == '__wrapped__' and isinstance(child.value, ast.Name) and (child.value.id == 'wrapper')):
                     raise ValueError('functools.update_wrapper stores outside its claimed contract')
                 case ast.Lambda() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Yield() | ast.Await() if child is not node: raise ValueError('functools.update_wrapper has code outside its claimed contract')
-    @classmethod
     def _require_decorator_shape(cls, body: tuple[ast.stmt, ...]) -> None:
         match body:
             case [ast.FunctionDef(name=helper, decorator_list=[ast.Call(func=ast.Name(id='wraps'), args=[ast.Name(id=wrapped)], keywords=[])], args=ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], defaults=[], kw_defaults=[], vararg=ast.arg(arg=positional, annotation=None), kwarg=ast.arg(arg=keyword, annotation=None)), returns=None, type_params=[], body=[ast.Return(value=ast.Call(func=ast.Name(id=manager), args=[ast.Name(id=called), ast.Name(id=passed_positional), ast.Name(id=passed_keyword)], keywords=[]))]), ast.Return(value=ast.Name(id=returned))] if manager == cls.manager and returned == helper and (called == wrapped) and ((passed_positional, passed_keyword) == (positional, keyword)):
                 return
         raise ValueError('Owner-independent wrapper source differs from its claimed shape')
+    def __call__(self): return self
 
 def _docless_body(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.stmt, ...]:
     match (body := tuple(node.body)):
@@ -234,18 +234,8 @@ def _require_wraps_shape(body: tuple[ast.stmt, ...]) -> None:
         case [ast.Return(value=ast.Call(func=ast.Name(id='partial'), args=[ast.Name(id='update_wrapper')], keywords=keywords))] if all((isinstance(keyword.value, ast.Name) for keyword in keywords)): return
     raise ValueError('functools.wraps differs from its claimed shape')
 
-class ContextManagerWrapper(OwnerIndependentMethodWrapper):
-    __slots__ = ()
-    value = 'contextmanager'
-    native_declarations = (NativeDeclaration(contextlib.contextmanager),)
-    manager = '_GeneratorContextManager'
-
-class AsyncContextManagerWrapper(OwnerIndependentMethodWrapper):
-    __slots__ = ()
-    value = 'asynccontextmanager'
-    native_declarations = (NativeDeclaration(contextlib.asynccontextmanager),)
-    manager = '_AsyncGeneratorContextManager'
-
+ContextManagerWrapper = OwnerIndependentMethodWrapper(value='contextmanager', native_declarations=(NativeDeclaration(contextlib.contextmanager),), manager='_GeneratorContextManager')
+AsyncContextManagerWrapper = OwnerIndependentMethodWrapper(value='asynccontextmanager', native_declarations=(NativeDeclaration(contextlib.asynccontextmanager),), manager='_AsyncGeneratorContextManager')
 @dataclass(frozen=True, eq=False)
 class NativeTypeDeclaration(NativeDeclaration):
     declaration: type

@@ -240,26 +240,27 @@ class IsinstanceSwitch(DecidedFinding):
     def rank(self): return self.checks
     def line(self): return f'{self.checks:>3}  {self.function}  on {self.subject}'
 
+@dataclass(frozen=True, kw_only=True)
 class ShapeModel(ABC):
-    bypasses: ClassVar[bool]
-    hand_mapped: ClassVar[bool] = False
-    @abstractmethod
-    def describe(self): return None
-    def bypass_count(self): return 0
-    def hand_mapped_count(self): return 0
-@dataclass(frozen=True)
-class ModeledBy(ShapeModel):
-    model: str
-    bypasses = True
-    def describe(self): return f'MATCHES {self.model}: a bypass, unless the data is copied into it elsewhere'
-    def bypass_count(self): return 1
-@dataclass(frozen=True)
-class HandMapped(ShapeModel):
-    model: str
-    bypasses = False
-    hand_mapped = True
-    def describe(self): return f'HAND-MAPPED into {self.model} (check whether that class decodes this data or presents it)'
-    def hand_mapped_count(self): return 1
+    bypasses: bool | None = None
+    hand_mapped: bool = False
+    _state: tuple[object, ...] = ()
+    _fn_hand_mapped_count: object = None
+    _fn_bypass_count: object = None
+    _fn_describe: object = None
+    def describe(self):
+        if self._fn_describe is not None: return self._fn_describe(self)
+        raise NotImplementedError
+    def bypass_count(self):
+        if self._fn_bypass_count is not None: return self._fn_bypass_count
+        return 0
+    def hand_mapped_count(self):
+        if self._fn_hand_mapped_count is not None: return self._fn_hand_mapped_count
+        return 0
+def _modeledby_describe(self): return f'MATCHES {self._state[0]}: a bypass, unless the data is copied into it elsewhere'
+def ModeledBy(model: str) -> ShapeModel: return ShapeModel(_state=(model,), bypasses=True, _fn_bypass_count=1, _fn_describe=_modeledby_describe)
+def _handmapped_describe(self): return f'HAND-MAPPED into {self._state[0]} (check whether that class decodes this data or presents it)'
+def HandMapped(model: str) -> ShapeModel: return ShapeModel(_state=(model,), bypasses=False, hand_mapped=True, _fn_hand_mapped_count=1, _fn_describe=_handmapped_describe)
 @dataclass(frozen=True)
 class Unmodeled(ShapeModel):
     bypasses = False

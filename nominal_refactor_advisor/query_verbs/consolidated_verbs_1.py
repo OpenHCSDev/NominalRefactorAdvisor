@@ -519,23 +519,13 @@ class WrapperPair(DerivedPair):
     fallback: str
     @property
     def text(self) -> str: return f'{super().text}: {self.fallback}'
-@dataclass(frozen=True)
-class BoundArgumentFamily(TextReportRow):
-    owner: str
-    parameter: str
-    methods: tuple[str, ...]
-    introducers: tuple[str, ...]
-    co_calls: tuple[str, ...]
-    derived_pairs: tuple[DerivedPair, ...]
-    wrapper_pairs: tuple[WrapperPair, ...]
-    codemod_hint: str
-    @property
-    def strength(self): return (len(self.wrapper_pairs), len(self.co_calls), len(self.derived_pairs), len(self.methods))
-    def lines(self): return [f"  {self.owner.rsplit('.', 1)[-1]} [{self.location}]: {len(self.methods)} methods take `{self.parameter}` first; {len(self.co_calls)} co-call scope(s), {len(self.derived_pairs)} derived pair(s), {len(self.wrapper_pairs)} wrapper pair(s)", f"    methods: {', '.join(self.methods)}", *([f"    introduced across: {', '.join(self.introducers)}"] if len(self.introducers) > 1 else []), *(f'    co-call  {co_call}' for co_call in self.co_calls), *(f'    wrapper  {pair.text}' for pair in self.wrapper_pairs), *(f'    derived  {pair.text}' for pair in self.derived_pairs if DerivedPair(pair.answering, pair.answered_from) not in {DerivedPair(w.answering, w.answered_from) for w in self.wrapper_pairs}), f'    Next: {self.codemod_hint}']
+def _boundargumentfamily_strength(self): return (len(self._state[6]), len(self._state[4]), len(self._state[5]), len(self._state[2]))
+def _boundargumentfamily_lines(self): return [f"  {self._state[0].rsplit('.', 1)[-1]} [{self.location}]: {len(self._state[2])} methods take `{self._state[1]}` first; {len(self._state[4])} co-call scope(s), {len(self._state[5])} derived pair(s), {len(self._state[6])} wrapper pair(s)", f"    methods: {', '.join(self._state[2])}", *([f"    introduced across: {', '.join(self._state[3])}"] if len(self._state[3]) > 1 else []), *(f'    co-call  {co_call}' for co_call in self._state[4]), *(f'    wrapper  {pair.text}' for pair in self._state[6]), *(f'    derived  {pair.text}' for pair in self._state[5] if DerivedPair(pair.answering, pair.answered_from) not in {DerivedPair(w.answering, w.answered_from) for w in self._state[6]}), f'    Next: {self._state[7]}']
+def BoundArgumentFamily(location, owner: str, parameter: str, methods: tuple[str, ...], introducers: tuple[str, ...], co_calls: tuple[str, ...], derived_pairs: tuple[DerivedPair, ...], wrapper_pairs: tuple[WrapperPair, ...], codemod_hint: str) -> TextReportRow: return TextReportRow(location=location, _state=(owner, parameter, methods, introducers, co_calls, derived_pairs, wrapper_pairs, codemod_hint), _fn_strength=_boundargumentfamily_strength, _fn_lines=_boundargumentfamily_lines)
 def _bound_argument_families_introducer(index: RepositoryQueryIndex, method_fqn: str) -> str:
     cls, _, name = method_fqn.rpartition('.')
     return next((f'{ancestor}.{name}' for ancestor in reversed(index.c3_mro(cls)) if (record := index.classes_by_fqn.get(ancestor)) is not None and any((member[0] == name for member in record.members))), method_fqn)
-def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_methods: int) -> list[BoundArgumentFamily]:
+def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_methods: int) -> list[TextReportRow]:
     index = _wrapper_index
     introduced: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
     for _func_fqn, (_leading, _annotation_2) in _wrapper_index.leading_params.items():

@@ -12,8 +12,6 @@ from nominal_refactor_advisor.source_index import AstTargetDigest
 class ProductFieldValue:
     field_name: str
     value_node: ast.expr
-@dataclass(frozen=True)
-class ReturnFieldValue(ProductFieldValue): pass
 
 @dataclass(frozen=True)
 class ResolvedFunctionProjectionTarget:
@@ -60,12 +58,12 @@ ProjectionTargetT = TypeVar('ProjectionTargetT', bound=ResolvedFunctionProjectio
 class DictProjectionTarget(ResolvedFunctionProjectionTarget):
     statement_node: ast.Return | ast.Assign | ast.AnnAssign
     dict_node: ast.Dict
-    field_values: tuple[ReturnFieldValue, ...]
+    field_values: tuple[ProductFieldValue, ...]
 @dataclass(frozen=True)
 class ReturnDictProjectionTarget(DictProjectionTarget):
     return_node: ast.Return
 @dataclass(frozen=True)
-class ReturnKeyValueSequenceFieldValue(ReturnFieldValue):
+class ReturnKeyValueSequenceFieldValue(ProductFieldValue):
     element_node: ast.Tuple | ast.List
 @dataclass(frozen=True)
 class ReturnKeyValueSequenceProjectionTarget(FunctionReturnProjectionTarget):
@@ -99,9 +97,9 @@ def from_statement_node(function: ResolvedFunctionProjectionTarget, statement: a
     field_values = return_dict_projection_target_authority_field_values(dict_node, field_names)
     return None if frozenset((field.field_name for field in field_values)) != frozenset(field_names) else DictProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, statement_node=statement, dict_node=dict_node, field_values=field_values)
 
-def return_dict_projection_target_authority_field_values(dict_node: ast.Dict, field_names: tuple[str, ...]) -> tuple[ReturnFieldValue, ...]:
+def return_dict_projection_target_authority_field_values(dict_node: ast.Dict, field_names: tuple[str, ...]) -> tuple[ProductFieldValue, ...]:
     selected_field_names = frozenset(field_names)
-    return tuple((ReturnFieldValue(field_name=field_name, value_node=value_node) for key_node, value_node in zip(dict_node.keys, dict_node.values, strict=True) if (field_name := return_dict_projection_target_authority_string_key_value(key_node)) in selected_field_names))
+    return tuple((ProductFieldValue(field_name=field_name, value_node=value_node) for key_node, value_node in zip(dict_node.keys, dict_node.values, strict=True) if (field_name := return_dict_projection_target_authority_string_key_value(key_node)) in selected_field_names))
 
 def return_dict_projection_target_authority_string_key_value(node: ast.expr | None) -> str | None: return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 

@@ -79,28 +79,24 @@ class _DefaultedParameter(_ExtractedParameter):
     def advance_default_order(self, seen_default): return (True, False)
     def require_bound(self, bound, file_path, line, qualname): return None
 
+@dataclass(frozen=True, kw_only=True)
 class _CallWrapStrategy(ABC):
-    @abstractmethod
-    def wrap(self, ctor_source: str, remaining: Sequence[_ExtractedParameter], bound: dict[str, str]) -> str: raise NotImplementedError
+    def wrap(self, ctor_source: str, remaining: Sequence[_ExtractedParameter], bound: dict[str, str]) -> str: return self._fn_wrap(self, ctor_source, remaining, bound)
+    _state: tuple[object, ...] = ()
+    _fn_wrap: object = None
 
-@dataclass(frozen=True)
-class _MethodCallWrap(_CallWrapStrategy):
-    method_name: str
-    def wrap(self, ctor_source: str, remaining: Sequence[_ExtractedParameter], bound: dict[str, str]) -> str:
-        rem_items: list[str] = []
-        for param in remaining:
-            if param.name in bound:
-                if param.posonly: rem_items.append(bound[param.name])
-                else: rem_items.append(f'{param.name}={bound[param.name]}')
-        return f"{ctor_source}.{self.method_name}({', '.join(rem_items)})"
-@dataclass(frozen=True)
-class _DotConsumerWrap(_CallWrapStrategy):
-    dotted_method: str
-    def wrap(self, ctor_source, remaining, bound): return f'{ctor_source}{self.dotted_method}()'
-@dataclass(frozen=True)
-class _FunctionConsumerWrap(_CallWrapStrategy):
-    consumer: str
-    def wrap(self, ctor_source, remaining, bound): return f'{self.consumer}({ctor_source})'
+def __methodcallwrap_wrap(self, ctor_source: str, remaining: Sequence[_ExtractedParameter], bound: dict[str, str]) -> str:
+    rem_items: list[str] = []
+    for param in remaining:
+        if param.name in bound:
+            if param.posonly: rem_items.append(bound[param.name])
+            else: rem_items.append(f'{param.name}={bound[param.name]}')
+    return f"{ctor_source}.{self._state[0]}({', '.join(rem_items)})"
+def _MethodCallWrap(method_name: str) -> _CallWrapStrategy: return _CallWrapStrategy(_state=(method_name,), _fn_wrap=__methodcallwrap_wrap)
+def __dotconsumerwrap_wrap(self, ctor_source, remaining, bound): return f'{ctor_source}{self._state[0]}()'
+def _DotConsumerWrap(dotted_method: str) -> _CallWrapStrategy: return _CallWrapStrategy(_state=(dotted_method,), _fn_wrap=__dotconsumerwrap_wrap)
+def __functionconsumerwrap_wrap(self, ctor_source, remaining, bound): return f'{self._state[0]}({ctor_source})'
+def _FunctionConsumerWrap(consumer: str) -> _CallWrapStrategy: return _CallWrapStrategy(_state=(consumer,), _fn_wrap=__functionconsumerwrap_wrap)
 
 def _validate_identifier(value: str, label: str) -> str:
     NeedsInput.fail_if(not (stripped := value.strip()).isidentifier() or keyword_module.iskeyword(stripped), f'{label} must be a valid Python identifier, not {value!r}', NeededInput.SOURCE_CHANGE)

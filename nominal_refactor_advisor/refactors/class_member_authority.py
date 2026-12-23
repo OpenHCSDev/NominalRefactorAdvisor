@@ -211,20 +211,25 @@ class DataclassFieldPromotionReplacementPlan(ClassMemberPromotionReplacementPlan
     decorator_source: str
     def promoted_base_header(self): return f'@{self.decorator_source}\nclass {self.base_name}:'
 
+@dataclass(frozen=True, kw_only=True)
 class ClassMemberAuthoritySourceRewriteABC(ABC):
-    @abstractmethod
-    def source_edits(self) -> tuple[PhysicalSourceEdit, ...]: raise NotImplementedError
-
-@dataclass(frozen=True)
-class _ExactLeafMethodAncestorPromotionSourceRewrite(ClassMemberAuthoritySourceRewriteABC):
-    targets: ExactLeafMethodAncestorPromotionTargets
-    rationale: str
-    def source_edits(self) -> tuple[PhysicalSourceEdit, ...]: return (self.authority_replacement(), *ClassMemberDeletionReplacementPlan(member_names=self.targets.component.method_names, statement_type=ClassMethodPromotionStatement, rationale=self.rationale).source_edits(self.targets.participants))
+    def source_edits(self) -> tuple[PhysicalSourceEdit, ...]:
+        if self._fn_source_edits is not None: return self._fn_source_edits(self)
+        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_source_edits: object = None
+    _fn_authority_replacement: object = None
     def authority_replacement(self) -> SourceSpanReplacement:
-        authority = self.targets.authority
-        source = self.targets.participants.source_for(authority.file_path)
-        member_sources = ClassMemberSourceSelection(member_names=self.targets.component.method_names, statement_type=ClassMethodPromotionStatement, source_text=source, source_class=self.targets.participants.targets[0].node).member_sources
-        return SourceSpanReplacement(file_path=authority.file_path, span=SourceLineSpan(authority.line, authority.end_line), replacement_lines=SourceTargetEditor.source_lines(SourceTextGeometry(source).target_source_with_replacements(authority, (ClassBodySourceAuthority(node=authority.node, source=source).member_insertion_replacement(member_sources),))), rationale=self.rationale or f'Move exact shared methods to {authority.qualname!r}.')
+        if self._fn_authority_replacement is not None: return self._fn_authority_replacement(self)
+        raise AttributeError('authority_replacement')
+
+def __exactleafmethodancestorpromotionsourcerewrite_source_edits(self) -> tuple[PhysicalSourceEdit, ...]: return (self.authority_replacement(), *ClassMemberDeletionReplacementPlan(member_names=self._state[0].component.method_names, statement_type=ClassMethodPromotionStatement, rationale=self._state[1]).source_edits(self._state[0].participants))
+def __exactleafmethodancestorpromotionsourcerewrite_authority_replacement(self) -> SourceSpanReplacement:
+    authority = self._state[0].authority
+    source = self._state[0].participants.source_for(authority.file_path)
+    member_sources = ClassMemberSourceSelection(member_names=self._state[0].component.method_names, statement_type=ClassMethodPromotionStatement, source_text=source, source_class=self._state[0].participants.targets[0].node).member_sources
+    return SourceSpanReplacement(file_path=authority.file_path, span=SourceLineSpan(authority.line, authority.end_line), replacement_lines=SourceTargetEditor.source_lines(SourceTextGeometry(source).target_source_with_replacements(authority, (ClassBodySourceAuthority(node=authority.node, source=source).member_insertion_replacement(member_sources),))), rationale=self._state[1] or f'Move exact shared methods to {authority.qualname!r}.')
+def _ExactLeafMethodAncestorPromotionSourceRewrite(targets: ExactLeafMethodAncestorPromotionTargets, rationale: str) -> ClassMemberAuthoritySourceRewriteABC: return ClassMemberAuthoritySourceRewriteABC(_state=(targets, rationale), _fn_source_edits=__exactleafmethodancestorpromotionsourcerewrite_source_edits, _fn_authority_replacement=__exactleafmethodancestorpromotionsourcerewrite_authority_replacement)
 @dataclass(frozen=True)
 class NamedClassMemberAuthoritySourceRewriteABC(ClassMemberAuthoritySourceRewriteABC):
     targets: ClassMemberPromotionTargets
@@ -332,17 +337,14 @@ class ModuleDeclarationRelocation:
             raise ValueError(f'{self.name!r} reads {read_while_declared} while declared, bound only after the new position')
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         return () if not self.requires_relocation else (SourceInsertion(file_path=self.file_path, insertion_line=self.insertion_line, inserted_lines=(*SourceTargetEditor.source_lines(self.span.source_from(self.source)), '\n', '\n'), rationale=rationale), SourceSpanDeletion(file_path=self.file_path, span=SourceLineSpan(self.span.start_line - 2, self.span.end_line), rationale=rationale))
-@dataclass(frozen=True)
-class _ExistingDataclassFieldAuthoritySourceRewrite(ClassMemberAuthoritySourceRewriteABC):
-    targets: ExistingDataclassFieldAuthorityTargets
-    rationale: str
-    def source_edits(self): return (*self.targets.relocation_edits(), *ClassBaseAdditionReplacementPlan(base_name=self.targets.authority_name, rationale=self.rationale).source_edits(self.targets.participants), *ClassMemberDeletionReplacementPlan(member_names=self.targets.component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self.rationale).source_edits(self.targets.participants))
+def __existingdataclassfieldauthoritysourcerewrite_source_edits(self): return (*self._state[0].relocation_edits(), *ClassBaseAdditionReplacementPlan(base_name=self._state[0].authority_name, rationale=self._state[1]).source_edits(self._state[0].participants), *ClassMemberDeletionReplacementPlan(member_names=self._state[0].component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self._state[1]).source_edits(self._state[0].participants))
+def _ExistingDataclassFieldAuthoritySourceRewrite(targets: ExistingDataclassFieldAuthorityTargets, rationale: str) -> ClassMemberAuthoritySourceRewriteABC: return ClassMemberAuthoritySourceRewriteABC(_state=(targets, rationale), _fn_source_edits=__existingdataclassfieldauthoritysourcerewrite_source_edits)
 
 @dataclass(frozen=True, kw_only=True)
 class PromoteExactDataclassFieldsToExistingAuthorityOperation(ClassMemberAuthoritySourceRewriteOperationABC):
     evidence_field_name: str
     def __post_init__(self) -> None: ExactDataclassFieldEvidence(self.evidence_field_name)
-    def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> _ExistingDataclassFieldAuthoritySourceRewrite:
+    def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> ClassMemberAuthoritySourceRewriteABC:
         _target_id, target, node = self.target_node_from_context(snapshot)
         if not isinstance(node, ast.ClassDef): raise ValueError('Existing field authority target must be a class')
         return _ExistingDataclassFieldAuthoritySourceRewrite(targets=ExistingDataclassFieldAuthorityTargets.required(snapshot, ExactDataclassFieldEvidence(self.evidence_field_name).required_component(snapshot, target), ResolvedClassTarget.from_digest(target, node)), rationale=self.rationale)
@@ -362,17 +364,14 @@ class FactorExactMethodRoleOperation(FactorNamedClassMemberAuthorityOperationABC
 
 @dataclass(frozen=True, kw_only=True)
 class PromoteExactLeafMethodsToAncestorOperation(ClassMemberAuthoritySourceRewriteOperationABC):
-    def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> _ExactLeafMethodAncestorPromotionSourceRewrite:
+    def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> ClassMemberAuthoritySourceRewriteABC:
         _target_identifier, authority_target, _authority_node = self.target_node_from_context(snapshot)
         if not authority_target.node_kind.is_class: raise ValueError('exact method authority target must be a class')
         if (failure := (targets := ExactLeafMethodAncestorPromotionTargets.resolve(snapshot, snapshot.exact_leaf_method_component_builder.required_proven_component(snapshot.source_index.symbol_for_target(authority_target)))).validation_failure()) is not None:
             raise ValueError(failure)
         return _ExactLeafMethodAncestorPromotionSourceRewrite(targets=targets, rationale=self.rationale)
-@dataclass(frozen=True)
-class _ParallelMirroredLeafFamilySourceRewrite(ClassMemberAuthoritySourceRewriteABC):
-    targets: ParallelMirroredLeafFamilyTargets
-    rationale: str
-    def source_edits(self): return tuple((edit for role, role_targets in zip(self.targets.component.roles, self.targets.role_classes, strict=True) for edit in LayoutNeutralClassMemberPromotionReplacementPlan(base_name=role.authority_name, member_names=self.targets.component.contract_method_names, statement_type=ClassMethodPromotionStatement, rationale=self.rationale).source_edits(role_targets)))
+def __parallelmirroredleaffamilysourcerewrite_source_edits(self): return tuple((edit for role, role_targets in zip(self._state[0].component.roles, self._state[0].role_classes, strict=True) for edit in LayoutNeutralClassMemberPromotionReplacementPlan(base_name=role.authority_name, member_names=self._state[0].component.contract_method_names, statement_type=ClassMethodPromotionStatement, rationale=self._state[1]).source_edits(role_targets)))
+def _ParallelMirroredLeafFamilySourceRewrite(targets: ParallelMirroredLeafFamilyTargets, rationale: str) -> ClassMemberAuthoritySourceRewriteABC: return ClassMemberAuthoritySourceRewriteABC(_state=(targets, rationale), _fn_source_edits=__parallelmirroredleaffamilysourcerewrite_source_edits)
 
 @dataclass(frozen=True, kw_only=True)
 class FactorParallelMirroredLeafFamilyOperation(ClassMemberAuthoritySourceRewriteOperationABC):
@@ -382,7 +381,7 @@ class FactorParallelMirroredLeafFamilyOperation(ClassMemberAuthoritySourceRewrit
     def required_targets(self, snapshot: CodemodSourceSnapshot) -> ParallelMirroredLeafFamilyTargets:
         _target_identifier, root_target, _root_node = self.target_node_from_context(snapshot)
         return ParallelMirroredLeafFamilyTargets.required_for_root_target(snapshot, root_target)
-    def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> _ParallelMirroredLeafFamilySourceRewrite: return _ParallelMirroredLeafFamilySourceRewrite(targets=self.required_targets(snapshot), rationale=self.rationale)
+    def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> ClassMemberAuthoritySourceRewriteABC: return _ParallelMirroredLeafFamilySourceRewrite(targets=self.required_targets(snapshot), rationale=self.rationale)
 
 @dataclass(frozen=True)
 class ClassMemberPromotionStatement(ABC):

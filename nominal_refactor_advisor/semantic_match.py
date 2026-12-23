@@ -34,11 +34,16 @@ class EffectStep(ABC, Generic[T, U]):
     @abstractmethod
     def apply(self, value: T) -> U | None: raise NotImplementedError
 
+@dataclass(frozen=True, kw_only=True)
 class GuardedEffectStep(EffectStep[T, U], Generic[T, U]):
     def apply(self, value: T) -> U | None: return None if not self.accepts(value) else self.project(value)
+    _state: tuple[object, ...] = ()
+    step_id: object = None
+    _fn_project: object = None
     def accepts(self, value: T) -> bool: return True
-    @abstractmethod
-    def project(self, value: T) -> U | None: raise NotImplementedError
+    def project(self, value: T) -> U | None:
+        if self._fn_project is not None: return self._fn_project(self, value)
+        raise NotImplementedError
 
 @dataclass(frozen=True)
 class SingleCompareMatch:
@@ -116,10 +121,8 @@ class AstNameTemplateMatch:
 class CollectionLiteral:
     node: ast.Tuple | ast.List | ast.Set
     elements: tuple[ast.AST, ...]
-@dataclass(frozen=True)
-class _AttributeCallMethodStep(GuardedEffectStep[ast.Call, _AttributeCallParts]):
-    method_names: frozenset[str]
-    def project(self, value): return None if (attribute := as_ast(value.func, ast.Attribute)) is None or (self.method_names and attribute.attr not in self.method_names) else _AttributeCallParts(value, attribute)
+def __attributecallmethodstep_project(self, value): return None if (attribute := as_ast(value.func, ast.Attribute)) is None or (self._state[0] and attribute.attr not in self._state[0]) else _AttributeCallParts(value, attribute)
+def _AttributeCallMethodStep(method_names: frozenset[str]) -> GuardedEffectStep[ast.Call, _AttributeCallParts]: return GuardedEffectStep[ast.Call, _AttributeCallParts](_state=(method_names,), _fn_project=__attributecallmethodstep_project)
 @dataclass(frozen=True)
 class _AttributeCallOwnerStep(GuardedEffectStep[_AttributeCallParts, _AttributeCallOwnedParts[OwnerT]], Generic[OwnerT]):
     owner_type: type[OwnerT]

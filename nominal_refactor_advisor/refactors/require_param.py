@@ -17,6 +17,7 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.parameter_rename import parameter_body_names
 from nominal_refactor_advisor.relocation_observations import spells_none
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from functools import partial
 _NO_DEFAULT: ast.expr = ast.Constant(value=Ellipsis)
 'Stands in for the default a parameter does not declare.'
 
@@ -50,23 +51,21 @@ class StatementBlocks:
                 block_of.update(((id(statement), statements) for statement in statements))
         return cls(block_of)
     def emptied(self, statement: ast.stmt) -> tuple[str, ...]: return (f"{' ' * statement.col_offset}pass\n",) if len(self.block_of.get(id(statement), ())) == 1 else ()
+@dataclass(frozen=True, kw_only=True)
 class _Slot:
-    @abstractmethod
-    def passed(self, call, keywords, name): return None
-    @abstractmethod
-    def bound(self): return None
+    def passed(self, call, keywords, name): return self._fn_passed(self, call, keywords, name)
+    _state: tuple[object, ...] = ()
+    _fn_bound: object = None
+    _fn_passed: object = None
+    def bound(self): return self._fn_bound(self)
 
-@dataclass(frozen=True)
-class _PositionalSlot(_Slot):
-    index: int
-    def passed(self, call: ast.Call, keywords: CallKeywords, name: str) -> ast.expr | None:
-        named = keywords.by_name.get(name)
-        positional = call.args[self.index:self.index + 1]
-        return named if named is not None or not positional else positional[0]
-    def bound(self) -> _Slot: return _PositionalSlot(self.index - 1)
-class _KeywordOnlySlot(_Slot):
-    def passed(self, call, keywords, name): return keywords.by_name.get(name)
-    def bound(self): return self
+def __positionalslot_bound(self) -> _Slot: return _PositionalSlot(self._state[0] - 1)
+def __positionalslot_passed(self, call: ast.Call, keywords: CallKeywords, name: str) -> ast.expr | None:
+    named = keywords.by_name.get(name)
+    positional = call.args[self._state[0]:self._state[0] + 1]
+    return named if named is not None or not positional else positional[0]
+def _PositionalSlot(index: int) -> _Slot: return _Slot(_state=(index,), _fn_bound=__positionalslot_bound, _fn_passed=__positionalslot_passed)
+_KeywordOnlySlot = partial(_Slot, _fn_bound=lambda self: self, _fn_passed=lambda self, call, keywords, name: keywords.by_name.get(name))
 
 class _OptionalAnnotation(ForeignAdapter):
     __registry_key__ = 'adapts'

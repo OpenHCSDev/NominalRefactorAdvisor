@@ -127,23 +127,19 @@ class DirectBaseIntrospectionSite(ABC):
     lineno: int
     snippet: str
     reason: str
-    @abstractmethod
-    def matched_bundle_symbols(self, *, readers, parsed, bundle, lineage_by_base): return None
-    @abstractmethod
-    def record_query_targets(self, *, resolve_parts, probed, cls_probed_roots): return None
+    _state: tuple[object, ...] = ()
+    _fn_matched_bundle_symbols: object = None
+    _fn_record_query_targets: object = None
+    def matched_bundle_symbols(self, *, readers, parsed, bundle, lineage_by_base): return self._fn_matched_bundle_symbols(self, readers=readers, parsed=parsed, bundle=bundle, lineage_by_base=lineage_by_base)
+    def record_query_targets(self, *, resolve_parts, probed, cls_probed_roots): return self._fn_record_query_targets(self, resolve_parts=resolve_parts, probed=probed, cls_probed_roots=cls_probed_roots)
 
-@dataclass(frozen=True, slots=True)
-class ExplicitTargetIntrospectionSite(DirectBaseIntrospectionSite):
-    target_expr: ast.expr
-    target_parts: tuple[str, ...]
-    def matched_bundle_symbols(self, *, readers: BasesReaders, parsed: ParsedModule, bundle: frozenset[str], lineage_by_base: Mapping[str, frozenset[str]]) -> tuple[str, ...]: return (resolved,) if (resolved := readers.named(parsed, self.target_expr)) is not None and resolved in bundle else ()
-    def record_query_targets(self, *, resolve_parts: Callable[[tuple[str, ...]], str | None], probed: set[str], cls_probed_roots: set[str]) -> None:
-        if (fqn := resolve_parts(self.target_parts)) is not None: probed.add(fqn)
-@dataclass(frozen=True, slots=True)
-class EnclosingClassIntrospectionSite(DirectBaseIntrospectionSite):
-    enclosing_class: str
-    def matched_bundle_symbols(self, *, readers, parsed, bundle, lineage_by_base): return tuple((sym for sym, lineage in lineage_by_base.items() if self.enclosing_class in lineage))
-    def record_query_targets(self, *, resolve_parts, probed, cls_probed_roots): return (cls_probed_roots.add(self.enclosing_class), None)[1]
+def _explicittargetintrospectionsite_matched_bundle_symbols(self, *, readers: BasesReaders, parsed: ParsedModule, bundle: frozenset[str], lineage_by_base: Mapping[str, frozenset[str]]) -> tuple[str, ...]: return (resolved,) if (resolved := readers.named(parsed, self._state[0])) is not None and resolved in bundle else ()
+def _explicittargetintrospectionsite_record_query_targets(self, *, resolve_parts: Callable[[tuple[str, ...]], str | None], probed: set[str], cls_probed_roots: set[str]) -> None:
+    if (fqn := resolve_parts(self._state[1])) is not None: probed.add(fqn)
+def ExplicitTargetIntrospectionSite(lineno, snippet, reason, target_expr: ast.expr, target_parts: tuple[str, ...]) -> DirectBaseIntrospectionSite: return DirectBaseIntrospectionSite(lineno=lineno, snippet=snippet, reason=reason, _state=(target_expr, target_parts), _fn_matched_bundle_symbols=_explicittargetintrospectionsite_matched_bundle_symbols, _fn_record_query_targets=_explicittargetintrospectionsite_record_query_targets)
+def _enclosingclassintrospectionsite_matched_bundle_symbols(self, *, readers, parsed, bundle, lineage_by_base): return tuple((sym for sym, lineage in lineage_by_base.items() if self._state[0] in lineage))
+def _enclosingclassintrospectionsite_record_query_targets(self, *, resolve_parts, probed, cls_probed_roots): return (cls_probed_roots.add(self._state[0]), None)[1]
+def EnclosingClassIntrospectionSite(lineno, snippet, reason, enclosing_class: str) -> DirectBaseIntrospectionSite: return DirectBaseIntrospectionSite(lineno=lineno, snippet=snippet, reason=reason, _state=(enclosing_class,), _fn_matched_bundle_symbols=_enclosingclassintrospectionsite_matched_bundle_symbols, _fn_record_query_targets=_enclosingclassintrospectionsite_record_query_targets)
 
 def _is_recursive_subclasses_walker(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     sub_calls, calls_self, while_sub = 0, False, False

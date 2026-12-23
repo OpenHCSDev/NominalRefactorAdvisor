@@ -39,17 +39,19 @@ class WarmBuildLease:
     slot: WarmBuildSlot
     initial_kib: int
     capacity_credit_kib: int = 0
+    _variant: str = ''
+    _fn_released: object = None
     def growth_kib(self, baseline_kib): return max(0, baseline_kib - self.initial_kib)
     def borrowed(self, slot): return BorrowedWarmBuildLease(slot, self.initial_kib if slot is self.slot else slot.build.memory_kib(), self.capacity_credit_kib if slot is self.slot else 0)
-    def released(self, pid): return self
+    def released(self, pid):
+        if self._fn_released is not None: return self._fn_released(self, pid)
+        return self
 
-class BorrowedWarmBuildLease(WarmBuildLease):
-    def released(self, pid: int) -> WarmBuildLease:
-        self.slot.release(pid)
-        return ReleasedWarmBuildLease(self.slot, self.initial_kib, self.capacity_credit_kib)
-
-class ReleasedWarmBuildLease(WarmBuildLease): pass
-
+def _borrowedwarmbuildlease_released(self, pid: int) -> WarmBuildLease:
+    self.slot.release(pid)
+    return ReleasedWarmBuildLease(self.slot, self.initial_kib, self.capacity_credit_kib)
+BorrowedWarmBuildLease = partial(WarmBuildLease, _variant='BorrowedWarmBuildLease', _fn_released=_borrowedwarmbuildlease_released)
+ReleasedWarmBuildLease = partial(WarmBuildLease, _variant='ReleasedWarmBuildLease')
 class NonBlockingConnection:
     _SMALL_FRAME_LIMIT: ClassVar[int] = 16384
     _READ_CHUNK_BYTES: ClassVar[int] = 65536

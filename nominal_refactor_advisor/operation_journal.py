@@ -334,21 +334,19 @@ class HeavyOutcome(ABC):
     @abstractmethod
     def result(self, own: Callable[[], int]) -> int: pass
 
+@dataclass(frozen=True, kw_only=True)
 class InterruptedOutcome(HeavyOutcome):
     exit_code: ClassVar[int] = 130
-    @abstractmethod
-    def message(self) -> str: ...
+    _state: tuple[object, ...] = ()
+    _fn_message: object = None
+    def message(self) -> str: return self._fn_message(self)
     def result(self, own: Callable[[], int]) -> int:
         print(f'nra: {self.message()}', file=sys.stderr, flush=True)
         return self.exit_code
-@dataclass(frozen=True)
-class ServerCancelled(InterruptedOutcome):
-    receipt: RunReceipt
-    def message(self): return f'operation {self.receipt.request.operation.hex} cancelled; {self.receipt.reaping_description()}'
-@dataclass(frozen=True)
-class WaitInterrupted(InterruptedOutcome):
-    request: HeavyRequest
-    def message(self): return f'wait interrupted; original operation {self.request.operation.hex} has no retained terminal result; keep inputs unchanged and recover with nra operation {self.request.operation.hex}'
+def _servercancelled_message(self): return f'operation {self._state[0].request.operation.hex} cancelled; {self._state[0].reaping_description()}'
+def ServerCancelled(receipt: RunReceipt) -> InterruptedOutcome: return InterruptedOutcome(_state=(receipt,), _fn_message=_servercancelled_message)
+def _waitinterrupted_message(self): return f'wait interrupted; original operation {self._state[0].operation.hex} has no retained terminal result; keep inputs unchanged and recover with nra operation {self._state[0].operation.hex}'
+def WaitInterrupted(request: HeavyRequest) -> InterruptedOutcome: return InterruptedOutcome(_state=(request,), _fn_message=_waitinterrupted_message)
 @dataclass(frozen=True)
 class ServerAnswered(HeavyOutcome):
     answer: HeavyAnswer

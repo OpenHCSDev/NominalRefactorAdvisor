@@ -14,6 +14,8 @@ from nominal_refactor_advisor.native_call import NativeDecoratorContract
 from nominal_refactor_advisor.product_flow import CompactCallableReferenceUse, CompactDefinitionTarget, CompactEvaluatedResult, CompactFlowPosition, CompactFunctionCall, CompactMutation, CompactSubscription, CompactValueUse, SourceFlowEvaluation, SourceFlowEvent, SourceFlowOperation, SourceProductFlowProjection
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects as LiteralExpressionEffects
+from dataclasses import KW_ONLY
+from functools import partial
 
 PROMOTABLE_METHOD_DECORATOR_IDENTITIES = frozenset((native.qualified_name for native in NativeDecoratorContract.admitted_native_declarations()))
 
@@ -24,13 +26,22 @@ contract the decorator chain proves."""
 class ClassNamespaceEffect(ABC):
     node: ast.AST
     use: DeclarationDependencyUse
-    application_event_types: ClassVar[tuple[type[SourceFlowEvent], ...]] = ()
+    _: KW_ONLY
+    application_event_types: tuple[type[SourceFlowEvent], ...] = ()
+    _fn_application_operations: object = None
+    _fn_require_operation: object = None
+    _fn_require_closed: object = None
     def earliest_application(self, source: SourceProductFlowProjection, evaluation: SourceFlowEvaluation) -> CompactFlowPosition: return evaluation.entry
-    def require_operation(self, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> None: self.require_closed(environment)
-    def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...] | None: return tuple((operation for operation in source.operations_by_node.get(site.trigger, ()) if isinstance(operation.event, self.application_event_types))) or None
+    def require_operation(self, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> None:
+        if self._fn_require_operation is not None: return self._fn_require_operation(self, environment, operation)
+        self.require_closed(environment)
+    def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...] | None:
+        if self._fn_application_operations is not None: return self._fn_application_operations(self, site, source)
+        return tuple((operation for operation in source.operations_by_node.get(site.trigger, ()) if isinstance(operation.event, self.application_event_types))) or None
     def executes_at_definition(self, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> bool: return self.use.binding_phase(ModuleBindingResolutionPhase.SOURCE_POSITION, eager_annotations=annotation_mode.annotations_execute_at_declaration) is ModuleBindingResolutionPhase.SOURCE_POSITION
-    @abstractmethod
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise NotImplementedError
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
+        if self._fn_require_closed is not None: return self._fn_require_closed(self, environment)
+        raise NotImplementedError
 
 class DecoratorClassNamespaceEffect(ClassNamespaceEffect):
     node: ast.expr
@@ -59,21 +70,17 @@ class ItemWriteEffect(ClassNamespaceEffect):
     node: ast.Subscript
     application_event_types = (CompactMutation,)
     def require_closed(self, environment): return (environment.require_item_write(self.node), None)[1]
-class BindingSourceEffect(ClassNamespaceEffect):
-    application_event_types = (CompactMutation,)
-    def require_closed(self, environment): return (environment.require_binding_write(self.node), None)[1]
+BindingSourceEffect = partial(ClassNamespaceEffect, application_event_types=(CompactMutation,), _fn_require_closed=lambda self, environment: (environment.require_binding_write(self.node), None)[1])
 
-class DefinitionHeaderEffect(ClassNamespaceEffect):
-    def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...]: return tuple((source.event_operation(use) for use in cast(CompactMutation, source.definition_operation(self.node).event).target.header_uses))
-    def require_operation(self, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> None:
-        source = environment.source
-        definition = source.definition_operation(self.node)
-        target: CompactDefinitionTarget = cast(CompactMutation, definition.event).target
-        if not isinstance((use := operation.event), CompactValueUse) or not any((original is use for original in target.header_uses)): raise ValueError('Definition input requires its original header receipt')
-        if source.source_operation((context := source.context_for_owner(definition.owner)), use) is not operation: raise ValueError('Definition input requires its original source operation')
-        environment.kernel._read_use(use, context, frozenset()).require_closed()
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise ValueError('Definition headers require their original input operations')
-
+def _definitionheadereffect_require_operation(self, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> None:
+    source = environment.source
+    definition = source.definition_operation(self.node)
+    target: CompactDefinitionTarget = cast(CompactMutation, definition.event).target
+    if not isinstance((use := operation.event), CompactValueUse) or not any((original is use for original in target.header_uses)): raise ValueError('Definition input requires its original header receipt')
+    if source.source_operation((context := source.context_for_owner(definition.owner)), use) is not operation: raise ValueError('Definition input requires its original source operation')
+    environment.kernel._read_use(use, context, frozenset()).require_closed()
+def _definitionheadereffect_require_closed(self, environment: NativeReferenceEnvironment) -> None: raise ValueError('Definition headers require their original input operations')
+DefinitionHeaderEffect = partial(ClassNamespaceEffect, _fn_application_operations=lambda self, site, source: tuple((source.event_operation(use) for use in cast(CompactMutation, source.definition_operation(self.node).event).target.header_uses)), _fn_require_operation=_definitionheadereffect_require_operation, _fn_require_closed=_definitionheadereffect_require_closed)
 class ExpressionStatementEffect(ClassNamespaceEffect):
     node: ast.Expr
     def result(self, source: SourceProductFlowProjection) -> CompactEvaluatedResult:
@@ -134,15 +141,12 @@ class DictionaryConstructionEffect(ClassNamespaceEffect):
         return super().earliest_application(source, evaluation) if (operand := NativeCreationBackend.current().dictionary_construction_initial_operand(self.node)) is None else source.evaluation_operand_entry(evaluation, operand)
     def require_closed(self, environment: NativeReferenceEnvironment) -> None: NativeCreationBackend.current().require_dictionary_construction(self.node)
 
-class LiteralSourceEffect(ClassNamespaceEffect):
-    def require_closed(self, environment): return (LiteralExpressionEffects(self.node).require_closed(), None)[1]
-
-class LiteralIterationEffect(ClassNamespaceEffect):
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        value = LiteralExpressionEffects(self.node).value
-        try: iter(value)
-        except TypeError as error: raise ValueError('Literal iterator acquisition remains unproved') from error
-
+LiteralSourceEffect = partial(ClassNamespaceEffect, _fn_require_closed=lambda self, environment: (LiteralExpressionEffects(self.node).require_closed(), None)[1])
+def _literaliterationeffect_require_closed(self, environment: NativeReferenceEnvironment) -> None:
+    value = LiteralExpressionEffects(self.node).value
+    try: iter(value)
+    except TypeError as error: raise ValueError('Literal iterator acquisition remains unproved') from error
+LiteralIterationEffect = partial(ClassNamespaceEffect, _fn_require_closed=_literaliterationeffect_require_closed)
 @dataclass(frozen=True)
 class SourceEffectSite:
     trigger: ast.AST

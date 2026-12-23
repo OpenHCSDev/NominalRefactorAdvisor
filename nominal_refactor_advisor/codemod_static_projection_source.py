@@ -10,7 +10,7 @@ from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, CompactNominalBinding, ModuleNominalBindingSnapshotPolicy
 from nominal_refactor_advisor.codemod_foreign_adapter_source import AdapterPropertyBodies
-from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamilyReference, SourceRewriteAuthority
+from nominal_refactor_advisor.codemod_foreign_family_source import ImportedClassReference, SourceRewriteAuthority
 from nominal_refactor_advisor.codemod_source_edits import SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.observation_shapes import ForeignFamilySiteModule, StaticProjectionSiteShape
@@ -92,7 +92,7 @@ class StaticProjectionSites:
 @dataclass(frozen=True)
 class StaticProjectionAuthority(SourceRewriteAuthority):
     projection: StaticProjection
-    family: ForeignFamilyReference
+    family: ImportedClassReference
     @cached_property
     def found(self) -> StaticProjectionSites: return StaticProjectionSites(self.parsed_module, self.projection)
     @cached_property

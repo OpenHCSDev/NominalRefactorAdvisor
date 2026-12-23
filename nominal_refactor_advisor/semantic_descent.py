@@ -47,6 +47,9 @@ from nominal_refactor_advisor.source_identity import resolved_source_path_text
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+class _DualMethod:
+    def __init__(self, fn): self._fn = fn
+    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
 _SEMANTIC_STRING_LITERAL_PATTERN = re.compile('^[A-Za-z_][A-Za-z0-9_.:-]*$')
 _CLASS_SUFFIXES = ('Detector', 'Candidate', 'Handler', 'Adapter', 'Renderer', 'Operation', 'Strategy', 'Authority', 'Report', 'Config', 'Payload', 'Record', 'Spec')
 SemanticClassFamilyIndex: TypeAlias = ClassFamilyIndex | CompactClassFamilyIndex
@@ -124,34 +127,36 @@ class SemanticAuthorityKind(AttributedStrEnum):
 
 SemanticFactKind = StrEnum('SemanticFactKind', {'CLASS_MEMBER': 'class_member', 'DATACLASS_FIELD': 'dataclass_field', 'ENUM_MEMBER': 'enum_member', 'FINDING_EVIDENCE': 'finding_evidence'}, module=__name__)
 
+@dataclass(frozen=True, kw_only=True)
 class AuthorityClaimStatus(Case):
     is_actionable: bool
     _minimum_authorities: int
     _maximum_authorities: int | None
     requires_discovery: bool
-    @classmethod
+    value: object | None = None
+    is_actionable: bool | None = None
+    _minimum_authorities: int | None = None
+    _maximum_authorities: int | None | None = None
+    requires_discovery: bool | None = None
+    @_DualMethod
     def accepts_authority_count(cls, authority_count: int) -> bool: return authority_count >= cls._minimum_authorities and (cls._maximum_authorities is None or authority_count <= cls._maximum_authorities)
     @classmethod
     def from_authority_count(cls, authority_count: int) -> type[AuthorityClaimStatus]:
         if authority_count < 1: raise ValueError('proved authority resolution requires a proof edge')
         return Resolved if authority_count == 1 else Ambiguous
-    @classmethod
+    @_DualMethod
     def require_discovery_shape(cls, has_discovery: bool) -> None:
         if has_discovery is not cls.requires_discovery: raise ValueError(f'{cls.value} authority resolution discovery shape is invalid')
     @classmethod
     def discovery_for_claim(cls, searched_symbols, authority_count, ambiguity_reason, claim): return None
+    def __call__(self): return self
 
 class _DiscoveryRequiredClaimStatus(AuthorityClaimStatus):
     is_actionable = False
     requires_discovery = True
     @classmethod
     def discovery_for_claim(cls, searched_symbols, authority_count, ambiguity_reason, claim): return AuthorityDiscoveryRequired(claimed_symbol=claim.claimed_symbol, searched_symbols=searched_symbols, candidate_count=authority_count, reason=ambiguity_reason)
-class Resolved(AuthorityClaimStatus):
-    value = 'resolved'
-    is_actionable = True
-    _minimum_authorities = 1
-    _maximum_authorities = 1
-    requires_discovery = False
+Resolved = AuthorityClaimStatus(value='resolved', is_actionable=True, _minimum_authorities=1, _maximum_authorities=1, requires_discovery=False)
 class Ambiguous(_DiscoveryRequiredClaimStatus):
     value = 'ambiguous'
     _minimum_authorities = 2
@@ -160,12 +165,7 @@ class Unresolved(_DiscoveryRequiredClaimStatus):
     value = 'unresolved'
     _minimum_authorities = 0
     _maximum_authorities = 0
-class Declared(AuthorityClaimStatus):
-    value = 'declared'
-    is_actionable = True
-    _minimum_authorities = 1
-    _maximum_authorities = 1
-    requires_discovery = False
+Declared = AuthorityClaimStatus(value='declared', is_actionable=True, _minimum_authorities=1, _maximum_authorities=1, requires_discovery=False)
 
 class AuthorityClaimProvenance(AttributedStrEnum):
     _proves_claim: bool

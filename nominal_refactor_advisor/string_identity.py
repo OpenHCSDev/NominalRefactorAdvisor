@@ -16,6 +16,7 @@ from nominal_refactor_advisor.query_ast_probes import _constant_str_values
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from dataclasses import KW_ONLY
 
 DECLARED_NAME_ATTRIBUTES = frozenset({'declared_name', 'family_name'})
 "Attributes that answer a declaration's own identity name."
@@ -210,13 +211,25 @@ class StringIdentitySites:
                         if compared.literal in keys:
                             yield ComparesReturnedKey(compared.site, compared.literal, (symbol,))
 
+@dataclass(frozen=True)
 class TextSiteFinding(DiffGateFinding):
-    detector_id: ClassVar[str]
     site: TextSite
     capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
     observation_tags = (ObservationTag.PARTIAL_VIEW,)
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    pattern_id: object = None
+    detector_id: str | None = None
+    title: object = None
+    why: object = None
+    capability_gap: object = None
+    _fn_summary: object = None
     @property
     def evidence(self): return (self.site.location(self.detector_id),)
+    @property
+    def summary(self):
+        if self._fn_summary is not None: return self._fn_summary(self)
+        raise AttributeError('summary')
 @dataclass(frozen=True)
 class DeclaredNameFlattenedToText(TextSiteFinding):
     site: TextSite

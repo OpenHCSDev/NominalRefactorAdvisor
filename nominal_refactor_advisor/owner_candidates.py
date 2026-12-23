@@ -19,6 +19,7 @@ from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from functools import partial
 MINIMUM_SHARED_WEIGHT = 1.5
 "Declared bound on what is worth a verdict: the shared declarations' own receipts\nmust reach this weight (one method, a valued declaration and an annotation, or\nthree annotations). A lone shared field is not reported at all."
 class OwnerReceiptKind(ReceiptKind):
@@ -364,16 +365,14 @@ def common_package(modules: Iterable[str]) -> str:
         shared = shared[:length]
     return '.'.join(shared)
 
+@dataclass(frozen=True, kw_only=True)
 class BaseRegimeCompatibility(ABC):
-    @abstractmethod
-    def with_owner_receipt(self, receipts: tuple[Receipt, ...]) -> tuple[Receipt, ...]: raise NotImplementedError
-class CompatibleBaseRegime(BaseRegimeCompatibility):
-    def with_owner_receipt(self, receipts): return receipts
-@dataclass(frozen=True)
-class IncompatibleBaseRegime(BaseRegimeCompatibility):
-    detail: str
-    locations: tuple[SourceLocation, ...]
-    def with_owner_receipt(self, receipts): return (*receipts, Receipt(OwnerReceiptKind.DIFFERENT_CONSTRUCTION, f'Python forbids sharing a base class across base-class regimes ({self.detail})', self.locations))
+    def with_owner_receipt(self, receipts: tuple[Receipt, ...]) -> tuple[Receipt, ...]: return self._fn_with_owner_receipt(self, receipts)
+    _state: tuple[object, ...] = ()
+    _fn_with_owner_receipt: object = None
+CompatibleBaseRegime = partial(BaseRegimeCompatibility, _fn_with_owner_receipt=lambda self, receipts: receipts)
+def _incompatiblebaseregime_with_owner_receipt(self, receipts): return (*receipts, Receipt(OwnerReceiptKind.DIFFERENT_CONSTRUCTION, f'Python forbids sharing a base class across base-class regimes ({self._state[0]})', self._state[1]))
+def IncompatibleBaseRegime(detail: str, locations: tuple[SourceLocation, ...]) -> BaseRegimeCompatibility: return BaseRegimeCompatibility(_state=(detail, locations), _fn_with_owner_receipt=_incompatiblebaseregime_with_owner_receipt)
 COMPATIBLE_BASE_REGIME = CompatibleBaseRegime()
 
 @dataclass(frozen=True)

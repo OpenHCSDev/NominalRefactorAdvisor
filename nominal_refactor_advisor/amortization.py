@@ -20,6 +20,7 @@ from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_pr
 from nominal_refactor_advisor.probe_owner import ScannedClasses
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import ReceiverType, TypeCheckerSession
+from functools import partial
 @dataclass(frozen=True)
 class InheritedMethodOwner(SemanticRecord):
     owner: str
@@ -423,22 +424,20 @@ class IntrospectionAmortization(SemanticRecord):
     generic: tuple[GenericIntrospector, ...]
     derived_field_uses = json_report_property()(lambda self: sum((item.fields for item in self.generic)))
 
+@dataclass(frozen=True, kw_only=True)
 class IntrospectionSource(ABC):
-    @abstractmethod
-    def amortization(self) -> IntrospectionAmortization: raise NotImplementedError
+    def amortization(self) -> IntrospectionAmortization: return self._fn_amortization(self)
+    _state: tuple[object, ...] = ()
+    _fn_amortization: object = None
     @staticmethod
     def from_argument(path: Path | None) -> IntrospectionSource:
         return RecordedTrace(path) if isinstance(path, Path) else NoTrace()
-@dataclass(frozen=True)
-class NoTrace(IntrospectionSource):
-    def amortization(self): return IntrospectionAmortization(trace='not measured: record a run with `pytest -p nra_introspection_trace` and pass --introspection-trace', consumers=0, classes=0, generic=())
+NoTrace = partial(IntrospectionSource, _fn_amortization=lambda self: IntrospectionAmortization(trace='not measured: record a run with `pytest -p nra_introspection_trace` and pass --introspection-trace', consumers=0, classes=0, generic=()))
 
-@dataclass(frozen=True)
-class RecordedTrace(IntrospectionSource):
-    path: Path
-    def amortization(self) -> IntrospectionAmortization:
-        trace = IntrospectionTrace.read(self.path)
-        fields = {count.introspected: count.fields for count in trace.field_counts}
-        by_consumer: defaultdict[str, set[str]] = defaultdict(set)
-        for use in trace.uses: by_consumer[use.consumer].add(use.introspected)
-        return IntrospectionAmortization(trace=f"recorded in {self.path} for {', '.join(trace.prefixes)}", consumers=len(by_consumer), classes=len({use.introspected for use in trace.uses}), generic=tuple(sorted((GenericIntrospector(consumer, len(introspected), sum((fields.get(name, 0) for name in introspected))) for consumer, introspected in by_consumer.items() if len(introspected) >= 2), key=lambda item: (-item.fields, item.consumer))))
+def _recordedtrace_amortization(self) -> IntrospectionAmortization:
+    trace = IntrospectionTrace.read(self._state[0])
+    fields = {count.introspected: count.fields for count in trace.field_counts}
+    by_consumer: defaultdict[str, set[str]] = defaultdict(set)
+    for use in trace.uses: by_consumer[use.consumer].add(use.introspected)
+    return IntrospectionAmortization(trace=f"recorded in {self._state[0]} for {', '.join(trace.prefixes)}", consumers=len(by_consumer), classes=len({use.introspected for use in trace.uses}), generic=tuple(sorted((GenericIntrospector(consumer, len(introspected), sum((fields.get(name, 0) for name in introspected))) for consumer, introspected in by_consumer.items() if len(introspected) >= 2), key=lambda item: (-item.fields, item.consumer))))
+def RecordedTrace(path: Path) -> IntrospectionSource: return IntrospectionSource(_state=(path,), _fn_amortization=_recordedtrace_amortization)

@@ -27,6 +27,7 @@ from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuth
 from nominal_refactor_advisor.semantic_match import single_item, as_ast
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from functools import partial
 _PYTHON_RUNTIME_GLOBAL_NAMES = frozenset(('__builtins__', '__doc__', '__file__', '__name__', '__package__', '__annotations__'))
 _AVAILABLE_WITHOUT_IMPORT = frozenset(dir(builtins)) | _PYTHON_RUNTIME_GLOBAL_NAMES
 
@@ -73,18 +74,14 @@ class _ModuleExportBindingAuthority:
     def parsed_module(self) -> ParsedModule: return ParsedModule(path=self.source_file.module_path_identity.path, module_name=self.source_file.module_name, module=self.module, source='')
     @cached_property
     def symbol_table(self) -> ModuleSymbolTable: return ModuleSymbolTable(file_path=self.source_file.file_path, source='', module=self.module)
-    def dependency_resolution(self, name: str, binding: _StarProjectedModuleImportBinding, import_graph: SourceModuleImportGraph) -> _ModuleImportDependencyResolution:
+    def dependency_resolution(self, name: str, binding: ModuleImportBinding, import_graph: SourceModuleImportGraph) -> _ModuleImportDependencyResolution:
         if (exposure := module_public_export_contract(self.parsed_module).exposure_for(name)).introduces_uncertainty: return _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name)
         if not exposure.proves_public_exposure: return _ModuleImportDependencyResolution()
         if len((imported_identities := tuple(dict.fromkeys((identity for _binding, identity in self.symbol_table.resolved_import_bindings(name, import_graph=import_graph, permits_guarded_import=False)))))) == 1:
             return _ModuleImportDependencyResolution.from_candidates(((binding, imported_identities[0]),))
         if imported_identities: return _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name)
         return _ModuleImportDependencyResolution.from_candidates(((binding, FromModuleImportBindingIdentity(module_name=self.source_file.module_name, member_name=name)),)) if len((local_bindings := tuple((statement for statement in self.symbol_table.binding_statements(name) if not isinstance(statement, ast.Import | ast.ImportFrom))))) == 1 else _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name) if local_bindings or self.symbol_table.star_import_projections else _ModuleImportDependencyResolution()
-@dataclass(frozen=True)
-class _StarProjectedModuleImportBinding(ModuleImportBinding):
-    def register_candidate(self, *, key, identity, explicit_by_key, fallback_by_key): return (fallback_by_key.setdefault(key, (self, identity)), None)[1]
-    def requires_source_removal(self, kept_names): return False
-    def can_prune_unused_binding(self, import_graph, *, file_path, bound_name, binding_count): return False
+_StarProjectedModuleImportBinding = partial(ModuleImportBinding, _fn_register_candidate=lambda self, *, key, identity, explicit_by_key, fallback_by_key: (fallback_by_key.setdefault(key, (self, identity)), None)[1], _fn_requires_source_removal=lambda kept_names: False, _fn_can_prune_unused_binding=lambda import_graph, *, file_path, bound_name, binding_count: False)
 
 @dataclass(frozen=True)
 class _ModuleStarImportProjection:

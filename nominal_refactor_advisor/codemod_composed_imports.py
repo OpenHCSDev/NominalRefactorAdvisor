@@ -13,14 +13,13 @@ from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets, 
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily
 from nominal_refactor_advisor.source_identity import ModuleNameSite
+from functools import partial
 @dataclass(frozen=True)
 class UnresolvedImport(ModuleNameSite, DataclassJsonReport):
     @property
-    def sentence(self): return f'{self.file_path}:{self.lineno} importing {self.name!r} from {self.module}'
-@dataclass(frozen=True)
-class DeletedModuleImport(UnresolvedImport):
-    @property
-    def sentence(self): return f'{self.file_path}:{self.lineno} importing deleted module {self.module}'
+    def sentence(self): return self._fn_sentence(self)
+    _fn_sentence: object = None
+DeletedModuleImport = partial(UnresolvedImport, _fn_sentence=lambda self: f'{self.file_path}:{self.lineno} importing deleted module {self.module}')
 @dataclass(frozen=True)
 class ComposedImports(DataclassJsonReport):
     unresolved: tuple[UnresolvedImport, ...]

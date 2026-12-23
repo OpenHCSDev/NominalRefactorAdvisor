@@ -13,11 +13,14 @@ from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import SourceTextSpanReplacement, TextFileCarryEnd, TextFileChange, TextFileEdit
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from functools import partial
 
 @dataclass(frozen=True)
 class _ModuleSiblingData(ABC):
     _LOCATION_NAMES: ClassVar[tuple[str, ...]] = ('__file__', '__package__')
     stays: Mapping[str, str]
+    _state: tuple[object, ...] = ()
+    _fn_carry: object = None
     @property
     def following(self) -> frozenset[str]: return frozenset((name for name in self._LOCATION_NAMES if name not in self.stays))
     @staticmethod
@@ -29,8 +32,7 @@ class _ModuleSiblingData(ABC):
             if not (destination := Path(destination_path)).resolve().is_relative_to((import_root := source_identity.declared_import_root).resolve()): return False
             destination_identity = source_identity.from_import_root(destination, import_root)
         return source_identity.package_name == destination_identity.package_name
-    @abstractmethod
-    def carry(self, context: CodemodSelectorContext, operation: RefactorRecipeOperation) -> tuple[TextFileChange, ...]: ...
+    def carry(self, context: CodemodSelectorContext, operation: RefactorRecipeOperation) -> tuple[TextFileChange, ...]: return self._fn_carry(self, context, operation)
     def detail(self, name: str) -> str: return f'{name} ({self.stays[name]})' if name in self.stays else name
     @classmethod
     def of(cls, context: CodemodSelectorContext, source_path: str, destination_path: str) -> _ModuleSiblingData:
@@ -64,13 +66,9 @@ class _ModuleSiblingData(ABC):
         try: texts = tuple(((source.as_posix(), destination.as_posix(), source.read_text(encoding='utf-8')) for source, destination in files))
         except UnicodeDecodeError as error: return _NoSiblingCarry({**stays, '__file__': f'a file it reads is not UTF-8 text ({error.reason})'})
         return _CarriedSiblingData(stays, texts)
-@dataclass(frozen=True)
-class _NoSiblingCarry(_ModuleSiblingData):
-    def carry(self, context, operation): return ()
-@dataclass(frozen=True)
-class _CarriedSiblingData(_ModuleSiblingData):
-    files: tuple[tuple[str, str, str], ...]
-    def carry(self, context, operation): return (*(change for source, destination, text in self.files for change in TextFileCarryEnd.carry(operation, source_path=source, destination_path=destination, text=text)), *path_edits(context, operation, tuple(((source, destination) for source, destination, _text in self.files))))
+_NoSiblingCarry = partial(_ModuleSiblingData, _fn_carry=lambda self, context, operation: ())
+def __carriedsiblingdata_carry(self, context, operation): return (*(change for source, destination, text in self._state[0] for change in TextFileCarryEnd.carry(operation, source_path=source, destination_path=destination, text=text)), *path_edits(context, operation, tuple(((source, destination) for source, destination, _text in self._state[0]))))
+def _CarriedSiblingData(stays, files: tuple[tuple[str, str, str], ...]) -> _ModuleSiblingData: return _ModuleSiblingData(stays=stays, _state=(files,), _fn_carry=__carriedsiblingdata_carry)
 class _LocationRead(ABC):
     @property
     def sibling_names(self): return frozenset()

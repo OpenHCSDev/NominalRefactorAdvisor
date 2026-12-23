@@ -23,7 +23,7 @@ from nominal_refactor_advisor.source_operand_provenance import SnapshotSourceOpe
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
 from nominal_refactor_advisor.move_string_audit import StringRewriteOutcome, format_string_audit_lines, format_string_rewrite_lines, infer_module_name_for_path, moved_module_names_for_result, rewrite_and_audit_moved_module_strings
-from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, BindLeadingArgArguments, CodemodArguments, ComposeBasesArguments, DEFAULT_CLOSURE_MAX_SYMBOLS, ExtractArguments, ExtractMixinArguments, HoistBaseArguments, MoveArguments, MovePackageArguments, RenameMemberArguments, RenameParamArguments, ReplacePatternArguments, add_shared_codemod_flags
+from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, BindLeadingArgArguments, CodemodArguments, DEFAULT_CLOSURE_MAX_SYMBOLS, ExtractArguments, ExtractMixinArguments, HoistBaseArguments, MoveArguments, MovePackageArguments, RenameMemberArguments, RenameParamArguments, ReplacePatternArguments, add_shared_codemod_flags
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import AllRows, FirstRows, ResultLimit
@@ -1120,13 +1120,23 @@ class KwargifyCallersCodemodVerb(CodemodCliVerb):
             raise ValueError(f"None of `{', '.join((target.qualname or str(target.file_path) for target in resolved))}` are built by position")
         return operations
 
-class ComposeBasesCodemodVerb(ComposeBasesArguments, CodemodCliVerb):
+class ComposeBasesCodemodVerb(CodemodCliVerb):
+    verb_name = 'compose-bases'
+    help_text = "Declare one class composing a base subset several classes list and put it in each class's bases in the subset's place, proving every MRO lookup unchanged"
     @classmethod
     def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
         sources = tuple((_resolve_class_reference(spec, snapshot) for spec in _split_symbol_list(args.sources)))
         destination = NewClassDestination.parsed(args.destination)
         bases = tuple((spec if '.' in spec and ':' not in spec else ResolvedClassTarget.from_rewrite_target(snapshot, _resolve_class_reference(spec, snapshot)).required_symbol(snapshot) for spec in _split_symbol_list(args.bases)))
         return (ComposeBasesOperation(target=sources[0], sources=sources, bases=bases, composite_name=destination.class_name, docstring=args.doc or 'Composes ' + ', '.join((base.rpartition('.')[2] for base in bases)) + '.', home_module=destination.module_name(snapshot), partial=bool(args.partial)),)
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument('--bases', required=True, action='append', help='Comma-separated bases every --from class lists (`Class`, `file.py:Class`, `pkg.mod:Class` or `pkg.mod.Class`)')
+        parser.add_argument('--from', dest='sources', required=True, action='append', help='Comma-separated classes listing every --bases class')
+        parser.add_argument('--to', dest='destination', required=True, help='`path/to/module.py:Composite`; the module is created when it does not exist')
+        parser.add_argument('--doc', default='', help="The composite's one-line docstring: what it is (default names the bases)")
+        parser.add_argument('--partial', action='store_true', help='When 3+ `--from` classes are given and some are blocked, rebase the largest clean subset (>= 2 classes) and report skipped classes')
 
 class RenameCodemodVerb(CodemodCliVerb):
     verb_name = 'rename'

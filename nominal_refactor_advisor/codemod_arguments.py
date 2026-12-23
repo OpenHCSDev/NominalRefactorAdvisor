@@ -107,16 +107,6 @@ class ExtractMixinArguments(CodemodArguments):
         parser.add_argument('--kwargify-callers', action='store_true', help='Rewrite positional constructions of `--from` classes (and their descendants) to explicit keyword arguments before extracting the mixin')
         parser.add_argument('--partial', action='store_true', help='When 3+ `--from` classes are given and some are blocked, execute the largest clean subset (>= 2 classes) and report skipped classes')
 
-class ComposeBasesArguments(CodemodArguments):
-    verb_name = 'compose-bases'
-    help_text = "Declare one class composing a base subset several classes list and put it in each class's bases in the subset's place, proving every MRO lookup unchanged"
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument('--bases', required=True, action='append', help='Comma-separated bases every --from class lists (`Class`, `file.py:Class`, `pkg.mod:Class` or `pkg.mod.Class`)')
-        parser.add_argument('--from', dest='sources', required=True, action='append', help='Comma-separated classes listing every --bases class')
-        parser.add_argument('--to', dest='destination', required=True, help='`path/to/module.py:Composite`; the module is created when it does not exist')
-        parser.add_argument('--doc', default='', help="The composite's one-line docstring: what it is (default names the bases)")
-        parser.add_argument('--partial', action='store_true', help='When 3+ `--from` classes are given and some are blocked, rebase the largest clean subset (>= 2 classes) and report skipped classes')
 
 class BindLeadingArgArguments(CodemodArguments):
     verb_name = 'bind-leading-arg'

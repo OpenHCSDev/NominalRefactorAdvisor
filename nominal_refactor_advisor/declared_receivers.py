@@ -20,6 +20,7 @@ from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.typeshed_stubs import AnswerT, StubAnswers, StubRoot, installed_stub_root
 from nominal_refactor_advisor.semantic_match import is_ast
+from functools import partial
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 # --- declared types ----------------------------------------------------------
 def container_of(value: object) -> str | None:
@@ -668,22 +669,38 @@ def _reference_parts(node: ast.expr) -> tuple[str, ...]:
 
 # --- paths --------------------------------------------------------------------------
 
+@dataclass(frozen=True, kw_only=True)
 class ReceiverRoot(ABC):
-    @abstractmethod
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType: raise NotImplementedError
+    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
+        if self._fn_declared is not None: return self._fn_declared(self, typing)
+        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_declared: object = None
+    _fn_cast_roots: object = None
+    _fn_branch_paths: object = None
+    _fn_called_holder_symbols: object = None
+    _fn_carried_parts: object = None
     def attribute_of(self, path: ReceiverPath, name: str) -> ReceiverPath: return path.then(AttributeStep(name))
     def method_call_of(self, path: ReceiverPath, name: str) -> ReceiverPath: return path.then(CallStep(name))
     def awaited_method_call_of(self, path: ReceiverPath, name: str) -> ReceiverPath: return path.then(AwaitCallStep(name))
     def awaited_call_of(self, path: ReceiverPath) -> ReceiverPath: return unresolved("the awaited call's callee is not a declared async callable")
     def call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath: return unresolved("the call's callee is not a declared callable")
-    def cast_roots(self) -> tuple[CastRoot, ...]: return ()
-    def branch_paths(self, trailing_steps: tuple[ReceiverStep, ...]) -> tuple[ReceiverPath, ...]: return (ReceiverPath(self, trailing_steps),)
+    def cast_roots(self) -> tuple[CastRoot, ...]:
+        if self._fn_cast_roots is not None: return self._fn_cast_roots(self)
+        return ()
+    def branch_paths(self, trailing_steps: tuple[ReceiverStep, ...]) -> tuple[ReceiverPath, ...]:
+        if self._fn_branch_paths is not None: return self._fn_branch_paths(self, trailing_steps)
+        return (ReceiverPath(self, trailing_steps),)
     def qualified_reference(self, typing: DeclaredReceiverTyping) -> str: return ''
     def reference_name(self) -> str: return ''
     def reference_visible_from(self, module: str, uncertain: frozenset[str]) -> bool: return True
-    def carried_parts(self) -> tuple[ReceiverPath, ...]: return ()
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        if self._fn_carried_parts is not None: return self._fn_carried_parts(self)
+        return ()
     def carried_paths(self, path: ReceiverPath) -> tuple[ReceiverPath, ...]: return (path,) if path.steps else (path, *(value for part in self.carried_parts() for value in part.carried_paths()))
-    def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]: return ()
+    def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
+        if self._fn_called_holder_symbols is not None: return self._fn_called_holder_symbols(self, typing)
+        return ()
 
 @dataclass(frozen=True)
 class AnnotatedRoot(ReceiverRoot):
@@ -698,17 +715,10 @@ class CastRoot(AnnotatedRoot):
 class MethodAnnotatedRoot(AnnotatedRoot):
     class_symbol: str
     def declared(self, typing): return typing.annotation_source_type(self.module_name, self.annotation, AnnotationScope(DeclaredInstance((self.class_symbol,))))
-@dataclass(frozen=True)
-class InheritedParameterRoot(ReceiverRoot):
-    class_symbol: str
-    method_name: str
-    param_index: int
-    param_name: str
-    def declared(self, typing): return typing.inherited_parameter_type(self.class_symbol, self.method_name, self.param_index, self.param_name)
-@dataclass(frozen=True)
-class OwnInstanceRoot(ReceiverRoot):
-    class_symbol: str
-    def declared(self, typing): return DeclaredInstance((self.class_symbol,))
+def _inheritedparameterroot_declared(self, typing): return typing.inherited_parameter_type(self._state[0], self._state[1], self._state[2], self._state[3])
+def InheritedParameterRoot(class_symbol: str, method_name: str, param_index: int, param_name: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol, method_name, param_index, param_name), _fn_declared=_inheritedparameterroot_declared)
+def _owninstanceroot_declared(self, typing): return DeclaredInstance((self._state[0],))
+def OwnInstanceRoot(class_symbol: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol,), _fn_declared=_owninstanceroot_declared)
 
 @dataclass(frozen=True)
 class OwnClassRoot(ReceiverRoot):
@@ -730,63 +740,35 @@ class ReferenceRoot(ReceiverRoot):
     def awaited_call_of(self, path: ReceiverPath) -> ReceiverPath: return super().awaited_call_of(path) if path.steps else ReceiverPath(AwaitedCalledReferenceRoot(self.module_name, self.parts))
     def call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath: return super().call_of(path, builder, arguments, pending) if path.steps else builder.module_call(self.parts, arguments, pending)
 
-@dataclass(frozen=True)
-class CalledReferenceRoot(ReceiverRoot):
-    module_name: str
-    parts: tuple[str, ...]
-    def declared(self, typing): return typing.called_reference(self.module_name, self.parts)
-    def called_holder_symbols(self, typing): return () if len(self.parts) < 2 else typing.reference(self.module_name, self.parts[:-1]).class_symbols()
-@dataclass(frozen=True)
-class AwaitedCalledReferenceRoot(ReceiverRoot):
-    module_name: str
-    parts: tuple[str, ...]
-    def declared(self, typing): return typing.awaited_called_reference(self.module_name, self.parts)
-@dataclass(frozen=True)
-class AgreeingRoot(ReceiverRoot):
-    name: str
-    bindings: tuple[ReceiverPath, ...]
-    def declared(self, typing): return typing.joined((binding.declared(typing) for binding in self.bindings))
-    def cast_roots(self): return tuple((root for binding in self.bindings for root in binding.root.cast_roots()))
-    def branch_paths(self, trailing_steps): return tuple((sub for binding in self.bindings for sub in binding.branch_paths_with(trailing_steps)))
-@dataclass(frozen=True)
-class NoneRoot(ReceiverRoot):
-    def declared(self, typing): return DeclaredNone()
-@dataclass(frozen=True)
-class UnionRoot(ReceiverRoot):
-    arms: tuple[ReceiverPath, ...]
-    def declared(self, typing): return typing.joined((arm.declared(typing) for arm in self.arms))
-    def cast_roots(self): return tuple((root for arm in self.arms for root in arm.root.cast_roots()))
-    def branch_paths(self, trailing_steps): return tuple((sub for arm in self.arms for sub in arm.branch_paths_with(trailing_steps)))
-@dataclass(frozen=True)
-class MappingItemsRoot(ReceiverRoot):
-    parts: tuple[ReceiverPath, ...]
-    def carried_parts(self): return self.parts
-    def declared(self, typing): return UndeclaredType('dictionary display key/value types are not projected')
-@dataclass(frozen=True)
-class TupleDisplayRoot(ReceiverRoot):
-    items: tuple[ReceiverPath, ...]
-    def carried_parts(self): return self.items
-    def declared(self, typing): return DeclaredTuple(tuple((item.declared(typing) for item in self.items)))
-@dataclass(frozen=True)
-class CollectionDisplayRoot(ReceiverRoot):
-    elements: tuple[ReceiverPath, ...]
-    container: str | None
-    def carried_parts(self): return self.elements
-    def declared(self, typing): return DeclaredCollection(typing.joined((element.declared(typing) for element in self.elements)), self.container)
-@dataclass(frozen=True)
-class LiteralRoot(ReceiverRoot):
-    qualified_name: str
-    def declared(self, typing): return typing.chased(self.qualified_name).instance(typing)
-@dataclass(frozen=True)
-class MappingDisplayRoot(ReceiverRoot):
-    key: ReceiverPath
-    value: ReceiverPath
-    def carried_parts(self): return (self.key, self.value)
-    def declared(self, typing): return DeclaredMapping(self.key.declared(typing), self.value.declared(typing), DICT_CONTAINER)
-@dataclass(frozen=True)
-class UnresolvedRoot(ReceiverRoot):
-    reason: str
-    def declared(self, typing): return UndeclaredType(self.reason)
+def _calledreferenceroot_declared(self, typing): return typing.called_reference(self._state[0], self._state[1])
+def _calledreferenceroot_called_holder_symbols(self, typing): return () if len(self._state[1]) < 2 else typing.reference(self._state[0], self._state[1][:-1]).class_symbols()
+def CalledReferenceRoot(module_name: str, parts: tuple[str, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(module_name, parts), _fn_declared=_calledreferenceroot_declared, _fn_called_holder_symbols=_calledreferenceroot_called_holder_symbols)
+def _awaitedcalledreferenceroot_declared(self, typing): return typing.awaited_called_reference(self._state[0], self._state[1])
+def AwaitedCalledReferenceRoot(module_name: str, parts: tuple[str, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(module_name, parts), _fn_declared=_awaitedcalledreferenceroot_declared)
+def _agreeingroot_declared(self, typing): return typing.joined((binding.declared(typing) for binding in self._state[1]))
+def _agreeingroot_cast_roots(self): return tuple((root for binding in self._state[1] for root in binding.root.cast_roots()))
+def _agreeingroot_branch_paths(self, trailing_steps): return tuple((sub for binding in self._state[1] for sub in binding.branch_paths_with(trailing_steps)))
+def AgreeingRoot(name: str, bindings: tuple[ReceiverPath, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(name, bindings), _fn_declared=_agreeingroot_declared, _fn_cast_roots=_agreeingroot_cast_roots, _fn_branch_paths=_agreeingroot_branch_paths)
+NoneRoot = partial(ReceiverRoot, _fn_declared=lambda self, typing: DeclaredNone())
+def _unionroot_declared(self, typing): return typing.joined((arm.declared(typing) for arm in self._state[0]))
+def _unionroot_cast_roots(self): return tuple((root for arm in self._state[0] for root in arm.root.cast_roots()))
+def _unionroot_branch_paths(self, trailing_steps): return tuple((sub for arm in self._state[0] for sub in arm.branch_paths_with(trailing_steps)))
+def UnionRoot(arms: tuple[ReceiverPath, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(arms,), _fn_declared=_unionroot_declared, _fn_cast_roots=_unionroot_cast_roots, _fn_branch_paths=_unionroot_branch_paths)
+def _mappingitemsroot_carried_parts(self): return self._state[0]
+def MappingItemsRoot(parts: tuple[ReceiverPath, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(parts,), _fn_declared=lambda self, typing: UndeclaredType('dictionary display key/value types are not projected'), _fn_carried_parts=_mappingitemsroot_carried_parts)
+def _tupledisplayroot_declared(self, typing): return DeclaredTuple(tuple((item.declared(typing) for item in self._state[0])))
+def _tupledisplayroot_carried_parts(self): return self._state[0]
+def TupleDisplayRoot(items: tuple[ReceiverPath, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(items,), _fn_declared=_tupledisplayroot_declared, _fn_carried_parts=_tupledisplayroot_carried_parts)
+def _collectiondisplayroot_declared(self, typing): return DeclaredCollection(typing.joined((element.declared(typing) for element in self._state[0])), self._state[1])
+def _collectiondisplayroot_carried_parts(self): return self._state[0]
+def CollectionDisplayRoot(elements: tuple[ReceiverPath, ...], container: str | None) -> ReceiverRoot: return ReceiverRoot(_state=(elements, container), _fn_declared=_collectiondisplayroot_declared, _fn_carried_parts=_collectiondisplayroot_carried_parts)
+def _literalroot_declared(self, typing): return typing.chased(self._state[0]).instance(typing)
+def LiteralRoot(qualified_name: str) -> ReceiverRoot: return ReceiverRoot(_state=(qualified_name,), _fn_declared=_literalroot_declared)
+def _mappingdisplayroot_declared(self, typing): return DeclaredMapping(self._state[0].declared(typing), self._state[1].declared(typing), DICT_CONTAINER)
+def _mappingdisplayroot_carried_parts(self): return (self._state[0], self._state[1])
+def MappingDisplayRoot(key: ReceiverPath, value: ReceiverPath) -> ReceiverRoot: return ReceiverRoot(_state=(key, value), _fn_declared=_mappingdisplayroot_declared, _fn_carried_parts=_mappingdisplayroot_carried_parts)
+def _unresolvedroot_declared(self, typing): return UndeclaredType(self._state[0])
+def UnresolvedRoot(reason: str) -> ReceiverRoot: return ReceiverRoot(_state=(reason,), _fn_declared=_unresolvedroot_declared)
 
 class ReceiverStep(ABC):
     @abstractmethod

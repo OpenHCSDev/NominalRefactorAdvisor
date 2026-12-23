@@ -103,12 +103,10 @@ class NodeKindArrayPayloadValueCodec(OptionalStringArrayPayloadValueCodec):
         if not isinstance(value, (list, tuple)) or not all((isinstance(item, AstTargetNodeKind) for item in value)): raise TypeError('node-kind payload codec requires AstTargetNodeKind values')
         return tuple((item.value for item in value))
 
-@dataclass(frozen=True)
-class SelectionCountPayloadValueCodec(PayloadValueCodec[SelectionCountExpectation]):
-    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> SelectionCountExpectation: return SelectionCountExpectation() if (value := payload.get(field_name)) is None else SelectionCountExpectation.from_json_value(value)
-    def serialize(self, value: object) -> JsonValue:
-        if not isinstance(value, SelectionCountExpectation): raise TypeError('selection-count payload codec requires SelectionCountExpectation')
-        return None if value.is_empty else json_report_object(value)
+def _selectioncountpayloadvaluecodec_serialize(self, value: object) -> JsonValue:
+    if not isinstance(value, SelectionCountExpectation): raise TypeError('selection-count payload codec requires SelectionCountExpectation')
+    return None if value.is_empty else json_report_object(value)
+SelectionCountPayloadValueCodec = PayloadValueCodec(_fn_serialize=_selectioncountpayloadvaluecodec_serialize, _fn_read=lambda self, payload, field_name: SelectionCountExpectation() if (value := payload.get(field_name)) is None else SelectionCountExpectation.from_json_value(value))
 @dataclass(frozen=True, kw_only=True)
 class DeclaredCallSelection:
     callee: SourceRewriteTarget = codemod_payload_field(PayloadRecordValueCodec(SourceRewriteTarget))

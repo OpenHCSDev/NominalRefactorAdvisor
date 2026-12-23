@@ -16,6 +16,7 @@ from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping, 
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
+from dataclasses import KW_ONLY
 _SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, repr, type)))
 _WIRE_CODEC_NAMES = frozenset({'FieldCodec', 'TypedTable', 'LockedStore'})
 _SCHEMA_ATTRIBUTES = frozenset({'__dict__', '__class__', '__dataclass_fields__', '__dataclass_params__', '__match_args__', '__slots__'})
@@ -25,11 +26,15 @@ class RecordContractObservation(ABC):
     file_path: str
     line: int
     values: tuple[ReceiverPath, ...]
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_require_boundary_preserved: object = None
     def carried_symbols(self, typing): return frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
     def constructor_symbols(self, typing): return ()
     def unprojected_symbols(self, typing): return frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
-    @abstractmethod
-    def require_boundary_preserved(self, typing): return None
+    def require_boundary_preserved(self, typing):
+        if self._fn_require_boundary_preserved is not None: return self._fn_require_boundary_preserved(self, typing)
+        raise NotImplementedError
 @dataclass(frozen=True)
 class RecordCallable:
     path: ReceiverPath
@@ -53,18 +58,12 @@ class RecordCallObservation(RecordContractObservation):
         if callee_root in _WIRE_CODEC_NAMES or qualified in ('json.dumps', 'pickle.dumps'):
             raise NeedsInput(f'`{self.file_path}:{self.line}` serializes an affected record through `{qualified or callee_root}`; changing its representation alters wire format.', NeededInput.SOURCE_CHANGE)
 
-@dataclass(frozen=True)
-class RecordEscapeObservation(RecordContractObservation):
-    boundary: str
-    def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
-        if self.boundary == 'a formatted string':
-            raise NeedsInput(f'`{self.file_path}:{self.line}` exposes an affected record through {self.boundary}; changing its class name alters string formatting.', NeededInput.PROOF)
-
-@dataclass(frozen=True)
-class RecordLayoutObservation(RecordContractObservation):
-    attribute: str
-    def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None: raise NeedsInput(f'`{self.file_path}:{self.line}` reads record protocol `{self.attribute}`; a generated tag changes the original record contract.', NeededInput.SOURCE_CHANGE)
-
+def _recordescapeobservation_require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
+    if self._state[0] == 'a formatted string':
+        raise NeedsInput(f'`{self.file_path}:{self.line}` exposes an affected record through {self._state[0]}; changing its class name alters string formatting.', NeededInput.PROOF)
+def RecordEscapeObservation(file_path, line, values, boundary: str) -> RecordContractObservation: return RecordContractObservation(file_path=file_path, line=line, values=values, _state=(boundary,), _fn_require_boundary_preserved=_recordescapeobservation_require_boundary_preserved)
+def _recordlayoutobservation_require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None: raise NeedsInput(f'`{self.file_path}:{self.line}` reads record protocol `{self._state[0]}`; a generated tag changes the original record contract.', NeededInput.SOURCE_CHANGE)
+def RecordLayoutObservation(file_path, line, values, attribute: str) -> RecordContractObservation: return RecordContractObservation(file_path=file_path, line=line, values=values, _state=(attribute,), _fn_require_boundary_preserved=_recordlayoutobservation_require_boundary_preserved)
 @dataclass(frozen=True)
 class RecordDecoratorObservation(RecordContractObservation):
     class_symbol: str

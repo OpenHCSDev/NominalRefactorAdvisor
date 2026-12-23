@@ -365,31 +365,24 @@ def installed_class_node(indexed: CompactIndexedClass, *, repo_root: Path | None
     assert node is not None
     return node
 
+@dataclass(frozen=True, kw_only=True)
 class Role(ABC):
-    iteration: ClassVar[str]
+    iteration: str | None = None
     'What iterating a value in this role reads, when the role yields nothing.'
-    parameter_names: ClassVar[tuple[str, ...]] = ()
+    parameter_names: tuple[str, ...] = ()
+    _fn_require: object = None
+    _fn_element: object = None
     'Modelled metaclass-hook parameter names bound to this role.'
-    @abstractmethod
-    def require(self, reads: CreationReads, node: ast.Name, parent: ast.AST | None) -> None: raise NotImplementedError
-    def element(self, reads: CreationReads, loop: ast.For | ast.comprehension) -> Role | None: return reads.iterated(loop, self)
+    def require(self, reads: CreationReads, node: ast.Name, parent: ast.AST | None) -> None: return self._fn_require(reads, node, parent)
+    def element(self, reads: CreationReads, loop: ast.For | ast.comprehension) -> Role | None:
+        if self._fn_element is not None: return self._fn_element(reads, loop)
+        return reads.iterated(loop, self)
+    def __call__(self): return self
 
-class NamespaceRole(Role):
-    iteration = 'iterates the class namespace, moved names included'
-    parameter_names = ('attrs', 'namespace')
-    def require(self, reads, node, parent): return (reads.require_namespace(node, parent), None)[1]
-class BasesRole(Role):
-    iteration = "iterates the class's bases"
-    parameter_names = ('bases',)
-    def require(self, reads, node, parent): return (reads.require_bases(node, parent), None)[1]
-    def element(self, reads, loop): return BASE
-class BaseRole(Role):
-    iteration = 'iterates a base of the class'
-    def require(self, reads, node, parent): return (reads.require_base(node, parent), None)[1]
-class NewClassRole(Role):
-    iteration = 'iterates the new class'
-    parameter_names = ('cls', 'new_class')
-    def require(self, reads, node, parent): return (reads.require_new_class(node, parent), None)[1]
+NamespaceRole = Role(iteration='iterates the class namespace, moved names included', parameter_names=('attrs', 'namespace'), _fn_require=lambda reads, node, parent: (reads.require_namespace(node, parent), None)[1])
+BasesRole = Role(iteration="iterates the class's bases", parameter_names=('bases',), _fn_require=lambda reads, node, parent: (reads.require_bases(node, parent), None)[1], _fn_element=lambda reads, loop: BASE)
+BaseRole = Role(iteration='iterates a base of the class', _fn_require=lambda reads, node, parent: (reads.require_base(node, parent), None)[1])
+NewClassRole = Role(iteration='iterates the new class', parameter_names=('cls', 'new_class'), _fn_require=lambda reads, node, parent: (reads.require_new_class(node, parent), None)[1])
 NAMESPACE = NamespaceRole()
 BASES = BasesRole()
 BASE = BaseRole()

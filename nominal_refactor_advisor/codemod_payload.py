@@ -59,16 +59,22 @@ class ResolvableCodemodPayloadRecord(CodemodPayloadRecord, Generic[ResolveInputT
     @abstractmethod
     def resolve(self, target: ResolveInputT) -> ResolveOutputT: raise NotImplementedError
 
+@dataclass(frozen=True, kw_only=True)
 class PayloadValueCodec(Generic[PayloadValueT], ABC):
-    @abstractmethod
-    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> PayloadValueT: raise NotImplementedError
-    @abstractmethod
-    def serialize(self, value: object) -> JsonValue: raise NotImplementedError
+    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> PayloadValueT:
+        if self._fn_read is not None: return self._fn_read(self, payload, field_name)
+        raise NotImplementedError
+    _fn_serialize: object = None
+    _fn_read: object = None
+    def serialize(self, value: object) -> JsonValue:
+        if self._fn_serialize is not None: return self._fn_serialize(self, value)
+        raise NotImplementedError
     def payload_field_names(self, field_name: str) -> tuple[str, ...]: return (field_name,)
     def nested_records(self, value: object) -> tuple[DataclassPayloadProjection, ...]: return ()
     def payload_items(self, value: object, field_name: str, *, omit_none: bool=False) -> tuple[tuple[str, JsonValue], ...]:
         serialized = self.serialize(value)
         return () if omit_none and serialized is None else ((field_name, serialized),)
+    def __call__(self): return self
 PayloadProjectionT = TypeVar('PayloadProjectionT', bound=DataclassPayloadProjection)
 
 @dataclass(frozen=True)
@@ -240,31 +246,25 @@ class IntegerPayloadValueCodec(NonNegativeIntegerPayloadValueCodec[int | None]):
 class RequiredIntegerPayloadValueCodec(NonNegativeIntegerPayloadValueCodec[int]):
     def value_when_missing(self, field_name: str) -> int: raise ValueError(f'Expected non-negative integer field {field_name!r}')
 
-@dataclass(frozen=True)
-class ObjectPayloadValueCodec(PayloadValueCodec[Mapping[str, JsonValue]]):
-    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> Mapping[str, JsonValue]:
-        if not isinstance((value := payload.get(field_name)), Mapping): raise ValueError(f'Expected object field {field_name!r}')
-        return value
-    def serialize(self, value: object) -> JsonValue:
-        if not isinstance(value, Mapping): raise TypeError('object payload codec requires a mapping value')
-        return JsonObject(value)
-
-@dataclass(frozen=True)
-class LineArrayPayloadValueCodec(PayloadValueCodec[tuple[int, ...]]):
-    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[int, ...]:
-        if not (lines := tuple((RequiredIntegerPayloadValueCodec().read({field_name: line}, field_name) for line in cast(tuple[JsonValue, ...], payload.get(field_name) or ())))):
-            raise ValueError(f'Expected non-empty line array field {field_name!r}')
-        return lines
-    def serialize(self, value: object) -> JsonValue: return tuple((RequiredIntegerPayloadValueCodec().serialize(line) for line in cast(tuple[int, ...], value)))
-
-@dataclass(frozen=True)
-class SourceLinePayloadValueCodec(PayloadValueCodec[SourceLineReference]):
-    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> SourceLineReference:
-        value = ObjectPayloadValueCodec().read(payload, field_name)
-        return SourceLineReference(file_path=RequiredStringPayloadValueCodec().read(value, 'file_path'), line=RequiredIntegerPayloadValueCodec().read(value, 'line'))
-    def serialize(self, value: object) -> JsonValue:
-        if not isinstance(value, SourceLineReference): raise TypeError('source line payload codec requires a SourceLineReference')
-        return JsonObject({'file_path': value.file_path, 'line': value.line})
+def _objectpayloadvaluecodec_serialize(self, value: object) -> JsonValue:
+    if not isinstance(value, Mapping): raise TypeError('object payload codec requires a mapping value')
+    return JsonObject(value)
+def _objectpayloadvaluecodec_read(self, payload: Mapping[str, JsonValue], field_name: str) -> Mapping[str, JsonValue]:
+    if not isinstance((value := payload.get(field_name)), Mapping): raise ValueError(f'Expected object field {field_name!r}')
+    return value
+ObjectPayloadValueCodec = PayloadValueCodec(_fn_serialize=_objectpayloadvaluecodec_serialize, _fn_read=_objectpayloadvaluecodec_read)
+def _linearraypayloadvaluecodec_read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[int, ...]:
+    if not (lines := tuple((RequiredIntegerPayloadValueCodec().read({field_name: line}, field_name) for line in cast(tuple[JsonValue, ...], payload.get(field_name) or ())))):
+        raise ValueError(f'Expected non-empty line array field {field_name!r}')
+    return lines
+LineArrayPayloadValueCodec = PayloadValueCodec(_fn_serialize=lambda self, value: tuple((RequiredIntegerPayloadValueCodec().serialize(line) for line in cast(tuple[int, ...], value))), _fn_read=_linearraypayloadvaluecodec_read)
+def _sourcelinepayloadvaluecodec_serialize(self, value: object) -> JsonValue:
+    if not isinstance(value, SourceLineReference): raise TypeError('source line payload codec requires a SourceLineReference')
+    return JsonObject({'file_path': value.file_path, 'line': value.line})
+def _sourcelinepayloadvaluecodec_read(self, payload: Mapping[str, JsonValue], field_name: str) -> SourceLineReference:
+    value = ObjectPayloadValueCodec().read(payload, field_name)
+    return SourceLineReference(file_path=RequiredStringPayloadValueCodec().read(value, 'file_path'), line=RequiredIntegerPayloadValueCodec().read(value, 'line'))
+SourceLinePayloadValueCodec = PayloadValueCodec(_fn_serialize=_sourcelinepayloadvaluecodec_serialize, _fn_read=_sourcelinepayloadvaluecodec_read)
 PayloadRecordT = TypeVar('PayloadRecordT', bound=CodemodPayloadRecord)
 @dataclass(frozen=True)
 class PayloadRecordValueCodec(SinglePayloadRecordValueCodecABC[PayloadRecordT]):

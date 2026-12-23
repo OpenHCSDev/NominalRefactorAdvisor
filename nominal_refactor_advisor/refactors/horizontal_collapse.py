@@ -653,23 +653,6 @@ def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, bas
     return f'DECLARATIVE:`{base.qualname}` is a classmethod/staticmethod-only namespace' if not base.facts.dataclass_declaration.generates_construction and is_cls_only else ''
 
 
-def _render_declarative_hollow_class(spec: _HollowSubclassSpec) -> tuple[str, bool]:
-    cls_node = spec.cls_obj.node
-    indent = ' ' * cls_node.col_offset
-    bases_src = ', '.join(ast.unparse(b) for b in cls_node.bases)
-    bases_tuple = f'({bases_src},)' if len(cls_node.bases) == 1 else f'({bases_src})'
-    ns_parts = ["'__module__': __name__", *(f'{k!r}: {v}' for k, v, _n in spec.attr_bindings)]
-    _G_FMT = {'classmethod': 'classmethod(lambda cls: {})', 'staticmethod': 'staticmethod(lambda: {})', 'property': 'property(lambda self: {})', 'method': 'lambda self: {}'}
-    for g in spec.getters:
-        kind = g.return_annotation.split('|', 1)[0] if '|' in g.return_annotation else ('property' if g.is_property else 'method')
-        ns_parts.append(f"{g.name!r}: {_G_FMT.get(kind, 'lambda self: {}').format(g.return_expr_source)}")
-    ns_dict = '{' + ', '.join(ns_parts) + '}'
-    if cls_node.keywords:
-        kwds = '{' + ', '.join(f'{kw.arg!r}: {ast.unparse(kw.value)}' for kw in cls_node.keywords if kw.arg is not None) + '}'
-        return (f'{indent}{spec.simple_name} = types.new_class({spec.simple_name!r}, {bases_tuple}, kwds={kwds}, exec_body=lambda _ns: _ns.update({ns_dict}))\n', True)
-    return (f'{indent}{spec.simple_name} = type({spec.simple_name!r}, {bases_tuple}, {ns_dict})\n', False)
-
-
 @dataclass(frozen=True, kw_only=True)
 class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
     subclasses: tuple[SourceRewriteTarget, ...] = ()

@@ -229,7 +229,17 @@ class SemanticMirrorMetricRelation:
     authority_name: str
     identity_field_names: tuple[str, ...]
     class_key_pairs: tuple[str, ...]
-class BehaviorFindingMetrics(FindingMetrics): pass
+@dataclass(frozen=True, kw_only=True)
+class BehaviorFindingMetrics(FindingMetrics):
+    _state: tuple[object, ...] = ()
+    shared_algorithm_sites: AliasProperty[int] = ConstantProperty[int](0)
+    plan_field_names: AliasProperty[tuple[str, ...]] = ConstantProperty[tuple[str, ...]](())
+    plan_class_names: AliasProperty[tuple[str, ...]] = ConstantProperty[tuple[str, ...]](())
+    _fn_impact_delta: object = None
+    _fn_semantic_fact_names: object = None
+    @property
+    def impact_delta(self) -> ImpactDelta: return self._fn_impact_delta(self) if self._fn_impact_delta is not None else super().impact_delta
+    def semantic_fact_names(self): return self._fn_semantic_fact_names(self) if self._fn_semantic_fact_names is not None else super().semantic_fact_names()
 @dataclass(frozen=True)
 class EmptyFindingMetrics(FindingMetrics): pass
 @dataclass(frozen=True)
@@ -308,17 +318,9 @@ class HierarchyCandidateMetrics(BehaviorFindingMetrics):
     duplicate_group_count: int
     class_count: int
     shared_algorithm_sites = AliasProperty[int]('duplicate_group_count')
-@dataclass(frozen=True)
-class WitnessCarrierMetrics(BehaviorFindingMetrics):
-    class_count: int
-    shared_role_count: int
-    class_names: tuple[str, ...]
-    shared_role_names: tuple[str, ...]
-    plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty('shared_role_names')
-    plan_class_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty('class_names')
-    @property
-    def impact_delta(self): return ImpactDelta.from_repeated_mapping_family(self.class_count, self.shared_role_count)
-    def semantic_fact_names(self): return self.shared_role_names
+def _witnesscarriermetrics_impact_delta(self): return ImpactDelta.from_repeated_mapping_family(self._state[0], self._state[1])
+def _witnesscarriermetrics_semantic_fact_names(self): return self._state[3]
+def WitnessCarrierMetrics(class_count: int, shared_role_count: int, class_names: tuple[str, ...], shared_role_names: tuple[str, ...]) -> BehaviorFindingMetrics: return BehaviorFindingMetrics(_state=(class_count, shared_role_count, class_names, shared_role_names), plan_field_names=AliasProperty('shared_role_names'), plan_class_names=AliasProperty('class_names'), _fn_impact_delta=_witnesscarriermetrics_impact_delta, _fn_semantic_fact_names=_witnesscarriermetrics_semantic_fact_names)
 
 @dataclass(frozen=True)
 class MappingMetrics(FindingMetrics):
@@ -606,18 +608,8 @@ class DispatchCountMetrics(CountedDispatchMetrics):
     @classmethod
     def from_literal_family(cls, dispatch_axis, literal_cases): return cls(dispatch_site_count=len(literal_cases), dispatch_axis=dispatch_axis, literal_cases=literal_cases)
 
-@dataclass(frozen=True)
-class OrchestrationMetrics(BehaviorFindingMetrics):
-    call_site_count: int
-    function_line_count: int
-    branch_site_count: int
-    parameter_count: int
-    callee_family_count: int
-    shared_algorithm_sites: ClassVar[AliasProperty[int]] = AliasProperty('branch_site_count')
-    @property
-    def impact_delta(self) -> ImpactDelta:
-        return ImpactDelta(lower_bound_removable_loc=(removable := max(self.function_line_count // 2, 0)), upper_bound_removable_loc=max(self.function_line_count - 1, removable), loci_of_change_before=1, loci_of_change_after=max(self.callee_family_count, 2), shared_algorithm_sites_centralized=max(self.callee_family_count - 1, 0))
-
+def _orchestrationmetrics_impact_delta(self) -> ImpactDelta: return ImpactDelta(lower_bound_removable_loc=(removable := max(self._state[1] // 2, 0)), upper_bound_removable_loc=max(self._state[1] - 1, removable), loci_of_change_before=1, loci_of_change_after=max(self._state[4], 2), shared_algorithm_sites_centralized=max(self._state[4] - 1, 0))
+def OrchestrationMetrics(call_site_count: int, function_line_count: int, branch_site_count: int, parameter_count: int, callee_family_count: int) -> BehaviorFindingMetrics: return BehaviorFindingMetrics(_state=(call_site_count, function_line_count, branch_site_count, parameter_count, callee_family_count), shared_algorithm_sites=AliasProperty('branch_site_count'), _fn_impact_delta=_orchestrationmetrics_impact_delta)
 @dataclass(frozen=True)
 class ParameterThreadMetrics(FindingMetrics):
     function_count: int

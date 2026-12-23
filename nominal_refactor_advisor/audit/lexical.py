@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from functools import partial
 
 type Scope = ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -62,23 +63,20 @@ class ScopeNames:
 
     def bindings(self, scope: str) -> dict[str, list[ast.AST]]: return self.scoped.get(scope, {})
 
+@dataclass(frozen=True, kw_only=True)
 class NominalProof(ABC):
-    @abstractmethod
-    def same(self, other): return None
-    @abstractmethod
-    def matches(self, key): return None
-    @abstractmethod
-    def keys(self): return None
-class UnprovedIdentity(NominalProof):
-    def same(self, other): return False
-    def matches(self, key): return False
-    def keys(self): return ()
-@dataclass(frozen=True)
-class ProvedIdentity(NominalProof):
-    key: str
-    def same(self, other): return other.matches(self.key)
-    def matches(self, key): return key == self.key
-    def keys(self): return (self.key,)
+    def same(self, other): return self._fn_same(self, other)
+    _state: tuple[object, ...] = ()
+    _fn_same: object = None
+    _fn_matches: object = None
+    _fn_keys: object = None
+    def matches(self, key): return self._fn_matches(self, key)
+    def keys(self): return self._fn_keys(self)
+UnprovedIdentity = partial(NominalProof, _fn_same=lambda self, other: False, _fn_matches=lambda self, key: False, _fn_keys=lambda self: ())
+def _provedidentity_same(self, other): return other.matches(self._state[0])
+def _provedidentity_matches(self, key): return key == self._state[0]
+def _provedidentity_keys(self): return (self._state[0],)
+def ProvedIdentity(key: str) -> NominalProof: return NominalProof(_state=(key,), _fn_same=_provedidentity_same, _fn_matches=_provedidentity_matches, _fn_keys=_provedidentity_keys)
 
 @dataclass(frozen=True, eq=False)
 class ModuleScope:

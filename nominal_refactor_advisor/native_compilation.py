@@ -137,7 +137,6 @@ class OpenNativeFrameOrigin(NativeFrameOrigin):
     compilation: NativeCompilationIdentity
     reason: NativeExecutionUnavailable
     def resolve(self, resolver): return resolver._open_frame_origin_resolution(self)
-
 class NativeBindingTransferResolverABC(ABC, Generic[NativeResolutionT]):
     def _fast_local_store_resolution(self, binding: NativeBindingTransfer) -> NativeResolutionT: raise ValueError('Native fast-local store requires its admitted function frame')
     def _deletion_resolution(self, binding: NativeBindingTransfer) -> NativeResolutionT: raise ValueError('Native deletion effects require their admitted source cut')

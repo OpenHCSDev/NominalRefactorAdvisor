@@ -265,28 +265,24 @@ class DataclassOverlapClass(OverlapClass):
 
 def source_rewrite_target(indexed_class: CompactIndexedClass) -> SourceRewriteTarget: return SourceRewriteTarget(file_path=indexed_class.file_path, qualname=indexed_class.qualname)
 
+@dataclass(frozen=True, kw_only=True)
 class DataclassOptionRole(ABC):
-    @abstractmethod
-    def base_serves(self, base_value: str, composer_value: str) -> bool: raise NotImplementedError
-    @abstractmethod
-    def mixin_value(self, name: str, values: frozenset[str]) -> str: raise NotImplementedError
+    def base_serves(self, base_value: str, composer_value: str) -> bool: return self._fn_base_serves(base_value, composer_value)
+    _fn_base_serves: object = None
+    _fn_mixin_value: object = None
+    def mixin_value(self, name: str, values: frozenset[str]) -> str: return self._fn_mixin_value(self, name, values)
+    def __call__(self): return self
 
-class GeneratedMethodOption(DataclassOptionRole):
-    def base_serves(self, base_value: str, composer_value: str) -> bool: return base_value in ('False', composer_value)
-    def mixin_value(self, name: str, values: frozenset[str]) -> str:
-        value, = values if len(values) == 1 else ('False',)
-        return value
-
-class SharedOption(DataclassOptionRole):
-    def base_serves(self, base_value: str, composer_value: str) -> bool: return base_value == composer_value
-    def mixin_value(self, name: str, values: frozenset[str]) -> str:
-        if len(values) != 1: raise NeedsInput(f"the composers differ in `{name}` ({', '.join(sorted(values))}): Python lets no dataclass serve both as a base", NeededInput.SOURCE_CHANGE)
-        value, = values
-        return value
-
-class OwnLayoutOption(DataclassOptionRole):
-    def base_serves(self, base_value, composer_value): return True
-    def mixin_value(self, name, values): return DATACLASS_OPTION_DEFAULTS[name]
+def _generatedmethodoption_mixin_value(self, name: str, values: frozenset[str]) -> str:
+    value, = values if len(values) == 1 else ('False',)
+    return value
+GeneratedMethodOption = DataclassOptionRole(_fn_base_serves=lambda base_value, composer_value: base_value in ('False', composer_value), _fn_mixin_value=_generatedmethodoption_mixin_value)
+def _sharedoption_mixin_value(self, name: str, values: frozenset[str]) -> str:
+    if len(values) != 1: raise NeedsInput(f"the composers differ in `{name}` ({', '.join(sorted(values))}): Python lets no dataclass serve both as a base", NeededInput.SOURCE_CHANGE)
+    value, = values
+    return value
+SharedOption = DataclassOptionRole(_fn_base_serves=lambda base_value, composer_value: base_value == composer_value, _fn_mixin_value=_sharedoption_mixin_value)
+OwnLayoutOption = DataclassOptionRole(_fn_base_serves=lambda base_value, composer_value: True, _fn_mixin_value=lambda self, name, values: DATACLASS_OPTION_DEFAULTS[name])
 DATACLASS_OPTION_DEFAULTS: dict[str, str] = {name: repr(parameter.default) for name, parameter in inspect.signature(dataclass).parameters.items() if parameter.kind is parameter.KEYWORD_ONLY}
 """Each `dataclass` option with the value its own signature gives an unwritten one."""
 DATACLASS_OPTION_ROLES: dict[str, DataclassOptionRole] = {name: {'frozen': SharedOption(), 'kw_only': OwnLayoutOption(), 'slots': OwnLayoutOption(), 'weakref_slot': OwnLayoutOption()}.get(name, GeneratedMethodOption()) for name in DATACLASS_OPTION_DEFAULTS}

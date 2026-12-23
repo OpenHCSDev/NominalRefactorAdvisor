@@ -13,6 +13,7 @@ from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, Host
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.mcp_transport import _decode_rpc_request, _JsonValueAdapter, _optional_str, _StdioJsonRpcTransport
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from functools import partial
 MCP_PROTOCOL_VERSION = '2024-11-05'
 SERVER_NAME = 'nra-mcp'
 SERVER_VERSION = '0.3.0'
@@ -48,44 +49,31 @@ class _QueryOptionSpec(ABC):
     key: str
     flag: str
     description: str
-    @abstractmethod
-    def schema(self) -> dict[str, object]: raise NotImplementedError
-    @abstractmethod
-    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None: raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_decode_argv: object = None
+    _fn_schema: object = None
+    def schema(self) -> dict[str, object]: return self._fn_schema(self)
+    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None: return self._fn_decode_argv(self, raw, argv)
 
-@dataclass(frozen=True)
-class _BoolQueryOpt(_QueryOptionSpec):
-    def schema(self) -> dict[str, object]: return {'type': 'boolean', 'default': False, 'description': self.description}
-    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        if _optional_bool(raw, self.key, False): argv.append(self.flag)
-
-@dataclass(frozen=True)
-class _StrQueryOpt(_QueryOptionSpec):
-    enum: tuple[str, ...] = ()
-    def schema(self) -> dict[str, object]:
-        out: dict[str, object] = {'type': 'string', 'description': self.description}
-        if self.enum: out['enum'] = list(self.enum)
-        return out
-    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        if (val := _optional_str(raw, self.key, '').strip()): argv.extend((self.flag, val))
-
-@dataclass(frozen=True)
-class _IntQueryOpt(_QueryOptionSpec):
-    def schema(self) -> dict[str, object]: return {'type': 'integer', 'description': self.description}
-    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        if (val := _JsonValueAdapter.decode(raw.get(self.key)).as_optional_int(self.key)) is not None: argv.extend((self.flag, str(val)))
-
-@dataclass(frozen=True)
-class _FloatQueryOpt(_QueryOptionSpec):
-    def schema(self) -> dict[str, object]: return {'type': 'number', 'description': self.description}
-    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        if (val := _JsonValueAdapter.decode(raw.get(self.key)).as_optional_float(self.key)) is not None: argv.extend((self.flag, str(val)))
-
-@dataclass(frozen=True)
-class _StrTupleQueryOpt(_QueryOptionSpec):
-    def schema(self) -> dict[str, object]: return {'type': 'array', 'items': {'type': 'string'}, 'description': self.description}
-    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        for item in _optional_str_tuple(raw, self.key): argv.extend((self.flag, item))
+def __boolqueryopt_decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+    if _optional_bool(raw, self.key, False): argv.append(self.flag)
+_BoolQueryOpt = partial(_QueryOptionSpec, _fn_decode_argv=__boolqueryopt_decode_argv, _fn_schema=lambda self: {'type': 'boolean', 'default': False, 'description': self.description})
+def __strqueryopt_decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+    if (val := _optional_str(raw, self.key, '').strip()): argv.extend((self.flag, val))
+def __strqueryopt_schema(self) -> dict[str, object]:
+    out: dict[str, object] = {'type': 'string', 'description': self.description}
+    if self._state[0]: out['enum'] = list(self._state[0])
+    return out
+def _StrQueryOpt(key, flag, description, enum: tuple[str, ...] = ()) -> _QueryOptionSpec: return _QueryOptionSpec(key=key, flag=flag, description=description, _state=(enum,), _fn_decode_argv=__strqueryopt_decode_argv, _fn_schema=__strqueryopt_schema)
+def __intqueryopt_decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+    if (val := _JsonValueAdapter.decode(raw.get(self.key)).as_optional_int(self.key)) is not None: argv.extend((self.flag, str(val)))
+_IntQueryOpt = partial(_QueryOptionSpec, _fn_decode_argv=__intqueryopt_decode_argv, _fn_schema=lambda self: {'type': 'integer', 'description': self.description})
+def __floatqueryopt_decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+    if (val := _JsonValueAdapter.decode(raw.get(self.key)).as_optional_float(self.key)) is not None: argv.extend((self.flag, str(val)))
+_FloatQueryOpt = partial(_QueryOptionSpec, _fn_decode_argv=__floatqueryopt_decode_argv, _fn_schema=lambda self: {'type': 'number', 'description': self.description})
+def __strtuplequeryopt_decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+    for item in _optional_str_tuple(raw, self.key): argv.extend((self.flag, item))
+_StrTupleQueryOpt = partial(_QueryOptionSpec, _fn_decode_argv=__strtuplequeryopt_decode_argv, _fn_schema=lambda self: {'type': 'array', 'items': {'type': 'string'}, 'description': self.description})
 _QUERY_OPTION_SPECS: tuple[_QueryOptionSpec, ...] = (_BoolQueryOpt('source', '--source', 'Include exact source lines for `symbol`.'), _BoolQueryOpt('all_sources', '--all-sources', 'Include exact source lines for the root AND every polymorphic override on `symbol`.'), _StrQueryOpt('receiver', '--receiver', 'Filter/classify `symbol` or `field` refs by receiver class/family.'), _BoolQueryOpt('typed_only', '--typed-only', 'Show only statically typed receiver matches on `symbol` or `field`.'), _IntQueryOpt('limit', '--limit', 'Max sites/rows per section (0 = unlimited).'), _StrQueryOpt('method', '--method', 'Filter `mro` override table to one method/attribute name.'), _StrTupleQueryOpt('in_subtrees', '--in', 'Restrict `symbol`/`mro`/`field`/`family-keys`/`calls`/`producers`/`argv-builders` to relative subtree prefixes.'), _BoolQueryOpt('in_loop', '--in-loop', 'Only show loop accesses for `field`/`calls`.'), _BoolQueryOpt('include_local', '--include-local', 'Include function-local imports for `deps`/`external-deps`.'), _BoolQueryOpt('transitive', '--transitive', 'Print full transitive upstream paths for `deps`.'), _StrQueryOpt('pkg', '--pkg', 'Third-party package root filter or reverse lookup for `external-deps`.'), _IntQueryOpt('min_lines', '--min-lines', 'Minimum SCC line count for `slice`.'), _BoolQueryOpt('full_sccs', '--full-sccs', 'List every symbol in each SCC for `slice`.'), _IntQueryOpt('min_overlap', '--min-overlap', 'Minimum intersecting member count for `family-keys`.'), _StrTupleQueryOpt('flags', '--flag', 'Required CLI `--flag` filters for `argv-builders`.'), _IntQueryOpt('min_flags', '--min-flags', 'Minimum distinct CLI `--flags` required for `argv-builders`.'), _StrTupleQueryOpt('consumers', '--consumers', 'Consumer subtree prefixes for `adoption-matrix`.'), _StrQueryOpt('capabilities', '--capabilities', 'Capability class name globs for `adoption-matrix`.'), _StrTupleQueryOpt('consumer_bases', '--consumer-base', 'Consumer base classes for `adoption-matrix`.'), _StrTupleQueryOpt('consumer_entries', '--consumer-entry', 'Consumer entry modules for `adoption-matrix`.'), _IntQueryOpt('hops', '--hops', 'Class-reference reach hops for `adoption-matrix`.'), _StrQueryOpt('to', '--to', 'Side-effect sink category (`disk`, `cuda`, `proc`, `net`, `all`) for `sinks`.'), _IntQueryOpt('max_depth', '--max-depth', 'Max inter-procedural call hops for `sinks`.'), _IntQueryOpt('min_ops', '--min-ops', 'Minimum shared non-plumbing call ops per motif pair for `parallel-paths`.'), _FloatQueryOpt('min_similarity', '--min-similarity', 'Minimum IDF-cosine / containment motif score in [0, 1] for `parallel-paths`.'), _IntQueryOpt('min_cluster', '--min-cluster', 'Minimum members per cluster for `parallel-paths`.'), _BoolQueryOpt('convergent_only', '--convergent-only', 'Show only convergent-caller / sibling-stage clusters for `parallel-paths`.'), _BoolQueryOpt('cross_module', '--cross-module', 'Track B of `parallel-paths`: join only motif copies living in different modules.'), _StrQueryOpt('kind', '--kind', 'Declaration kind for `shared-members`: member, field, method, or base.', enum=('member', 'field', 'method', 'base')), _IntQueryOpt('min_declarations', '--min-declarations', 'Minimum shared declarations per block for `shared-members`.'), _BoolQueryOpt('emit_chain', '--emit-chain', 'For `shared-members`: emit a ready-to-run JSON `steps` plan pipeable into `nra codemod chain --skip-unproved --plan -`.'), _FloatQueryOpt('unused_days', '--unused-days', 'Unused-day cutoff for `ghost-paths`.'), _StrQueryOpt('repo', '--repo', 'Repository name filter for `ghost-paths`.'), _StrQueryOpt('db', '--db', 'Telemetry SQLite path override for `ghost-paths`.'), _BoolQueryOpt('include_hit', '--include-hit', 'Include recently hit entrypoints in `ghost-paths`.'), _IntQueryOpt('min_shared', '--min-shared', 'Minimum shared downstream callees for `superseded-entrypoints`.'), _IntQueryOpt('git_commits', '--git-commits', 'Recent git commit window for `superseded-entrypoints`.'), _IntQueryOpt('min_call_sites', '--min-call-sites', 'Minimum call sites for `bound-arguments`.'), _IntQueryOpt('min_methods', '--min-methods', 'Minimum methods sharing a bound argument for `bound-arguments`.'), _StrQueryOpt('diff_base', '--diff-base', 'Git revision diff base for `affected` / `analysis`.'), _StrTupleQueryOpt('entry_points', '--entry-points', 'Entry-point module prefixes for `reachers`.'), _StrTupleQueryOpt('stop_at', '--stop-at', 'Stop-boundary modules for `closure`.'), _BoolQueryOpt('hubs', '--hubs', 'Show hub modules in `closure`.'))
 
 def _optional_bool(params: Mapping[str, object], key: str, default: bool=False) -> bool: return _JsonValueAdapter.decode(params.get(key)).as_optional_bool(key, default)

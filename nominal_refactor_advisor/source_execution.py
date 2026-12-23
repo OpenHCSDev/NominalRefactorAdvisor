@@ -26,6 +26,7 @@ from nominal_refactor_advisor.registry_identity import AutoRegisterClassAuthorit
 from nominal_refactor_advisor.source_entry import SourceDefinitionAvailabilityABC, ImportedSourceModuleEntryPremise, SourceImportEffects, SourceMemberImportAuthorityABC, SourceExecutionEntryABC, SourceModuleEntryPremise
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.value_expression import FunctionExpression, LexicalValueReference, LiteralExpressionEffects, OpaqueValueExpression
+from nominal_refactor_advisor.native_compilation import NativeFrameOrigin
 SourceDefinitionNodeT = TypeVar('SourceDefinitionNodeT', bound=ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
 
 class SourceNativeFrameResolver(ABC):
@@ -42,7 +43,7 @@ class SourceNativeFrameResolver(ABC):
     @property
     @abstractmethod
     def native_frame_prefix(self) -> AdmittedExecutionPrefixABC: raise NotImplementedError
-    def _module_frame_origin_resolution(self, origin: ModuleNativeFrameOrigin) -> CompactFlowContext:
+    def _module_frame_origin_resolution(self, origin: NativeFrameOrigin) -> CompactFlowContext:
         if (context := self.native_frame_context) is not self.execution.source.module_context or origin.compilation is not self.execution.module.native_compilation.identity:
             raise ValueError('Native origin belongs to a different module activation')
         return context
@@ -51,7 +52,7 @@ class SourceNativeFrameResolver(ABC):
         namespace.require_native_creator(origin.execution)
         return endpoint.context
     def _generated_class_frame_origin_resolution(self, origin: GeneratedClassNativeFrameOrigin) -> CompactFlowContext: raise ValueError('Generated class frame has no matching source entry')
-    def _open_frame_origin_resolution(self, origin: OpenNativeFrameOrigin) -> CompactFlowContext: raise ValueError('Native origin has no admitted executing frame')
+    def _open_frame_origin_resolution(self, origin: NativeFrameOrigin) -> CompactFlowContext: raise ValueError('Native origin has no admitted executing frame')
 
 class SourceCompletedReturnABC(SourceNativeFrameResolver):
     @property

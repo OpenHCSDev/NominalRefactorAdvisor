@@ -79,8 +79,6 @@ class FindingRecipeClassPlanReport(DataclassJsonReport):
         findings_by_id = UniqueIdentityIndexAuthority.declarations_by_handle(findings, lambda finding: finding.stable_id)
         return tuple((tuple((findings_by_id[finding_id] for finding_id in execution_class.finding_ids)) for execution_class in build_refactor_execution_plan(list(findings), root).classes))
 
-def codemod_class_plan_from_findings(findings: Iterable[RefactorFinding], *, root: Path, selector_context: CodemodSourceSnapshot, detector_ids: Iterable[str]=()) -> FindingRecipeClassPlanReport: return FindingRecipeClassPlanReport.from_findings(findings, root=root, context=selector_context, detector_ids=detector_ids)
-
 class PrewarmTypeCheckerMixin(FindingRecipeEvaluator):
     @classmethod
     def register_parallel_synthesis(cls, det_id: str, idx: int, *, parallel_indices: list[int], serial_indices: list[int], parallel_detectors: dict[str, type[FindingRecipeEvaluator]]) -> None: serial_indices.append(idx)

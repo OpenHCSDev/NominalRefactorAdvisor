@@ -93,6 +93,8 @@ class RegistrationRole(AttributedStrEnum):
 class OwnerPackagesDeclaration:
     packages: tuple[str, ...] = ()
     premise = ConstantProperty[str]('owner-packages: not declared')
+    _state: tuple[object, ...] = ()
+    _fn_premise: object = None
     @staticmethod
     def declared_for(source: Path) -> OwnerPackagesDeclaration: return OwnerPackagesDeclaration() if (pyproject := DeclaredRoot.nearest_pyproject(source)) is None else OwnerPackagesDeclaration.read(pyproject, (status := pyproject.stat()).st_mtime_ns, status.st_size)
     @staticmethod
@@ -101,12 +103,10 @@ class OwnerPackagesDeclaration:
         match tomllib.loads((content := pyproject.read_bytes()).decode()):
             case {'tool': {'nominal-refactor-advisor': {'owner-packages': list(names)}}}: return DeclaredOwnerPackages(tuple(sorted({str(name) for name in names})), str(pyproject), hashlib.sha256(content).hexdigest())
         return OwnerPackagesDeclaration()
-@dataclass(frozen=True)
-class DeclaredOwnerPackages(OwnerPackagesDeclaration):
-    pyproject: str = ''
-    digest: str = ''
     @property
-    def premise(self): return f'owner-packages {list(self.packages)} declared in {self.pyproject} (sha256 {self.digest[:12]})'
+    def premise(self): return self._fn_premise(self)
+def _declaredownerpackages_premise(self): return f'owner-packages {list(self.packages)} declared in {self._state[0]} (sha256 {self._state[1][:12]})'
+def DeclaredOwnerPackages(packages=(), pyproject: str = '', digest: str = '') -> OwnerPackagesDeclaration: return OwnerPackagesDeclaration(packages=packages, _state=(pyproject, digest), _fn_premise=_declaredownerpackages_premise)
 @dataclass(frozen=True)
 class InstalledRegistrationOwner:
     distribution: str

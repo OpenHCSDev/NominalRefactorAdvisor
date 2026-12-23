@@ -189,13 +189,10 @@ class ArchitectureGuardSuite:
     def clean_report(self) -> ArchitectureGuardReport: return ArchitectureGuardReport(self.rules, ())
     def to_tuple(self) -> tuple[ArchitectureGuardRule, ...]: return self.rules
 
-@dataclass(frozen=True)
-class ArchitectureGuardSuitePayloadValueCodec(PayloadValueCodec[ArchitectureGuardSuite]):
-    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> ArchitectureGuardSuite: return ArchitectureGuardSuite.from_json_value(payload.get(field_name))
-    def serialize(self, value: object) -> JsonValue:
-        if not isinstance(value, ArchitectureGuardSuite): raise TypeError('architecture-guard payload codec requires ArchitectureGuardSuite')
-        return JSON_REPORT_VALUE_PROJECTION.project(value.rules)
-
+def _architectureguardsuitepayloadvaluecodec_serialize(self, value: object) -> JsonValue:
+    if not isinstance(value, ArchitectureGuardSuite): raise TypeError('architecture-guard payload codec requires ArchitectureGuardSuite')
+    return JSON_REPORT_VALUE_PROJECTION.project(value.rules)
+ArchitectureGuardSuitePayloadValueCodec = PayloadValueCodec(_fn_serialize=_architectureguardsuitepayloadvaluecodec_serialize, _fn_read=lambda self, payload, field_name: ArchitectureGuardSuite.from_json_value(payload.get(field_name)))
 def evaluate_architecture_guards(source_index: SourceIndex, source_by_path: Mapping[str, str], rules: Iterable[ArchitectureGuardRule], *, module_nodes_by_file_path: Mapping[str, ast.Module] | None=None) -> ArchitectureGuardReport:
     if not (rule_tuple := tuple(rules)): return ArchitectureGuardReport(rules=rule_tuple, violations=())
     resolved_rules = tuple((rule.resolve(source_index) for rule in rule_tuple))

@@ -15,9 +15,11 @@ from nominal_refactor_advisor.owner_candidates import ModuleImportGraph
 SERVICE_ACCESSORS = frozenset(('cached_property', 'property'))
 'Decorators of a zero-argument accessor the root builds a service in.'
 
+@dataclass(frozen=True, kw_only=True)
 class CompactClassReference(ABC):
-    @abstractmethod
-    def owner(self, bindings: ModuleBindings, module: str) -> tuple[str, str | None] | None: raise NotImplementedError
+    def owner(self, bindings: ModuleBindings, module: str) -> tuple[str, str | None] | None: return self._fn_owner(self, bindings, module)
+    _state: tuple[object, ...] = ()
+    _fn_owner: object = None
     @classmethod
     def from_expr(cls, expression: ast.expr) -> CompactClassReference | None:
         while isinstance(expression, ast.Subscript):
@@ -26,15 +28,10 @@ class CompactClassReference(ABC):
             case ast.Name(id=name): return NameClassReference(bound=name)
             case ast.Attribute(value=ast.Name(id=bound), attr=name): return QualifiedClassReference(bound=bound, attr=name)
         return None
-@dataclass(frozen=True)
-class NameClassReference(CompactClassReference):
-    bound: str
-    def owner(self, bindings, module): return bindings.owner(module, self.bound)
-@dataclass(frozen=True)
-class QualifiedClassReference(CompactClassReference):
-    bound: str
-    attr: str
-    def owner(self, bindings, module): return None if (target := bindings.imported.get(module, {}).get(self.bound)) is None or target[1] is not None else bindings.owner(target[0], self.attr)
+def _nameclassreference_owner(self, bindings, module): return bindings.owner(module, self._state[0])
+def NameClassReference(bound: str) -> CompactClassReference: return CompactClassReference(_state=(bound,), _fn_owner=_nameclassreference_owner)
+def _qualifiedclassreference_owner(self, bindings, module): return None if (target := bindings.imported.get(module, {}).get(self._state[0])) is None or target[1] is not None else bindings.owner(target[0], self._state[1])
+def QualifiedClassReference(bound: str, attr: str) -> CompactClassReference: return CompactClassReference(_state=(bound, attr), _fn_owner=_qualifiedclassreference_owner)
 
 @dataclass(frozen=True)
 class CompactCallSpec:

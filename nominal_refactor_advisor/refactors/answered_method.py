@@ -29,6 +29,7 @@ from nominal_refactor_advisor.probe_owner import InferredReceiverType, ProbeOwne
 from nominal_refactor_advisor.product_flow import CompactCallArguments
 from nominal_refactor_advisor.refactors.field_defaults import ClassFieldDefaults
 from nominal_refactor_advisor.value_expression import CompactValueExpression
+from dataclasses import KW_ONLY
 
 _PROTOCOL_BASES: frozenset[str] = frozenset({f'{Protocol.__module__}.{Protocol.__qualname__}', 'typing_extensions.Protocol'})
 _UNIVERSAL_SUPERTYPES: frozenset[str] = _PROTOCOL_BASES | frozenset({f'{object.__module__}.{object.__qualname__}', object.__qualname__, f'{type.__module__}.{type.__qualname__}', type.__qualname__, 'typing.Any', 'Any'})
@@ -1476,29 +1477,27 @@ def _class_body_bound_names(snapshot: CodemodSourceSnapshot, symbol: str) -> fro
 
 @dataclass(frozen=True)
 class NameBinding:
-    def class_binding(self, moved, file_path, scope, resolving): return None
+    def class_binding(self, moved, file_path, scope, resolving):
+        if self._fn_class_binding is not None: return self._fn_class_binding(self, moved, file_path, scope, resolving)
+        return None
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_class_binding: object = None
 
 
-@dataclass(frozen=True)
-class ImportedName(NameBinding):
-    statement: ast.ImportFrom
-    alias: ast.alias
-    def class_binding(self, moved: AnsweredMethod, file_path: str, scope: ast.AST, resolving: frozenset[tuple[str, str, tuple[ast.AST, ...]]]) -> ClassBinding | None:
-        graph = moved.snapshot.module_import_graph
-        if (source_file := graph.source_file_for_path(file_path)) is None:
-            return None
-        module = source_file.module_path_identity.resolve_import_from_module(imported_module=self.statement.module, level=self.statement.level)
-        if module is None or (provider := graph.unique_source_file_for_module_name(module)) is None:
-            return OutsideScan(str(module))
-        declared = moved.named_class(provider.file_path, self.alias.name, (moved.snapshot.module_nodes_by_file_path[provider.file_path],), resolving)
-        submodule = f'{module}.{self.alias.name}'
-        return OtherModule(submodule) if declared is None and graph.unique_source_file_for_module_name(submodule) is not None else declared
-
-
-@dataclass(frozen=True)
-class ImportedModule(NameBinding):
-    alias: ast.alias
-    def class_binding(self, moved, file_path, scope, resolving): return OtherModule(self.alias.name)
+def _importedname_class_binding(self, moved: AnsweredMethod, file_path: str, scope: ast.AST, resolving: frozenset[tuple[str, str, tuple[ast.AST, ...]]]) -> ClassBinding | None:
+    graph = moved.snapshot.module_import_graph
+    if (source_file := graph.source_file_for_path(file_path)) is None:
+        return None
+    module = source_file.module_path_identity.resolve_import_from_module(imported_module=self._state[0].module, level=self._state[0].level)
+    if module is None or (provider := graph.unique_source_file_for_module_name(module)) is None:
+        return OutsideScan(str(module))
+    declared = moved.named_class(provider.file_path, self._state[1].name, (moved.snapshot.module_nodes_by_file_path[provider.file_path],), resolving)
+    submodule = f'{module}.{self._state[1].name}'
+    return OtherModule(submodule) if declared is None and graph.unique_source_file_for_module_name(submodule) is not None else declared
+def ImportedName(statement: ast.ImportFrom, alias: ast.alias) -> NameBinding: return NameBinding(_state=(statement, alias), _fn_class_binding=_importedname_class_binding)
+def _importedmodule_class_binding(self, moved, file_path, scope, resolving): return OtherModule(self._state[0].name)
+def ImportedModule(alias: ast.alias) -> NameBinding: return NameBinding(_state=(alias,), _fn_class_binding=_importedmodule_class_binding)
 @dataclass(frozen=True)
 class DeclaredClass(NameBinding):
     node: ast.ClassDef

@@ -25,26 +25,24 @@ class _ProductForward(ProductForwardIdentity):
     @classmethod
     def from_intersection(cls, packed, unpacked): return cls.from_fields(carrier_name=packed.carrier_name, source_name=packed.source_name, field_names=tuple(set(packed.field_names) & set(unpacked.product_fields)))
 
+@dataclass(frozen=True, kw_only=True)
 class _CancelableCompositionProjectionABC(ABC):
-    load_bearing_bonus: ClassVar[int]
-    @abstractmethod
-    def product_forward(self, node: FunctionDefinitionNode) -> _ProductForward | None: raise NotImplementedError
+    load_bearing_bonus: int | None = None
+    _fn_product_forward: object = None
+    def product_forward(self, node: FunctionDefinitionNode) -> _ProductForward | None: return self._fn_product_forward(self, node)
+    def __call__(self): return self
 
-class _ProductPackForwardProjection(_CancelableCompositionProjectionABC):
-    load_bearing_bonus = 25
-    def product_forward(self, node: FunctionDefinitionNode) -> _ProductForward | None:
-        match node.body:
-            case [ast.Return(value=ast.Call() as call)]: return ProductForwardCallAuthority(call).product_forward()
-            case _: return None
-
-class _PackUnpackForwardProjection(_CancelableCompositionProjectionABC):
-    load_bearing_bonus = 75
-    def product_forward(self, node: FunctionDefinitionNode) -> _ProductForward | None:
-        match node.body:
-            case [ast.Assign(targets=[ast.Name(id=carrier_variable_name)], value=ast.Call() as pack_call), ast.Return(value=ast.expr() as returned_value)]:
-                return Maybe.of(ProductForwardCallAuthority(pack_call).product_forward()).combine(lambda _packed: ProductForwardFieldProjection.from_return_value(returned_value, carrier_variable_name), _ProductForward.from_intersection).unwrap_or_none()
-            case _: return None
-
+def __productpackforwardprojection_product_forward(self, node: FunctionDefinitionNode) -> _ProductForward | None:
+    match node.body:
+        case [ast.Return(value=ast.Call() as call)]: return ProductForwardCallAuthority(call).product_forward()
+        case _: return None
+_ProductPackForwardProjection = _CancelableCompositionProjectionABC(load_bearing_bonus=25, _fn_product_forward=__productpackforwardprojection_product_forward)
+def __packunpackforwardprojection_product_forward(self, node: FunctionDefinitionNode) -> _ProductForward | None:
+    match node.body:
+        case [ast.Assign(targets=[ast.Name(id=carrier_variable_name)], value=ast.Call() as pack_call), ast.Return(value=ast.expr() as returned_value)]:
+            return Maybe.of(ProductForwardCallAuthority(pack_call).product_forward()).combine(lambda _packed: ProductForwardFieldProjection.from_return_value(returned_value, carrier_variable_name), _ProductForward.from_intersection).unwrap_or_none()
+        case _: return None
+_PackUnpackForwardProjection = _CancelableCompositionProjectionABC(load_bearing_bonus=75, _fn_product_forward=__packunpackforwardprojection_product_forward)
 class CancelableCompositionKind(AttributedStrEnum):
     PRODUCT_PACK_FORWARD = ('product_pack_forward', _ProductPackForwardProjection())
     PACK_UNPACK_FORWARD = ('pack_unpack_forward', _PackUnpackForwardProjection())

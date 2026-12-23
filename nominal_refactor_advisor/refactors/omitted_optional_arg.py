@@ -16,6 +16,7 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.sibling_override_block import NON_INSTANCE_METHOD_DECORATORS
+from functools import partial
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 @dataclass(frozen=True)
 class _OptionalKwargMethod:
@@ -108,29 +109,24 @@ class OptionalKwargMethodCatalog:
         for ancestor_symbol in class_index.ancestor_symbols(class_symbol): owned.update(self.direct_self_attrs.get(ancestor_symbol, ()))
         return frozenset(owned)
 
+@dataclass(frozen=True, kw_only=True)
 class _EnclosingClass(ABC):
-    @abstractmethod
-    def has_first_param(self, function: FunctionNode, param_name: str) -> bool: raise NotImplementedError
-    @abstractmethod
-    def owned_self_attrs(self, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex) -> frozenset[str]: raise NotImplementedError
-    @abstractmethod
-    def resolve_self_or_cls_symbol(self, receiver: ast.expr, *, has_self: bool, has_cls: bool) -> str | None: raise NotImplementedError
-@dataclass(frozen=True)
-class _NoEnclosingClass(_EnclosingClass):
-    def has_first_param(self, function, param_name): return False
-    def owned_self_attrs(self, catalog, class_index): return frozenset()
-    def resolve_self_or_cls_symbol(self, receiver, *, has_self, has_cls): return None
+    def has_first_param(self, function: FunctionNode, param_name: str) -> bool: return self._fn_has_first_param(function, param_name)
+    _state: tuple[object, ...] = ()
+    _fn_has_first_param: object = None
+    _fn_owned_self_attrs: object = None
+    _fn_resolve_self_or_cls_symbol: object = None
+    def owned_self_attrs(self, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex) -> frozenset[str]: return self._fn_owned_self_attrs(self, catalog, class_index)
+    def resolve_self_or_cls_symbol(self, receiver: ast.expr, *, has_self: bool, has_cls: bool) -> str | None: return self._fn_resolve_self_or_cls_symbol(self, receiver, has_self=has_self, has_cls=has_cls)
+_NoEnclosingClass = partial(_EnclosingClass, _fn_has_first_param=lambda function, param_name: False, _fn_owned_self_attrs=lambda self, catalog, class_index: frozenset(), _fn_resolve_self_or_cls_symbol=lambda self, receiver, *, has_self, has_cls: None)
 
-@dataclass(frozen=True)
-class _NamedEnclosingClass(_EnclosingClass):
-    symbol: str
-    def has_first_param(self, function: FunctionNode, param_name: str) -> bool: return bool((all_pos := (*function.args.posonlyargs, *function.args.args))) and all_pos[0].arg == param_name
-    def owned_self_attrs(self, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex) -> frozenset[str]: return catalog.owned_self_attrs(class_index, self.symbol)
-    def resolve_self_or_cls_symbol(self, receiver: ast.expr, *, has_self: bool, has_cls: bool) -> str | None:
-        match receiver:
-            case ast.Name(id='self') if has_self: return self.symbol
-            case ast.Name(id='cls') if has_cls: return self.symbol
-        return None
+def __namedenclosingclass_owned_self_attrs(self, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex) -> frozenset[str]: return catalog.owned_self_attrs(class_index, self._state[0])
+def __namedenclosingclass_resolve_self_or_cls_symbol(self, receiver: ast.expr, *, has_self: bool, has_cls: bool) -> str | None:
+    match receiver:
+        case ast.Name(id='self') if has_self: return self._state[0]
+        case ast.Name(id='cls') if has_cls: return self._state[0]
+    return None
+def _NamedEnclosingClass(symbol: str) -> _EnclosingClass: return _EnclosingClass(_state=(symbol,), _fn_has_first_param=lambda function, param_name: bool((all_pos := (*function.args.posonlyargs, *function.args.args))) and all_pos[0].arg == param_name, _fn_owned_self_attrs=__namedenclosingclass_owned_self_attrs, _fn_resolve_self_or_cls_symbol=__namedenclosingclass_resolve_self_or_cls_symbol)
 _NO_ENCLOSING_CLASS = _NoEnclosingClass()
 
 def _extract_target_names(target: ast.expr) -> tuple[str, ...]:

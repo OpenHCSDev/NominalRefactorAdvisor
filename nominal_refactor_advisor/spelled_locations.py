@@ -89,18 +89,8 @@ def _collect_spelled_sites(path: str, module: ParsedModule) -> tuple[dict[tuple[
     scan(module.module, 0)
     return (locations, environment)
 
-@dataclass(frozen=True)
-class LocationSpelledTwice(TextSiteFinding):
-    site: TextSite
-    location: Location
-    others: tuple[str, ...]
-    pattern_id = PatternId.LOCATION_SPELLED_TWICE
-    detector_id = 'location_spelled_twice'
-    title = 'Diff spells a location another site already spells'
-    why = 'One directory built from the same base and segments at several sites has no owner: moving it means finding every spelling, and a missed one silently writes elsewhere (Paper1 Thm 4.7).'
-    capability_gap = 'name the location once and have every site ask that owner'
-    @property
-    def summary(self): return f"`{self.site.text}` builds `{self.location}`, which is also built at {', '.join((f'`{other}`' for other in self.others[:3]))}. Name it once."
+def _locationspelledtwice_summary(self): return f"`{self.site.text}` builds `{self._state[0]}`, which is also built at {', '.join((f'`{other}`' for other in self._state[1][:3]))}. Name it once."
+def LocationSpelledTwice(site: TextSite, location: Location, others: tuple[str, ...]) -> TextSiteFinding: return TextSiteFinding(site=site, _state=(location, others), pattern_id=PatternId.LOCATION_SPELLED_TWICE, detector_id='location_spelled_twice', title='Diff spells a location another site already spells', why='One directory built from the same base and segments at several sites has no owner: moving it means finding every spelling, and a missed one silently writes elsewhere (Paper1 Thm 4.7).', capability_gap='name the location once and have every site ask that owner', _fn_summary=_locationspelledtwice_summary)
 @dataclass(frozen=True)
 class EnvironmentFactSpelledTwice(TextSiteFinding):
     site: TextSite

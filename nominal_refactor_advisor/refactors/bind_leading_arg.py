@@ -25,6 +25,7 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, A
 from nominal_refactor_advisor.refactors.zero_one_tuple import _SIGNATURE_PRESERVING_DECORATORS
 from nominal_refactor_advisor.source_execution import SourceDefinitionResultABC
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from functools import partial
 BINDER = 'at'
 'The method the base gains: `h.at(root)` is a copy of `h` carrying the root.'
 
@@ -47,8 +48,8 @@ def _methods(body: Iterable[ast.AST]) -> Iterator[Method]: return cast(Iterator[
 class _BinderSlot(ABC):
     offset: int
     indent: str
-    @abstractmethod
-    def placed(self, block: str) -> str: ...
+    _fn_placed: object = None
+    def placed(self, block: str) -> str: return self._fn_placed(block)
     @staticmethod
     def of(source: str, class_node: ast.ClassDef) -> _BinderSlot:
         geometry = SourceTextGeometry(source)
@@ -58,10 +59,8 @@ class _BinderSlot(ABC):
             _, end = geometry.required_node_offsets(first)
             return _AfterDocstring(len(source) if (line_end := source.find('\n', end)) == -1 else line_end + 1, indent)
         return _AboveFirstStatement(geometry.line_offsets[Include.start_line(first) - 1], indent)
-class _AfterDocstring(_BinderSlot):
-    def placed(self, block): return '\n' + block
-class _AboveFirstStatement(_BinderSlot):
-    def placed(self, block): return block + '\n'
+_AfterDocstring = partial(_BinderSlot, _fn_placed=lambda block: '\n' + block)
+_AboveFirstStatement = partial(_BinderSlot, _fn_placed=lambda block: block + '\n')
 @dataclass(frozen=True)
 class _Span:
     start: int

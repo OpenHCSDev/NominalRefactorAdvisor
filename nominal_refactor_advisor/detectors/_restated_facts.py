@@ -41,7 +41,7 @@ from nominal_refactor_advisor.refactors.dispatch_polymorphism import DispatchToP
 from nominal_refactor_advisor.refactors.erased_decode_record import ErasedDecodeRecordFindingRecipeSynthesizer, TypeErasedDecodeRecordOperation
 from nominal_refactor_advisor.refactors.exact_key_set import DeriveExactKeySetOperation, ExactKeySetDerivationProof, _extract_set_literal_node, matching_dataclass_authorities, matching_declared_family_authorities
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin, PrimaryEvidenceActionKeysMixin, SingleEvidenceSiteFindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.foreign_absence_branch import ForeignAbsenceProbeFindingRecipeSynthesizer, PushForeignAbsenceBranchOperation
+from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.module_collapse import DeleteDeadModuleOperation
 from nominal_refactor_advisor.refactors.module_move import DissolveModuleOperation
@@ -56,6 +56,10 @@ from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.type_checker_session import SourceFiles, SourceTexts, TypeCheckerSession, TypeCheckerSources
+from nominal_refactor_advisor.refactors.foreign_absence_branch import AbsenceBranchSite, ForeignAbsenceBranchProof, _AST_MODULE_NAMES, _non_none_callee_names, find_absence_branch_site
+from nominal_refactor_advisor.refactors.optional_ast_field import OptionalAstFieldDecoderFindingRecipeSynthesizer
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry
+from nominal_refactor_advisor.refactors.type_test_dispatch import TypeTestDispatchProof
 ContextT = TypeVar('ContextT')
 SiteT = TypeVar('SiteT', bound=RestatingSite)
 LISTED_SITES = 8
@@ -510,7 +514,7 @@ def _has_optional_ast_field_decoder(qualified_name: str, field_name: str) -> boo
     mod, _, short = qualified_name.rpartition('.')
     return mod in {'ast', '_ast'} and any((short in d.classes_with(field_name) or any((b.__name__ == short for nt, owned in d.fields.items() if owned == field_name for b in nt.__mro__)) for d in OptionalAstFieldDecoder.for_field(field_name)))
 
-class ForeignAbsenceProbeDetector(ImpureFocusedCompactProjectionMixin, JoinedRestatedFactDetector[ProbeOwnerContext, ForeignAbsenceSite], ForeignAbsenceProbeFindingRecipeSynthesizer):
+class ForeignAbsenceProbeDetector(ImpureFocusedCompactProjectionMixin, JoinedRestatedFactDetector[ProbeOwnerContext, ForeignAbsenceSite], OptionalAstFieldDecoderFindingRecipeSynthesizer, PrewarmTypeCheckerMixin):
     module_projection_families = (ForeignAbsenceSiteFamily, CompactModuleClassProjectionFamily, ModuleReferenceFamily)
     compact_shared_group_context_builder = staticmethod(_probe_owner_context_from_files)
     compact_class_projection_fact = ModuleClassTypingProjection
@@ -561,6 +565,66 @@ class ForeignAbsenceProbeDetector(ImpureFocusedCompactProjectionMixin, JoinedRes
         probes = sorted({f'{s.detail[0]} {s.detail[1]}' for s in sites})
         located = '; '.join((f'{s.file_path}:{s.lineno} `{s.group}.{s.detail[0]} {s.detail[1]}`, {s.owner.describe(s.detail[0], context)}' for s in sites))
         return f'`{sites[0].group}` is probed for absence {len(sites)} time(s) in {sites[0].symbol}: {_listed(probes)}. Probes: {located}.'
+
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        if not (ast_eval := super().evaluate_recipe_for_finding(finding, context)).rejection_reason or context is None or not finding.evidence: return ast_eval
+        snapshot = context.execution_snapshot()
+        metrics = finding.metrics if isinstance(finding.metrics, ForeignAbsenceProbeMetrics) else None
+        if (owner_symbol := (None if metrics is None else metrics.owner_symbol)) is None:
+            imports_ast = any(any((isinstance(n, ast.Import) and any(a.name in _AST_MODULE_NAMES for a in n.names)) or (isinstance(n, ast.ImportFrom) and n.module in _AST_MODULE_NAMES) for n in ast.walk(snapshot.parsed_module_for_source_path(ev.file_path).module)) for ev in finding.evidence)
+            return self.stopped_evaluation(NeedsInput(f"probed receiver `{(metrics.subject_source if metrics is not None and metrics.subject_source else 'receiver')}` has no resolved scanned owner class", NeededInput.SOURCE_CHANGE)) if ast_eval.needs == (NeededInput.OPERATION,) or not imports_ast else ast_eval
+        classes = snapshot.compact_class_index.classes_by_symbol
+        if owner_symbol not in classes:
+            return ast_eval if owner_symbol.startswith(('ast.', '_ast.')) else self.stopped_evaluation(NeedsInput(f'owner `{owner_symbol}` is outside the scanned repository', NeededInput.SOURCE_CHANGE))
+        primary = finding.evidence[0]
+        target = SourceRewriteTarget(file_path=primary.file_path, qualname=primary.symbol)
+        subj_src = None if metrics is None else metrics.subject_source
+        probe_lines = metrics.probe_lines if metrics is not None and metrics.probe_lines else tuple(sorted({ev.line for ev in finding.evidence}))
+        try: _, enc, fn = TypeTestDispatchProof.locate_function(snapshot, target, test_line=probe_lines[0])
+        except ValueError as err: return self.stopped_evaluation(err)
+        src_text = snapshot.sources_by_file_path[primary.file_path]
+        nn_callees = _non_none_callee_names(snapshot, primary.file_path, enc, fn)
+        site = find_absence_branch_site(fn, src_text, probe_lines[0], subject_source=subj_src, non_none_callees=nn_callees)
+        disjoint: list[tuple[int, AbsenceBranchSite]] = []
+        if site is not None and site.covers_lines(probe_lines): disjoint.append((probe_lines[0], site))
+        else:
+            geom, covered, used_spans = SourceTextGeometry(src_text), set(), []
+            for ln in probe_lines:
+                if ln in covered: continue
+                if (cand := find_absence_branch_site(fn, src_text, ln, subject_source=subj_src, non_none_callees=nn_callees)) is None:
+                    return self.stopped_evaluation(NeedsInput(f'absence probe at {primary.file_path}:{ln} is not a pushable branch shape', NeededInput.SOURCE_CHANGE))
+                try: cs, ce = cand.replaced_offsets(geom)
+                except ValueError as err: return self.stopped_evaluation(err)
+                if any(not (ce <= s or cs >= e) for s, e in used_spans):
+                    return self.stopped_evaluation(NeedsInput(f'absence probe at {primary.file_path}:{ln} overlaps another branch in `{primary.symbol}`', NeededInput.SOURCE_CHANGE))
+                used_spans.append((cs, ce)); disjoint.append((ln, cand))
+                covered.update(pl for pl in probe_lines if cand.covers_lines((pl,)))
+        pick, owner_target = finding.metrics.picked_base, source_rewrite_target(classes[owner_symbol])
+        is_dunder = fn.name.startswith('__') and fn.name.endswith('__')
+        planned: list[tuple[int, str, str | None, ForeignAbsenceBranchProof]] = []
+        new_cnt = 0
+        for sln, sitem in disjoint:
+            try: pp = ForeignAbsenceBranchProof.proved(snapshot, target, sln, owner_target, '__nra_probe_absence_method', None, subject_source=subj_src)
+            except ValueError as err: return self.stopped_evaluation(err)
+            if len(pp.matching_existing_methods) == 1: cname, cdoc = pp.matching_existing_methods[0], None
+            elif (mp := next((pn for _, pn, _, pr in planned if pr.is_async == pp.is_async and tuple(a.param_name for a in pr.captured_args) == tuple(a.param_name for a in pp.captured_args) and tuple(ast.dump(s) for s in pr.method_body) == tuple(ast.dump(s) for s in pp.method_body)), None)) is not None:
+                cname, cdoc = mp, None
+            elif pick is not None:
+                new_cnt += 1
+                if new_cnt > 1: return self.stopped_evaluation(NeedsInput(f'`{primary.symbol}` has {len(disjoint)} distinct absence branches; supply distinct domain method names instead of numbering `{pick.name}`', NeededInput.OWNER_PICK))
+                cname, cdoc = pick.name, pick.judgement
+            elif len(disjoint) == 1 and sitem.is_whole_function and not is_dunder: cname, cdoc = fn.name, ast.get_docstring(fn)
+            else:
+                return self.stopped_evaluation(NeedsInput(f'embedded absence probe in `{primary.symbol}` ({len(disjoint)} branch(es)) can push onto `{pp.owner.qualname}`; supply `owner` `{primary.symbol}` with a method name and one-line judgement in `--codemod-owner-picks`', NeededInput.OWNER_PICK))
+            try: ps = ForeignAbsenceBranchProof.proved(snapshot, target, sln, owner_target, cname, cdoc, subject_source=subj_src)
+            except ValueError as err: return self.stopped_evaluation(err)
+            planned.append((sln, cname, cdoc, ps))
+        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{PushForeignAbsenceBranchOperation.operation_key_value}', reason=planned[0][3].rationale())
+        try:
+            for sln, cname, cdoc, ps in planned:
+                recipe = recipe.with_proved_operation(PushForeignAbsenceBranchOperation(target=target, test_line=sln, owner=SourceRewriteTarget(file_path=ps.owner.file_path, qualname=ps.owner.qualname), method_name=cname, docstring=cdoc, subject_source=subj_src), context)
+        except ValueError as err: return self.stopped_evaluation(err)
+        return self.executable_evaluation(recipe)
 
 class LegacyPathMarkerDetector(JoinedRestatedFactDetector[ReferenceIndex, RestatingSite], PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
     module_projection_families = (LegacyMarkerSiteFamily, ModuleReferenceFamily)

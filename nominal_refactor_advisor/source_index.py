@@ -455,6 +455,4 @@ class SourceIndexBuildAuthority:
 
 def _source_index_build_authority(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildAuthority: return SourceIndexBuildAuthority(modules=tuple(modules), findings=tuple(findings))
 
-def build_source_index(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndex: return _source_index_build_authority(modules, findings).build()
-
 def build_lazy_source_index_artifacts(modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]) -> SourceIndexBuildArtifacts: return _source_index_build_authority(modules, findings).build_lazy_artifacts()

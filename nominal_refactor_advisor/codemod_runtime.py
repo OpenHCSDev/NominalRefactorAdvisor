@@ -79,6 +79,7 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.runtime_dependency_sources import distribution_name
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from functools import partial
 
 _REQ_NAME_RE = re.compile('^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
 _MAX_SIBLING_PARENT_ENTRIES = 64
@@ -1844,10 +1845,16 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
     required_executable_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
     recipe_id = AliasProperty[str]('executable_recipe.recipe_id')
     recipe = AliasProperty[RefactorRecipe]('executable_recipe')
+    _state: tuple[object, ...] = ()
+    planning_horizon: object = ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.NONE)
+    _fn_gated_by_authority_claim: object = None
+    _fn_gated_by_effective_claims: object = None
     @property
     def candidate_recipes(self) -> tuple[RefactorRecipe, ...]: return (self.executable_recipe,)
     def gated_by_action_keys(self, action_keys: tuple[FindingRecipeActionKey, ...]) -> FindingRecipeEvaluation: return MissingActionKeysRecipeEvaluation(executable_recipe=self.executable_recipe, evaluation_declaration_type=self.evaluation_declaration_type) if not action_keys else self
-    def gated_by_authority_claim(self, context: CodemodSelectorContext | None, finding: RefactorFinding) -> FindingRecipeEvaluation: return self.gated_by_recipe_preflight(context)
+    def gated_by_authority_claim(self, context: CodemodSelectorContext | None, finding: RefactorFinding) -> FindingRecipeEvaluation:
+        if self._fn_gated_by_authority_claim is not None: return self._fn_gated_by_authority_claim(self, context, finding)
+        return self.gated_by_recipe_preflight(context)
     def _rejected_by_edit_conflict(self, error: PhysicalSourceEditConflictError | PlannedRewriteConflictError) -> RejectedRecipeProposalEvaluation:
         return self.rejected_by_preflight(CodemodPlanPreflightReport((CodemodOperationPreflightReport(operation=self.executable_recipe.operations[0].operation_key() if self.executable_recipe.operations else self.executable_recipe.recipe_id, status=CodemodPreflightStatus.FAILED, message=f'Recipe emits conflicting source edits: {error}', detail=RecipeEditConflictPreflightDetail(recipe_id=self.executable_recipe.recipe_id, conflict_reason=str(error)), needs=(NeededInput.OPERATION,)),)))
     def gated_by_recipe_preflight(self, context: CodemodSelectorContext | None) -> FindingRecipeEvaluation:
@@ -1873,9 +1880,8 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
         except (CodemodLexicalScopeError, SyntaxError) as error:
             return self.rejected_by_preflight(CodemodPlanPreflightReport((CodemodOperationPreflightReport(operation=self.executable_recipe.operations[0].operation_key() if self.executable_recipe.operations else self.executable_recipe.recipe_id, status=CodemodPreflightStatus.FAILED, message=f'Recipe failed post-edit lexical-scope proof: {error}', detail=RecipeEditConflictPreflightDetail(recipe_id=self.executable_recipe.recipe_id, conflict_reason=str(error)), needs=(NeededInput.OPERATION,)),)))
         return self if has_effective_rewrites else IneffectiveRecipeEvaluation(executable_recipe=self.executable_recipe, evaluation_declaration_type=self.evaluation_declaration_type)
-@dataclass(frozen=True, kw_only=True)
-class CurrentSnapshotBatchCandidateEvaluation(ExecutableRecipeEvaluation):
-    planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.CURRENT_SNAPSHOT)
+    def gated_by_effective_claims(self, context): return self._fn_gated_by_effective_claims(self, context) if self._fn_gated_by_effective_claims is not None else super().gated_by_effective_claims(context)
+CurrentSnapshotBatchCandidateEvaluation = partial(ExecutableRecipeEvaluation, planning_horizon=ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.CURRENT_SNAPSHOT))
 @dataclass(frozen=True, kw_only=True)
 class NonPlanningExecutableRecipeEvaluation(ExecutableRecipeEvaluation):
     @property
@@ -2401,7 +2407,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
     def unproved_evaluation(self, index: int, reason: str) -> UnprovedRecipePlanEvaluation: return UnprovedRecipePlanEvaluation(executable_recipe=(evaluation := self.candidates[index].record.evaluation).required_recipe, evaluation_declaration_type=evaluation.required_executable_declaration_type, reason=reason)
     def conflicting_branch_evaluation(self, index: int, evidence: CurrentSnapshotRecipeConflictEvidence) -> ConflictingTrajectoryBranchEvaluation:
         return ConflictingTrajectoryBranchEvaluation(executable_recipe=(evaluation := self.candidates[index].record.evaluation).required_recipe, evaluation_declaration_type=evaluation.required_executable_declaration_type, evidence=evidence)
-    def current_snapshot_batch_candidate_evaluation(self, index: int) -> CurrentSnapshotBatchCandidateEvaluation: return CurrentSnapshotBatchCandidateEvaluation(executable_recipe=(evaluation := self.candidates[index].record.evaluation).required_recipe, evaluation_declaration_type=evaluation.required_executable_declaration_type)
+    def current_snapshot_batch_candidate_evaluation(self, index: int) -> ExecutableRecipeEvaluation: return CurrentSnapshotBatchCandidateEvaluation(executable_recipe=(evaluation := self.candidates[index].record.evaluation).required_recipe, evaluation_declaration_type=evaluation.required_executable_declaration_type)
     def conflict_evidence(self, component: tuple[int, ...], assessments: tuple[FindingRecipeCandidatePairAssessment, ...]) -> CurrentSnapshotRecipeConflictEvidence:
         return CurrentSnapshotRecipeConflictEvidence(component_candidate_indices=component, component_finding_ids=tuple((self.candidates[index].finding_id for index in component)), candidate_assessments=tuple((self.candidate_simulations[index].assessment for index in component)), pair_assessments=assessments)
 @ScanCache.scope()

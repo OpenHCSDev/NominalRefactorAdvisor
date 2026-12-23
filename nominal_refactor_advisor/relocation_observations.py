@@ -24,6 +24,9 @@ from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationM
 from nominal_refactor_advisor.probe_owner import ProbeOwner, ProbeOwnerResolver, UnresolvedProbeOwner
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes, name_id
+class _DualMethod:
+    def __init__(self, fn): self._fn = fn
+    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
 
 _name_id_or_none = name_id
 
@@ -118,30 +121,26 @@ class ChurchFamilySummary:
     parametric_returns: set[str] = field(default_factory=set)
     def is_church_encoded(self): return self.callback_invocations > 0 and len(self.behaviors) >= 2 or len(self.parametric_returns) >= 2
 
+@dataclass(frozen=True, kw_only=True)
 class ChurchDispatchRole(ABC, metaclass=AutoRegisterMeta):
     __registry_key__ = 'tag'
-    tag: ClassVar[str]
-    @classmethod
-    @abstractmethod
-    def describe(cls, class_name: str, parameter: str) -> str: raise NotImplementedError
-    @classmethod
-    @abstractmethod
-    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None: raise NotImplementedError
+    tag: str
+    _fn_describe: object = None
+    _fn_record_in: object = None
+    @_DualMethod
+    def describe(cls, class_name: str, parameter: str) -> str:
+        if isinstance(cls, ChurchDispatchRole) and cls._fn_describe is not None: return cls._fn_describe(class_name, parameter)
+        raise NotImplementedError
+    @_DualMethod
+    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
+        if isinstance(cls, ChurchDispatchRole) and cls._fn_record_in is not None: return cls._fn_record_in(cls, summary, parameter)
+        raise NotImplementedError
+    def __call__(self): return self
+    register_instance = classmethod(lambda cls, m: (ChurchDispatchRole.__registry__.__setitem__(m.tag, m), m)[1])
 
-class NoOpChurchRole(ChurchDispatchRole):
-    tag = 'noop'
-    @classmethod
-    def describe(cls, cn, p): return f'{cn} is a no-op'
-    @classmethod
-    def record_in(cls, s, p): return (s.behaviors.add((cls.tag, '')), None)[1]
-
-class CallParamChurchRole(ChurchDispatchRole):
-    tag = 'call_param'
-    @classmethod
-    def describe(cls, class_name: str, parameter: str) -> str: return f'{class_name} calls `{parameter}`'
-    @classmethod
-    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None: summary.behaviors.add((cls.tag, parameter)); summary.callback_invocations += 1
-
+NoOpChurchRole = ChurchDispatchRole.register_instance(ChurchDispatchRole(tag='noop', _fn_describe=lambda cn, p: f'{cn} is a no-op', _fn_record_in=lambda cls, s, p: (s.behaviors.add((cls.tag, '')), None)[1]))
+def _callparamchurchrole_record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None: summary.behaviors.add((cls.tag, parameter)); summary.callback_invocations += 1
+CallParamChurchRole = ChurchDispatchRole.register_instance(ChurchDispatchRole(tag='call_param', _fn_describe=lambda class_name, parameter: f'{class_name} calls `{parameter}`', _fn_record_in=_callparamchurchrole_record_in))
 class ReturnParamChurchRole(ChurchDispatchRole):
     @classmethod
     def describe(cls, cn, p): return f'{cn} returns `{p}`'

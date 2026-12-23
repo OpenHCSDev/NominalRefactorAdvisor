@@ -13,6 +13,7 @@ from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from typing import Any, ClassVar, cast
+from dataclasses import KW_ONLY
 
 class LiteralKind(AttributedStrEnum):
     literal_type: type[str] | type[int]
@@ -167,8 +168,15 @@ class RestatingSite(LinenoSymbolObservationMixin):
     symbol: str
     group: str
     detail: tuple[str, ...]
+    _: KW_ONLY
+    _variant: str = ''
+    _state: tuple[object, ...] = ()
+    _fn_targets_enclosing_class: object = None
     @property
     def location(self): return SourceLocation(self.file_path, self.lineno, self.symbol)
+    def targets_enclosing_class(self):
+        if self._fn_targets_enclosing_class is not None: return self._fn_targets_enclosing_class(self)
+        raise AttributeError('targets_enclosing_class')
 class DetailNamedSite:
     detail: tuple[str, ...]
     @property

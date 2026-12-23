@@ -15,11 +15,8 @@ from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.family_joins import attach_mro_companion_joins
 from nominal_refactor_advisor.query_verbs.structure import ClassQueryEvidence
 from nominal_refactor_advisor.semantic_match import as_ast
-@dataclass(frozen=True)
-class ExternalAncestorMember(TextReportRow):
-    symbol: str
-    signature: str
-    def lines(self): return [f'    {self.symbol} ({self.location})', f'      {self.signature}']
+def _externalancestormember_lines(self): return [f'    {self._state[0]} ({self.location})', f'      {self._state[1]}']
+def ExternalAncestorMember(location, symbol: str, signature: str) -> TextReportRow: return TextReportRow(location=location, _state=(symbol, signature), _fn_lines=_externalancestormember_lines)
 _FIELD_MEMBER_KINDS = frozenset({'field', 'attr', 'slot', 'property', 'classvar'})
 @dataclass(frozen=True)
 class FieldCollisionOwner(QueryReportRow):
@@ -55,11 +52,8 @@ class ExplicitGenericParamBinding(GenericParamBindingRow):
 @dataclass(frozen=True)
 class DefaultedGenericParamBinding(GenericParamBindingRow):
     def _detail_text(self): return f'defaulted from {self.location}'
-@dataclass(frozen=True)
-class MroGenericBaseBindings(TextReportRow):
-    base: str
-    bindings: tuple[GenericParamBindingRow, ...]
-    def lines(self): return [f'    {self.base} ({self.location}):', *(row.render_line() for row in self.bindings)]
+def _mrogenericbasebindings_lines(self): return [f'    {self._state[0]} ({self.location}):', *(row.render_line() for row in self._state[1])]
+def MroGenericBaseBindings(location, base: str, bindings: tuple[GenericParamBindingRow, ...]) -> TextReportRow: return TextReportRow(location=location, _state=(base, bindings), _fn_lines=_mrogenericbasebindings_lines)
 
 @dataclass(frozen=True)
 class _DeclaredTypeParam:
@@ -152,7 +146,7 @@ def _supplied_base_args(cls_def: ast.ClassDef, cls_rec: QueryClassRecord, base_r
         return (_subscript_args_extractor(sub_base), sub_base.lineno) if sub_base is not None else ((), base_expr.lineno)
     return (None, cls_def.lineno)
 
-def _resolve_mro_generic_bindings(index: RepositoryQueryIndex, target: QueryClassRecord, mro: tuple[str, ...]) -> tuple[MroGenericBaseBindings, ...]:
+def _resolve_mro_generic_bindings(index: RepositoryQueryIndex, target: QueryClassRecord, mro: tuple[str, ...]) -> tuple[TextReportRow, ...]:
     class_defs: dict[str, tuple[ast.Module, ast.ClassDef, str]] = {}
     for anc_fqn in mro:
         if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
@@ -163,7 +157,7 @@ def _resolve_mro_generic_bindings(index: RepositoryQueryIndex, target: QueryClas
     if target.fqn in class_defs:
         t_tree, t_def, t_file = class_defs[target.fqn]
         env_by_class[target.fqn] = {tp.name: (tp.name, f'{t_file}:{tp.line}') for tp in _declared_type_params(t_tree, t_def, t_file)}
-    results: list[MroGenericBaseBindings] = []
+    results: list[TextReportRow] = []
     seen_bases: set[str] = set()
     for sub_fqn in mro:
         if (sub_rec := index.classes_by_fqn.get(sub_fqn)) is None or (sub_entry := class_defs.get(sub_fqn)) is None: continue
@@ -331,7 +325,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 lines.append(f"    {name} -> {winner_short} ({winner_file}:{winner_member[2]}){(' [abstract]' if winner_member[4] else '')}{chain}")
                 lines.append(f'      {winner_member[3]}')
                 lines.extend((f"      overridden: {member[3]} <- {owner_fqn.rsplit('.', 1)[-1]} ({owner_file}:{member[2]})" for owner_fqn, member, owner_file in entries[1:]))
-        external_members: list[ExternalAncestorMember] = []
+        external_members: list[TextReportRow] = []
         for name in selected_names:
             if (answer := index.resolve_external_mro_member(target, name)) is None: continue
             owner, member, source = answer

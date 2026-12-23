@@ -4,9 +4,11 @@ import argparse
 import json
 from pathlib import Path
 from nominal_refactor_advisor.json_reports import json_report_object
-from nominal_refactor_advisor.audit.census import Census, CensusRun, DensityTable, Undeclared
+from nominal_refactor_advisor.audit.census import Census, CensusRun, Undeclared
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.audit.measures import NodeCount, Tally
+from typing import ClassVar
+from nominal_refactor_advisor.audit.measures import Headline
 
 def count_table_render(label: str, tally: Tally) -> str: return '\n'.join([f'change in counts ({label}): read these first when code was deleted as well as added', *[f'  {m.family_name:<24}{tally[m]:>+8}' for m in NodeCount.members()], f"  {'code lines':<24}{tally.code_lines:>+8}"])
 
@@ -33,18 +35,33 @@ def main() -> int:
     if args.base:
         c = changes(args.base)
         label = f'{args.base}..{args.rev}'
-        rendered = '\n\n'.join(p for p in (f'changed between {label} (touched files, after minus before)', count_table_render(label, c.tally), DensityTable((('added', c.tally),)).render(), c.render_coverage(), c.render_top(args.top)) if p)
+        rendered = '\n\n'.join(p for p in (f'changed between {label} (touched files, after minus before)', count_table_render(label, c.tally), density_table_render((('added', c.tally),)), c.render_coverage(), c.render_top(args.top)) if p)
         payload: object = {'base': args.base, 'rev': args.rev, 'change': json_report_object(c)}
     elif args.upstream:
         mb = census_run.repo.merge_base(args.rev, args.upstream)
         up, fk = snap(mb), changes(mb)
-        rendered = '\n\n'.join(p for p in (f'upstream measured at merge-base {mb[:10]}; fork = everything changed since', DensityTable((('upstream', up.tally), ('fork adds', fk.tally))).render(), up.render_coverage(), fk.render_coverage(), fk.render_top(args.top)) if p)
+        rendered = '\n\n'.join(p for p in (f'upstream measured at merge-base {mb[:10]}; fork = everything changed since', density_table_render((('upstream', up.tally), ('fork adds', fk.tally))), up.render_coverage(), fk.render_coverage(), fk.render_top(args.top)) if p)
         payload = {'merge_base': mb, 'upstream': json_report_object(up), 'fork': json_report_object(fk)}
     else:
         c = snap(args.rev)
-        rendered = '\n\n'.join(p for p in (f'snapshot at {args.rev}', DensityTable((('snapshot', c.tally),)).render(), c.render_coverage(), c.render_top(args.top)) if p)
+        rendered = '\n\n'.join(p for p in (f'snapshot at {args.rev}', density_table_render((('snapshot', c.tally),)), c.render_coverage(), c.render_top(args.top)) if p)
         payload = {'snapshot': json_report_object(c)}
     print(rendered)
     if args.json: args.json.write_text(json.dumps(payload, indent=1))
     return 0
+
+
+minimum_lines: int = 500
+
+
+def density_table_render(columns: tuple[tuple[str, Tally], ...]) -> str:
+    if any((tally.code_lines < minimum_lines for _, tally in columns)): return f'(densities omitted: under {minimum_lines} net code lines, a ratio of changes to net lines is meaningless)'
+    header = 'per 1,000 code lines'.ljust(24) + ''.join((name.rjust(14) for name, _ in columns))
+    rows = [measure.family_name.ljust(24) + ''.join((f'{tally.density(measure):14.2f}' for _, tally in columns)) for measure in NodeCount.members()]
+    headline = ' + '.join((m.family_name for m in Headline.members()))
+    rows.append('HEADLINE'.ljust(24) + ''.join((f'{tally.headline():14.1f}' for _, tally in columns)) + f'   ({headline})')
+    rows.append('code lines'.ljust(24) + ''.join((f'{tally.code_lines:14}' for _, tally in columns)))
+    return '\n'.join([header, *rows])
+
+
 if __name__ == '__main__': raise SystemExit(main())

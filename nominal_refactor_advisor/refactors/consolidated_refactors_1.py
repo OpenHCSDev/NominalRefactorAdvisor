@@ -573,19 +573,3 @@ class DeclareSubsetFamilyBaseOperation(SourceDerivedAuthorityProjectionOperation
     docstring: str
     def source_edits_from_snapshot(self, snapshot): return (move := self.required_move(snapshot)).source_edits(self.rationale_text(f'Declare `{self.base_name}` for the members `{SingleAssignmentAndValueNameProjection(move.statement).required_name}` names.'))
     def required_move(self, context): return SubsetFamilyBase.from_context(context, self.target, self.projection_target, self.base_name, self.docstring)
-class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBuilder):
-    @classmethod
-    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None: return None if cls._base_pick_for(finding) is None else cls._from_context(finding, context)
-    @cached_property
-    def base_operation(self) -> DeclareSubsetFamilyBaseOperation | None:
-        pick = self.base_pick
-        return None if self.targets is None or pick is None else DeclareSubsetFamilyBaseOperation(target=SourceRewriteTarget(target_id=self.targets.authority.target_id), projection_target=SourceRewriteTarget(target_id=self.projection_target_id), base_name=pick.name, docstring=pick.judgement)
-    @cached_property
-    def refusal(self) -> ValueError | None:
-        if (operation := self.base_operation) is None: return ValueError('semantic mirror finding does not resolve one class authority and one projection module')
-        try: operation.required_move(self)
-        except ValueError as error: return error
-        return None
-    def recipe(self) -> RefactorRecipe | None:
-        return None if (operation := self.base_operation) is None or self.targets is None or self.refusal is not None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-declare-subset-family-base', reason="Declare the roster's members as a base of their own.").with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_operation(operation)
-    def rejection_reason(self) -> str: return 'subset family base is available' if self.refusal is None else str(self.refusal)

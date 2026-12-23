@@ -1023,13 +1023,8 @@ class LatentRosterObservation:
         coverage_ratio = len(roster_members) / len(authority_members)
         return LatentRosterMatch(coverage_ratio, (), None) if not missing_names else None if self.projection_policy_hint is None else LatentRosterMatch(coverage_ratio, missing_names, self.projection_policy_hint)
 
-@dataclass(frozen=True)
-class LatentRosterValue(StatementValueQuestion[tuple[LatentRosterObservation, ...]]):
-    parsed_module: ParsedModule
-    statement: ast.stmt
-    roster_name: str
-    def supplied(self, value): return LatentRosterObservation.from_value(self.parsed_module, self.statement, roster_name=self.roster_name, value=value.value)
-    def bare(self, value): return ()
+def _latentrostervalue_supplied(self, value): return LatentRosterObservation.from_value(self._state[0], self._state[1], roster_name=self._state[2], value=value.value)
+def LatentRosterValue(parsed_module: ParsedModule, statement: ast.stmt, roster_name: str) -> StatementValueQuestion[tuple[LatentRosterObservation, ...]]: return StatementValueQuestion[tuple[LatentRosterObservation, ...]](_state=(parsed_module, statement, roster_name), _fn_supplied=_latentrostervalue_supplied, _fn_bare=lambda self, value: ())
 RegistryLookupStyle = StrEnum('RegistryLookupStyle', {'TRY_EXCEPT': 'try_except', 'MEMBERSHIP_GUARD': 'membership_guard'}, module=__name__)
 @dataclass(frozen=True)
 class ClsRegistryMembership:
@@ -2547,26 +2542,18 @@ def _dataclass_field_role(module_binding_snapshot: ModuleNominalBindingSnapshot,
     annotation_is_resolved_plain_field = annotation_root is None and _dataclass_plain_annotation_is_resolved(module_binding_snapshot, class_aliases, statement.annotation, preceding_class_bound_names, type_parameter_names=type_parameter_names, type_checking_import_aliases=type_checking_import_aliases) or qualified_annotation is not None or type_checking_target is not None or (isinstance(annotation_root, ast.Name) and annotation_root.id not in class_aliases and (annotation_root.id not in preceding_class_bound_names) and (annotation_root.id in type_parameter_names)) or (isinstance(annotation_root, ast.Name) and module_binding_snapshot.resolves_unshadowed_builtin(annotation_root.id, preceding_class_bound_names=preceding_class_bound_names)) or (annotation_root is not None and (root_name := nominal_reference_root_name(annotation_root)) is not None and (root_name not in class_aliases) and module_binding_snapshot.reads_as_absent(statement.annotation, root_name, preceding_class_bound_names=preceding_class_bound_names))
     return CompactDataclassFieldRole.UNRESOLVED if not annotation_is_resolved_plain_field else StatementValue.of(statement).answer(DataclassFieldDefaultRole(module_binding_snapshot, class_aliases, preceding_class_bound_names, module_name, module_literal_constants))
 
-@dataclass(frozen=True)
-class DataclassFieldDefaultRole(StatementValueQuestion[CompactDataclassFieldRole]):
-    module_binding_snapshot: ModuleNominalBindingSnapshot
-    class_aliases: dict[str, str]
-    preceding_class_bound_names: frozenset[str]
-    module_name: str = ''
-    module_literal_constants: frozenset[str] = frozenset()
-    def bare(self, value: NoStatementValue) -> CompactDataclassFieldRole: return CompactDataclassFieldRole.STORED_INIT
-    def supplied(self, supplied: SuppliedValue) -> CompactDataclassFieldRole:
-        if _is_literal_default((value := supplied.value)) or isinstance(value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda)) or _is_constant_expr_default(value, self.module_literal_constants, self.class_aliases, self.preceding_class_bound_names) or (isinstance(value, ast.Name) and self.module_binding_snapshot.resolves_unshadowed_builtin(value.id, preceding_class_bound_names=self.preceding_class_bound_names) and (value.id in vars(builtins))):
-            return CompactDataclassFieldRole.STORED_INIT
-        if isinstance(value, ast.Name | ast.Attribute):
-            return CompactDataclassFieldRole.UNRESOLVED if _class_scope_qualified_reference_or_local_name(self.module_binding_snapshot, self.class_aliases, value, self.preceding_class_bound_names, self.module_name) is None else CompactDataclassFieldRole.DECLARED_BY_CALL
-        if not isinstance(value, ast.Call):
-            return CompactDataclassFieldRole.UNRESOLVED if (refs := _constant_expr_references(value, self.module_binding_snapshot, self.class_aliases, self.preceding_class_bound_names, self.module_name)) is None else CompactDataclassFieldRole.STORED_INIT if not refs else CompactDataclassFieldRole.DECLARED_BY_CALL
-        if isinstance(value.func, ast.Name) and self.module_binding_snapshot.resolves_unshadowed_builtin(value.func.id, preceding_class_bound_names=self.preceding_class_bound_names) and isinstance(vars(builtins)[value.func.id], type) or ((qualified_default_factory := _class_scope_qualified_import_name(self.module_binding_snapshot, self.class_aliases, value.func, self.preceding_class_bound_names)) is not None and qualified_default_factory.startswith('math.')):
-            return CompactDataclassFieldRole.STORED_INIT
-        default_factory_declaration = DataclassRuntimeDeclaration.for_qualified_name(qualified_default_factory)
-        return CompactDataclassFieldRole.DECLARED_BY_CALL if qualified_default_factory is not None and default_factory_declaration is None else CompactDataclassFieldRole.UNRESOLVED if (default_factory_declaration is None or not default_factory_declaration.is_field_factory) or (value.args or CallKeywords.of(value.keywords).splats) or len((init_values := tuple((keyword.value for keyword in value.keywords if keyword.arg == 'init')))) > 1 else CompactDataclassFieldRole.STORED_INIT if not init_values else CompactDataclassFieldRole.UNRESOLVED if not isinstance((init_value := init_values[0]), ast.Constant) or not isinstance(init_value.value, bool) else CompactDataclassFieldRole.STORED_INIT if init_value.value else CompactDataclassFieldRole.STORED_NON_INIT
-
+def _dataclassfielddefaultrole_supplied(self, supplied: SuppliedValue) -> CompactDataclassFieldRole:
+    if _is_literal_default((value := supplied.value)) or isinstance(value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda)) or _is_constant_expr_default(value, self._state[4], self._state[1], self._state[2]) or (isinstance(value, ast.Name) and self._state[0].resolves_unshadowed_builtin(value.id, preceding_class_bound_names=self._state[2]) and (value.id in vars(builtins))):
+        return CompactDataclassFieldRole.STORED_INIT
+    if isinstance(value, ast.Name | ast.Attribute):
+        return CompactDataclassFieldRole.UNRESOLVED if _class_scope_qualified_reference_or_local_name(self._state[0], self._state[1], value, self._state[2], self._state[3]) is None else CompactDataclassFieldRole.DECLARED_BY_CALL
+    if not isinstance(value, ast.Call):
+        return CompactDataclassFieldRole.UNRESOLVED if (refs := _constant_expr_references(value, self._state[0], self._state[1], self._state[2], self._state[3])) is None else CompactDataclassFieldRole.STORED_INIT if not refs else CompactDataclassFieldRole.DECLARED_BY_CALL
+    if isinstance(value.func, ast.Name) and self._state[0].resolves_unshadowed_builtin(value.func.id, preceding_class_bound_names=self._state[2]) and isinstance(vars(builtins)[value.func.id], type) or ((qualified_default_factory := _class_scope_qualified_import_name(self._state[0], self._state[1], value.func, self._state[2])) is not None and qualified_default_factory.startswith('math.')):
+        return CompactDataclassFieldRole.STORED_INIT
+    default_factory_declaration = DataclassRuntimeDeclaration.for_qualified_name(qualified_default_factory)
+    return CompactDataclassFieldRole.DECLARED_BY_CALL if qualified_default_factory is not None and default_factory_declaration is None else CompactDataclassFieldRole.UNRESOLVED if (default_factory_declaration is None or not default_factory_declaration.is_field_factory) or (value.args or CallKeywords.of(value.keywords).splats) or len((init_values := tuple((keyword.value for keyword in value.keywords if keyword.arg == 'init')))) > 1 else CompactDataclassFieldRole.STORED_INIT if not init_values else CompactDataclassFieldRole.UNRESOLVED if not isinstance((init_value := init_values[0]), ast.Constant) or not isinstance(init_value.value, bool) else CompactDataclassFieldRole.STORED_INIT if init_value.value else CompactDataclassFieldRole.STORED_NON_INIT
+def DataclassFieldDefaultRole(module_binding_snapshot: ModuleNominalBindingSnapshot, class_aliases: dict[str, str], preceding_class_bound_names: frozenset[str], module_name: str = '', module_literal_constants: frozenset[str] = frozenset()) -> StatementValueQuestion[CompactDataclassFieldRole]: return StatementValueQuestion[CompactDataclassFieldRole](_state=(module_binding_snapshot, class_aliases, preceding_class_bound_names, module_name, module_literal_constants), _fn_supplied=_dataclassfielddefaultrole_supplied, _fn_bare=lambda self, value: CompactDataclassFieldRole.STORED_INIT)
 def _native_qualified_name(value: object) -> str:
     module = sys.modules[type(value).__module__]
     return next((f'{module.__name__}.{name}' for name, attribute in vars(module).items() if attribute is value))

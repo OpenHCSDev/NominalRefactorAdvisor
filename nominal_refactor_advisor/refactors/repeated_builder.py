@@ -604,19 +604,20 @@ class _SiblingReceiptSlotPlan:
         pieces.append(reindented_body)
         return ''.join(pieces)
 
+@dataclass(frozen=True, kw_only=True)
 class DeclaringReceiptHookTarget(ABC):
-    @abstractmethod
-    def render(self, slot_plan: _SiblingReceiptSlotPlan, template_method: FunctionNode, template_lines: Sequence[str], hook_name: str, method_kind: MethodKind, indent: str) -> str: raise NotImplementedError
-    def obsolete_declaring_decorators(self, declaring_method: FunctionNode) -> tuple[ast.expr, ...]: return ()
-@dataclass(frozen=True)
-class DeclaredReceiptHookTarget(DeclaringReceiptHookTarget):
-    hook_declaration: HookDeclaration
-    def render(self, slot_plan, template_method, template_lines, hook_name, method_kind, indent): return self.hook_declaration.render(template_method, hook_name, indent, method_kind, template_lines, preserve_return_annotation=False)
-    def obsolete_declaring_decorators(self, declaring_method): return self.hook_declaration.obsolete_declaring_decorators(declaring_method)
-@dataclass(frozen=True)
-class ConcreteReceiptHookTarget(DeclaringReceiptHookTarget):
-    declaring_sibling: _SiblingReceiptMethod
-    def render(self, slot_plan, template_method, template_lines, hook_name, method_kind, indent): return slot_plan.render_hook_method(self.declaring_sibling, hook_name, method_kind, indent)
+    def render(self, slot_plan: _SiblingReceiptSlotPlan, template_method: FunctionNode, template_lines: Sequence[str], hook_name: str, method_kind: MethodKind, indent: str) -> str: return self._fn_render(self, slot_plan, template_method, template_lines, hook_name, method_kind, indent)
+    _state: tuple[object, ...] = ()
+    _fn_render: object = None
+    _fn_obsolete_declaring_decorators: object = None
+    def obsolete_declaring_decorators(self, declaring_method: FunctionNode) -> tuple[ast.expr, ...]:
+        if self._fn_obsolete_declaring_decorators is not None: return self._fn_obsolete_declaring_decorators(self, declaring_method)
+        return ()
+def _declaredreceipthooktarget_render(self, slot_plan, template_method, template_lines, hook_name, method_kind, indent): return self._state[0].render(template_method, hook_name, indent, method_kind, template_lines, preserve_return_annotation=False)
+def _declaredreceipthooktarget_obsolete_declaring_decorators(self, declaring_method): return self._state[0].obsolete_declaring_decorators(declaring_method)
+def DeclaredReceiptHookTarget(hook_declaration: HookDeclaration) -> DeclaringReceiptHookTarget: return DeclaringReceiptHookTarget(_state=(hook_declaration,), _fn_render=_declaredreceipthooktarget_render, _fn_obsolete_declaring_decorators=_declaredreceipthooktarget_obsolete_declaring_decorators)
+def _concretereceipthooktarget_render(self, slot_plan, template_method, template_lines, hook_name, method_kind, indent): return slot_plan.render_hook_method(self._state[0], hook_name, method_kind, indent)
+def ConcreteReceiptHookTarget(declaring_sibling: _SiblingReceiptMethod) -> DeclaringReceiptHookTarget: return DeclaringReceiptHookTarget(_state=(declaring_sibling,), _fn_render=_concretereceipthooktarget_render)
 
 class DeclaringReceiptPlacement(ABC):
     @property

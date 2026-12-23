@@ -14,6 +14,7 @@ from functools import cache
 from pathlib import Path
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
+from functools import partial
 TABLE = '[tool.nominal-refactor-advisor.family-root]'
 BLACK_DEFAULT_LINE_LENGTH = 88
 
@@ -35,15 +36,14 @@ def _enclosing_repo_root_for_parent(parent: Path) -> Path | None:
 @ScanCache.cached
 def _pyproject_table(pyproject: Path) -> dict[str, object]: return tomllib.loads(pyproject.read_text())
 
+@dataclass(frozen=True, kw_only=True)
 class ValueCarrier(ABC):
-    @abstractmethod
-    def member(self, attribute, class_name, value, source): return None
-class AssignedValue(ValueCarrier):
-    def member(self, attribute, class_name, value, source): return ([], [f'{attribute} = {source}'])
-@dataclass(frozen=True)
-class DerivedValue(ValueCarrier):
-    derived: Callable[[str], object]
-    def member(self, attribute, class_name, value, source): return ([], []) if self.derived(class_name) == value else ([f'{attribute}={source}'], [])
+    def member(self, attribute, class_name, value, source): return self._fn_member(self, attribute, class_name, value, source)
+    _state: tuple[object, ...] = ()
+    _fn_member: object = None
+AssignedValue = partial(ValueCarrier, _fn_member=lambda self, attribute, class_name, value, source: ([], [f'{attribute} = {source}']))
+def _derivedvalue_member(self, attribute, class_name, value, source): return ([], []) if self._state[0](class_name) == value else ([f'{attribute}={source}'], [])
+def DerivedValue(derived: Callable[[str], object]) -> ValueCarrier: return ValueCarrier(_state=(derived,), _fn_member=_derivedvalue_member)
 
 @dataclass(frozen=True)
 class ForbiddenImportEdge:

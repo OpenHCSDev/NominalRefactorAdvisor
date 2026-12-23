@@ -39,15 +39,3 @@ class Census(JsonReport):
         measures = report.table.measures
         return JsonObject({'tally': report.tally.as_record(measures), 'files': {o.path: o.tally.as_record(measures) for o in report.measured}, 'unparsed': [o.path for o in report.unparsed]})
 
-@dataclass(frozen=True)
-class DensityTable:
-    columns: tuple[tuple[str, Tally], ...]
-    minimum_lines: ClassVar[int] = 500
-    def render(self) -> str:
-        if any((tally.code_lines < self.minimum_lines for _, tally in self.columns)): return f'(densities omitted: under {self.minimum_lines} net code lines, a ratio of changes to net lines is meaningless)'
-        header = 'per 1,000 code lines'.ljust(24) + ''.join((name.rjust(14) for name, _ in self.columns))
-        rows = [measure.family_name.ljust(24) + ''.join((f'{tally.density(measure):14.2f}' for _, tally in self.columns)) for measure in NodeCount.members()]
-        headline = ' + '.join((m.family_name for m in Headline.members()))
-        rows.append('HEADLINE'.ljust(24) + ''.join((f'{tally.headline():14.1f}' for _, tally in self.columns)) + f'   ({headline})')
-        rows.append('code lines'.ljust(24) + ''.join((f'{tally.code_lines:14}' for _, tally in self.columns)))
-        return '\n'.join([header, *rows])

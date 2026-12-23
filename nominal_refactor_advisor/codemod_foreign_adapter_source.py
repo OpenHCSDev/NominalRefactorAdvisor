@@ -11,7 +11,7 @@ from typing import Self
 from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.refactors.cases_family import body_without_docstring
-from nominal_refactor_advisor.codemod_foreign_family_source import FunctionNode, FunctionRewriteAuthority, ForeignFamilyReference
+from nominal_refactor_advisor.codemod_foreign_family_source import FunctionNode, FunctionRewriteAuthority, ImportedClassReference
 from nominal_refactor_advisor.codemod_source_edits import SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import AssignmentStatement
@@ -161,7 +161,7 @@ class FreshNames:
 
 @dataclass(frozen=True)
 class AdapterBindChainAuthority(FunctionRewriteAuthority):
-    reference: ForeignFamilyReference
+    reference: ImportedClassReference
     rewrite_name = 'Adapter folding'
     @cached_property
     def folds(self) -> tuple[AdapterFold, ...]: return tuple((fold for fold in (AdapterFold.proving(chain, self.reference.family) for chain in BindChain.in_scope(self.function, TypeArgumentResolver(self.parsed_module)) if chain.conjunct_free) if fold is not None))

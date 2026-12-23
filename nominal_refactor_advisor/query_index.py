@@ -74,48 +74,34 @@ class QueryResult:
     def from_batch(cls, root: Path, targets: Sequence[str], results: Sequence[QueryResult]) -> QueryResult:
         return cls(text='\n\n'.join((res.text for res in results)), json_payload={'root': str(root), 'targets': list(targets), 'results': [{'target': target, 'exit_code': res.exit_code, 'result': res.json_payload} for target, res in zip(targets, results, strict=True)]}, exit_code=max((res.exit_code for res in results), default=0))
 
+@dataclass(frozen=True, kw_only=True)
 class _ReceiverClassification(ABC):
-    match_label: ClassVar[str]
-    @classmethod
-    @abstractmethod
-    def record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None: ...
-    @classmethod
-    @abstractmethod
-    def record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None: ...
-    @classmethod
+    match_label: str | None = None
+    _fn_record_member_ref: object = None
+    _fn_record_field_site: object = None
+    _fn_record_external_site: object = None
+    def record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None: return cls._fn_record_member_ref(cls, item, typed_refs=typed_refs, untyped_refs=untyped_refs, other_typed_refs=other_typed_refs, other_receiver_counts=other_receiver_counts)
+    def record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None: return cls._fn_record_field_site(cls, src_path=src_path, lineno=lineno, scope=scope, mode=mode, owner_hint=owner_hint, loop_depth=loop_depth, receiver_type=receiver_type, recv_short=recv_short, by_mode=by_mode, untyped_sites=untyped_sites, other_receiver_counts=other_receiver_counts)
     def record_external_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, receiver_type: str, m_name: str, ext_base_short: str, index: RepositoryQueryIndex, seen_sites: set[tuple[str, int, str]], call_expr_by_site: Mapping[tuple[str, int], str], sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]], excluded_counter: list[int]) -> None:
+        if cls._fn_record_external_site is not None: return cls._fn_record_external_site(cls, src_path=src_path, lineno=lineno, scope=scope, mode=mode, owner_hint=owner_hint, receiver_type=receiver_type, m_name=m_name, ext_base_short=ext_base_short, index=index, seen_sites=seen_sites, call_expr_by_site=call_expr_by_site, sites_by_family=sites_by_family, excluded_counter=excluded_counter)
         if (site_key := (src_path, lineno, owner_hint)) in seen_sites: return
         seen_sites.add(site_key)
         expr = call_expr_by_site.get((src_path, lineno), f'{owner_hint}.{m_name}')
         sites_by_family[index.root_family_for_receiver(receiver_type, ext_base_short=ext_base_short)].append((src_path, lineno, scope, mode, expr, receiver_type))
-class _TypedMatchReceiver(_ReceiverClassification):
-    match_label = 'typed_match'
-    @classmethod
-    def record_member_ref(cls, item, *, typed_refs, untyped_refs, other_typed_refs, other_receiver_counts): return (typed_refs.append(item), None)[1]
-    @classmethod
-    def record_field_site(cls, *, src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, recv_short, by_mode, untyped_sites, other_receiver_counts): return (by_mode[mode].append((src_path, lineno, scope, owner_hint, loop_depth, receiver_type)), None)[1]
-class _UntypedReceiver(_ReceiverClassification):
-    match_label = 'untyped'
-    @classmethod
-    def record_member_ref(cls, item, *, typed_refs, untyped_refs, other_typed_refs, other_receiver_counts): return (untyped_refs.append(item), None)[1]
-    @classmethod
-    def record_field_site(cls, *, src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, recv_short, by_mode, untyped_sites, other_receiver_counts): return (untyped_sites.append((src_path, lineno, scope, mode, owner_hint, loop_depth)), None)[1]
+    def __call__(self): return self
+_TypedMatchReceiver = _ReceiverClassification(match_label='typed_match', _fn_record_member_ref=lambda cls, item, *, typed_refs, untyped_refs, other_typed_refs, other_receiver_counts: (typed_refs.append(item), None)[1], _fn_record_field_site=lambda cls, *, src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, recv_short, by_mode, untyped_sites, other_receiver_counts: (by_mode[mode].append((src_path, lineno, scope, owner_hint, loop_depth, receiver_type)), None)[1])
+_UntypedReceiver = _ReceiverClassification(match_label='untyped', _fn_record_member_ref=lambda cls, item, *, typed_refs, untyped_refs, other_typed_refs, other_receiver_counts: (untyped_refs.append(item), None)[1], _fn_record_field_site=lambda cls, *, src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, recv_short, by_mode, untyped_sites, other_receiver_counts: (untyped_sites.append((src_path, lineno, scope, mode, owner_hint, loop_depth)), None)[1])
 
-class _OtherTypedReceiver(_ReceiverClassification):
-    match_label = 'other_typed'
-    @classmethod
-    def record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None:
-        other_typed_refs.append(item)
-        other_receiver_counts[item[5].rsplit('.', 1)[-1]] += 1
-    @classmethod
-    def record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None:
-        del (src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, by_mode, untyped_sites)
-        other_receiver_counts[recv_short] += 1
-    @classmethod
-    def record_external_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, receiver_type: str, m_name: str, ext_base_short: str, index: RepositoryQueryIndex, seen_sites: set[tuple[str, int, str]], call_expr_by_site: Mapping[tuple[str, int], str], sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]], excluded_counter: list[int]) -> None:
-        del (src_path, lineno, scope, mode, owner_hint, receiver_type, m_name, ext_base_short, index, seen_sites, call_expr_by_site, sites_by_family)
-        excluded_counter[0] += 1
-
+def __othertypedreceiver_record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None:
+    other_typed_refs.append(item)
+    other_receiver_counts[item[5].rsplit('.', 1)[-1]] += 1
+def __othertypedreceiver_record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None:
+    del (src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, by_mode, untyped_sites)
+    other_receiver_counts[recv_short] += 1
+def __othertypedreceiver_record_external_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, receiver_type: str, m_name: str, ext_base_short: str, index: RepositoryQueryIndex, seen_sites: set[tuple[str, int, str]], call_expr_by_site: Mapping[tuple[str, int], str], sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]], excluded_counter: list[int]) -> None:
+    del (src_path, lineno, scope, mode, owner_hint, receiver_type, m_name, ext_base_short, index, seen_sites, call_expr_by_site, sites_by_family)
+    excluded_counter[0] += 1
+_OtherTypedReceiver = _ReceiverClassification(match_label='other_typed', _fn_record_member_ref=__othertypedreceiver_record_member_ref, _fn_record_field_site=__othertypedreceiver_record_field_site, _fn_record_external_site=__othertypedreceiver_record_external_site)
 def _c3_merge_checked(sequences: list[list[str]]) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
     result: list[str] = []
     seqs = [list(s) for s in sequences if s]

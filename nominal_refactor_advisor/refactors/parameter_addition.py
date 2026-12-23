@@ -34,6 +34,7 @@ from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayl
 from nominal_refactor_advisor.refactors.omitted_optional_arg import insert_keyword_argument
 from nominal_refactor_advisor.refactors.parameter_rename import as_function_node, declaring_class, geometry_for, overriding_declarations, require_free_parameter_name
 from typing import ClassVar, NamedTuple
+from functools import partial
 
 @dataclass(frozen=True)
 class MovedMethod(AnsweredMethod):
@@ -163,10 +164,9 @@ class SourceShape(metaclass=AutoRegisterMeta):
 class PassedArgument:
     node: ast.AST
     value: ast.expr
-    def spelled(self, parameter, receiver): return receiver
-@dataclass(frozen=True)
-class KeywordArgument(PassedArgument):
-    def spelled(self, parameter, receiver): return f'{parameter}={receiver}'
+    _fn_spelled: object = None
+    def spelled(self, parameter, receiver): return self._fn_spelled(parameter, receiver)
+KeywordArgument = partial(PassedArgument, _fn_spelled=lambda parameter, receiver: f'{parameter}={receiver}')
 @dataclass(frozen=True)
 class DestinationMember:
     moved: MovedMethod

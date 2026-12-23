@@ -50,11 +50,11 @@ from nominal_refactor_advisor.semantic_description_length import CompressionCert
 from nominal_refactor_advisor.semantic_match import single_item
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.source_location import SourceLocation
-from nominal_refactor_advisor.stage_proof import OperationCertifiedStages
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from pathlib import Path
 from typing import ClassVar
+from nominal_refactor_advisor.stage_proof import StageProof
 
 @dataclass(frozen=True)
 class LayeringViolationCandidate(ModuleNameSite):
@@ -683,7 +683,7 @@ class SubclassImportSuitcaseDetector(CompactClassIndexMultiProjectionDetector, I
                 findings.append(self.build_finding(f'`{site.symbol}` pins {len(resolved)} `{shared_root}` subclasses in `_ = ({listed})` to keep registration imports alive (MEMB-1, edit locations >= 2); have `{shared_root}` own subclass module discovery and delete the `_ = (...)` suitcase.', (SourceLocation(site.file_path, site.lineno, site.symbol),)))
         return findings
 class FlatModulePackageDestinationDetector(ImpureFocusedCompactProjectionMixin, PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, RefactorConcept, CompactModuleProjectionDetectorMixin[CompactModuleClassProjection]):
-    stage_proof = OperationCertifiedStages
+    stage_proof = StageProof.OPERATION_CERTIFIED_STAGES
     module_projection_family = CompactModuleClassProjectionFamily
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not config.package_destination_tables or not (target_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))): return []

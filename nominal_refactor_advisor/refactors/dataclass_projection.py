@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, fields
 from functools import cached_property
 from typing import ClassVar, Generic, Self, cast
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations
-from nominal_refactor_advisor.refactors.function_projection_targets import DictProjectionTarget, ProjectionTargetT, ResolvedFunctionProjectionTarget, ReturnCollectionProjectionTarget, ReturnFieldValue, ReturnKeyValueSequenceProjectionTarget
+from nominal_refactor_advisor.refactors.function_projection_targets import DictProjectionTarget, ProjectionTargetT, ResolvedFunctionProjectionTarget, ReturnCollectionProjectionTarget, ProductFieldValue, ReturnKeyValueSequenceProjectionTarget
 from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ROOT_NAME_PROJECTION, walk_function_body_nodes
@@ -105,15 +105,15 @@ class DataclassAuthorityReferenceProof:
 class DataclassInstanceFieldProjection:
     owner_node: ast.expr
     @classmethod
-    def from_field_values(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ReturnFieldValue, ...]) -> DataclassInstanceFieldProjection | None:
+    def from_field_values(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ProductFieldValue, ...]) -> DataclassInstanceFieldProjection | None:
         if tuple((field.field_name for field in field_values)) != authority.field_names or (resolved := cls.from_field_values_with_overrides(authority, field_values)) is None: return None
         projection, override_values = resolved
         return None if override_values else projection
     @classmethod
-    def from_field_values_with_overrides(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ReturnFieldValue, ...]) -> tuple[DataclassInstanceFieldProjection, tuple[ReturnFieldValue, ...]] | None:
+    def from_field_values_with_overrides(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ProductFieldValue, ...]) -> tuple[DataclassInstanceFieldProjection, tuple[ProductFieldValue, ...]] | None:
         if not field_values or len(field_values) != len(authority.field_names) or frozenset((field.field_name for field in field_values)) != frozenset(authority.field_names): return None
         owner_nodes: list[ast.expr] = []
-        override_values: list[ReturnFieldValue] = []
+        override_values: list[ProductFieldValue] = []
         for field_value in field_values:
             if isinstance((value_node := field_value.value_node), ast.Attribute) and value_node.attr == field_value.field_name and cls.is_stable_owner_path(value_node.value): owner_nodes.append(value_node.value)
             else: override_values.append(field_value)

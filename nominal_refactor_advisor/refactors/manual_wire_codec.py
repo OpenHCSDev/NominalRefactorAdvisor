@@ -80,6 +80,7 @@ class _WireCodecRepairRule(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     @abstractmethod
     def prove(cls, snapshot: CodemodSourceSnapshot, file_path: str, module_node: ast.Module, source_text: str, class_indexed: CompactIndexedClass, class_node: ast.ClassDef, method_node: ast.FunctionDef) -> DeriveWireRecordProof: ...
+    register_instance = classmethod(lambda cls, m: (_WireCodecRepairRule.__registry__.__setitem__(m.method_name, m), m)[1])
 
 class _RedundantCoerceWireFieldRepair(_WireCodecRepairRule):
     method_name = '_coerce_wire_field'
@@ -166,14 +167,15 @@ class _PureFromWireRepair(_WireCodecRepairRule):
                 return
         raise NeedsInput(f'`{class_name}.from_wire` reads `{field_decl.name}` via non-standard expression `{ast.unparse(inner_expr)}`', NeededInput.SOURCE_CHANGE)
 
+@dataclass(frozen=True, kw_only=True)
 class _CustomWireMethodRepair(_WireCodecRepairRule):
     @classmethod
     def prove(cls, snapshot: CodemodSourceSnapshot, file_path: str, module_node: ast.Module, source_text: str, class_indexed: CompactIndexedClass, class_node: ast.ClassDef, method_node: ast.FunctionDef) -> DeriveWireRecordProof:
         raise NeedsInput(f'`{class_node.name}.{method_node.name}` has custom wire-shape or caller semantics; inherit `WireRecord`/`CoercedWireRecord` and migrate custom transforms to `WireValue` field types in source', NeededInput.SOURCE_CHANGE)
-class _PureToWireRepair(_CustomWireMethodRepair):
-    method_name = 'to_wire'
-class _PureFromPayloadRepair(_CustomWireMethodRepair):
-    method_name = 'from_payload'
+    method_name: str
+    def __call__(self): return self
+_PureToWireRepair = _CustomWireMethodRepair.register_instance(_CustomWireMethodRepair(method_name='to_wire'))
+_PureFromPayloadRepair = _CustomWireMethodRepair.register_instance(_CustomWireMethodRepair(method_name='from_payload'))
 
 def _prove_manual_wire_codec(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, method_name: str) -> DeriveWireRecordProof:
     _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)

@@ -25,6 +25,9 @@ from nominal_refactor_advisor.receipts import KeywordCuredReceipt, Receipt, Scor
 from nominal_refactor_advisor.owner_candidates import COMPATIBLE_BASE_REGIME, MINIMUM_SHARED_WEIGHT, BlockOwnerQuestion, IncompatibleBaseRegime, ModuleImportGraph, OwnerCandidate, PickedOwner
 from nominal_refactor_advisor.models import FindingMetrics, ImpactDelta, RefactorFinding
 from nominal_refactor_advisor.source_location import SourceLocation
+class _DualMethod:
+    def __init__(self, fn): self._fn = fn
+    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
 @dataclass(frozen=True)
 class ClassReceiverBound:
     dataclass_only: bool = False
@@ -69,7 +72,7 @@ class ClassOverlapMove(Case):
         return tuple((KeywordCuredReceipt(OverlapReceiptKind.POSITIONAL_CONSTRUCTION, f'`{indexed_class.qualname}` is constructed by position or unpacking in {len(positional)} place(s); moving its fields ahead of its own would rebind them', tuple((use.location for use in positional[:4])), constructed=(indexed_class.symbol,)) for indexed_class in classes if indexed_class.dataclass_declaration.has_positional_init_field() if (positional := self.uses.constructions_of(indexed_class, positional=True))))
     @classmethod
     def field_order_receipts(cls, owner: CompactIndexedClass, restating: Sequence[CompactIndexedClass], verdicts: ClassOverlapVerdicts) -> tuple[Receipt, ...]: return ()
-    @classmethod
+    @_DualMethod
     def finish_ladder_candidate(cls, judged, overlap: ClassBodyOverlap, shape, extractable, members, shared_receipts, caller: ClassOverlapVerdicts, first, second, axis_receipts, differing_receipts) -> ClassOverlapCandidate | None:
         if not extractable: return judged
         extraction = caller._candidate(overlap, shape, PairRepair(ExtractMixin, first, second, None), extractable, members, shared_receipts, (*axis_receipts, *differing_receipts))
@@ -80,35 +83,33 @@ class ClassOverlapMove(Case):
     @classmethod
     def overlap_owner_candidates(cls, first, second, caller: ClassOverlapVerdicts, extractable: tuple[SharedClassBodyDeclaration, ...]): return ()
 
+@dataclass(frozen=True, kw_only=True)
 class ExistingClassOverlapMoveABC(ClassOverlapMove):
     reorders_fields = False
+    value: object | None = None
+    merges_twins: bool = False
+    _fn_checked_construction_classes: object = None
+    _fn_changed_answers: object = None
+    _fn_inherited_checked_symbols: object = None
+    _fn_field_order_receipts: object = None
+    _fn_guarded_classes: object = None
     @classmethod
     def receiving_classes(cls, restating): return tuple(restating)
     @classmethod
     def _positional_construction_receipts(cls, classes, self): return ()
-class DeleteAndRedirect(ExistingClassOverlapMoveABC):
-    value = 'delete_and_redirect'
-    merges_twins = True
-    @classmethod
-    def guarded_classes(cls, owner, restating, class_index): return (restating, owner)
+    def checked_construction_classes(self, first: CompactIndexedClass, second: CompactIndexedClass, owner: CompactIndexedClass) -> tuple[CompactIndexedClass, ...]: return self._fn_checked_construction_classes(first, second, owner) if self._fn_checked_construction_classes is not None else super().checked_construction_classes(first, second, owner)
+    def changed_answers(self, guarded_class: CompactIndexedClass, restating: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> SubclassAnswers: return self._fn_changed_answers(guarded_class, restating, class_index) if self._fn_changed_answers is not None else super().changed_answers(guarded_class, restating, class_index)
+    def inherited_checked_symbols(self, overlap: ClassBodyOverlap, owner: CompactIndexedClass, restating: CompactIndexedClass, co_restating: CompactIndexedClass | None) -> frozenset[str]: return self._fn_inherited_checked_symbols(overlap, owner, restating, co_restating) if self._fn_inherited_checked_symbols is not None else super().inherited_checked_symbols(overlap, owner, restating, co_restating)
+    def field_order_receipts(self, owner: CompactIndexedClass, restating: Sequence[CompactIndexedClass], verdicts: ClassOverlapVerdicts) -> tuple[Receipt, ...]: return self._fn_field_order_receipts(owner, restating, verdicts) if self._fn_field_order_receipts is not None else super().field_order_receipts(owner, restating, verdicts)
+    def guarded_classes(self, owner: CompactIndexedClass, restating: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> tuple[CompactIndexedClass, ...]: return self._fn_guarded_classes(self, owner, restating, class_index)
+    def __call__(self): return self
+DeleteAndRedirect = ExistingClassOverlapMoveABC(value='delete_and_redirect', merges_twins=True, _fn_guarded_classes=lambda cls, owner, restating, class_index: (restating, owner))
 
-class ComposeExisting(ExistingClassOverlapMoveABC):
-    value = 'compose_existing'
-    @classmethod
-    def checked_construction_classes(cls, first: CompactIndexedClass, second: CompactIndexedClass, owner: CompactIndexedClass) -> tuple[CompactIndexedClass, ...]: return tuple(dict.fromkeys((first, second, owner)))
-    @classmethod
-    def guarded_classes(cls, owner: CompactIndexedClass, restating: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> tuple[CompactIndexedClass, ...]:
-        restating_ancestors = frozenset(class_index.ancestor_symbols(restating.symbol))
-        gained = tuple((ancestor for symbol in class_index.ancestor_symbols(owner.symbol) if symbol not in restating_ancestors and (ancestor := class_index.class_for(symbol)) is not None))
-        return (owner, *gained)
-    @classmethod
-    def changed_answers(cls, guarded_class: CompactIndexedClass, restating: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> SubclassAnswers: return AnswersFor.gaining(guarded_class.symbol, (restating.symbol,), class_index)
-    @classmethod
-    def inherited_checked_symbols(cls, overlap: ClassBodyOverlap, owner: CompactIndexedClass, restating: CompactIndexedClass, co_restating: CompactIndexedClass | None) -> frozenset[str]:
-        return frozenset([composer.symbol for composer in (restating, co_restating) if composer is not None if not any((overlap.first.symbol == composer.symbol and shared.first_owner.symbol == composer.symbol or (overlap.second.symbol == composer.symbol and shared.second_owner.symbol == composer.symbol) for shared in overlap.shared))])
-    @classmethod
-    def field_order_receipts(cls, owner: CompactIndexedClass, restating: Sequence[CompactIndexedClass], verdicts: ClassOverlapVerdicts) -> tuple[Receipt, ...]: return verdicts._compose_existing_field_order_receipts(owner, restating)
-
+def _composeexisting_guarded_classes(cls, owner: CompactIndexedClass, restating: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> tuple[CompactIndexedClass, ...]:
+    restating_ancestors = frozenset(class_index.ancestor_symbols(restating.symbol))
+    gained = tuple((ancestor for symbol in class_index.ancestor_symbols(owner.symbol) if symbol not in restating_ancestors and (ancestor := class_index.class_for(symbol)) is not None))
+    return (owner, *gained)
+ComposeExisting = ExistingClassOverlapMoveABC(value='compose_existing', _fn_checked_construction_classes=lambda first, second, owner: tuple(dict.fromkeys((first, second, owner))), _fn_changed_answers=lambda guarded_class, restating, class_index: AnswersFor.gaining(guarded_class.symbol, (restating.symbol,), class_index), _fn_inherited_checked_symbols=lambda overlap, owner, restating, co_restating: frozenset([composer.symbol for composer in (restating, co_restating) if composer is not None if not any((overlap.first.symbol == composer.symbol and shared.first_owner.symbol == composer.symbol or (overlap.second.symbol == composer.symbol and shared.second_owner.symbol == composer.symbol) for shared in overlap.shared))]), _fn_field_order_receipts=lambda owner, restating, verdicts: verdicts._compose_existing_field_order_receipts(owner, restating), _fn_guarded_classes=_composeexisting_guarded_classes)
 class NewBaseClassOverlapMoveABC(ClassOverlapMove):
     reorders_fields = True
     @classmethod

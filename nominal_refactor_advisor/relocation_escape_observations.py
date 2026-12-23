@@ -14,6 +14,7 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_with
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule, SiteModuleFamily
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
+from functools import partial
 MODULE_SYMBOL = '<module>'
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -64,25 +65,18 @@ class DefinitionNames:
 
 @dataclass(frozen=True)
 class NumberedDefinitionSite(RestatingSite, ABC):
-    is_class_site: ClassVar[bool] = False
     module_name: str
-    @abstractmethod
-    def restater(self) -> tuple[str, str, str]: """The scope one finding covers: where the stem's numbering is one decision."""
-    @abstractmethod
-    def numbers_existing(self, names: DefinitionNames) -> bool: """Whether the unnumbered stem is declared and this is not its member."""
+    is_class_site: bool = False
+    _fn_restater: object = None
+    _fn_numbers_existing: object = None
+    def restater(self) -> tuple[str, str, str]: return self._fn_restater(self)
+    def numbers_existing(self, names: DefinitionNames) -> bool: return self._fn_numbers_existing(self, names)
 
-@dataclass(frozen=True)
-class NumberedClassSite(NumberedDefinitionSite):
-    is_class_site: ClassVar[bool] = True
-    def restater(self) -> tuple[str, str, str]: return ('', '', self.group)
-    def numbers_existing(self, names: DefinitionNames) -> bool:
-        _name, *bases = self.detail
-        return self.group in names.class_names and self.group not in bases
-
-@dataclass(frozen=True)
-class NumberedFunctionSite(NumberedDefinitionSite):
-    def restater(self): return (self.file_path, '', self.group)
-    def numbers_existing(self, names): return self.group in names.function_names_by_module.get(self.module_name, frozenset())
+def _numberedclasssite_numbers_existing(self, names: DefinitionNames) -> bool:
+    _name, *bases = self.detail
+    return self.group in names.class_names and self.group not in bases
+NumberedClassSite = partial(NumberedDefinitionSite, is_class_site=True, _fn_restater=lambda self: ('', '', self.group), _fn_numbers_existing=_numberedclasssite_numbers_existing)
+NumberedFunctionSite = partial(NumberedDefinitionSite, _fn_restater=lambda self: (self.file_path, '', self.group), _fn_numbers_existing=lambda self, names: self.group in names.function_names_by_module.get(self.module_name, frozenset()))
 @dataclass(frozen=True)
 class ModuleDefinitionNames:
     class_names: tuple[str, ...]

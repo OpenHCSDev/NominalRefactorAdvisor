@@ -8,6 +8,9 @@ from typing import ClassVar, Self, cast
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import CallableDecl, LabelledKind, UseAccess
+class _DualMethod:
+    def __init__(self, fn): self._fn = fn
+    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
 EdgeSite = tuple[str, str, str, int, str]
 '(callee scope, caller scope, source path, line, expression) of one edge an edge kind finds.'
 class ReportedKind(LabelledKind):
@@ -26,59 +29,58 @@ class CallerEdge:
     def report_line(self, index): return f'{self.location(index)}  {self.caller} -> {self.callee}  [{self.kind.label}] :: {self.expr}'
     def report_payload(self, index): return {'caller': self.caller, 'callee': self.callee, 'location': self.location(index), 'edge': self.kind.label, 'expr': self.expr}
 
+@dataclass(frozen=True, kw_only=True)
 class CallerEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
-    @classmethod
+    @_DualMethod
     def edges(cls, index: RepositoryQueryIndex) -> Iterator[CallerEdge]:
         for callee, caller, src_path, line, expr in cls.edge_sites(index): yield CallerEdge(callee, caller, src_path, line, expr, cls)
-    @classmethod
-    @abstractmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]: pass
-    @classmethod
+    label: str
+    meaning: str | None = None
+    _fn_edge_sites: object = None
+    _fn_edge_sites_for_scopes: object = None
+    @_DualMethod
+    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
+        if isinstance(cls, CallerEdgeKind) and cls._fn_edge_sites is not None: return cls._fn_edge_sites(cls, index)
+        raise NotImplementedError
+    @_DualMethod
     def edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
+        if isinstance(cls, CallerEdgeKind) and cls._fn_edge_sites_for_scopes is not None: return cls._fn_edge_sites_for_scopes(cls, index, target_scopes)
         for site in cls.edge_sites(index):
             if site[0] in target_scopes: yield site
+    def __call__(self): return self
+    register_instance = classmethod(lambda cls, m: (CallerEdgeKind.__registry__.__setitem__(m.label, m), m)[1])
 
-class DirectCallEdge(CallerEdgeKind):
-    label = 'call'
-    meaning = 'a call whose callee the import bindings name (`f()`, `Cls()`, `mod.f()`)'
-    @classmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
-        for src_path, refs in index.references_by_path.items():
-            for target_sym, line, caller_scope, role, expr in refs:
-                if role == 'call' and caller_scope != target_sym: yield (target_sym, caller_scope, src_path, line, expr)
-    @classmethod
-    def edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
-        for src_path, refs in index.references_by_path.items():
-            for target_sym, line, caller_scope, role, expr in refs:
-                if role == 'call' and target_sym in target_scopes and (caller_scope != target_sym): yield (target_sym, caller_scope, src_path, line, expr)
-
-class TypedReceiverEdge(CallerEdgeKind):
-    label = 'typed-receiver'
-    meaning = "a member access on a receiver whose class is known, resolved through the MRO (`self.m()`, `cls.m()`, `Sub.classmethod()`, `obj.m()` for a typed `obj`, property reads; `super().m()` is the `super` kind's)"
-    @classmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
-        declaring: dict[tuple[str, str], str] = {}
-        super_sites = SuperCallEdge.super_sites(index)
-        for m_name, sites in index.accesses_by_name(UseAccess).items():
-            for src_path, line, caller_scope, _mode, owner_hint, _loop, recv_type in sites:
-                if not recv_type or (src_path, line, m_name) in super_sites: continue
-                if (key := (recv_type, m_name)) not in declaring:
-                    resolved_cls = index._resolve_class_fqn(recv_type) or ''
-                    declaring[key] = index._declaring_method(resolved_cls, m_name) if resolved_cls else ''
-                if (target_scope := declaring[key]) and target_scope != caller_scope: yield (target_scope, caller_scope, src_path, line, f'{owner_hint}.{m_name}')
-    @classmethod
-    def edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
-        if not (target_names := frozenset((scope.rsplit('.', 1)[-1] for scope in target_scopes))): return
-        declaring: dict[tuple[str, str], str] = {}
-        super_sites = SuperCallEdge.super_sites(index)
-        for m_name, sites in index.accesses_for_names(target_names, UseAccess).items():
-            for src_path, line, caller_scope, _mode, owner_hint, _loop, recv_type in sites:
-                if not recv_type or (src_path, line, m_name) in super_sites: continue
-                if (key := (recv_type, m_name)) not in declaring:
-                    resolved_cls = index._resolve_class_fqn(recv_type) or ''
-                    declaring[key] = index._declaring_method(resolved_cls, m_name) if resolved_cls else ''
-                if (target_scope := declaring[key]) in target_scopes and target_scope != caller_scope: yield (target_scope, caller_scope, src_path, line, f'{owner_hint}.{m_name}')
-
+def _directcalledge_edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
+    for src_path, refs in index.references_by_path.items():
+        for target_sym, line, caller_scope, role, expr in refs:
+            if role == 'call' and caller_scope != target_sym: yield (target_sym, caller_scope, src_path, line, expr)
+def _directcalledge_edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
+    for src_path, refs in index.references_by_path.items():
+        for target_sym, line, caller_scope, role, expr in refs:
+            if role == 'call' and target_sym in target_scopes and (caller_scope != target_sym): yield (target_sym, caller_scope, src_path, line, expr)
+DirectCallEdge = CallerEdgeKind.register_instance(CallerEdgeKind(label='call', meaning='a call whose callee the import bindings name (`f()`, `Cls()`, `mod.f()`)', _fn_edge_sites=_directcalledge_edge_sites, _fn_edge_sites_for_scopes=_directcalledge_edge_sites_for_scopes))
+def _typedreceiveredge_edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
+    declaring: dict[tuple[str, str], str] = {}
+    super_sites = SuperCallEdge.super_sites(index)
+    for m_name, sites in index.accesses_by_name(UseAccess).items():
+        for src_path, line, caller_scope, _mode, owner_hint, _loop, recv_type in sites:
+            if not recv_type or (src_path, line, m_name) in super_sites: continue
+            if (key := (recv_type, m_name)) not in declaring:
+                resolved_cls = index._resolve_class_fqn(recv_type) or ''
+                declaring[key] = index._declaring_method(resolved_cls, m_name) if resolved_cls else ''
+            if (target_scope := declaring[key]) and target_scope != caller_scope: yield (target_scope, caller_scope, src_path, line, f'{owner_hint}.{m_name}')
+def _typedreceiveredge_edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
+    if not (target_names := frozenset((scope.rsplit('.', 1)[-1] for scope in target_scopes))): return
+    declaring: dict[tuple[str, str], str] = {}
+    super_sites = SuperCallEdge.super_sites(index)
+    for m_name, sites in index.accesses_for_names(target_names, UseAccess).items():
+        for src_path, line, caller_scope, _mode, owner_hint, _loop, recv_type in sites:
+            if not recv_type or (src_path, line, m_name) in super_sites: continue
+            if (key := (recv_type, m_name)) not in declaring:
+                resolved_cls = index._resolve_class_fqn(recv_type) or ''
+                declaring[key] = index._declaring_method(resolved_cls, m_name) if resolved_cls else ''
+            if (target_scope := declaring[key]) in target_scopes and target_scope != caller_scope: yield (target_scope, caller_scope, src_path, line, f'{owner_hint}.{m_name}')
+TypedReceiverEdge = CallerEdgeKind.register_instance(CallerEdgeKind(label='typed-receiver', meaning="a member access on a receiver whose class is known, resolved through the MRO (`self.m()`, `cls.m()`, `Sub.classmethod()`, `obj.m()` for a typed `obj`, property reads; `super().m()` is the `super` kind's)", _fn_edge_sites=_typedreceiveredge_edge_sites, _fn_edge_sites_for_scopes=_typedreceiveredge_edge_sites_for_scopes))
 class SuperCallEdge(CallerEdgeKind):
     label = 'super'
     meaning = '`super().m(...)` runs the next declaration of `m` after the enclosing class in its MRO'
@@ -100,26 +102,22 @@ class SuperCallEdge(CallerEdgeKind):
     @staticmethod
     def super_sites(index: RepositoryQueryIndex) -> frozenset[tuple[str, int, str]]: return frozenset(((mod.source_path, line, member) for mod in index.modules for _scope, line, _owner, member in mod.super_calls))
 
-class DefaultFactoryEdge(CallerEdgeKind):
-    label = 'default-factory'
-    meaning = "constructing a dataclass runs every `field(default_factory=...)` its MRO declares: a named factory directly; a lambda's calls sit in its declaring class body, which constructing any subclass reaches"
-    @classmethod
-    def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
-        declared = {cls_rec.fqn: cls_rec.default_factories for cls_rec in index.classes_by_fqn.values() if cls_rec.default_factories}
-        named: dict[str, list[tuple[str, int, str, str]]] = defaultdict(list)
-        for declaring_fqn, factories in declared.items():
-            src_path = index.module_source_path(index.classes_by_fqn[declaring_fqn].owner_module)
-            wanted = {(declaring_fqn, line, factory): field_name for field_name, line, factory in factories if factory}
-            for target_sym, line, scope, role, expr in index.references_by_path.get(src_path, ()):
-                if role == 'reference' and (scope, line, expr) in wanted: named[declaring_fqn].append((src_path, line, wanted[scope, line, expr], target_sym))
-        for cls_rec in index.classes_by_fqn.values():
-            for anc_fqn in index.c3_mro(cls_rec.fqn):
-                if anc_fqn not in declared: continue
-                lambda_lines = [line for _name, line, factory in declared[anc_fqn] if not factory]
-                if anc_fqn != cls_rec.fqn and lambda_lines:
-                    yield (anc_fqn, cls_rec.fqn, index.module_source_path(index.classes_by_fqn[anc_fqn].owner_module), min(lambda_lines), f"{cls_rec.short_name}(...) runs {anc_fqn.rsplit('.', 1)[-1]} field factories")
-                for src_path, line, field_name, factory in named[anc_fqn]: yield (factory, cls_rec.fqn, src_path, line, f'{field_name}: default_factory')
-
+def _defaultfactoryedge_edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
+    declared = {cls_rec.fqn: cls_rec.default_factories for cls_rec in index.classes_by_fqn.values() if cls_rec.default_factories}
+    named: dict[str, list[tuple[str, int, str, str]]] = defaultdict(list)
+    for declaring_fqn, factories in declared.items():
+        src_path = index.module_source_path(index.classes_by_fqn[declaring_fqn].owner_module)
+        wanted = {(declaring_fqn, line, factory): field_name for field_name, line, factory in factories if factory}
+        for target_sym, line, scope, role, expr in index.references_by_path.get(src_path, ()):
+            if role == 'reference' and (scope, line, expr) in wanted: named[declaring_fqn].append((src_path, line, wanted[scope, line, expr], target_sym))
+    for cls_rec in index.classes_by_fqn.values():
+        for anc_fqn in index.c3_mro(cls_rec.fqn):
+            if anc_fqn not in declared: continue
+            lambda_lines = [line for _name, line, factory in declared[anc_fqn] if not factory]
+            if anc_fqn != cls_rec.fqn and lambda_lines:
+                yield (anc_fqn, cls_rec.fqn, index.module_source_path(index.classes_by_fqn[anc_fqn].owner_module), min(lambda_lines), f"{cls_rec.short_name}(...) runs {anc_fqn.rsplit('.', 1)[-1]} field factories")
+            for src_path, line, field_name, factory in named[anc_fqn]: yield (factory, cls_rec.fqn, src_path, line, f'{field_name}: default_factory')
+DefaultFactoryEdge = CallerEdgeKind.register_instance(CallerEdgeKind(label='default-factory', meaning="constructing a dataclass runs every `field(default_factory=...)` its MRO declares: a named factory directly; a lambda's calls sit in its declaring class body, which constructing any subclass reaches", _fn_edge_sites=_defaultfactoryedge_edge_sites))
 @dataclass(frozen=True)
 class StaticCallers:
     index: RepositoryQueryIndex

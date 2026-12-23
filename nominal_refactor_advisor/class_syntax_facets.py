@@ -17,6 +17,7 @@ from nominal_refactor_advisor.foreign_family import AssignmentStatement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.semantic_match import is_ast
+from dataclasses import KW_ONLY
 
 class CompactClassMemberDeclaration(NamedTuple):
     name: str
@@ -224,21 +225,17 @@ def _fail_loud_block(statements: list[ast.stmt]) -> bool:
 
 @dataclass
 class _BranchReferenceTally(ABC):
-    fact_type: ClassVar[type]
+    fact_type: type | None = None
     site_counts: dict[int, dict[str, int]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(int)))
     names: dict[int, dict[str, set[str]]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(set)))
-    @abstractmethod
-    def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None: """The key and name one attribute chain contributes, if any."""
-    def add(self, function_id: int, branch: Iterable[ast.AST], receiver: str | None) -> None:
-        names_by_key: dict[str, set[str]] = defaultdict(set)
-        for node in branch:
-            for subnode in self.referenced_nodes(node):
-                if (reference := (None if (parts := ExpressionReference.decoded(subnode).attribute_chain) is None else self.reference(parts, receiver))) is not None: names_by_key[reference[0]].add(reference[1])
-        for key, names in names_by_key.items():
-            self.site_counts[function_id][key] += 1
-            self.names[function_id][key].update(names)
+    _: KW_ONLY
+    _fn_reference: object = None
+    _fn_add: object = None
+    def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None: return self._fn_reference(parts, receiver)
+    def add(self, function_id: int, branch: Iterable[ast.AST], receiver: str | None) -> None: return self._fn_add(self, function_id, branch, receiver)
     def referenced_nodes(self, branch_node: ast.AST) -> Iterator[ast.AST]: return ast.walk(branch_node)
     def facts(self, function_id: int) -> tuple: return tuple((self.fact_type(key, site_count, sorted_tuple(self.names[function_id][key])) for key, site_count in sorted(self.site_counts[function_id].items())))
+    def __call__(self): return self
 
 def _attribute_chain_parts(node: ast.Attribute) -> tuple[str, ...] | None:
     val = node.value
@@ -261,95 +258,79 @@ def _attribute_chain_parts(node: ast.Attribute) -> tuple[str, ...] | None:
 
 _TALLY_SKIP_LEAF_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del))
 
-class _EnumMemberBranchTally(_BranchReferenceTally):
-    fact_type = CompactClosedAxisBranchFact
-    def add(
-        self,
-        function_id: int,
-        branch: Iterable[ast.AST],
-        receiver: str | None,
-    ) -> None:
-        del receiver
-        names_by_key: dict[str, set[str]] = defaultdict(set)
-        compare_type = ast.Compare
-        match_value_type = ast.MatchValue
-        attr_type = ast.Attribute
-        skip_types = _TALLY_SKIP_LEAF_TYPES
-        list_type = list
-        ast_type = ast.AST
-        def _collect_attrs(root: ast.AST) -> None:
-            sub_stack: list[ast.AST] = [root]
-            sub_pop = sub_stack.pop
-            sub_append = sub_stack.append
-            while sub_stack:
-                cur = sub_pop()
-                if (cur_type := type(cur)) in skip_types: continue
-                if cur_type is attr_type:
-                    parts = _attribute_chain_parts(cur)  # type: ignore[arg-type]
-                    if parts is not None: names_by_key[parts[-2]].add(f"{parts[-2]}.{parts[-1]}")
-                node_dict = cur.__dict__
-                for field_name in cur_type._fields:
-                    if type((child := node_dict.get(field_name))) is list_type:
-                        for item in child:
-                            if isinstance(item, ast_type) and type(item) not in skip_types: sub_append(item)
-                    elif isinstance(child, ast_type) and type(child) not in skip_types: sub_append(child)
-        stack: list[ast.AST] = list(branch)
-        pop = stack.pop
-        append = stack.append
-        while stack:
-            cur = pop()
-            if (cur_type := type(cur)) in skip_types: continue
-            if cur_type is compare_type:
-                _collect_attrs(cur.left)  # type: ignore[attr-defined]
-                for operand in cur.comparators:  # type: ignore[attr-defined]
-                    _collect_attrs(operand)
-            elif cur_type is match_value_type:
-                _collect_attrs(cur.value)  # type: ignore[attr-defined]
-            node_dict = cur.__dict__
-            for field_name in cur_type._fields:
-                if type((child := node_dict.get(field_name))) is list_type:
-                    for item in child:
-                        if isinstance(item, ast_type) and type(item) not in skip_types: append(item)
-                elif isinstance(child, ast_type) and type(child) not in skip_types: append(child)
-        for key, names in names_by_key.items():
-            self.site_counts[function_id][key] += 1
-            self.names[function_id][key].update(names)
-    def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None: return None if len(parts) < 2 else (parts[-2], f'{parts[-2]}.{parts[-1]}')
-
-class _ReceiverFieldBranchTally(_BranchReferenceTally):
-    fact_type = CompactReceiverFieldBranchRead
-    def add(
-        self,
-        function_id: int,
-        branch: Iterable[ast.AST],
-        receiver: str | None,
-    ) -> None:
-        if receiver is None: return
-        names_by_key: dict[str, set[str]] = defaultdict(set)
-        attr_type = ast.Attribute
-        skip_types = _TALLY_SKIP_LEAF_TYPES
-        list_type = list
-        ast_type = ast.AST
-        stack: list[ast.AST] = list(branch)
-        pop = stack.pop
-        append = stack.append
-        while stack:
-            cur = pop()
+def __enummemberbranchtally_add(self, function_id: int, branch: Iterable[ast.AST], receiver: str | None) -> None:
+    del receiver
+    names_by_key: dict[str, set[str]] = defaultdict(set)
+    compare_type = ast.Compare
+    match_value_type = ast.MatchValue
+    attr_type = ast.Attribute
+    skip_types = _TALLY_SKIP_LEAF_TYPES
+    list_type = list
+    ast_type = ast.AST
+    def _collect_attrs(root: ast.AST) -> None:
+        sub_stack: list[ast.AST] = [root]
+        sub_pop = sub_stack.pop
+        sub_append = sub_stack.append
+        while sub_stack:
+            cur = sub_pop()
             if (cur_type := type(cur)) in skip_types: continue
             if cur_type is attr_type:
                 parts = _attribute_chain_parts(cur)  # type: ignore[arg-type]
-                if parts is not None and len(parts) == 3 and parts[0] == receiver: names_by_key[parts[1]].add(parts[2])
+                if parts is not None: names_by_key[parts[-2]].add(f"{parts[-2]}.{parts[-1]}")
             node_dict = cur.__dict__
             for field_name in cur_type._fields:
                 if type((child := node_dict.get(field_name))) is list_type:
                     for item in child:
-                        if isinstance(item, ast_type) and type(item) not in skip_types: append(item)
-                elif isinstance(child, ast_type) and type(child) not in skip_types: append(child)
-        for key, names in names_by_key.items():
-            self.site_counts[function_id][key] += 1
-            self.names[function_id][key].update(names)
-    def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None: return None if len(parts) != 3 or parts[0] != receiver else (parts[1], parts[2])
-
+                        if isinstance(item, ast_type) and type(item) not in skip_types: sub_append(item)
+                elif isinstance(child, ast_type) and type(child) not in skip_types: sub_append(child)
+    stack: list[ast.AST] = list(branch)
+    pop = stack.pop
+    append = stack.append
+    while stack:
+        cur = pop()
+        if (cur_type := type(cur)) in skip_types: continue
+        if cur_type is compare_type:
+            _collect_attrs(cur.left)  # type: ignore[attr-defined]
+            for operand in cur.comparators:  # type: ignore[attr-defined]
+                _collect_attrs(operand)
+        elif cur_type is match_value_type:
+            _collect_attrs(cur.value)  # type: ignore[attr-defined]
+        node_dict = cur.__dict__
+        for field_name in cur_type._fields:
+            if type((child := node_dict.get(field_name))) is list_type:
+                for item in child:
+                    if isinstance(item, ast_type) and type(item) not in skip_types: append(item)
+            elif isinstance(child, ast_type) and type(child) not in skip_types: append(child)
+    for key, names in names_by_key.items():
+        self.site_counts[function_id][key] += 1
+        self.names[function_id][key].update(names)
+_EnumMemberBranchTally = _BranchReferenceTally(fact_type=CompactClosedAxisBranchFact, _fn_reference=lambda parts, receiver: None if len(parts) < 2 else (parts[-2], f'{parts[-2]}.{parts[-1]}'), _fn_add=__enummemberbranchtally_add)
+def __receiverfieldbranchtally_add(self, function_id: int, branch: Iterable[ast.AST], receiver: str | None) -> None:
+    if receiver is None: return
+    names_by_key: dict[str, set[str]] = defaultdict(set)
+    attr_type = ast.Attribute
+    skip_types = _TALLY_SKIP_LEAF_TYPES
+    list_type = list
+    ast_type = ast.AST
+    stack: list[ast.AST] = list(branch)
+    pop = stack.pop
+    append = stack.append
+    while stack:
+        cur = pop()
+        if (cur_type := type(cur)) in skip_types: continue
+        if cur_type is attr_type:
+            parts = _attribute_chain_parts(cur)  # type: ignore[arg-type]
+            if parts is not None and len(parts) == 3 and parts[0] == receiver: names_by_key[parts[1]].add(parts[2])
+        node_dict = cur.__dict__
+        for field_name in cur_type._fields:
+            if type((child := node_dict.get(field_name))) is list_type:
+                for item in child:
+                    if isinstance(item, ast_type) and type(item) not in skip_types: append(item)
+            elif isinstance(child, ast_type) and type(child) not in skip_types: append(child)
+    for key, names in names_by_key.items():
+        self.site_counts[function_id][key] += 1
+        self.names[function_id][key].update(names)
+_ReceiverFieldBranchTally = _BranchReferenceTally(fact_type=CompactReceiverFieldBranchRead, _fn_reference=lambda parts, receiver: None if len(parts) != 3 or parts[0] != receiver else (parts[1], parts[2]), _fn_add=__receiverfieldbranchtally_add)
 def _method_receiver(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None: return None if any((ExpressionReference.decoded(decorator).attribute_chain == ('staticmethod',) for decorator in function.decorator_list)) else positional[0].arg if (positional := (*function.args.posonlyargs, *function.args.args)) else None
 
 @dataclass

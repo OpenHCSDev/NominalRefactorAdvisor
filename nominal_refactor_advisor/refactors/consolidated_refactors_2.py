@@ -35,6 +35,7 @@ from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSeman
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.semantic_descent import AutoRegisterClassAuthority, SemanticAuthorityKind
 from typing import ClassVar
+from functools import partial
 
 @dataclass(frozen=True)
 class DataclassFieldNameCollectionProjectionDerivation(SourceDerivedDataclassProjection[DataclassFieldNameValuePairsProjectionTarget]):
@@ -177,19 +178,19 @@ class _ClosedFamilyModel(ABC):
         return None
     keys_already_tuple = ConstantProperty[bool](False)
     classes_already_tuple = ConstantProperty[bool](False)
-    @abstractmethod
-    def keys_expr(self) -> str: raise NotImplementedError
-    @abstractmethod
-    def classes_expr(self) -> str: raise NotImplementedError
-@dataclass(frozen=True, kw_only=True)
-class _AutoRegisterFamilyModel(_ClosedFamilyModel):
-    def keys_expr(self): return f'{self.authority_name}.__registry__'
-    def classes_expr(self): return f'{self.authority_name}.__registry__.values()'
-@dataclass(frozen=True, kw_only=True)
-class _InitSubclassRegistryFamilyModel(_ClosedFamilyModel):
-    registry_attr: str = ''
-    def keys_expr(self): return f'{self.authority_name}.{self.registry_attr}'
-    def classes_expr(self): return f'{self.authority_name}.{self.registry_attr}.values()'
+    _state: tuple[object, ...] = ()
+    _fn_keys_expr: object = None
+    _fn_classes_expr: object = None
+    def keys_expr(self) -> str:
+        if self._fn_keys_expr is not None: return self._fn_keys_expr(self)
+        raise NotImplementedError
+    def classes_expr(self) -> str:
+        if self._fn_classes_expr is not None: return self._fn_classes_expr(self)
+        raise NotImplementedError
+_AutoRegisterFamilyModel = partial(_ClosedFamilyModel, _fn_keys_expr=lambda self: f'{self.authority_name}.__registry__', _fn_classes_expr=lambda self: f'{self.authority_name}.__registry__.values()')
+def __initsubclassregistryfamilymodel_keys_expr(self): return f'{self.authority_name}.{self._state[0]}'
+def __initsubclassregistryfamilymodel_classes_expr(self): return f'{self.authority_name}.{self._state[0]}.values()'
+def _InitSubclassRegistryFamilyModel(*, authority_name, authority_file_path, members, last_member_end_line_by_file, member_class_names, member_file_paths, cross_file_order_unknown=False, registry_attr: str = '') -> _ClosedFamilyModel: return _ClosedFamilyModel(authority_name=authority_name, authority_file_path=authority_file_path, members=members, last_member_end_line_by_file=last_member_end_line_by_file, member_class_names=member_class_names, member_file_paths=member_file_paths, cross_file_order_unknown=cross_file_order_unknown, _state=(registry_attr,), _fn_keys_expr=__initsubclassregistryfamilymodel_keys_expr, _fn_classes_expr=__initsubclassregistryfamilymodel_classes_expr)
 @dataclass(frozen=True, kw_only=True)
 class _DirectSubclassesFamilyModel(_ClosedFamilyModel):
     def derive_canonical_dict_expr(self, dict_keys, const_repr): return None

@@ -1232,9 +1232,9 @@ def collected_family_items_content_signature(items: tuple[object, ...], relocati
 class PreSerializedCacheDigest:
     signature: str
     retains_syntax: bool
-    pickled_items: bytes
-    portable: bool
-    def cache_payload(self, identity, items): return _PreSerializedFamilyCachePayload(identity=identity, items=items, ast_free=True, pickled_items=self.pickled_items, portable=self.portable)
+    pickled_items: bytes | None = None
+    portable: bool = False
+    def cache_payload(self, identity, items): return _PreSerializedFamilyCachePayload(identity=identity, items=items, ast_free=True, pickled_items=self.pickled_items or b'', portable=self.portable)
     @classmethod
     def of(cls, value: object, relocation: CheckoutRelocation | None=None) -> PreSerializedCacheDigest:
         if value is _EMPTY_TUPLE: return _EMPTY_TUPLE_CACHE_DIGEST
@@ -1533,10 +1533,11 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         return payload.serialized_payload_bytes(self, prefix)
     def serialize_preserialized_payload(self, payload: _PreSerializedFamilyCachePayload[ShapeItemT], prefix: bytes) -> bytes:
         header = _SplitCollectedFamilyCacheHeader(identity=payload.identity, ast_free=payload.ast_free, checkout_root=None if payload.portable or self.relocation is None else self.relocation.root_texts[0])
-        if self.relocation is not None and payload.portable:
+        items_bytes = payload.pickled_items or pickle.dumps(payload.items, protocol=pickle.HIGHEST_PROTOCOL)
+        if self.relocation is not None and payload.portable and payload.pickled_items:
             header_bytes, header_portable = self.relocation.portable_dumps(header)
-            return prefix + header_bytes + payload.pickled_items if header_portable else prefix + pickle.dumps(_SplitCollectedFamilyCacheHeader(identity=payload.identity, ast_free=payload.ast_free, checkout_root=self.relocation.root_texts[0]), protocol=pickle.HIGHEST_PROTOCOL) + pickle.dumps(payload.items, protocol=pickle.HIGHEST_PROTOCOL)
-        return prefix + pickle.dumps(header, protocol=pickle.HIGHEST_PROTOCOL) + payload.pickled_items
+            return prefix + header_bytes + items_bytes if header_portable else prefix + pickle.dumps(_SplitCollectedFamilyCacheHeader(identity=payload.identity, ast_free=payload.ast_free, checkout_root=self.relocation.root_texts[0]), protocol=pickle.HIGHEST_PROTOCOL) + pickle.dumps(payload.items, protocol=pickle.HIGHEST_PROTOCOL)
+        return prefix + pickle.dumps(header, protocol=pickle.HIGHEST_PROTOCOL) + items_bytes
     def accepts_metadata(self, metadata: _CollectedFamilyCacheMetadata) -> bool: return metadata.is_portable if self.relocation is None else metadata.accepts_relocation(self.relocation)
     def decode_portable_stream(self, raw_bytes: bytes, stream: io.BytesIO) -> object: return pickle.load(stream) if self.relocation is None else self.relocation.load_with_relocation_context(stream) if not self.relocation.stream_needs_relocation(raw_bytes, stream.tell()) else self.relocation.load(stream)
     def read_signature(self, path: Path) -> str | None:
@@ -2534,11 +2535,8 @@ class _LiteralDispatchCompareStep(EffectStep[ast.AST, _LiteralDispatchCompare]):
     def project_compare(self, left, right): return _LiteralDispatchCompare(left, right)
     def project_ast(self, value): return None if (match := single_compare_match(value, self.operator_type)) is None else self.project_compare(match.left, match.right)
     def apply(self, value): return None if (node := as_ast(value, self.node_type)) is None else self.project_ast(node)
-@dataclass(frozen=True)
-class _LiteralDispatchCaseStep(GuardedEffectStep[_LiteralDispatchCompare, tuple[str, str, str]]):
-    literal_type: type[LiteralDispatchScalar]
-    step_id = 'literal_dispatch_case'
-    def project(self, value): return _literal_dispatch_side(value.right, value.left, self.literal_type) or _literal_dispatch_side(value.left, value.right, self.literal_type)
+def __literaldispatchcasestep_project(self, value): return _literal_dispatch_side(value.right, value.left, self._state[0]) or _literal_dispatch_side(value.left, value.right, self._state[0])
+def _LiteralDispatchCaseStep(literal_type: type[LiteralDispatchScalar]) -> GuardedEffectStep[_LiteralDispatchCompare, tuple[str, str, str]]: return GuardedEffectStep[_LiteralDispatchCompare, tuple[str, str, str]](_state=(literal_type,), step_id='literal_dispatch_case', _fn_project=__literaldispatchcasestep_project)
 
 def _literal_dispatch_side(axis: ast.AST, literal: ast.AST, literal_type: type[LiteralDispatchScalar]) -> tuple[str, str, str] | None: return None if not isinstance(literal, ast.Constant) or not isinstance(literal.value, literal_type) else (ast.dump(axis, include_attributes=False), ast.unparse(axis), repr(literal.value))
 

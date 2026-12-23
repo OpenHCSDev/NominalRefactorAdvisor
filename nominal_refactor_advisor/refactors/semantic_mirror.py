@@ -19,11 +19,9 @@ from nominal_refactor_advisor.semantic_match import loaded_concrete_nominal_desc
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-@dataclass(frozen=True, kw_only=True)
-class SemanticDescentRecipeEvaluation(ExecutableRecipeEvaluation):
-    strategy_type: type[SemanticMirrorFindingRecipeStrategy]
-    def gated_by_authority_claim(self, context, finding): return self.gated_by_recipe_preflight(context).gated_by_effective_claims(context)
-    def gated_by_effective_claims(self, context): return RejectedRecipeEvaluation(reason='semantic-descent recipe requires a source-resolved AuthorityClaim', evaluation_declaration_type=self.evaluation_declaration_type, needs=(NeededInput.PROOF,)) if not self.executable_recipe.effective_authority_claims(context) else self
+def _semanticdescentrecipeevaluation_gated_by_authority_claim(self, context, finding): return self.gated_by_recipe_preflight(context).gated_by_effective_claims(context)
+def _semanticdescentrecipeevaluation_gated_by_effective_claims(self, context): return RejectedRecipeEvaluation(reason='semantic-descent recipe requires a source-resolved AuthorityClaim', evaluation_declaration_type=self.evaluation_declaration_type, needs=(NeededInput.PROOF,)) if not self.executable_recipe.effective_authority_claims(context) else self
+def SemanticDescentRecipeEvaluation(*, evaluation_declaration_type, executable_recipe, strategy_type: type[SemanticMirrorFindingRecipeStrategy]) -> ExecutableRecipeEvaluation: return ExecutableRecipeEvaluation(evaluation_declaration_type=evaluation_declaration_type, executable_recipe=executable_recipe, _state=(strategy_type,), _fn_gated_by_authority_claim=_semanticdescentrecipeevaluation_gated_by_authority_claim, _fn_gated_by_effective_claims=_semanticdescentrecipeevaluation_gated_by_effective_claims)
 
 class SemanticMirrorFindingRecipeStrategy(ABC, metaclass=AutoRegisterMeta):
     metric_type: ClassVar[type[FindingMetrics]]

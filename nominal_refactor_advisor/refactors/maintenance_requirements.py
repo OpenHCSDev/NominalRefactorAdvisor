@@ -14,13 +14,14 @@ from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonReport
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
+from functools import partial
 @dataclass(frozen=True)
 class CallRequirementResolution(DataclassJsonReport):
     consumer: str
     provider: str
     call_count: int
-@dataclass(frozen=True)
-class DeclaredCallRequirementResolution(CallRequirementResolution): pass
+    _variant: str = ''
+DeclaredCallRequirementResolution = partial(CallRequirementResolution, _variant='DeclaredCallRequirementResolution')
 @dataclass(frozen=True)
 class AbsentDeclarationRequirementResolution(DataclassJsonReport):
     scope: str
@@ -30,8 +31,7 @@ class InheritanceRequirementResolution(DataclassJsonReport):
     consumer: str
     provider: str
     inherited: bool
-@dataclass(frozen=True)
-class IterationCallRequirementResolution(CallRequirementResolution): pass
+IterationCallRequirementResolution = partial(CallRequirementResolution, _variant='IterationCallRequirementResolution')
 
 @dataclass(frozen=True, kw_only=True)
 class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
@@ -48,7 +48,7 @@ class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class RequireDeclaredCallOperation(DeclaredCallSelection, MaintenanceRequirementOperation):
-    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> DeclaredCallRequirementResolution:
+    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> CallRequirementResolution:
         _consumer_id, consumer = self.target_digest(snapshot)
         return DeclaredCallRequirementResolution(consumer=consumer.qualname, provider=(provider := snapshot.source_index.target_by_id[self.callee.required_target_id(snapshot.source_index)]).qualname, call_count=len(DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)))
 
@@ -84,7 +84,7 @@ class ForbidInheritanceOperation(InheritanceRequirementOperation):
 
 @dataclass(frozen=True, kw_only=True)
 class RequireCallOutsideIterationOperation(DeclaredCallSelection, MaintenanceRequirementOperation):
-    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> IterationCallRequirementResolution:
+    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> CallRequirementResolution:
         consumer_id, consumer = self.target_digest(snapshot)
         provider = snapshot.source_index.target_by_id[self.callee.required_target_id(snapshot.source_index)]
         calls = DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)

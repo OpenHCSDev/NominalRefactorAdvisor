@@ -4,10 +4,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from nominal_refactor_advisor.json_reports import SemanticRecord
 from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.json_reports import json_report_property
 @dataclass(frozen=True)
 class FindingPatternCount(SemanticRecord):
     pattern_id: int
     count: int
+    @json_report_property()
+    def pattern_name(self): return PatternId(self.pattern_id).display_name
 @dataclass(frozen=True)
 class FindingDetectorCount(SemanticRecord):
     detector_id: str

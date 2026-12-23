@@ -14,9 +14,9 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.hidden_imports import PromoteHiddenImportsOperation
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.stage_proof import ImportScopeStages
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from typing import ClassVar
+from nominal_refactor_advisor.stage_proof import StageProof
 
 class CompactHiddenImportCandidateDetector[HiddenImportCandidateT](CompactContextCandidateDetector[HiddenImportModuleFacts, CompactHiddenImportPlan, HiddenImportCandidateT]):
     module_projection_family = HiddenImportModuleFamily
@@ -38,7 +38,7 @@ class HiddenImportCandidate:
 def _focused_hidden_import_plan(modules: ParsedModuleSet) -> CompactHiddenImportPlan: return CompactHiddenImportPlan.from_projections(tuple((fact for module in modules for fact in module.family_batch(HiddenImportModuleFamily).items)))
 
 class HiddenImportDetector(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept, CompactHiddenImportCandidateDetector[HiddenImportCandidate]):
-    stage_proof = ImportScopeStages
+    stage_proof = StageProof.IMPORT_SCOPE_STAGES
     action_key_child_subject = 'hidden_imports'
     candidate_type = HiddenImportCandidate
     supports_focused_report_scope = True

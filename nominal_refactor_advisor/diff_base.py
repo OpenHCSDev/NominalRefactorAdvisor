@@ -73,6 +73,7 @@ from nominal_refactor_advisor.type_checker_session import SourceTexts
 from nominal_refactor_advisor.worker_plan import NraHostProcesses
 from pathlib import Path
 from typing import cast
+from dataclasses import KW_ONLY
 
 UNRESOLVED_NAME_RULES = ('F821', 'F823')
 """ruff's undefined-name and local-read-before-assignment rules."""
@@ -1263,8 +1264,26 @@ def _filter_surviving_cross_file_gone_findings(gone_findings: tuple[RefactorFind
 @dataclass(frozen=True)
 class _LocatedGateFinding(DiffGateFinding):
     location: SourceLocation
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    pattern_id: object = None
+    detector_id: object = None
+    title: object = None
+    why: object = None
+    capability_gap: object = None
+    relation_context: str = ''
+    capability_tags: object = None
+    observation_tags: object = None
+    _fn_evidence: object = None
+    _fn_summary: object = None
     @property
-    def evidence(self): return (self.location,)
+    def evidence(self):
+        if self._fn_evidence is not None: return self._fn_evidence(self)
+        return (self.location,)
+    @property
+    def summary(self):
+        if self._fn_summary is not None: return self._fn_summary(self)
+        raise AttributeError('summary')
 @dataclass(frozen=True)
 class NewTopLevelImportCycle(_LocatedGateFinding):
     importer: str
@@ -1300,25 +1319,9 @@ class ZeroCallerCapabilityMethod(_LocatedGateFinding):
     capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE)
     observation_tags = (ObservationTag.METHOD_ROLE,)
     summary = AliasProperty[str]('text')
-@dataclass(frozen=True)
-class DuplicateDomainTypeFactory(_LocatedGateFinding):
-    domain_location: SourceLocation
-    producer: str
-    return_name: str
-    domain_symbol: str
-    factory_list: str
-    pattern_id = PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY
-    detector_id = 'duplicate_domain_type_factory'
-    title = "Diff introduces a consumer factory duplicating an owned domain type's factories"
-    why = 'Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) inside a new consumer factory when that type already owns parametric `@classmethod` factories duplicates construction authority and hardcodes parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7).'
-    capability_gap = "call or hoist onto the domain type's own `@classmethod` factory family"
-    relation_context = 'new consumer function/method returning an owned domain type via direct construction or `.parse` despite existing `@classmethod` factories'
-    capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY)
-    observation_tags = (ObservationTag.METHOD_ROLE,)
-    @property
-    def evidence(self): return (self.location, self.domain_location)
-    @property
-    def summary(self): return f'`{self.producer}` introduces a new producer returning `{self.return_name}` via direct construction/`.parse`, while `{self.domain_symbol}` already owns structured `@classmethod` factories ({self.factory_list}); reuse or hoist onto `{self.return_name}` instead of adding a consumer-side copy (IMPL-12 / TIME-7).'
+def _duplicatedomaintypefactory_evidence(self): return (self.location, self._state[0])
+def _duplicatedomaintypefactory_summary(self): return f'`{self._state[1]}` introduces a new producer returning `{self._state[2]}` via direct construction/`.parse`, while `{self._state[3]}` already owns structured `@classmethod` factories ({self._state[4]}); reuse or hoist onto `{self._state[2]}` instead of adding a consumer-side copy (IMPL-12 / TIME-7).'
+def DuplicateDomainTypeFactory(location, domain_location: SourceLocation, producer: str, return_name: str, domain_symbol: str, factory_list: str) -> _LocatedGateFinding: return _LocatedGateFinding(location=location, _state=(domain_location, producer, return_name, domain_symbol, factory_list), pattern_id=PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY, detector_id='duplicate_domain_type_factory', title="Diff introduces a consumer factory duplicating an owned domain type's factories", why='Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) inside a new consumer factory when that type already owns parametric `@classmethod` factories duplicates construction authority and hardcodes parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7).', capability_gap="call or hoist onto the domain type's own `@classmethod` factory family", relation_context='new consumer function/method returning an owned domain type via direct construction or `.parse` despite existing `@classmethod` factories', capability_tags=(CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), observation_tags=(ObservationTag.METHOD_ROLE,), _fn_evidence=_duplicatedomaintypefactory_evidence, _fn_summary=_duplicatedomaintypefactory_summary)
 def _newly_introduced_top_level_cycle_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_files: Sequence[str], head_graph: SourceModuleImportGraph | None=None, base_graph: SourceModuleImportGraph | None=None) -> tuple[RefactorFinding, ...]:
     if not head_modules or not changed_files: return ()
     resolved_root = repo_root.resolve()
@@ -1354,67 +1357,23 @@ def _newly_introduced_top_level_cycle_findings(head_modules: ParsedModuleSet, ba
         cut_note = (f' Symbol graph: {sym_graph.classify_file_scc(item.cycle).summary_line()}.' if sym_graph is not None else '') + (' Cheapest cut edge(s): ' + '; '.join((edge.format_prescription() for edge in cut_edges)) + '.' if cut_edges else '')
         findings.append(NewTopLevelImportCycle(location=SourceLocation(rel_path, item.lineno, item.importer), importer=item.importer, cycle_text=cycle_text, cut_note=cut_note).finding())
     return tuple(findings)
-@dataclass(frozen=True)
-class TypeAnnotationWideningEscape(_LocatedGateFinding):
-    record: TypeWideningRecord
-    pattern_id = PatternId.TYPE_ANNOTATION_WIDENING_ESCAPE
-    detector_id = 'type_annotation_widening_escape'
-    title = 'Diff widens a concrete type annotation to object/Any'
-    why = 'Replacing a concrete parameter, return, or field type annotation with `object` or `Any` hides a stratum or cycle violation by erasing nominal type information instead of moving the symbol to its legal stratum or introducing a typed Protocol/ABC seam.'
-    capability_gap = 'a concrete nominal type in the legal stratum (or a typed ABC/Protocol seam)'
-    relation_context = 'function/method parameter, return, or class field annotation widened from a concrete type to `object` or `Any` in a changed file'
-    capability_tags = (CapabilityTag.PROVENANCE,)
-    observation_tags = (ObservationTag.PARTIAL_VIEW,)
-    @property
-    def summary(self) -> str:
-        rec = self.record
-        return f"`{rec.symbol_key}` ({rec.slot_label}) widened `{rec.before_type}` -> `{rec.after_type}`. Do not erase concrete types to `object`/`Any` to dodge an import or stratum error — relocate the field/method to its owning upper layer or legal stratum first, and only introduce a typed Protocol/ABC seam if lower layers also consume it.{(f' {rec.relocation_hint}' if rec.relocation_hint else '')}"
-@dataclass(frozen=True)
-class UncompressedHierarchySplit(_LocatedGateFinding):
-    record: UncompressedHierarchySplitRecord
-    pattern_id = PatternId.UNCOMPRESSED_HIERARCHY_SPLIT
-    detector_id = 'uncompressed_hierarchy_split'
-    title = 'Uncompressed additive hierarchy split (negative MDL)'
-    why = 'Adding a new intermediate base or mixin class solely to clear a 1-2 line no-op opt-out or tiny override inflates both class count and net LOC/AST without compressing the codebase.'
-    capability_gap = 'positive-MDL family collapse or hook deletion (net negative LOC/AST)'
-    relation_context = 'new class(es) added in changed files alongside GONE micro-findings while net LOC and AST grew'
-    capability_tags = (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE)
-    observation_tags = (ObservationTag.PARTIAL_VIEW,)
-    @property
-    def summary(self) -> str:
-        rec = self.record
-        d = rec.size_delta
-        return f"Added class(es) {', '.join((f'`{name}`' for name in rec.added_class_names[:4]))} (classes {d.class_delta:+d}, net LOC {d.loc_delta:+d}, net AST {d.ast_node_delta:+d}) while clearing low-MDL finding(s) [{', '.join(rec.cleared_detectors[:4])}]. Do not proliferate intermediate classes to farm GONE ticks — delete the unused hook or collapse a positive-MDL family from HIGH-LEVERAGE REFACTOR FRONTIER.{rec.format_collapse_hint()}"
-@dataclass(frozen=True)
-class GeneralizationTax(_LocatedGateFinding):
-    record: GeneralizationTaxRecord
-    pattern_id = PatternId.GENERALIZATION_TAX
-    detector_id = 'generalization_tax'
-    title = 'Generalization tax: single-consumer abstraction inflates net LOC'
-    why = 'Introducing a Protocol, ABC/Generic base, or adapter wrapper with <=1 concrete consumer when net prod LOC grew adds indirection overhead without deleting duplicated code.'
-    capability_gap = 'net-negative unification across >=2 concrete consumers (or direct inline implementation)'
-    relation_context = 'newly added abstraction/adapter class in changed files with <=1 consumer across primary + --with repos'
-    capability_tags = (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE)
-    observation_tags = (ObservationTag.PARTIAL_VIEW,)
-    @property
-    def summary(self) -> str:
-        rec = self.record
-        return f'Added `{rec.symbol}` ({rec.abstraction_kind}, {rec.class_loc} LOC) with only {rec.consumer_count} concrete consumer(s) while net prod LOC grew ({rec.effective_loc_delta:+d}). Inline or defer this abstraction until >=2 concrete consumers delete more LOC than the abstraction adds.'
-@dataclass(frozen=True)
-class ThinLeafCreation(_LocatedGateFinding):
-    record: ThinLeafCreationRecord
-    pattern_id = PatternId.THIN_LEAF_CREATION
-    detector_id = 'thin_leaf_creation'
-    title = 'Thin-leaf creation: new thin subclass/DTO minted into an already-dense family'
-    why = 'Minting another thin leaf class (0-2 data fields, no non-trivial methods) into an already-dense family grows classitis at PR creation time when an Enum variant or optional field on the existing owner carries the same information (IMPL-13).'
-    capability_gap = 'Enum variant or optional field on the existing owner instead of a new thin leaf class'
-    relation_context = 'newly added thin leaf class in changed files whose parent family already has >=4 siblings (or >=6 thin @dataclass leaves in the same module) while net class count grew'
-    capability_tags = (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE)
-    observation_tags = (ObservationTag.PARTIAL_VIEW,)
-    @property
-    def summary(self) -> str:
-        rec = self.record
-        return f'Minted thin leaf `{rec.symbol}` ({rec.data_field_count} field(s)) into dense family `{rec.family_owner}` ({rec.existing_sibling_count} existing sibling(s), {rec.thin_sibling_count} thin; net classes {rec.class_delta:+d}). Prefer an Enum variant or optional field on the existing owner rather than adding another thin leaf.'
+def _typeannotationwideningescape_summary(self) -> str:
+    rec = self._state[0]
+    return f"`{rec.symbol_key}` ({rec.slot_label}) widened `{rec.before_type}` -> `{rec.after_type}`. Do not erase concrete types to `object`/`Any` to dodge an import or stratum error — relocate the field/method to its owning upper layer or legal stratum first, and only introduce a typed Protocol/ABC seam if lower layers also consume it.{(f' {rec.relocation_hint}' if rec.relocation_hint else '')}"
+def TypeAnnotationWideningEscape(location, record: TypeWideningRecord) -> _LocatedGateFinding: return _LocatedGateFinding(location=location, _state=(record,), pattern_id=PatternId.TYPE_ANNOTATION_WIDENING_ESCAPE, detector_id='type_annotation_widening_escape', title='Diff widens a concrete type annotation to object/Any', why='Replacing a concrete parameter, return, or field type annotation with `object` or `Any` hides a stratum or cycle violation by erasing nominal type information instead of moving the symbol to its legal stratum or introducing a typed Protocol/ABC seam.', capability_gap='a concrete nominal type in the legal stratum (or a typed ABC/Protocol seam)', relation_context='function/method parameter, return, or class field annotation widened from a concrete type to `object` or `Any` in a changed file', capability_tags=(CapabilityTag.PROVENANCE,), observation_tags=(ObservationTag.PARTIAL_VIEW,), _fn_summary=_typeannotationwideningescape_summary)
+def _uncompressedhierarchysplit_summary(self) -> str:
+    rec = self._state[0]
+    d = rec.size_delta
+    return f"Added class(es) {', '.join((f'`{name}`' for name in rec.added_class_names[:4]))} (classes {d.class_delta:+d}, net LOC {d.loc_delta:+d}, net AST {d.ast_node_delta:+d}) while clearing low-MDL finding(s) [{', '.join(rec.cleared_detectors[:4])}]. Do not proliferate intermediate classes to farm GONE ticks — delete the unused hook or collapse a positive-MDL family from HIGH-LEVERAGE REFACTOR FRONTIER.{rec.format_collapse_hint()}"
+def UncompressedHierarchySplit(location, record: UncompressedHierarchySplitRecord) -> _LocatedGateFinding: return _LocatedGateFinding(location=location, _state=(record,), pattern_id=PatternId.UNCOMPRESSED_HIERARCHY_SPLIT, detector_id='uncompressed_hierarchy_split', title='Uncompressed additive hierarchy split (negative MDL)', why='Adding a new intermediate base or mixin class solely to clear a 1-2 line no-op opt-out or tiny override inflates both class count and net LOC/AST without compressing the codebase.', capability_gap='positive-MDL family collapse or hook deletion (net negative LOC/AST)', relation_context='new class(es) added in changed files alongside GONE micro-findings while net LOC and AST grew', capability_tags=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), observation_tags=(ObservationTag.PARTIAL_VIEW,), _fn_summary=_uncompressedhierarchysplit_summary)
+def _generalizationtax_summary(self) -> str:
+    rec = self._state[0]
+    return f'Added `{rec.symbol}` ({rec.abstraction_kind}, {rec.class_loc} LOC) with only {rec.consumer_count} concrete consumer(s) while net prod LOC grew ({rec.effective_loc_delta:+d}). Inline or defer this abstraction until >=2 concrete consumers delete more LOC than the abstraction adds.'
+def GeneralizationTax(location, record: GeneralizationTaxRecord) -> _LocatedGateFinding: return _LocatedGateFinding(location=location, _state=(record,), pattern_id=PatternId.GENERALIZATION_TAX, detector_id='generalization_tax', title='Generalization tax: single-consumer abstraction inflates net LOC', why='Introducing a Protocol, ABC/Generic base, or adapter wrapper with <=1 concrete consumer when net prod LOC grew adds indirection overhead without deleting duplicated code.', capability_gap='net-negative unification across >=2 concrete consumers (or direct inline implementation)', relation_context='newly added abstraction/adapter class in changed files with <=1 consumer across primary + --with repos', capability_tags=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), observation_tags=(ObservationTag.PARTIAL_VIEW,), _fn_summary=_generalizationtax_summary)
+def _thinleafcreation_summary(self) -> str:
+    rec = self._state[0]
+    return f'Minted thin leaf `{rec.symbol}` ({rec.data_field_count} field(s)) into dense family `{rec.family_owner}` ({rec.existing_sibling_count} existing sibling(s), {rec.thin_sibling_count} thin; net classes {rec.class_delta:+d}). Prefer an Enum variant or optional field on the existing owner rather than adding another thin leaf.'
+def ThinLeafCreation(location, record: ThinLeafCreationRecord) -> _LocatedGateFinding: return _LocatedGateFinding(location=location, _state=(record,), pattern_id=PatternId.THIN_LEAF_CREATION, detector_id='thin_leaf_creation', title='Thin-leaf creation: new thin subclass/DTO minted into an already-dense family', why='Minting another thin leaf class (0-2 data fields, no non-trivial methods) into an already-dense family grows classitis at PR creation time when an Enum variant or optional field on the existing owner carries the same information (IMPL-13).', capability_gap='Enum variant or optional field on the existing owner instead of a new thin leaf class', relation_context='newly added thin leaf class in changed files whose parent family already has >=4 siblings (or >=6 thin @dataclass leaves in the same module) while net class count grew', capability_tags=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), observation_tags=(ObservationTag.PARTIAL_VIEW,), _fn_summary=_thinleafcreation_summary)
 def newly_introduced_type_widening_findings(*, repo_root: Path, head_modules: Sequence[ParsedModule], base_modules: Sequence[ParsedModule], changed_files: Sequence[str]) -> tuple[RefactorFinding, ...]:
     return tuple((TypeAnnotationWideningEscape(location=SourceLocation(rec.rel_path, rec.line, rec.symbol_key), record=rec).finding() for rec in collect_type_widening_records(repo_root=repo_root, head_modules=head_modules, base_modules=base_modules, changed_files=changed_files)))
 _CAPABILITY_CLASS_SUFFIXES = ('Capability', 'Policy', 'Mixin', 'Controller')

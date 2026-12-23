@@ -11,6 +11,7 @@ from os import PathLike, fspath
 from pathlib import Path, PurePath
 from nominal_refactor_advisor.json_reports import SemanticRecord
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
+from functools import partial
 _IGNORED_PYTHON_TREE_DIRS = frozenset({'.eggs', '.git', '.hg', '.mypy_cache', '.nox', '.nra-cache', '.pytest_cache', '.ruff_cache', '.tox', '.venv', '.svn', '__pycache__', 'build', 'dist', 'htmlcov', 'node_modules', 'site-packages', 'unsloth_compiled_cache', 'venv'})
 PACKAGE_INIT_FILE_NAME = '__init__.py'
 "The file a package directory's own module is read from."
@@ -97,6 +98,7 @@ class PythonSourcePathDiscovery:
             paths.extend((path for filename in sorted(filenames) if self.source_policy.allows_file_path((path := (directory_path / filename)))))
         return tuple(paths)
 
+@dataclass(frozen=True, kw_only=True)
 class SourceListing(ABC):
     @staticmethod
     def of(root: Path) -> SourceListing:
@@ -105,18 +107,14 @@ class SourceListing(ABC):
         deleted = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--deleted', '--', '*.py'], capture_output=True, check=False)
         deleted_paths = set(deleted.stdout.decode().split('\x00')) if deleted.returncode == 0 else set()
         return GitSourceListing(tuple(sorted(set(tracked.stdout.decode().split('\x00')) - deleted_paths - {''})), untracked_relative_paths=tuple(sorted(set(untracked.stdout.decode().split('\x00')) - deleted_paths - {''})))
-    @abstractmethod
-    def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]: ...
-@dataclass(frozen=True)
-class WalkedSourceListing(SourceListing):
-    def paths(self, discovery): return discovery.walked_paths()
+    _state: tuple[object, ...] = ()
+    _fn_paths: object = None
+    def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]: return self._fn_paths(self, discovery)
+WalkedSourceListing = partial(SourceListing, _fn_paths=lambda self, discovery: discovery.walked_paths())
 
-@dataclass(frozen=True)
-class GitSourceListing(SourceListing):
-    relative_paths: tuple[str, ...]
-    untracked_relative_paths: tuple[str, ...] = ()
-    def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
-        policy = discovery.source_policy
-        admitted: set[str] = {relative for relative in self.relative_paths if policy.allows_file_path(discovery.root / relative)}
-        admitted.update((relative for relative in self.untracked_relative_paths if all((policy.allows_directory_name(part) for part in Path(relative).parts[:-1])) if policy.allows_file_path(discovery.root / relative)))
-        return tuple((discovery.root / relative for relative in sorted(admitted)))
+def _gitsourcelisting_paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
+    policy = discovery.source_policy
+    admitted: set[str] = {relative for relative in self._state[0] if policy.allows_file_path(discovery.root / relative)}
+    admitted.update((relative for relative in self._state[1] if all((policy.allows_directory_name(part) for part in Path(relative).parts[:-1])) if policy.allows_file_path(discovery.root / relative)))
+    return tuple((discovery.root / relative for relative in sorted(admitted)))
+def GitSourceListing(relative_paths: tuple[str, ...], untracked_relative_paths: tuple[str, ...] = ()) -> SourceListing: return SourceListing(_state=(relative_paths, untracked_relative_paths), _fn_paths=_gitsourcelisting_paths)

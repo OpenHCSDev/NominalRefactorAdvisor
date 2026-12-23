@@ -37,12 +37,25 @@ analysis_cache_schema = AnalysisCacheSchema()
 class SourceFileSignatureCacheSchema:
     version: int = 4
 source_file_signature_cache_schema = SourceFileSignatureCacheSchema()
+@dataclass(frozen=True, kw_only=True)
 class AnalysisCacheStatus(Case):
     is_hit: bool
     is_partial: bool
     is_disabled: bool
     has_reused_findings: bool
     can_reuse_findings: bool
+    value: object | None = None
+    is_hit: bool | None = None
+    is_partial: bool | None = None
+    is_disabled: bool | None = None
+    has_reused_findings: bool | None = None
+    can_reuse_findings: bool | None = None
+    _fn_resolve: object = None
+    _fn_require_summary_payload_present: object = None
+    _fn_cached_execution_plan: object = None
+    _fn_cached_findings: object = None
+    _fn_after_analysis: object = None
+    _fn_require_summary_payload_absent: object = None
     @classmethod
     def from_reused_item_count(cls, reused_item_count: int) -> type[AnalysisCacheStatus]: return Partial if reused_item_count else Miss
     @classmethod
@@ -50,63 +63,31 @@ class AnalysisCacheStatus(Case):
     @classmethod
     def combine(cls, statuses: Iterable[type[AnalysisCacheStatus]]) -> type[AnalysisCacheStatus]:
         return Hit if (statuses := tuple(statuses)) and all((status.is_hit for status in statuses)) else Partial if any((status.has_reused_findings for status in statuses)) else Disabled if statuses and all((status.is_disabled for status in statuses)) else Miss
-    @classmethod
-    def after_analysis(cls, reused_item_count: int) -> type[AnalysisCacheStatus]: return cls
-    @classmethod
-    def resolve(cls, authority: object) -> object: return authority.analyze_and_store_miss()  # type: ignore[attr-defined]
-    @classmethod
-    def require_summary_payload_present(cls) -> None: raise ValueError('A summary cache hit requires its validated payload')
-    @classmethod
-    def require_summary_payload_absent(cls) -> None: return None
-    @classmethod
-    def cached_execution_plan(cls, plan: RefactorExecutionPlanReport | None) -> RefactorExecutionPlanReport | None: return None
-    @classmethod
-    def cached_findings(cls, findings: tuple[RefactorFinding, ...]) -> list[RefactorFinding] | None: return None
+    def after_analysis(cls, reused_item_count: int) -> type[AnalysisCacheStatus]:
+        if cls._fn_after_analysis is not None: return cls._fn_after_analysis(cls, reused_item_count)
+        return cls
+    def resolve(cls, authority: object) -> object:
+        if cls._fn_resolve is not None: return cls._fn_resolve(authority)
+        return authority.analyze_and_store_miss()  # type: ignore[attr-defined]
+    def require_summary_payload_present(cls) -> None:
+        if cls._fn_require_summary_payload_present is not None: return cls._fn_require_summary_payload_present
+        raise ValueError('A summary cache hit requires its validated payload')
+    def require_summary_payload_absent(cls) -> None:
+        if cls._fn_require_summary_payload_absent is not None: return cls._fn_require_summary_payload_absent(cls)
+        return None
+    def cached_execution_plan(cls, plan: RefactorExecutionPlanReport | None) -> RefactorExecutionPlanReport | None:
+        if cls._fn_cached_execution_plan is not None: return cls._fn_cached_execution_plan(plan)
+        return None
+    def cached_findings(cls, findings: tuple[RefactorFinding, ...]) -> list[RefactorFinding] | None:
+        if cls._fn_cached_findings is not None: return cls._fn_cached_findings(findings)
+        return None
+    def __call__(self): return self
 
-class Disabled(AnalysisCacheStatus):
-    value = 'disabled'
-    is_hit = False
-    is_partial = False
-    is_disabled = True
-    has_reused_findings = False
-    can_reuse_findings = False
-    @classmethod
-    def resolve(cls, authority): return authority.analyze_without_persistence()
-
-class Hit(AnalysisCacheStatus):
-    value = 'hit'
-    is_hit = True
-    is_partial = False
-    is_disabled = False
-    has_reused_findings = True
-    can_reuse_findings = True
-    @classmethod
-    def resolve(cls, authority: object) -> object: return authority.cache_result  # type: ignore[attr-defined]
-    @classmethod
-    def require_summary_payload_present(cls) -> None: return None
-    @classmethod
-    def require_summary_payload_absent(cls) -> None: raise ValueError('A summary cache hit requires its validated payload')
-    @classmethod
-    def cached_execution_plan(cls, plan: RefactorExecutionPlanReport | None) -> RefactorExecutionPlanReport | None: return plan
-    @classmethod
-    def cached_findings(cls, findings: tuple[RefactorFinding, ...]) -> list[RefactorFinding] | None: return list(findings)
-
-class Partial(AnalysisCacheStatus):
-    value = 'partial'
-    is_hit = False
-    is_partial = True
-    is_disabled = False
-    has_reused_findings = True
-    can_reuse_findings = True
-class Miss(AnalysisCacheStatus):
-    value = 'miss'
-    is_hit = False
-    is_partial = False
-    is_disabled = False
-    has_reused_findings = False
-    can_reuse_findings = True
-    @classmethod
-    def after_analysis(cls, reused_item_count): return cls.from_reused_item_count(reused_item_count)
+Disabled = AnalysisCacheStatus(value='disabled', is_hit=False, is_partial=False, is_disabled=True, has_reused_findings=False, can_reuse_findings=False, _fn_resolve=lambda authority: authority.analyze_without_persistence())
+def _hit_require_summary_payload_absent(cls) -> None: raise ValueError('A summary cache hit requires its validated payload')
+Hit = AnalysisCacheStatus(value='hit', is_hit=True, is_partial=False, is_disabled=False, has_reused_findings=True, can_reuse_findings=True, _fn_resolve=lambda authority: authority.cache_result, _fn_require_summary_payload_present=None, _fn_cached_execution_plan=lambda plan: plan, _fn_cached_findings=lambda findings: list(findings), _fn_require_summary_payload_absent=_hit_require_summary_payload_absent)
+Partial = AnalysisCacheStatus(value='partial', is_hit=False, is_partial=True, is_disabled=False, has_reused_findings=True, can_reuse_findings=True)
+Miss = AnalysisCacheStatus(value='miss', is_hit=False, is_partial=False, is_disabled=False, has_reused_findings=False, can_reuse_findings=True, _fn_after_analysis=lambda cls, reused_item_count: cls.from_reused_item_count(reused_item_count))
 AnalysisLatestPointerPolicy = StrEnum('AnalysisLatestPointerPolicy', {'UPDATE': 'update', 'PRESERVE': 'preserve'}, module=__name__)
 @dataclass(frozen=True)
 class AnalysisCacheLookup:

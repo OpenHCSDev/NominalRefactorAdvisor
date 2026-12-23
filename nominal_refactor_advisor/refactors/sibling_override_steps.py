@@ -682,21 +682,28 @@ class ReturningBoolOpHookBody(SiblingHookBody):
         pieces.append(f'{inner_indent}return {(_render_safe_expr(source, self.operands[0]) if len(self.operands) == 1 else _join_boolop_sources(source, self.op, self.operands))}\n')
         return pieces
 
+@dataclass(frozen=True, kw_only=True)
 class SiblingBodyTemplate(ABC):
-    def render_hook_declaration(self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params): return hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=False)
-    @abstractmethod
-    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return None
-    @abstractmethod
-    def import_checked_statements(self): return None
-    def concrete_default_hook_for(self, declaring_sibling, first_sibling, prefix_locals): return None
+    def render_hook_declaration(self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params):
+        if self._fn_render_hook_declaration is not None: return self._fn_render_hook_declaration(self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params)
+        return hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=False)
+    _state: tuple[object, ...] = ()
+    _fn_render_template_call: object = None
+    _fn_import_checked_statements: object = None
+    _fn_concrete_default_hook_for: object = None
+    _fn_render_hook_declaration: object = None
+    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent):
+        if self._fn_render_template_call is not None: return self._fn_render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent)
+        raise NotImplementedError
+    def import_checked_statements(self):
+        if self._fn_import_checked_statements is not None: return self._fn_import_checked_statements(self)
+        raise NotImplementedError
+    def concrete_default_hook_for(self, declaring_sibling, first_sibling, prefix_locals):
+        if self._fn_concrete_default_hook_for is not None: return self._fn_concrete_default_hook_for(self, declaring_sibling, first_sibling, prefix_locals)
+        return None
 
-@dataclass(frozen=True)
-class DirectHookTemplate(SiblingBodyTemplate):
-    forward_return: bool
-    is_generator: bool
-    def render_hook_declaration(self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params): return hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=True)
-    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return (f'{inner_indent}return (yield from {hook_call})\n' if self.forward_return else f'{inner_indent}yield from {hook_call}\n') if self.is_generator else f'{inner_indent}return {hook_call}\n' if self.forward_return else f'{inner_indent}{hook_call}\n'
-    def import_checked_statements(self): return ()
+def _directhooktemplate_render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return (f'{inner_indent}return (yield from {hook_call})\n' if self._state[0] else f'{inner_indent}yield from {hook_call}\n') if self._state[1] else f'{inner_indent}return {hook_call}\n' if self._state[0] else f'{inner_indent}{hook_call}\n'
+def DirectHookTemplate(forward_return: bool, is_generator: bool) -> SiblingBodyTemplate: return SiblingBodyTemplate(_state=(forward_return, is_generator), _fn_render_template_call=_directhooktemplate_render_template_call, _fn_import_checked_statements=lambda self: (), _fn_render_hook_declaration=lambda self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params: hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=True))
 @dataclass(frozen=True)
 class _SingleImportCheckedStatementTemplate(SiblingBodyTemplate):
     import_checked_stmt: ast.stmt
@@ -734,53 +741,36 @@ class BoolOpTemplate(SiblingBodyTemplate):
         return f"{inner_indent}return {(f'({joined})' if '\n' in joined else joined)}\n"
     def import_checked_statements(self) -> tuple[ast.stmt, ...]: return tuple((ast.Expr(value=expr) for expr in self.shared_operands))
 
-@dataclass(frozen=True)
-class TrailingGuardedStepTemplate(SiblingBodyTemplate):
-    guarded_body: tuple[ast.stmt, ...]
-    def render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
-        body_indent = f'{inner_indent}    '
-        pieces = [f'{inner_indent}if {hook_call}:\n']
-        pieces.extend((_statement_source_block(hoist_source_lines, statement, body_indent) for statement in self.guarded_body))
-        return ''.join(pieces)
-    def import_checked_statements(self) -> tuple[ast.stmt, ...]: return self.guarded_body
-    def concrete_default_hook_for(self, declaring_sibling: _SiblingMethod, first_sibling: _SiblingMethod, prefix_locals: frozenset[str]) -> HookDeclaration | None:
-        return RETURN_FALSE_HOOK if _is_noop_statements((stmts := declaring_sibling.statements)) else RETURN_TRUE_HOOK if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self.guarded_body, stmts, prefix_locals) else None
-
-@dataclass(frozen=True)
-class GuardedEarlyReturnSuffixTemplate(SiblingBodyTemplate):
-    early_return_body: tuple[ast.stmt, ...]
-    shared_tail: tuple[ast.stmt, ...]
-    def render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
-        body_indent = f'{inner_indent}    '
-        pieces = [f'{inner_indent}if {hook_call}:\n']
-        pieces.extend((_statement_source_block(hoist_source_lines, statement, body_indent) for statement in self.early_return_body))
-        pieces.extend((_statement_source_block(hoist_source_lines, statement, inner_indent) for statement in self.shared_tail))
-        return ''.join(pieces)
-    def import_checked_statements(self) -> tuple[ast.stmt, ...]: return (*self.early_return_body, *self.shared_tail)
-    def concrete_default_hook_for(self, declaring_sibling: _SiblingMethod, first_sibling: _SiblingMethod, prefix_locals: frozenset[str]) -> HookDeclaration | None:
-        stmts = declaring_sibling.statements
-        return RETURN_TRUE_HOOK if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self.early_return_body, stmts, prefix_locals) else RETURN_FALSE_HOOK if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self.shared_tail, stmts, prefix_locals) else None
-
-@dataclass(frozen=True)
-class SharedIfGuardTemplate(SiblingBodyTemplate):
-    test: ast.expr
-    forward_return: bool
-    def render_hook_declaration(self, hook_declaration: HookDeclaration, declaring_method: FunctionNode, hook_name: str, indent: str, method_kind: MethodKind, source_lines: Sequence[str], *, extra_params: ExtraHookParams) -> str:
-        return hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=self.forward_return)
-    def render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
-        test_src = _render_expr_source(hoist_source, self.test)
-        if isinstance(self.test, ast.NamedExpr) and (not (test_src.startswith('(') and test_src.endswith(')'))): test_src = f'({test_src})'
-        body_indent = f'{inner_indent}    '
-        return f"{inner_indent}if {test_src}:\n{(f'{body_indent}return {hook_call}\n' if self.forward_return else f'{body_indent}{hook_call}\n')}"
-    def import_checked_statements(self) -> tuple[ast.stmt, ...]: return (ast.Expr(value=self.test),)
-
-@dataclass(frozen=True)
-class SharedForLoopTemplate(SiblingBodyTemplate):
-    target: ast.expr
-    iter_expr: ast.expr
-    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return f'{inner_indent}for {_render_expr_source(hoist_source, self.target)} in {_render_safe_expr(hoist_source, self.iter_expr)}:\n{inner_indent}    {hook_call}\n'
-    def import_checked_statements(self): return (ast.Expr(value=self.iter_expr),)
-
+def _trailingguardedsteptemplate_render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
+    body_indent = f'{inner_indent}    '
+    pieces = [f'{inner_indent}if {hook_call}:\n']
+    pieces.extend((_statement_source_block(hoist_source_lines, statement, body_indent) for statement in self._state[0]))
+    return ''.join(pieces)
+def _trailingguardedsteptemplate_import_checked_statements(self) -> tuple[ast.stmt, ...]: return self._state[0]
+def _trailingguardedsteptemplate_concrete_default_hook_for(self, declaring_sibling: _SiblingMethod, first_sibling: _SiblingMethod, prefix_locals: frozenset[str]) -> HookDeclaration | None: return RETURN_FALSE_HOOK if _is_noop_statements((stmts := declaring_sibling.statements)) else RETURN_TRUE_HOOK if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self._state[0], stmts, prefix_locals) else None
+def TrailingGuardedStepTemplate(guarded_body: tuple[ast.stmt, ...]) -> SiblingBodyTemplate: return SiblingBodyTemplate(_state=(guarded_body,), _fn_render_template_call=_trailingguardedsteptemplate_render_template_call, _fn_import_checked_statements=_trailingguardedsteptemplate_import_checked_statements, _fn_concrete_default_hook_for=_trailingguardedsteptemplate_concrete_default_hook_for)
+def _guardedearlyreturnsuffixtemplate_render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
+    body_indent = f'{inner_indent}    '
+    pieces = [f'{inner_indent}if {hook_call}:\n']
+    pieces.extend((_statement_source_block(hoist_source_lines, statement, body_indent) for statement in self._state[0]))
+    pieces.extend((_statement_source_block(hoist_source_lines, statement, inner_indent) for statement in self._state[1]))
+    return ''.join(pieces)
+def _guardedearlyreturnsuffixtemplate_import_checked_statements(self) -> tuple[ast.stmt, ...]: return (*self._state[0], *self._state[1])
+def _guardedearlyreturnsuffixtemplate_concrete_default_hook_for(self, declaring_sibling: _SiblingMethod, first_sibling: _SiblingMethod, prefix_locals: frozenset[str]) -> HookDeclaration | None:
+    stmts = declaring_sibling.statements
+    return RETURN_TRUE_HOOK if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self._state[0], stmts, prefix_locals) else RETURN_FALSE_HOOK if _statement_blocks_semantically_equal(first_sibling, declaring_sibling, self._state[1], stmts, prefix_locals) else None
+def GuardedEarlyReturnSuffixTemplate(early_return_body: tuple[ast.stmt, ...], shared_tail: tuple[ast.stmt, ...]) -> SiblingBodyTemplate: return SiblingBodyTemplate(_state=(early_return_body, shared_tail), _fn_render_template_call=_guardedearlyreturnsuffixtemplate_render_template_call, _fn_import_checked_statements=_guardedearlyreturnsuffixtemplate_import_checked_statements, _fn_concrete_default_hook_for=_guardedearlyreturnsuffixtemplate_concrete_default_hook_for)
+def _sharedifguardtemplate_render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
+    test_src = _render_expr_source(hoist_source, self._state[0])
+    if isinstance(self._state[0], ast.NamedExpr) and (not (test_src.startswith('(') and test_src.endswith(')'))): test_src = f'({test_src})'
+    body_indent = f'{inner_indent}    '
+    return f"{inner_indent}if {test_src}:\n{(f'{body_indent}return {hook_call}\n' if self._state[1] else f'{body_indent}{hook_call}\n')}"
+def _sharedifguardtemplate_import_checked_statements(self) -> tuple[ast.stmt, ...]: return (ast.Expr(value=self._state[0]),)
+def _sharedifguardtemplate_render_hook_declaration(self, hook_declaration: HookDeclaration, declaring_method: FunctionNode, hook_name: str, indent: str, method_kind: MethodKind, source_lines: Sequence[str], *, extra_params: ExtraHookParams) -> str: return hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=self._state[1])
+def SharedIfGuardTemplate(test: ast.expr, forward_return: bool) -> SiblingBodyTemplate: return SiblingBodyTemplate(_state=(test, forward_return), _fn_render_template_call=_sharedifguardtemplate_render_template_call, _fn_import_checked_statements=_sharedifguardtemplate_import_checked_statements, _fn_render_hook_declaration=_sharedifguardtemplate_render_hook_declaration)
+def _sharedforlooptemplate_render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return f'{inner_indent}for {_render_expr_source(hoist_source, self._state[0])} in {_render_safe_expr(hoist_source, self._state[1])}:\n{inner_indent}    {hook_call}\n'
+def _sharedforlooptemplate_import_checked_statements(self): return (ast.Expr(value=self._state[1]),)
+def SharedForLoopTemplate(target: ast.expr, iter_expr: ast.expr) -> SiblingBodyTemplate: return SiblingBodyTemplate(_state=(target, iter_expr), _fn_render_template_call=_sharedforlooptemplate_render_template_call, _fn_import_checked_statements=_sharedforlooptemplate_import_checked_statements)
 def _is_noop_statements(statements: Sequence[ast.stmt]) -> bool:
     if not statements: return True
     if len(statements) != 1: return False
@@ -1179,7 +1169,7 @@ class SiblingOverrideStepHoist:
             if (matched_extra := extra_detector(siblings, raw_middles, prefix_locals, receiver_name, restated_calls)) is not None: return matched_extra
         return None
     @classmethod
-    def _detect_shared_if_guard_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SharedIfGuardTemplate, tuple[SiblingHookBody, ...], tuple[str, ...]] | None:
+    def _detect_shared_if_guard_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SiblingBodyTemplate, tuple[SiblingHookBody, ...], tuple[str, ...]] | None:
         tests: list[ast.expr] = []
         bodies: list[tuple[ast.stmt, ...]] = []
         for middle in raw_middles:
@@ -1196,7 +1186,7 @@ class SiblingOverrideStepHoist:
             if not cls._statements_semantically_equal(first, sibling, ast.Expr(value=first_test), ast.Expr(value=other_test), prefix_locals): return None
         return (SharedIfGuardTemplate(test=first_test, forward_return=(forward_return := any((_has_return_statement(body) for body in bodies)))), tuple((DirectMiddleHookBody(middle=body, preserve_return_annotation=forward_return) for body in bodies)), tuple((name for name in _ordered_named_expr_targets(first_test) if name not in prefix_locals and any((name in _read_names(body) for body in bodies)))))
     @classmethod
-    def _detect_shared_for_loop_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SharedForLoopTemplate, tuple[SiblingHookBody, ...], tuple[str, ...]] | None:
+    def _detect_shared_for_loop_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SiblingBodyTemplate, tuple[SiblingHookBody, ...], tuple[str, ...]] | None:
         targets: list[ast.expr] = []
         iters: list[ast.expr] = []
         bodies: list[tuple[ast.stmt, ...]] = []
@@ -1339,7 +1329,7 @@ class SiblingOverrideStepHoist:
                 return (BoolOpTemplate(op=boolops[0].op, shared_operands=shared_head, hook_first=False), tuple((ReturningBoolOpHookBody(prep=(), op=b.op, operands=tuple(b.values[head_len:])) for b in boolops)))
         return None
     @classmethod
-    def _detect_trailing_guarded_step_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[TrailingGuardedStepTemplate, tuple[SiblingHookBody, ...]] | None:
+    def _detect_trailing_guarded_step_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SiblingBodyTemplate, tuple[SiblingHookBody, ...]] | None:
         preps: list[tuple[ast.stmt, ...]] = []
         conditions: list[ast.expr] = []
         bodies: list[tuple[ast.stmt, ...]] = []
@@ -1362,7 +1352,7 @@ class SiblingOverrideStepHoist:
                 local_names.update(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt_a,)))
         return (TrailingGuardedStepTemplate(guarded_body=first_body), ReturningExprHookBody.from_pairs(preps, conditions))
     @classmethod
-    def _detect_guarded_early_return_suffix_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[GuardedEarlyReturnSuffixTemplate, tuple[SiblingHookBody, ...]] | None:
+    def _detect_guarded_early_return_suffix_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SiblingBodyTemplate, tuple[SiblingHookBody, ...]] | None:
         if (min_len := min((len(middle) for middle in raw_middles))) < 2: return None
         first = siblings[0]
         first_middle = raw_middles[0]

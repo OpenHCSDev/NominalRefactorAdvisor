@@ -1304,6 +1304,13 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             '    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)\n',
         )
         dual_class_lines: tuple[str, ...] = _DUAL_CLASS_LINES if emit_dual_class else ()
+        if added_fields:
+            for st_sl in base.node.body:
+                if isinstance(st_sl, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '__slots__' for t in st_sl.targets):
+                    if isinstance(st_sl.value, (ast.Tuple, ast.List)) and not st_sl.value.elts:
+                        base_raw_spans.append((st_sl.lineno, st_sl.end_lineno or st_sl.lineno, ()))
+                    else:
+                        raise NeedsInput(f'`{base.qualname}` declares non-empty `__slots__`; cannot inject new dataclass fields.', NeededInput.PROOF)
         only_stub = len(base.node.body) == 1 and (isinstance(base.node.body[0], ast.Pass) or (isinstance(base.node.body[0], ast.Expr) and isinstance(base.node.body[0].value, ast.Constant) and base.node.body[0].value.value is Ellipsis))
         base_raw_delta = sum(len(ls) - (e - s + 1) for s, e, ls in base_raw_spans) - (1 if only_stub and (added_fields or added_methods) else 0)
         base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(dual_class_lines) + 3 * len(anc_dual_extra_files) + len(added_fields) + len(added_methods) + len(root_added_lines) + len(base_extra_imports) + base_raw_delta
@@ -1314,6 +1321,10 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
 
         dc_dec_line = f'{base_indent}@dataclass(frozen=True, kw_only=True)\n'
         if needs_dataclass_imp:
+            base_bare_anns = [
+                st.target.id for st in base.node.body
+                if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is None and not _annotation_is_classvar_or_initvar(st.annotation) and not (isinstance(st.annotation, ast.Name) and st.annotation.id == 'KW_ONLY')
+            ]
             collapsed_syms = frozenset(sp.cls_obj.symbol for sp in specs)
             rel_frozen = False
             rel_mutable = False
@@ -1325,6 +1336,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 except ValueError:
                     continue
                 if _has_dataclass_decorator(rc.node):
+                    if base_bare_anns and rsym not in linearized_mro:
+                        raise NeedsInput(f'Adding `@dataclass` to `{base.qualname}` would promote bare annotation(s) {base_bare_anns} onto surviving `@dataclass` subclass `{rc.qualname}`.', NeededInput.PROOF)
                     if _class_has_dataclass_flag(rc.node, 'frozen'):
                         rel_frozen = True
                     else:
@@ -1347,8 +1360,9 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             if only_stub:
                 body_kept: tuple[str, ...] = ()
             else:
+                has_inline_repl = any(s <= base.node.lineno <= e for s, e, _ in base_raw_spans)
                 replaced_inline = tuple(line for s, e, ls in base_raw_spans if s <= base.node.lineno <= e for line in ls)
-                if replaced_inline:
+                if has_inline_repl:
                     body_kept = replaced_inline
                 else:
                     raw_suite = cls_line[st0.col_offset:].strip()

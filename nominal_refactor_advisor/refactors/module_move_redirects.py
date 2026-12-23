@@ -364,15 +364,14 @@ class _ImportedModuleAlias(_ModuleObjectBinding):
 @dataclass(frozen=True)
 class _FromImportedModule(_ModuleObjectBinding):
     statement: ast.ImportFrom
+    _state: tuple[object, ...] = ()
+    _fn_replacements: object = None
+    _fn_mutations: object = None
     def follows(self, owner: str, owners: _AliasOwners) -> bool: return owner == owners.whole_module_home
-    def replacements(self, geometry: SourceTextGeometry, owner: str) -> tuple[SourceTextSpanReplacement, ...]:
-        start, end = geometry.required_node_offsets(self.statement)
-        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=_from_import(owner, self.binding)),)
-@dataclass(frozen=True)
-class _FromImportedModuleAmong(_FromImportedModule):
-    scope: ModuleImportScope
-    def replacements(self, geometry, owner): return ()
-    def mutations(self, file_path, owner): return (ModuleImportMutation.remove_names(file_path=file_path, module_name=self.statement.module or '', names=(self.alias.name,), scope=self.scope, rationale='The module it names moved.'), ModuleImportMutation.from_source(file_path=file_path, import_source=_from_import(owner, self.binding) + '\n', scope=self.scope, rationale='The module moved here whole.'))
+    def replacements(self, geometry: SourceTextGeometry, owner: str) -> tuple[SourceTextSpanReplacement, ...]: return self._fn_replacements(geometry, owner)
+    def mutations(self, file_path, owner): return self._fn_mutations(self, file_path, owner)
+def __fromimportedmoduleamong_mutations(self, file_path, owner): return (ModuleImportMutation.remove_names(file_path=file_path, module_name=self.statement.module or '', names=(self.alias.name,), scope=self._state[0], rationale='The module it names moved.'), ModuleImportMutation.from_source(file_path=file_path, import_source=_from_import(owner, self.binding) + '\n', scope=self._state[0], rationale='The module moved here whole.'))
+def _FromImportedModuleAmong(alias, statement, scope: ModuleImportScope) -> _FromImportedModule: return _FromImportedModule(alias=alias, statement=statement, _state=(scope,), _fn_replacements=lambda geometry, owner: (), _fn_mutations=__fromimportedmoduleamong_mutations)
 
 def _from_import(owner: str, binding: str) -> str:
     package, _, leaf = owner.rpartition('.')

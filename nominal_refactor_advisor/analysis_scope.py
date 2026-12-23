@@ -13,30 +13,25 @@ from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.cache_checkout import checkout_relative_path, lexical_absolute_path
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
+from functools import partial
 @dataclass(frozen=True)
 class ReportRoot(ABC):
     path: Path
+    _fn_includes: object = None
+    _fn_contains_selected_root: object = None
+    _fn_register_text_matcher: object = None
     @classmethod
     def for_path(cls, path): return FileReportRoot(path) if PythonModuleInputs.current().analysis_root(path) != path else DirectoryReportRoot(path)
-    @abstractmethod
-    def includes(self, candidate): return None
-    @abstractmethod
-    def contains_selected_root(self, selection): return None
-    @abstractmethod
-    def register_text_matcher(self, exact_files, exact_dirs, dir_prefixes): return None
-class FileReportRoot(ReportRoot):
-    def includes(self, candidate): return candidate == self.path
-    def contains_selected_root(self, selection): return self.path in selection._by_path
-    def register_text_matcher(self, exact_files, exact_dirs, dir_prefixes): return (exact_files.add(os.fspath(self.path)), None)[1]
+    def includes(self, candidate): return self._fn_includes(self, candidate)
+    def contains_selected_root(self, selection): return self._fn_contains_selected_root(self, selection)
+    def register_text_matcher(self, exact_files, exact_dirs, dir_prefixes): return self._fn_register_text_matcher(self, exact_files, exact_dirs, dir_prefixes)
+FileReportRoot = partial(ReportRoot, _fn_includes=lambda self, candidate: candidate == self.path, _fn_contains_selected_root=lambda self, selection: self.path in selection._by_path, _fn_register_text_matcher=lambda self, exact_files, exact_dirs, dir_prefixes: (exact_files.add(os.fspath(self.path)), None)[1])
 
-class DirectoryReportRoot(ReportRoot):
-    def includes(self, candidate: Path) -> bool: return candidate.is_relative_to(self.path)
-    def contains_selected_root(self, selection: ReportRootSelection) -> bool: return self.path in selection._by_path or self.path in selection._ancestor_paths
-    def register_text_matcher(self, exact_files: set[str], exact_dirs: set[str], dir_prefixes: list[str]) -> None:
-        text = os.fspath(self.path)
-        exact_dirs.add(text)
-        dir_prefixes.append(text if text.endswith('/') else f'{text}/')
-
+def _directoryreportroot_register_text_matcher(self, exact_files: set[str], exact_dirs: set[str], dir_prefixes: list[str]) -> None:
+    text = os.fspath(self.path)
+    exact_dirs.add(text)
+    dir_prefixes.append(text if text.endswith('/') else f'{text}/')
+DirectoryReportRoot = partial(ReportRoot, _fn_includes=lambda self, candidate: candidate.is_relative_to(self.path), _fn_contains_selected_root=lambda self, selection: self.path in selection._by_path or self.path in selection._ancestor_paths, _fn_register_text_matcher=_directoryreportroot_register_text_matcher)
 @dataclass(frozen=True)
 class ReportRootSelection:
     roots: tuple[ReportRoot, ...]

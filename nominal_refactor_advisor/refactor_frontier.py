@@ -41,19 +41,6 @@ def codemod_detector_ids() -> frozenset[str]:
     covered_types = synthesizers | frozenset((target for synth in synthesizers if issubclass(synth, FindingRecipeSynthesizer) for target in synth.target_detector_types()))
     return frozenset((detector_id for detector in detectors if detector in covered_types and (detector_id := detector.effective_detector_id()) is not None))
 
-@cache
-def fast_local_codemod_detector_ids() -> frozenset[str]:
-    covered = codemod_detector_ids()
-    selected: set[str] = set()
-    for detector in default_detector_types_for_analysis():
-        if not (detector_id := detector.effective_detector_id()) or detector_id not in covered: continue
-        if detector.cache_granularity is DetectorCacheGranularity.PER_MODULE:
-            selected.add(detector_id)
-            continue
-        if detector.detect_focused_report_scope is not IssueDetector.detect_focused_report_scope and (families := detector.compact_projection_families()) and all((family.focused_report_local_only for family in families)):
-            selected.add(detector_id)
-    return frozenset(selected)
-
 def build_refactor_search(root: Path, *, config: DetectorConfig, cache_dir: Path | None=None, use_parse_cache: bool=True, budget: SearchBudget=SearchBudget(), introspection: IntrospectionSource=NoTrace(), analysis_workers: int=1) -> RefactorPlanFrontier:
     search = RefactorSearch((root,), config, budget, introspection)
     with ScanCache.scope():

@@ -20,6 +20,7 @@ from nominal_refactor_advisor.lexical_bindings import ImportAlias as ImportAlias
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from functools import partial
 
 class ImportBlockInsertionPointABC(ABC):
     file_path: str
@@ -55,23 +56,17 @@ class ImportBlockInsertionPointABC(ABC):
 @dataclass(frozen=True)
 class ImportInsertionSlot(ABC):
     index: int
+    _fn_line_number: object = None
+    _fn_previous_statement: object = None
     @staticmethod
     def of(point: ImportBlockInsertionPointABC, index: int, addition: RequestedImportStatement) -> ImportInsertionSlot:
         imports = point.leading_import_statements
         return StartOfNextFamily(index) if index < len(imports) and (point.starts_separated_import_section(index) or RequestedImportStatement(imports[index], scope=point.scope).source_groups_in(point.file_path)[0] is addition.source_group_in(point.file_path)) else AfterPreviousImport(index)
-    @abstractmethod
-    def line_number(self, point: ImportBlockInsertionPointABC) -> int: """Return the source line the additions are inserted before."""
-    @abstractmethod
-    def previous_statement(self, point: ImportBlockInsertionPointABC) -> ImportStatement | None: """Return the import the additions follow, for their leading group boundary."""
+    def line_number(self, point: ImportBlockInsertionPointABC) -> int: return self._fn_line_number(self, point)
+    def previous_statement(self, point: ImportBlockInsertionPointABC) -> ImportStatement | None: return self._fn_previous_statement(self, point)
 
-class AfterPreviousImport(ImportInsertionSlot):
-    def line_number(self, point): return point.initial_line_number if self.index == 0 else ((previous := point.leading_import_statements[self.index - 1]).end_lineno or previous.lineno) + 1
-    def previous_statement(self, point): return point.leading_import_statements[self.index - 1] if self.index else None
-
-class StartOfNextFamily(ImportInsertionSlot):
-    def line_number(self, point): return point.leading_import_statements[self.index].lineno
-    def previous_statement(self, point): return None
-
+AfterPreviousImport = partial(ImportInsertionSlot, _fn_line_number=lambda self, point: point.initial_line_number if self.index == 0 else ((previous := point.leading_import_statements[self.index - 1]).end_lineno or previous.lineno) + 1, _fn_previous_statement=lambda self, point: point.leading_import_statements[self.index - 1] if self.index else None)
+StartOfNextFamily = partial(ImportInsertionSlot, _fn_line_number=lambda self, point: point.leading_import_statements[self.index].lineno, _fn_previous_statement=lambda self, point: None)
 @dataclass(frozen=True)
 class ModuleImportInsertionPoint(ImportBlockInsertionPointABC):
     source: str

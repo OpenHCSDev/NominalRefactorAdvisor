@@ -71,14 +71,12 @@ class RefactorEvidenceEconomics(DataclassJsonReport):
             certified_description_length_savings = outcome.description_length_savings
         unproved = tuple((finding for finding in finding_tuple if not _finding_has_payoff_proof(finding)))
         return cls(finding_count=len(finding_tuple), plan_count=len(plan_tuple), evidence_site_count=len(frozenset(((item.file_path, item.line, item.symbol) for finding in finding_tuple for item in finding.evidence))), certificate_count=len(certificates), proven_finding_count=sum((1 for finding in finding_tuple if _finding_has_payoff_proof(finding))), loc_payoff_finding_count=sum((1 for finding in finding_tuple if IMPACT_DELTA_CLASSIFIER.has_positive_impact(finding.metrics.impact_delta))), semantic_payoff_finding_count=sum((1 for certificate in certificates if certificate.pays_rent)), unproved_finding_count=len(unproved), unproved_detector_ids=sorted_tuple({finding.detector_id for finding in unproved}), backend_lower_bound_removable_loc=outcome.lower_bound_removable_loc, backend_upper_bound_removable_loc=outcome.upper_bound_removable_loc, description_length_before=description_length_before, description_length_after=description_length_after, certified_description_length_savings=certified_description_length_savings, evidence_guard_passes=not unproved, has_long_term_signal=outcome.lower_bound_removable_loc > 0 or certified_description_length_savings > 0)
+
 @dataclass(frozen=True, kw_only=True)
-class TimedScan:
+class ScanEconomicsProof(DataclassJsonReport):
     label: str
     elapsed_seconds: float
     finding_count: int
-
-@dataclass(frozen=True, kw_only=True)
-class ScanEconomicsProof(TimedScan, DataclassJsonReport):
     path: str
     scan_budget_seconds: float
     production_finding_count: int

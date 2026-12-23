@@ -4,7 +4,7 @@ import ast
 import inspect
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule
@@ -14,6 +14,7 @@ from nominal_refactor_advisor.dispatch_receiver import DispatchReceiver
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
+from functools import partial
 MUTATING_CALLS = frozenset({'backward', 'step', 'zero_grad', 'load_state_dict', 'requires_grad_', 'copy_', 'fill_', 'zero_', 'add_', 'sub_', 'mul_', 'div_', 'clamp_', 'normal_', 'uniform_', 'set_', 'resize_', 'register_buffer', 'register_parameter'})
 'Calls that change what a later measurement would read.'
 CONTAINER_MUTATORS = frozenset({'append', 'extend', 'insert', 'update', 'add', 'pop', 'remove', 'clear', 'setdefault', 'discard', 'put', 'write', 'popitem', 'sort', 'reverse'})
@@ -59,11 +60,10 @@ class CallEvent(Event):
         return candidates if self.arguments[0] in IMPLICIT_PARAMETERS else [] if self.name in UNRESOLVED_NAMES or len(candidates) > SHARED_NAME_LIMIT else candidates
 @dataclass(frozen=True)
 class WriteEvent(Event):
-    state_write = True
+    _: KW_ONLY
+    state_write: object = True
     def handed_over(self): return (self.text,)
-@dataclass(frozen=True)
-class BindingEvent(WriteEvent):
-    state_write = False
+BindingEvent = partial(WriteEvent, state_write=False)
 @dataclass(frozen=True)
 class ContextBoundaryEvent(Event):
     state_write = True

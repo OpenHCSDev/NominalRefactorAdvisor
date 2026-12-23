@@ -137,20 +137,6 @@ def _layout_parser(description: str) -> argparse.ArgumentParser:
     parser.add_argument('--cache-home', type=Path, default=policy.cache_home)
     return parser
 
-def run_install_argv(argv: Sequence[str]) -> int:
-    parser = _layout_parser('Build, validate and publish an independent NRA runtime')
-    policy = RuntimeBuildSettings()
-    parser.add_argument('source', help='Git URL or checkout to build without editing it')
-    parser.add_argument('--revision', default=policy.revision)
-    parser.add_argument('--python', type=Path, default=policy.python)
-    args = parser.parse_args(argv)
-    layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
-    build = RuntimeBuild(layout=layout, source=args.source, revision=args.revision, python=args.python, command_timeout=args.command_timeout, cache_home=args.cache_home)
-    with layout.writing() as writer:
-        layout.prune_unreferenced_runtimes(writer)
-        RuntimePublication(layout, build.build(), build).publish(writer)
-    return 0
-
 def run_publish_skills_argv(argv: Sequence[str]) -> int:
     parser = _layout_parser('Publish installed NRA skills into configured agent skill directories')
     parser.add_argument('directories', nargs='+', type=Path)

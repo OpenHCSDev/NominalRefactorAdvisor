@@ -42,28 +42,21 @@ _MUTATING_CONTAINER_METHODS: frozenset[str] = frozenset({'add', 'append', 'appen
 _CAMEL_BOUNDARY_1 = re.compile('([A-Z]+)([A-Z][a-z])')
 _CAMEL_BOUNDARY_2 = re.compile('([a-z0-9])([A-Z])')
 
+@dataclass(frozen=True, kw_only=True)
 class WrapperCollapseMode(ABC):
-    mode_name: ClassVar[str]
-    @abstractmethod
-    def confidence_bonus(self, *, same_file): return None
-    @abstractmethod
-    def external_attr_needle(self): return None
-    @abstractmethod
-    def summary_label(self, caller_scope): return None
-@dataclass(frozen=True)
-class OwnerDelegateCollapseMode(WrapperCollapseMode):
-    mode_name: ClassVar[str] = 'owner_delegate'
-    attr_name: str
-    def confidence_bonus(self, *, same_file): return (10 if same_file else 4) + 4
-    def external_attr_needle(self): return self.attr_name
-    def summary_label(self, caller_scope): return f'owner delegate `self.{self.attr_name}` in `{caller_scope}`'
-@dataclass(frozen=True)
-class EphemeralHelperCollapseMode(WrapperCollapseMode):
-    mode_name: ClassVar[str] = 'ephemeral_helper'
-    binding_label: str
-    def confidence_bonus(self, *, same_file): return 10 if same_file else 4
-    def external_attr_needle(self): return ''
-    def summary_label(self, caller_scope): return f'ephemeral helper `{self.binding_label}` in `{caller_scope}`'
+    mode_name: str | None = None
+    _state: tuple[object, ...] = ()
+    _fn_confidence_bonus: object = None
+    _fn_external_attr_needle: object = None
+    _fn_summary_label: object = None
+    def confidence_bonus(self, *, same_file): return self._fn_confidence_bonus(same_file=same_file)
+    def external_attr_needle(self): return self._fn_external_attr_needle(self)
+    def summary_label(self, caller_scope): return self._fn_summary_label(self, caller_scope)
+def _ownerdelegatecollapsemode_external_attr_needle(self): return self._state[0]
+def _ownerdelegatecollapsemode_summary_label(self, caller_scope): return f'owner delegate `self.{self._state[0]}` in `{caller_scope}`'
+def OwnerDelegateCollapseMode(attr_name: str) -> WrapperCollapseMode: return WrapperCollapseMode(_state=(attr_name,), mode_name='owner_delegate', _fn_confidence_bonus=lambda *, same_file: (10 if same_file else 4) + 4, _fn_external_attr_needle=_ownerdelegatecollapsemode_external_attr_needle, _fn_summary_label=_ownerdelegatecollapsemode_summary_label)
+def _ephemeralhelpercollapsemode_summary_label(self, caller_scope): return f'ephemeral helper `{self._state[0]}` in `{caller_scope}`'
+def EphemeralHelperCollapseMode(binding_label: str) -> WrapperCollapseMode: return WrapperCollapseMode(_state=(binding_label,), mode_name='ephemeral_helper', _fn_confidence_bonus=lambda *, same_file: 10 if same_file else 4, _fn_external_attr_needle=lambda self: '', _fn_summary_label=_ephemeralhelpercollapsemode_summary_label)
 
 @dataclass(frozen=True)
 class _SpanReplacement:

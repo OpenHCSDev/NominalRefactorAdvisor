@@ -652,20 +652,18 @@ class ModuleReferenceFacts:
     @property
     def is_package_entry_file(self) -> bool: return self.module_identity.is_package_init or Path(self.file_path).name == '__main__.py'
 
+@dataclass(frozen=True, kw_only=True)
 class PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[object, type[PathJoinMethod]]] = {}
     __registry_key__ = 'attr'
     __skip_if_no_key__ = True
-    attr: ClassVar[str]
-    @classmethod
-    @abstractmethod
-    def matches(cls, node: ast.Attribute, arg_count: int) -> bool: raise NotImplementedError
+    attr: str
+    _fn_matches: object = None
+    def matches(cls, node: ast.Attribute, arg_count: int) -> bool: return cls._fn_matches(node, arg_count)
+    def __call__(self): return self
+    register_instance = classmethod(lambda cls, m: (PathJoinMethod.__registry__.__setitem__(m.attr, m), m)[1])
 
-class _OsPathJoinMethod(PathJoinMethod):
-    attr = 'join'
-    @classmethod
-    def matches(cls, node, arg_count): return arg_count >= 2 and isinstance(node.value, ast.Attribute) and (node.value.attr == 'path')
-
+_OsPathJoinMethod = PathJoinMethod.register_instance(PathJoinMethod(attr='join', _fn_matches=lambda node, arg_count: arg_count >= 2 and isinstance(node.value, ast.Attribute) and (node.value.attr == 'path')))
 class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
     item_type = ModuleReferenceFacts
     DOTTED_NAME = re.compile('[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)+')

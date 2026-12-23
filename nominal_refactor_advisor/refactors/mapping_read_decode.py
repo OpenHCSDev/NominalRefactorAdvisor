@@ -89,29 +89,22 @@ class _MethodRequireReadAccess(_DirectReadAccess):
     def render_ast(self, decoded_var: str, occ: _ReadOccurrence, *, default_ast: ast.expr=_NONE_CONST_AST) -> ast.expr:
         return (_lazy_get_ast(decoded_var, occ.field_name, self.sentinel_expr, default_ast) if occ.is_get else ast.Call(func=ast.Attribute(value=ast.Name(id=decoded_var, ctx=ast.Load()), attr=self.require_method, ctx=ast.Load()), args=[ast.Constant(value=occ.field_name)], keywords=[])) if occ.key in self.required_keys else super().render_ast(decoded_var, occ, default_ast=default_ast)
 
+@dataclass(frozen=True, kw_only=True)
 class _BoundaryDecodeCall(ABC):
-    @abstractmethod
-    def render_statement(self, indent: str, decoded_var: str, subject_expr: str) -> str: raise NotImplementedError
-    @abstractmethod
-    def render_expression(self, subject_expr: str) -> str: raise NotImplementedError
+    def render_statement(self, indent: str, decoded_var: str, subject_expr: str) -> str: return self._fn_render_statement(self, indent, decoded_var, subject_expr)
+    _state: tuple[object, ...] = ()
+    _fn_render_statement: object = None
+    _fn_render_expression: object = None
+    def render_expression(self, subject_expr: str) -> str: return self._fn_render_expression(self, subject_expr)
 
-@dataclass(frozen=True)
-class _ClassmethodBoundaryDecode(_BoundaryDecodeCall):
-    class_name: str
-    method_name: str
-    def render_statement(self, indent: str, decoded_var: str, subject_expr: str) -> str: return f'{indent}{decoded_var} = {self.class_name}.{self.method_name}({subject_expr})\n'
-    def render_expression(self, subject_expr: str) -> str: return f'{self.class_name}.{self.method_name}({subject_expr})'
-
-@dataclass(frozen=True)
-class _InlineConstructorBoundaryDecode(_BoundaryDecodeCall):
-    class_name: str
-    ordered_decode_specs: tuple[_ReadOccurrence, ...]
-    sentinel_expr: str
-    def render_statement(self, indent: str, decoded_var: str, subject_expr: str) -> str:
-        inner_indent = f'{indent}    '
-        return f"{indent}{decoded_var} = {self.class_name}(\n{'\n'.join((f'{inner_indent}{ks.field_name}={ks.decode_value_expr(subject_expr, self.sentinel_expr)},' for ks in self.ordered_decode_specs))}\n{indent})\n"
-    def render_expression(self, subject_expr: str) -> str: return f"{self.class_name}({', '.join((f'{ks.field_name}={ks.decode_value_expr(subject_expr, self.sentinel_expr)}' for ks in self.ordered_decode_specs))})"
-
+def __classmethodboundarydecode_render_statement(self, indent: str, decoded_var: str, subject_expr: str) -> str: return f'{indent}{decoded_var} = {self._state[0]}.{self._state[1]}({subject_expr})\n'
+def __classmethodboundarydecode_render_expression(self, subject_expr: str) -> str: return f'{self._state[0]}.{self._state[1]}({subject_expr})'
+def _ClassmethodBoundaryDecode(class_name: str, method_name: str) -> _BoundaryDecodeCall: return _BoundaryDecodeCall(_state=(class_name, method_name), _fn_render_statement=__classmethodboundarydecode_render_statement, _fn_render_expression=__classmethodboundarydecode_render_expression)
+def __inlineconstructorboundarydecode_render_statement(self, indent: str, decoded_var: str, subject_expr: str) -> str:
+    inner_indent = f'{indent}    '
+    return f"{indent}{decoded_var} = {self._state[0]}(\n{'\n'.join((f'{inner_indent}{ks.field_name}={ks.decode_value_expr(subject_expr, self._state[2])},' for ks in self._state[1]))}\n{indent})\n"
+def __inlineconstructorboundarydecode_render_expression(self, subject_expr: str) -> str: return f"{self._state[0]}({', '.join((f'{ks.field_name}={ks.decode_value_expr(subject_expr, self._state[2])}' for ks in self._state[1]))})"
+def _InlineConstructorBoundaryDecode(class_name: str, ordered_decode_specs: tuple[_ReadOccurrence, ...], sentinel_expr: str) -> _BoundaryDecodeCall: return _BoundaryDecodeCall(_state=(class_name, ordered_decode_specs, sentinel_expr), _fn_render_statement=__inlineconstructorboundarydecode_render_statement, _fn_render_expression=__inlineconstructorboundarydecode_render_expression)
 @dataclass(frozen=True)
 class _ExprGuardStep:
     positive_tests: tuple[ast.expr, ...] = ()

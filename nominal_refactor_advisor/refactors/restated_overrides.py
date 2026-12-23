@@ -1070,12 +1070,12 @@ class ReturnAnnotationSlot(HeaderAnnotationSlot):
 @dataclass(frozen=True)
 class _IndexedParamAnnotationSlot(HeaderAnnotationSlot):
     index: int
-    _prefix: ClassVar[str]
+    _prefix: str | None = None
+    _fn__param_list: object = None
+    _fn__replace_param_list: object = None
     def __str__(self) -> str: return f'{self._prefix}:{self.index}'
-    @abstractmethod
-    def _param_list(self, args: ast.arguments) -> list[ast.arg]: raise NotImplementedError
-    @abstractmethod
-    def _replace_param_list(self, args: ast.arguments, updated: list[ast.arg]) -> None: raise NotImplementedError
+    def _param_list(self, args: ast.arguments) -> list[ast.arg]: return self._fn__param_list(args)
+    def _replace_param_list(self, args: ast.arguments, updated: list[ast.arg]) -> None: return self._fn__replace_param_list(self, args, updated)
     def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None: return None if self.index >= len((params := self._param_list(statement.args))) else annotations[0] if (annotations := declared_annotations(params[self.index])) else None
     def set_annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef, replacement: ast.expr | None) -> None:
         params = list(self._param_list(statement.args))
@@ -1084,18 +1084,10 @@ class _IndexedParamAnnotationSlot(HeaderAnnotationSlot):
         params[self.index] = arg
         self._replace_param_list(statement.args, params)
 
-@dataclass(frozen=True)
-class PosOnlyAnnotationSlot(_IndexedParamAnnotationSlot):
-    _prefix: ClassVar[str] = 'posonly'
-    def _param_list(self, args: ast.arguments) -> list[ast.arg]: return args.posonlyargs
-    def _replace_param_list(self, args: ast.arguments, updated: list[ast.arg]) -> None: args.posonlyargs = updated
-
-@dataclass(frozen=True)
-class ArgAnnotationSlot(_IndexedParamAnnotationSlot):
-    _prefix: ClassVar[str] = 'arg'
-    def _param_list(self, args: ast.arguments) -> list[ast.arg]: return args.args
-    def _replace_param_list(self, args: ast.arguments, updated: list[ast.arg]) -> None: args.args = updated
-
+def _posonlyannotationslot__replace_param_list(self, args: ast.arguments, updated: list[ast.arg]) -> None: args.posonlyargs = updated
+PosOnlyAnnotationSlot = partial(_IndexedParamAnnotationSlot, _prefix='posonly', _fn__param_list=lambda args: args.posonlyargs, _fn__replace_param_list=_posonlyannotationslot__replace_param_list)
+def _argannotationslot__replace_param_list(self, args: ast.arguments, updated: list[ast.arg]) -> None: args.args = updated
+ArgAnnotationSlot = partial(_IndexedParamAnnotationSlot, _prefix='arg', _fn__param_list=lambda args: args.args, _fn__replace_param_list=_argannotationslot__replace_param_list)
 @dataclass(frozen=True)
 class _OptionalSingleArgSlot(HeaderAnnotationSlot):
     _label: ClassVar[str]

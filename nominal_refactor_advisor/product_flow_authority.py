@@ -157,23 +157,19 @@ class AlternativeCompactFunctionTargets(CompactCallTargetResolution):
     def possible_symbols(self): return tuple(dict.fromkeys((symbol for alternative in self.alternatives for symbol in alternative.possible_symbols)))
     def candidate_symbols_within(self, symbols): return frozenset().union(*(alternative.candidate_symbols_within(symbols) for alternative in self.alternatives))
 
+@dataclass(frozen=True, kw_only=True)
 class _CompactClassMemberResolution(ABC):
-    @abstractmethod
-    def annotation_classes_in(self, repository: ProductFlowRepository) -> frozenset[str] | None: raise NotImplementedError
-    @abstractmethod
-    def method_target_in(self, repository: ProductFlowRepository, target: CurrentClassMemberMethodReference, candidate_symbols: tuple[str, ...]) -> CompactCallTargetResolution: raise NotImplementedError
+    def annotation_classes_in(self, repository: ProductFlowRepository) -> frozenset[str] | None: return self._fn_annotation_classes_in(self, repository)
+    _state: tuple[object, ...] = ()
+    _fn_annotation_classes_in: object = None
+    _fn_method_target_in: object = None
+    def method_target_in(self, repository: ProductFlowRepository, target: CurrentClassMemberMethodReference, candidate_symbols: tuple[str, ...]) -> CompactCallTargetResolution: return self._fn_method_target_in(self, repository, target, candidate_symbols)
 
-@dataclass(frozen=True)
-class _ResolvedClassMember(_CompactClassMemberResolution):
-    declaring_class: CompactIndexedClass
-    declaration: CompactClassMemberDeclaration
-    def annotation_classes_in(self, repository): return repository._member_annotation_classes(self.declaring_class, self.declaration)
-    def method_target_in(self, repository, target, candidate_symbols): return repository._member_method_target(target, candidate_symbols, self.declaring_class, self.declaration)
-@dataclass(frozen=True)
-class _ClassMemberViolation(_CompactClassMemberResolution):
-    violation: CompactFunctionTargetResolutionViolation
-    def annotation_classes_in(self, repository): return None
-    def method_target_in(self, repository, target, candidate_symbols): return repository.attribute_target(target.method_name, candidate_symbols, self.violation)
+def __resolvedclassmember_annotation_classes_in(self, repository): return repository._member_annotation_classes(self._state[0], self._state[1])
+def __resolvedclassmember_method_target_in(self, repository, target, candidate_symbols): return repository._member_method_target(target, candidate_symbols, self._state[0], self._state[1])
+def _ResolvedClassMember(declaring_class: CompactIndexedClass, declaration: CompactClassMemberDeclaration) -> _CompactClassMemberResolution: return _CompactClassMemberResolution(_state=(declaring_class, declaration), _fn_annotation_classes_in=__resolvedclassmember_annotation_classes_in, _fn_method_target_in=__resolvedclassmember_method_target_in)
+def __classmemberviolation_method_target_in(self, repository, target, candidate_symbols): return repository.attribute_target(target.method_name, candidate_symbols, self._state[0])
+def _ClassMemberViolation(violation: CompactFunctionTargetResolutionViolation) -> _CompactClassMemberResolution: return _CompactClassMemberResolution(_state=(violation,), _fn_annotation_classes_in=lambda self, repository: None, _fn_method_target_in=__classmemberviolation_method_target_in)
 
 class _ProductMemberAnswers(ClassMemberAnswersABC[_CompactClassMemberResolution]):
     def assigned(self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration) -> _CompactClassMemberResolution: return _ResolvedClassMember(owner, declaration)
