@@ -325,6 +325,8 @@ def init_subclass_is_non_enumerating(fn: ast.FunctionDef) -> bool:
                 checked_nodes.append(st); return True
             case ast.Expr(value=ast.Call(func=ast.Name(id='setattr'), args=[ast.Name(id=obj_id), *_])) if obj_id == cls_param:
                 checked_nodes.append(st); return True
+            case ast.AugAssign() if not any(isinstance(n, ast.Name) and n.id == cls_param for n in ast.walk(st)):
+                checked_nodes.append(st); return True
             case _: return False
     if not all(_stmt_ok(st) for st in fn.body): return False
     return not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ('append', 'add', 'extend', 'update', 'setdefault', 'register', 'insert') for root in checked_nodes for n in ast.walk(root))
@@ -364,14 +366,16 @@ def _has_inherited_unimplemented_abstract(snapshot: CodemodSourceSnapshot, mixin
     return False
 
 
-def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, *, allow_declared_family: bool = False, allow_value_family: bool = False) -> str:
+def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, *, allow_declared_family: bool = False, allow_value_family: bool = False, allow_autoregister: bool = False) -> str:
     assigned_names, assigned_values = _class_body_assignments(mixin.node.body)
     is_unreg = mixin.facts.is_abstract or ('declared_name' in assigned_values and _is_none_const(assigned_values['declared_name'])) or any(kw.arg == 'declared_name' and _is_none_const(kw.value) for kw in mixin.node.keywords) or _has_inherited_unimplemented_abstract(snapshot, mixin)
     allow_df = allow_declared_family or is_unreg
     reg_bases = (_REGISTERING_FAMILY_BASE_NAMES - _DECLARED_FAMILY_BASE_NAMES) if allow_df else _REGISTERING_FAMILY_BASE_NAMES
     if allow_value_family:
         reg_bases = reg_bases - frozenset({'ValueFamily'})
-    if mixin.facts.declares_autoregister_meta or '__registry__' in assigned_names or (not allow_declared_family and any(kw.arg == 'affix' for kw in mixin.node.keywords)) or any(b.rsplit('.', 1)[-1] in reg_bases for b in mixin.facts.declared_base_names):
+    if allow_autoregister:
+        reg_bases = reg_bases - frozenset({'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry'})
+    if (mixin.facts.declares_autoregister_meta and not allow_autoregister) or ('__registry__' in assigned_names and not allow_autoregister) or (not allow_declared_family and any(kw.arg == 'affix' for kw in mixin.node.keywords)) or any(b.rsplit('.', 1)[-1] in reg_bases for b in mixin.facts.declared_base_names):
         return f'`{mixin.qualname}` declares a family / registry root and cannot be collapsed.'
     verdicts = snapshot.class_overlap_verdicts
     anc_syms = _lineage_symbols(verdicts, mixin.symbol, mixin.facts.resolved_base_symbols)
@@ -398,9 +402,11 @@ def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: Ov
     if is_unreg: return ''
     for nm in cand_names:
         leaf = nm.rsplit('.', 1)[-1]
-        if leaf == 'AutoRegisterMeta': autoreg_label = autoreg_label or leaf
+        if leaf == 'AutoRegisterMeta':
+            if not allow_autoregister:
+                autoreg_label = autoreg_label or leaf
         elif leaf in reg_bases: return f'`{mixin.qualname}` is a concrete registered `{leaf}` member (no `declared_name=None` opt-out); collapsing it would delete a registered family member.'
-    if (autoreg_label or (mixin.facts.is_registration_authority and not (allow_df and df_authority_syms and not mixin.facts.declares_autoregister_meta))) and not _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order):
+    if not allow_autoregister and (autoreg_label or (mixin.facts.is_registration_authority and not (allow_df and df_authority_syms and not mixin.facts.declares_autoregister_meta))) and not _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order):
         return f"`{mixin.qualname}` is a concrete registered {(f'`{autoreg_label}` ' if autoreg_label else '')}member (no `declared_name=None` opt-out); collapsing it would delete a registered family member."
     return ''
 

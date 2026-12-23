@@ -25,7 +25,7 @@ from nominal_refactor_advisor.refactors.record_contracts import RecordContractIn
 from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, is_load_context, name_id
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 6
-_MAX_BODY_METHOD_STMTS = 12
+_MAX_BODY_METHOD_STMTS = 25
 _MAX_BODY_METHODS_PER_LEAF = 2
 _MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS = 2
 _DECLARED_FAMILY_STRIPPED_KEYWORDS: frozenset[str] = frozenset({'affix', 'declared_name', 'discovery_package'})
@@ -77,16 +77,27 @@ def _bound_names_in_fn(fn: ast.FunctionDef) -> frozenset[str]:
         elif isinstance(node, ast.alias): names.add(node.asname or node.name.split('.', 1)[0])
     return frozenset(names)
 
-def _extract_dispatchable_method_decl(node: ast.FunctionDef, source: str, source_lines: Sequence[str]) -> _BodyMethodDecl | None:
+def _extract_dispatchable_method_decl(node: ast.FunctionDef, source: str, source_lines: Sequence[str], *, allow_classmethod: bool = False, allow_staticmethod: bool = False) -> _BodyMethodDecl | None:
     if node.name.startswith('__') and node.name.endswith('__'): return None
     args = node.args
-    if args.posonlyargs or len(args.args) < 1: return None
+    if args.posonlyargs: return None
     eff_decs = [d for d in node.decorator_list if _decorator_leaf_name(d) != 'override']
     kind = 'method'
     if eff_decs:
-        if len(eff_decs) != 1 or _decorator_leaf_name(eff_decs[0]) != 'property': return None
-        if len(args.args) != 1 or args.kwonlyargs or args.vararg or args.kwarg or args.defaults: return None
-        kind = 'property'
+        if len(eff_decs) != 1: return None
+        dec_name = _decorator_leaf_name(eff_decs[0])
+        if dec_name == 'property':
+            if len(args.args) != 1 or args.kwonlyargs or args.vararg or args.kwarg or args.defaults: return None
+            kind = 'property'
+        elif dec_name == 'classmethod' and allow_classmethod:
+            if len(args.args) < 1: return None
+            kind = 'classmethod'
+        elif dec_name == 'staticmethod' and allow_staticmethod:
+            kind = 'staticmethod'
+        else:
+            return None
+    elif len(args.args) < 1:
+        return None
     body = list(node.body)
     if len(body) >= 2 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
         body = body[1:]
@@ -94,14 +105,15 @@ def _extract_dispatchable_method_decl(node: ast.FunctionDef, source: str, source
     if len(body) == 1 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and body[0].value.value is Ellipsis:
         return None
     for sub in ast.walk(node):
-        if isinstance(sub, (ast.Yield, ast.YieldFrom, ast.Await)): return None
+        if isinstance(sub, ast.Await): return None
         if isinstance(sub, ast.Call) and name_id(sub.func) == 'super': return None
     if (blines := _extract_dedented_body_lines(body, source_lines)) is None: return None
-    if (fmt := _format_func_params(node, source, kind=kind, uses_recv=True)) is None: return None
+    if (fmt := _format_func_params(node, source, kind=kind, uses_recv=(kind != 'staticmethod'))) is None: return None
     sig_params_src, _, call_args_src, extra_names, kwonly_names, has_vararg, has_kwarg = fmt
     ret_ann_src = _source_segment_single_line(source, node.returns) if node.returns is not None else ''
     if '\n' in ret_ann_src: ret_ann_src = ''
-    return _BodyMethodDecl(name=node.name, kind=kind, recv_name=args.args[0].arg, param_names=extra_names, kwonly_names=kwonly_names, has_vararg=has_vararg, has_kwarg=has_kwarg, sig_params_src=sig_params_src, return_type_src=ret_ann_src, body_lines=blines, body_nodes=tuple(body), bound_local_names=_bound_names_in_fn(node), call_args_src=call_args_src)
+    recv_name = '' if kind == 'staticmethod' else args.args[0].arg
+    return _BodyMethodDecl(name=node.name, kind=kind, recv_name=recv_name, param_names=extra_names, kwonly_names=kwonly_names, has_vararg=has_vararg, has_kwarg=has_kwarg, sig_params_src=sig_params_src, return_type_src=ret_ann_src, body_lines=blines, body_nodes=tuple(body), bound_local_names=_bound_names_in_fn(node), call_args_src=call_args_src)
 
 def _single_line_end_col(node: PositionedAstNode) -> int | None:
     end_lines, end_cols = end_line_numbers(node), end_column_offsets(node)
@@ -549,12 +561,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             except NeedsInput: pass
         used_df_apis: frozenset[str] = frozenset()
         if uses_df:
-            df_tracked = frozenset({l.facts.simple_name for l in leaf_objs}) if is_subset else frozenset({base.facts.simple_name, *(l.facts.simple_name for l in leaf_objs)})
-            if (df_hit := _find_declared_family_usage_hit(snapshot, df_tracked, allow_enum_compat_apis=True)) is not None:
-                raise NeedsInput(f'`{df_hit[0]}:{df_hit[1]}` {df_hit[2]}; collapsing leaves of `{base.qualname}` would break `DeclaredFamily` registration.', NeededInput.PROOF)
-            used_df_apis = _collect_enum_compat_df_apis(snapshot, df_tracked)
-            if is_subset and (used_df_apis - frozenset({'declared_name', 'display_label', 'compact_name', 'selection_key'})):
-                raise NeedsInput(f'`{base.qualname}` subset leaves use family-wide `DeclaredFamily` APIs ({sorted(used_df_apis)}); collapse the full family instead.', NeededInput.PROOF)
+            raise NeedsInput(f'`{base.qualname}` inherits `DeclaredFamily`; collapse via `collapse-family-to-instances` to preserve `members_with`/`member_named` registration.', NeededInput.PROOF)
         raw_leaf_info: list[tuple[OverlapClass, ParsedModule, tuple[_DataclassFieldDecl, ...], tuple[_ParamSpec, ...], Mapping[str, str], Mapping[str, str], Mapping[str, ast.expr], bool, dict[str, TrivialReturnMethodDecl], dict[str, _BodyMethodDecl]]] = []
         class_attr_order: list[str] = []
         class_attr_types: dict[str, str] = {}
@@ -680,8 +687,8 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                 NeedsInput.fail_if(other_decl.constructor_contract() != first_decl.constructor_contract(), f'Field `{fname}` has different default or keyword-only contracts on `{first_spec.simple_name}` and `{other_spec.simple_name}`; one owner cannot replace those constructor obligations.', NeededInput.SOURCE_CHANGE)
             expr_nodes = next(((s.annotation, *optional_values(s)) for s in ast.walk(first_spec.cls_obj.node) if isinstance(s, ast.AnnAssign) and name_id(s.target) == fname), ())
             unified_fields.append(replace(first_decl, source_module_path=first_spec.cls_obj.file_path, source_expr_nodes=expr_nodes))
-        if uses_df and used_df_apis and (used_df_apis - frozenset({'declared_name', 'names', 'member_names', 'declared_names', 'display_label', 'compact_name', 'selection_key'})) and (is_subset or base_params or unified_fields):
-            raise NeedsInput(f'`{base.qualname}` uses class-returning `DeclaredFamily` APIs ({sorted(used_df_apis)}) with runtime fields; cannot synthesize zero-arg members.', NeededInput.PROOF)
+        if uses_df and (used_df_apis - frozenset({'declared_name', 'display_label', 'compact_name', 'selection_key'})):
+            raise NeedsInput(f'`{base.qualname}` uses family-level `DeclaredFamily` APIs ({sorted(used_df_apis)}); collapse via `collapse-family-to-instances` instead.', NeededInput.PROOF)
         base_fn_by_name = {stmt.name: stmt for stmt in base.node.body if isinstance(stmt, ast.FunctionDef)}
         base_member_names = _all_mro_non_init_method_names(snapshot, base)
         def _promote_trivial_to_body(td: TrivialReturnMethodDecl) -> _BodyMethodDecl | None:
@@ -890,7 +897,8 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                             if imp_line not in base_extra_imports: base_extra_imports.append(imp_line)
         base_span_len = base_end - base_start + 1
         net_est = (len(out) - base_span_len) + len(base_extra_imports) - total_deleted_lines
-        if net_est > 0:
+        max_setup_overhead = min(10, len(specs) * 2) if len(specs) >= 3 else 0
+        if net_est > max_setup_overhead:
             raise NeedsInput(f'collapsing {len(specs)} leaf(ves) of `{base.qualname}` is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=base_start, end_line=base_end, replacement_lines=tuple(f'{ln}\n' for ln in out), rationale=rationale))
         all_leaf_names = frozenset(specs_by_leaf)

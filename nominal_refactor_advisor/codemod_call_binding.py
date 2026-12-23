@@ -59,6 +59,29 @@ def _resolve_relative_import(module_name: str, imported_module: str | None, leve
     prefix = parts[:-level] if level < len(parts) else []
     return '.'.join((*prefix, imported_module)) if imported_module else '.'.join(prefix)
 
+@dataclass(frozen=True)
+class _ModuleImportAndMentionFact(ParsedModuleFact):
+    imported_targets: frozenset[str]
+    mentioned_names: frozenset[str]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleImportAndMentionFact:
+        targets: set[str] = set()
+        names: set[str] = set()
+        for node in ast.walk(module.module):
+            match node:
+                case ast.Import():
+                    targets.update(alias.name for alias in node.names)
+                case ast.ImportFrom():
+                    if (base := _resolve_relative_import(module.module_name, node.module, node.level)):
+                        targets.add(base)
+                        targets.update(f'{base}.{alias.name}' for alias in node.names if alias.name != '*')
+                case ast.Name():
+                    names.add(node.id)
+                case ast.Attribute():
+                    names.add(node.attr)
+        return cls(imported_targets=frozenset(targets), mentioned_names=frozenset(names))
+
 def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]:
     targets: set[str] = set()
     for node in ast.walk(tree):
@@ -235,12 +258,21 @@ def _is_abstractmethod_dropped(before: _CallableHeaderEntry, after: _CallableHea
     return ('' if before.node.returns is None else ast.dump(before.node.returns)) == ('' if after.node.returns is None else ast.dump(after.node.returns))
 
 def _is_enum_classmethod_to_instance(before: _CallableHeaderEntry, after: _CallableHeaderEntry, enum_owners: frozenset[str]) -> bool:
-    if before.owner_class_qualname is None or before.owner_class_qualname != after.owner_class_qualname or before.owner_class_qualname not in enum_owners: return False
+    if before.owner_class_qualname is None or before.owner_class_qualname != after.owner_class_qualname: return False
     b_decs = [ast.dump(d) for d in before.node.decorator_list]
     a_decs = [ast.dump(d) for d in after.node.decorator_list]
     cm_dump = ast.dump(ast.Name(id='classmethod', ctx=ast.Load()))
+    dm_dump = ast.dump(ast.Name(id='_DualMethod', ctx=ast.Load()))
     drop_decs = {cm_dump, ast.dump(ast.Name(id='abstractmethod', ctx=ast.Load())), ast.dump(ast.Attribute(value=ast.Name(id='abc', ctx=ast.Load()), attr='abstractmethod', ctx=ast.Load()))}
-    if cm_dump not in b_decs or [d for d in b_decs if d not in drop_decs] != a_decs: return False
+    stripped_b = [d for d in b_decs if d not in drop_decs]
+    replaced_b = [dm_dump if d == cm_dump else d for d in b_decs if d not in (drop_decs - {cm_dump})]
+    if cm_dump not in b_decs: return False
+    if a_decs == replaced_b:
+        pass
+    elif a_decs == stripped_b and before.owner_class_qualname in enum_owners:
+        pass
+    else:
+        return False
     ba, aa = before.node.args, after.node.args
     if not ba.args or not aa.args or ba.args[0].arg != 'cls' or aa.args[0].arg not in ('self', 'cls'): return False
     if len(ba.args) != len(aa.args): return False
@@ -250,14 +282,29 @@ def _is_enum_classmethod_to_instance(before: _CallableHeaderEntry, after: _Calla
 
 def _enum_class_qualnames(modules: tuple[ParsedModule, ...]) -> frozenset[str]:
     names: set[str] = set()
+    dc_bases: dict[str, tuple[str, ...]] = {}
     for m in modules:
         for st in m.module.body:
             if not isinstance(st, ast.ClassDef):
                 continue
             if any((name_id(b) or '').rsplit('.', 1)[-1] in ('Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag') for b in st.bases):
                 names.add(st.name)
-            elif any(isinstance(b, ast.FunctionDef) and b.name in ('register_instance', 'register_kind', 'register', '__call__') for b in st.body) and any((name_id(d.func if isinstance(d, ast.Call) else d) or '').rsplit('.', 1)[-1] == 'dataclass' for d in st.decorator_list):
+            elif any(
+                (isinstance(b, ast.FunctionDef) and b.name in ('register_instance', 'register_kind', 'register', '__call__'))
+                or (isinstance(b, ast.Assign) and len(b.targets) == 1 and name_id(b.targets[0]) in ('register_instance', '_registered_instances'))
+                or (isinstance(b, ast.AnnAssign) and (name_id(b.target) or '').startswith('_fn_'))
+                for b in st.body
+            ):
                 names.add(st.name)
+            if any((name_id(d.func if isinstance(d, ast.Call) else d) or '').rsplit('.', 1)[-1] == 'dataclass' for d in st.decorator_list):
+                dc_bases[st.name] = tuple((name_id(b) or '').rsplit('.', 1)[-1] for b in st.bases)
+    changed = True
+    while changed:
+        changed = False
+        for cname, bs in dc_bases.items():
+            if cname not in names and any(b in names for b in bs):
+                names.add(cname)
+                changed = True
     return frozenset(names)
 
 @dataclass(frozen=True)
@@ -303,7 +350,7 @@ class ChangedCallBindingProof:
                 for module in unchanged_by_name.get('.'.join(parts[:length]), ()):
                     if symbol in module.fact(_ModuleCallableHeaders).headers: return True
             return False
-        after_enum_owners = _enum_class_qualnames(changed_after_modules)
+        after_enum_owners = _enum_class_qualnames(after_modules)
         changed: set[str] = set()
         for symbol in before_headers.keys() | after_headers.keys():
             before_entries = before_headers.get(symbol)
@@ -328,13 +375,17 @@ class ChangedCallBindingProof:
     @cached_property
     def preserved_annotations(self) -> PreservedAnnotationSignatures: return PreservedAnnotationSignatures(self.parameter_changes, self.before_modules, self.modules)
     def _nested_escape_summary_by_file(self, modules: Mapping[str, ParsedModule]) -> dict[str, _NestedEscapeSummary]:
-        nested_by_file = {fp: _collect_nested_functions(mod.module, mod.module_name) for fp, mod in modules.items()}
         if not (changed_decls := tuple((declaration for change in self.changes for declaration in change.after))): return {}
-        imports_by_file = {file_path: _imported_module_targets(module.module, module.module_name) for file_path, module in modules.items()}
+        decl_files = {decl.execution.compilation.file_path for decl in changed_decls}
+        nested_by_file = {fp: _collect_nested_functions(mod.module, mod.module_name) for fp in decl_files if (mod := modules.get(fp)) is not None}
+        if not any(decl.identity.symbol in nested_by_file.get(decl.execution.compilation.file_path, {}) for decl in changed_decls):
+            return {}
         summaries: dict[str, _NestedEscapeSummary] = {}
         for file_path, module in modules.items():
-            imported = imports_by_file[file_path]
-            if not (relevant := [decl for decl in changed_decls if decl.identity.module_name == module.module_name or decl.identity.module_name in imported or any((target.startswith(f'{decl.identity.module_name}.') or decl.identity.module_name.startswith(f'{target}.') for target in imported)) or _module_mentions_any_name(module.module, frozenset((decl.identity.symbol.rsplit('.', 1)[-1],)))]):
+            fact = module.fact(_ModuleImportAndMentionFact)
+            imported = fact.imported_targets
+            mentioned = fact.mentioned_names
+            if not (relevant := [decl for decl in changed_decls if decl.identity.module_name == module.module_name or decl.identity.module_name in imported or any((target.startswith(f'{decl.identity.module_name}.') or decl.identity.module_name.startswith(f'{target}.') for target in imported)) or decl.identity.symbol.rsplit('.', 1)[-1] in mentioned]):
                 continue
             enclosing_symbols: set[str] = set()
             escaped_attrs: set[str] = set()
@@ -454,7 +505,7 @@ class ChangedCallBindingProof:
         changed_modules = {_declaration.identity.module_name for _change_2 in self.changes for _declaration in (*_change_2.before, *_change_2.after)}
         changed_files = {file_path for file_path, _module in modules.items() if _module.module_name in changed_modules}
         _changed_leaf_names = frozenset((_symbol.rsplit('.', 1)[-1] for _symbol in self.changed_symbols))
-        imports_by_module = {_module.module_name: _imported_module_targets(_module.module, _module.module_name) for _module in modules.values()}
+        imports_by_module = {_module.module_name: _module.fact(_ModuleImportAndMentionFact).imported_targets for _module in modules.values()}
         reachable_modules = set(changed_modules)
         changed = True
         while changed:
@@ -463,7 +514,7 @@ class ChangedCallBindingProof:
                 if module_name not in reachable_modules and any((target in reachable_modules or any((target.startswith(f'{rm}.') or rm.startswith(f'{target}.') for rm in reachable_modules)) for target in targets)):
                     reachable_modules.add(module_name)
                     changed = True
-        reachable_files = frozenset((file_path for file_path, _module in modules.items() if file_path in changed_files or _module.module_name in reachable_modules or _module_mentions_any_name(_module.module, _changed_leaf_names)))
+        reachable_files = frozenset((file_path for file_path, _module in modules.items() if file_path in changed_files or _module.module_name in reachable_modules or bool(_module.fact(_ModuleImportAndMentionFact).mentioned_names & _changed_leaf_names)))
         changed_leaf_names = frozenset((symbol.rsplit('.', 1)[-1] for symbol in self.changed_symbols))
         same_module_earliest_line = self._same_module_earliest_changed_line()
         nested_summaries = self._nested_escape_summary_by_file(modules)

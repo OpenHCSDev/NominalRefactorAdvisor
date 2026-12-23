@@ -220,6 +220,8 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBody
             case ast.AnnAssign(target=target, annotation=ann, value=val):
                 if (name := name_id(target)) is None:
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'unsupported annotated target at line {stmt.lineno}', attr_nodes)
+                if name == '__slots__' and isinstance(val, ast.Tuple) and not val.elts:
+                    continue
                 if name.startswith('__') and name.endswith('__'):
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes)
                 if name not in attr_order: attr_order.append(name)
@@ -241,6 +243,8 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBody
                     continue
                 if (name := name_id(tgt)) is None:
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'non-name assignment target at line {stmt.lineno}', attr_nodes)
+                if name == '__slots__' and isinstance(val, ast.Tuple) and not val.elts:
+                    continue
                 if name.startswith('__') and name.endswith('__'):
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes)
                 if isinstance(val, ast.Call) and ((name_id(val.func) or '').rsplit('.', 1)[-1] == 'abstractmethod' or (isinstance(val.func, ast.Attribute) and val.func.attr == 'abstractmethod')):
@@ -422,13 +426,14 @@ _HollowEnumLeafSpec = declare_record('_HollowEnumLeafSpec', [('cls_obj', 'Overla
 def _extract_affix_keyword(cls_node: ast.ClassDef) -> str:
     return '' if (affix_node := {kw.arg: kw.value for kw in cls_node.keywords if kw.arg}.get('affix')) is None else _string_constant(affix_node) or ''
 
-def _class_keyword_refusal_reason(cls_node: ast.ClassDef, *, allow_standard_metaclass: bool, allow_declared_name: bool=False) -> str:
+def _class_keyword_refusal_reason(cls_node: ast.ClassDef, *, allow_standard_metaclass: bool, allow_declared_name: bool=False, allow_autoregister_meta: bool=False) -> str:
     kw_by_name = {kw.arg: kw.value for kw in cls_node.keywords if kw.arg}
     if (reg_kws := sorted(set(kw_by_name) & (_REGISTRY_CLASS_KEYWORDS - {'declared_name'} if allow_declared_name else _REGISTRY_CLASS_KEYWORDS))):
         return f'passes registration keyword `{reg_kws[0]}=...`'
     if (meta_node := kw_by_name.get('metaclass')) is not None:
         meta_name = name_id(meta_node) or ''
-        if not allow_standard_metaclass or meta_name not in _STANDARD_METACLASS_NAMES: return f'uses custom metaclass `{meta_name}`'
+        allowed_meta = (_STANDARD_METACLASS_NAMES | {'AutoRegisterMeta'}) if allow_autoregister_meta else _STANDARD_METACLASS_NAMES
+        if not allow_standard_metaclass or meta_name not in allowed_meta: return f'uses custom metaclass `{meta_name}`'
     return ''
 
 def _derive_member_names(leaf_names: Sequence[str], base_name: str, affix: str) -> dict[str, str]:
@@ -605,6 +610,13 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
                 triv_map[decl.name] = decl
             for attr in body.attr_order:
                 NeedsInput.fail_if(not body.attr_is_pure.get(attr, False), f'subclass `{child_obj.qualname}` binds non-constant expression on `{attr}`.', NeededInput.PROOF)
+                if child_obj.file_path == base.file_path and (anode := body.attr_nodes.get(attr)) is not None:
+                    base_mod_body = base_parsed.syntax_index.module.body
+                    defined_before = {nm for st_b in base_mod_body if st_b.lineno < base.node.lineno for nm in ((st_b.name,) if isinstance(st_b, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) else tuple(n.id for t in st_b.targets for n in ast.walk(t) if isinstance(n, ast.Name)) if isinstance(st_b, ast.Assign) else ((st_b.target.id,) if isinstance(st_b, ast.AnnAssign) and isinstance(st_b.target, ast.Name) else ()))}
+                    defined_after = {nm for st_b in base_mod_body if st_b.lineno > base.node.lineno for nm in ((st_b.name,) if isinstance(st_b, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) else tuple(n.id for t in st_b.targets for n in ast.walk(t) if isinstance(n, ast.Name)) if isinstance(st_b, ast.Assign) else ((st_b.target.id,) if isinstance(st_b, ast.AnnAssign) and isinstance(st_b.target, ast.Name) else ()))} - defined_before
+                    for ref_n in ast.walk(anode):
+                        if isinstance(ref_n, ast.Name) and isinstance(ref_n.ctx, ast.Load) and ref_n.id in defined_after:
+                            raise NeedsInput(f'subclass `{child_obj.qualname}` references `{ref_n.id}` defined after `{base.qualname}`; cannot hoist into `Enum` body.', NeededInput.PROOF)
                 if attr not in schema_order: schema_order.append(attr)
                 if attr not in schema_annotations and attr in body.attr_annotations: schema_annotations[attr] = body.attr_annotations[attr]
             leaf_objs.append(child_obj)
@@ -708,7 +720,8 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
                         if imp not in base_extra_imports: base_extra_imports.append(imp)
             if base_extra_imports:
                 edits.append(_append_import_lines_edit(base.file_path, base_parsed.source, base_tree, base_bindings.import_nodes, tuple(base_extra_imports), frozenset(deleted_lines_by_file.get(base.file_path, ())), rationale))
-        if (net_est := len(enum_lines) + len(base_extra_imports) - total_deleted_lines) > 0:
+        max_setup_overhead = min(10, len(specs) * 2) if len(specs) >= 3 else 0
+        if (net_est := len(enum_lines) + len(base_extra_imports) - total_deleted_lines) > max_setup_overhead:
             raise NeedsInput(f'collapsing {len(specs)} hollow leaf(ves) of `{base.qualname}` is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=base_start, end_line=base_end, replacement_lines=enum_lines, rationale=rationale))
         all_names = frozenset(member_by_leaf) | {base.facts.simple_name}

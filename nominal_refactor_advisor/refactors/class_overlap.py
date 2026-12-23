@@ -1818,6 +1818,19 @@ class MixinCreation:
         composer_symbols: Sequence[str],
     ) -> Self:
         restated = RestatedDeclarations.require(snapshot, anchor, anchor, member_names)
+        for stmt in restated.statements:
+            val = stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) else None
+            if val is not None and (
+                isinstance(val, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp))
+                or (
+                    isinstance(val, ast.Call)
+                    and (
+                        (isinstance(val.func, ast.Name) and val.func.id in ('list', 'dict', 'set', 'defaultdict', 'Counter', 'OrderedDict', 'deque', 'bytearray'))
+                        or (isinstance(val.func, ast.Attribute) and val.func.attr in ('list', 'dict', 'set', 'defaultdict', 'Counter', 'OrderedDict', 'deque', 'bytearray'))
+                    )
+                )
+            ):
+                raise NeedsInput(f'Cannot extract mutable class-level container into shared mixin `{name}`; sharing a mutable container across classes aliases their state.', NeededInput.PROOF)
         NeedsInput.every(
             lambda: movable_members(
                 ClassMemberMoveProofContext.between(snapshot, anchor, anchor).into_new_abc(),
