@@ -262,11 +262,12 @@ class LabelledKind(ABC):
     __skip_if_no_key__ = True
     label: ClassVar[str]
     @classmethod
-    def admits(cls, label: str, kinds: tuple[type[LabelledKind], ...]) -> bool: return issubclass(cls.__registry__[label], kinds)
+    def admits(cls, label: str, kinds: tuple[type[LabelledKind], ...]) -> bool:
+        entry = cls.__registry__[label]
+        return issubclass(entry, kinds) if isinstance(entry, type) else isinstance(entry, kinds)
 
 class DeclKind(LabelledKind, metaclass=AutoRegisterMeta):
     """What a top-level declaration binds; symbol records carry the member's `label`."""
-    register_instance = classmethod(lambda cls, m: (DeclKind.__registry__.__setitem__(m.label, m), m)[1])
     register_instance = classmethod(lambda cls, m: (DeclKind.__registry__.__setitem__(m.label, m), m)[1])
 
 @dataclass(frozen=True, kw_only=True)

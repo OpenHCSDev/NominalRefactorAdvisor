@@ -928,6 +928,12 @@ class SingleOperationCodemodVerb(CodemodCliVerb):
 
 def _cli_arg(name: str, help_text: str, **kwargs: Any) -> tuple[str, dict[str, Any]]: return (name, {'help': help_text, **kwargs})
 
+def _unpickle_registered_single_op_verb(verb_name: str) -> _RegisteredSingleOpVerb:
+    for verb in CodemodCliVerb._registered_verbs:
+        if isinstance(verb, _RegisteredSingleOpVerb) and verb.verb_name == verb_name:
+            return verb
+    raise KeyError(f'Unknown registered single-op codemod verb: {verb_name!r}')
+
 @dataclass(frozen=True)
 class _RegisteredSingleOpVerb:
     verb_name: str
@@ -935,6 +941,7 @@ class _RegisteredSingleOpVerb:
     cli_args: tuple[tuple[str, dict[str, Any]], ...]
     operation_builder: Callable[[argparse.Namespace], RefactorRecipeOperation]
     post_hints_fn: Callable[..., None] | None = None
+    def __reduce__(self): return (_unpickle_registered_single_op_verb, (self.verb_name,))
     def configure_parser(self, parser: argparse.ArgumentParser) -> None:
         for arg_name, kwargs in self.cli_args: parser.add_argument(arg_name, **kwargs)
     def build_operation(self, args: argparse.Namespace) -> RefactorRecipeOperation: return self.operation_builder(args)

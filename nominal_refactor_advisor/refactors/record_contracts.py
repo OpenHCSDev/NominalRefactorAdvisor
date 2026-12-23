@@ -20,6 +20,15 @@ from dataclasses import KW_ONLY
 _SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, repr, type)))
 _STRICT_SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, type)))
 _WIRE_CODEC_NAMES = frozenset({'FieldCodec', 'TypedTable', 'LockedStore'})
+_SCHEMA_CALL_TAIL_NAMES = frozenset({'asdict', 'astuple', 'fields', 'vars', 'repr', 'type', 'dumps'})
+_SKIP_NON_SCHEMA_BUILTINS = frozenset({
+    'len', 'str', 'int', 'float', 'bool', 'bytes', 'list', 'tuple', 'dict', 'set', 'frozenset',
+    'range', 'enumerate', 'zip', 'sorted', 'reversed', 'any', 'all', 'min', 'max', 'sum', 'abs',
+    'round', 'print', 'isinstance', 'issubclass', 'getattr', 'hasattr', 'setattr', 'delattr',
+    'super', 'next', 'iter', 'map', 'filter', 'id', 'hash', 'ord', 'chr', 'format', 'callable',
+    'object', 'slice', 'property', 'staticmethod', 'classmethod', 'ValueError', 'TypeError',
+    'RuntimeError', 'KeyError', 'AttributeError', 'IndexError', 'AssertionError', 'NotImplementedError',
+})
 _SCHEMA_ATTRIBUTES = frozenset({'__dict__', '__class__', '__dataclass_fields__', '__dataclass_params__', '__match_args__', '__slots__'})
 _DATACLASS_DEFAULTS = {name: parameter.default for name, parameter in signature(dataclass).parameters.items()}
 @dataclass(frozen=True)
@@ -47,6 +56,7 @@ class ImportedRecordCallable(RecordCallable):
 @dataclass(frozen=True)
 class RecordCallObservation(RecordContractObservation):
     callee: RecordCallable
+    is_type_name_only: bool = False
     def constructor_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]: return self.callee.path.declared(typing).class_symbols()
     def is_schema_or_wire_call(self, typing: DeclaredReceiverTyping) -> bool:
         if (qualified := self.callee.qualified_native(typing)) == native_identity(isinstance): return False
@@ -90,8 +100,28 @@ class RecordSyntaxCollector(ReceiverPathBuilder):
         super().__init__(parsed.module_name, module, aliases, parents)
         self.uncertain_globals = uncertain
         self.file_path = parsed.file_path
+        self._schema_aliases = frozenset(
+            alias_name for alias_name, target in aliases.items()
+            if target.rsplit('.', 1)[-1] in _SCHEMA_CALL_TAIL_NAMES or target.split('.', 1)[0] in ('json', 'pickle') or target.rsplit('.', 1)[-1] in _WIRE_CODEC_NAMES
+        )
         self.observations: list[RecordContractObservation] = []
+    def _maybe_schema_or_wire_call(self, func: ast.expr) -> bool:
+        if isinstance(func, ast.Name):
+            return func.id in _SCHEMA_CALL_TAIL_NAMES or func.id in _WIRE_CODEC_NAMES or func.id in self._schema_aliases
+        if isinstance(func, ast.Attribute):
+            if func.attr in _SCHEMA_CALL_TAIL_NAMES or func.attr in _WIRE_CODEC_NAMES:
+                return True
+            root = func.value
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            return isinstance(root, ast.Name) and (root.id in _WIRE_CODEC_NAMES or root.id in self._schema_aliases)
+        return True
     def collect_all(self) -> list[RecordContractObservation]:
+        type_name_call_ids = {
+            id(sub.value)
+            for sub in ast.walk(self.module)
+            if isinstance(sub, ast.Attribute) and sub.attr == '__name__' and isinstance(sub.value, ast.Call)
+        }
         for node in ast.walk(self.module):
             match node:
                 case ast.ClassDef():
@@ -109,7 +139,11 @@ class RecordSyntaxCollector(ReceiverPathBuilder):
                             elif kw.names[0] not in ('frozen', 'kw_only', 'slots') and val != _DATACLASS_DEFAULTS[kw.names[0]]: changed.append(kw.source())
                         self.observations.append(RecordDecoratorObservation(self.file_path, decorator.lineno, (), f'{self.module_name}.{self.class_qualnames[id(node)]}', self.observed_callable(reference.callee.referenced), len(reference.arguments), tuple(changed), tuple(unprojected)))
                 case ast.Call():
-                    self.observations.append(RecordCallObservation(self.file_path, node.lineno, tuple(self.path_of(a) for a in (*node.args, *(kw.value for kw in node.keywords))), self.observed_callable(node.func)))
+                    if isinstance(node.func, ast.Name) and node.func.id in _SKIP_NON_SCHEMA_BUILTINS and node.func.id not in self.uncertain_globals:
+                        continue
+                    need_args = self._maybe_schema_or_wire_call(node.func)
+                    arg_paths = tuple(self.path_of(a) for a in (*node.args, *(kw.value for kw in node.keywords))) if need_args else ()
+                    self.observations.append(RecordCallObservation(self.file_path, node.lineno, arg_paths, self.observed_callable(node.func), is_type_name_only=(id(node) in type_name_call_ids)))
                 case ast.FormattedValue(): self.observe_escape(node, node.value, 'a formatted string')
                 case ast.Attribute() if node.attr in _SCHEMA_ATTRIBUTES:
                     self.observations.append(RecordLayoutObservation(self.file_path, node.lineno, (self.path_of(node.value),), node.attr))
@@ -153,5 +187,7 @@ class RecordContractIndex:
                     if isinstance(observation, RecordContractObservation) and observation._state == ('a formatted string',):
                         continue
                     if isinstance(observation, RecordCallObservation) and observation.callee.qualified_native(self.typing) == native_identity(repr):
+                        continue
+                    if isinstance(observation, RecordCallObservation) and observation.is_type_name_only and observation.callee.qualified_native(self.typing) == native_identity(type):
                         continue
                 observation.require_boundary_preserved(self.typing)

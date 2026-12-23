@@ -1337,7 +1337,7 @@ class _MemberAccessMap(Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]):
     def __iter__(self) -> Iterator[str]: return iter(self._names)
     def __len__(self) -> int: return len(self._names)
 
-def _admitted_access_labels(kinds: tuple[type[AccessMode], ...]) -> frozenset[str]: return frozenset((label for label, cls in AccessMode.__registry__.items() if issubclass(cls, kinds)))
+def _admitted_access_labels(kinds: tuple[type[AccessMode], ...]) -> frozenset[str]: return frozenset((label for label, entry in AccessMode.__registry__.items() if (issubclass(entry, kinds) if isinstance(entry, type) else isinstance(entry, kinds))))
 
 class _ModeMemberAccessMap(_MemberAccessMap):
     def __init__(self, index: RepositoryQueryIndex, kinds: tuple[type[AccessMode], ...]) -> None:
