@@ -27,6 +27,23 @@ class _ConstantValueAdapter(ForeignValueAdapter):
 @dataclass(frozen=True)
 class _FallbackConstantAdapter(_ConstantValueAdapter):
     adapts = object
+@dataclass(frozen=True)
+class _IntConstantAdapter(_ConstantValueAdapter):
+    value: int
+    adapts = int
+    def is_revision_literal(self) -> bool: return True
+@dataclass(frozen=True)
+class _StrConstantAdapter(_ConstantValueAdapter):
+    adapts = str
+    value: str
+    def as_str_tuple(self) -> tuple[str, ...]: return (self.value,)
+    def is_revision_literal(self) -> bool: return not _COMMIT_PIN.match(self.value)
+@dataclass(frozen=True)
+class _BoolConstantAdapter(_ConstantValueAdapter):
+    adapts = bool
+    value: bool
+    def record_true_keyword(self, arg_name: str, target: set[str]) -> None:
+        if self.value: target.add(arg_name)
 
 def _constant_str_probe(node: ast.AST) -> list[str]:
     if (node := as_ast(node, ast.Constant)) is None: return []

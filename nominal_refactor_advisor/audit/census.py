@@ -4,8 +4,7 @@ from dataclasses import dataclass, field
 from typing import ClassVar, Iterable
 from nominal_refactor_advisor.json_reports import JsonObject, JsonReport
 from nominal_refactor_advisor.audit.measures import Headline, MechanismOwners, Measured, NodeCount, NodeTable, ParseOutcome, Tally, Unparsed, interpreter
-class Undeclared(MechanismOwners):
-    def owns_mechanism(self, path): return False
+def Undeclared() -> MechanismOwners: return MechanismOwners(_fn_owns_mechanism=lambda path: False)
 @dataclass(frozen=True)
 class CensusRun:
     repo: Repository

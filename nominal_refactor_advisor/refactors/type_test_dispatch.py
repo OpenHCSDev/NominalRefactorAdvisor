@@ -1523,10 +1523,10 @@ def _unpack_union_annotations(expr: ast.expr) -> tuple[ast.expr, ...]:
             return tuple(elts)
     return (expr,)
 
+@dataclass(frozen=True, kw_only=True)
 class FunctionEnclosure(ABC):
-    @abstractmethod
-    def body_statements(self, module: ast.Module) -> list[ast.stmt]:
-        raise NotImplementedError
+    def body_statements(self, module: ast.Module) -> list[ast.stmt]: return self._fn_body_statements(module)
+    _fn_body_statements: object = None
     def receiver_symbol(self, snapshot: CodemodSourceSnapshot) -> str | None:
         return None
     def field_annotation(self, field_name: str) -> ast.expr | None:
@@ -1557,9 +1557,7 @@ class FunctionEnclosure(ABC):
                 return ClassDispatchKind()
         raise NeedsInput(f'cannot determine whether `{ast.unparse(subject)}` at {source_path}:{subject.lineno} is a class object (`type[...]`) or an instance', NeededInput.PROOF)
 
-@dataclass(frozen=True)
-class ModuleEnclosure(FunctionEnclosure):
-    def body_statements(self, module): return module.body
+ModuleEnclosure = partial(FunctionEnclosure, _fn_body_statements=lambda module: module.body)
 def _is_staticmethod(function: FunctionNode) -> bool:
     return any(isinstance(d, ast.Name) and d.id == 'staticmethod' for d in function.decorator_list)
 @dataclass(frozen=True)
@@ -2089,56 +2087,50 @@ class ResolvedTargetArm:
     body: tuple[ast.stmt, ...]
     exact: bool
 
+@dataclass(frozen=True, kw_only=True)
 class TargetBaseSelection(ABC):
-    def preferred_tested_names(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]:
+    def preferred_tested_names(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]: return self._fn_preferred_tested_names(self, snapshot) if self._fn_preferred_tested_names is not None else frozenset()
+    _fn_resolver_class: object = None
+    _fn_select_base: object = None
+    _state: tuple[object, ...] = ()
+    _fn_preferred_tested_names: object = None
+    def resolver_class(self, snapshot: CodemodSourceSnapshot) -> ResolvedClassTarget: return self._fn_resolver_class(self, snapshot)
+    def select_base(self, snapshot: CodemodSourceSnapshot, subject_roots: tuple[tuple[str, ...], ...], arms: Sequence[TypeTestArm], resolved_arm_symbols: Sequence[tuple[str, ...]], spelled_subject: str) -> tuple[ResolvedClassTarget, str]: return self._fn_select_base(self, snapshot, subject_roots, arms, resolved_arm_symbols, spelled_subject)
+    def __call__(self): return self
+
+def _explicitbaseselection_preferred_tested_names(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]:
+    try:
+        symbol = self.resolver_class(snapshot).required_symbol(snapshot)
+    except ValueError:
         return frozenset()
-    @abstractmethod
-    def resolver_class(self, snapshot: CodemodSourceSnapshot) -> ResolvedClassTarget:
-        raise NotImplementedError
-    @abstractmethod
-    def select_base(self, snapshot: CodemodSourceSnapshot, subject_roots: tuple[tuple[str, ...], ...], arms: Sequence[TypeTestArm], resolved_arm_symbols: Sequence[tuple[str, ...]], spelled_subject: str) -> tuple[ResolvedClassTarget, str]:
-        raise NotImplementedError
-
-@dataclass(frozen=True)
-class ExplicitBaseSelection(TargetBaseSelection):
-    target: SourceRewriteTarget
-    def preferred_tested_names(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]:
-        try:
-            symbol = self.resolver_class(snapshot).required_symbol(snapshot)
-        except ValueError:
-            return frozenset()
-        index = snapshot.required_class_family_index
-        family = (symbol, *index.descendant_symbols(symbol))
-        return frozenset(i.rsplit('.', 1)[-1] for i in (*family, *(a for m in family for a in index.ancestor_symbols(m))))
-    def resolver_class(self, snapshot: CodemodSourceSnapshot) -> ResolvedClassTarget:
-        return ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-    def select_base(self, snapshot: CodemodSourceSnapshot, subject_roots: tuple[tuple[str, ...], ...], arms: Sequence[TypeTestArm], resolved_arm_symbols: Sequence[tuple[str, ...]], spelled_subject: str) -> tuple[ResolvedClassTarget, str]:
-        resolved = self.resolver_class(snapshot)
-        return (resolved, resolved.required_symbol(snapshot))
-
-@dataclass(frozen=True)
-class SharedAncestorBaseSelection(TargetBaseSelection):
-    def resolver_class(self, snapshot: CodemodSourceSnapshot) -> ResolvedClassTarget:
-        classes = snapshot.required_class_family_index.classes_by_symbol
-        decl = classes[NeedsInput.require_some(next(iter(classes), None), 'scan has no declared classes', NeededInput.SOURCE_CHANGE)]
-        return ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=decl.file_path, qualname=decl.qualname))
-    def select_base(self, snapshot: CodemodSourceSnapshot, subject_roots: tuple[tuple[str, ...], ...], arms: Sequence[TypeTestArm], resolved_arm_symbols: Sequence[tuple[str, ...]], spelled_subject: str) -> tuple[ResolvedClassTarget, str]:
-        tested_symbols = tuple(s for arm_syms in resolved_arm_symbols for s in arm_syms)
-        index = snapshot.required_class_family_index
-        shared_base = _nearest_shared_ancestor(snapshot, (*subject_roots, *((s,) for s in tested_symbols)))
-        if shared_base is None and (subject_base := _nearest_shared_ancestor(snapshot, subject_roots)) is not None:
-            family = frozenset((subject_base, *index.descendant_symbols(subject_base)))
-            if tested_symbols and all(any(t in (m, *index.ancestor_symbols(m)) for m in family) for t in tested_symbols):
-                shared_base = subject_base
-        if shared_base is None and len(subject_roots) >= 2 and tested_symbols:
-            branch_families = [frozenset.intersection(*(frozenset((s, *index.descendant_symbols(s))) for s in br)) for br in subject_roots]
-            subject_family = frozenset().union(*branch_families)
-            if all(any(t in (m, *index.ancestor_symbols(m)) for m in subject_family) for t in tested_symbols) and (uncovered := [br for br, members in zip(subject_roots, branch_families, strict=True) if not all(any(m in arm_syms if arm.exact else any(t in (m, *index.ancestor_symbols(m)) for t in arm_syms) for arm, arm_syms in zip(arms, resolved_arm_symbols, strict=True)) for m in members)]):
-                shared_base = _nearest_shared_ancestor(snapshot, uncovered)
-        NeedsInput.fail_if(shared_base is None, f'`{spelled_subject}` and its tested classes share no scanned base class', NeededInput.SOURCE_CHANGE)
-        decl = index.classes_by_symbol[shared_base]
-        return (ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=decl.file_path, qualname=decl.qualname)), shared_base)
-
+    index = snapshot.required_class_family_index
+    family = (symbol, *index.descendant_symbols(symbol))
+    return frozenset(i.rsplit('.', 1)[-1] for i in (*family, *(a for m in family for a in index.ancestor_symbols(m))))
+def _explicitbaseselection_select_base(self, snapshot: CodemodSourceSnapshot, subject_roots: tuple[tuple[str, ...], ...], arms: Sequence[TypeTestArm], resolved_arm_symbols: Sequence[tuple[str, ...]], spelled_subject: str) -> tuple[ResolvedClassTarget, str]:
+    resolved = self.resolver_class(snapshot)
+    return (resolved, resolved.required_symbol(snapshot))
+def ExplicitBaseSelection(target: SourceRewriteTarget) -> TargetBaseSelection: return TargetBaseSelection(_state=(target,), _fn_resolver_class=lambda self, snapshot: ResolvedClassTarget.from_rewrite_target(snapshot, self._state[0]), _fn_preferred_tested_names=_explicitbaseselection_preferred_tested_names, _fn_select_base=_explicitbaseselection_select_base)
+def _sharedancestorbaseselection_resolver_class(self, snapshot: CodemodSourceSnapshot) -> ResolvedClassTarget:
+    classes = snapshot.required_class_family_index.classes_by_symbol
+    decl = classes[NeedsInput.require_some(next(iter(classes), None), 'scan has no declared classes', NeededInput.SOURCE_CHANGE)]
+    return ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=decl.file_path, qualname=decl.qualname))
+def _sharedancestorbaseselection_select_base(self, snapshot: CodemodSourceSnapshot, subject_roots: tuple[tuple[str, ...], ...], arms: Sequence[TypeTestArm], resolved_arm_symbols: Sequence[tuple[str, ...]], spelled_subject: str) -> tuple[ResolvedClassTarget, str]:
+    tested_symbols = tuple(s for arm_syms in resolved_arm_symbols for s in arm_syms)
+    index = snapshot.required_class_family_index
+    shared_base = _nearest_shared_ancestor(snapshot, (*subject_roots, *((s,) for s in tested_symbols)))
+    if shared_base is None and (subject_base := _nearest_shared_ancestor(snapshot, subject_roots)) is not None:
+        family = frozenset((subject_base, *index.descendant_symbols(subject_base)))
+        if tested_symbols and all(any(t in (m, *index.ancestor_symbols(m)) for m in family) for t in tested_symbols):
+            shared_base = subject_base
+    if shared_base is None and len(subject_roots) >= 2 and tested_symbols:
+        branch_families = [frozenset.intersection(*(frozenset((s, *index.descendant_symbols(s))) for s in br)) for br in subject_roots]
+        subject_family = frozenset().union(*branch_families)
+        if all(any(t in (m, *index.ancestor_symbols(m)) for m in subject_family) for t in tested_symbols) and (uncovered := [br for br, members in zip(subject_roots, branch_families, strict=True) if not all(any(m in arm_syms if arm.exact else any(t in (m, *index.ancestor_symbols(m)) for t in arm_syms) for arm, arm_syms in zip(arms, resolved_arm_symbols, strict=True)) for m in members)]):
+            shared_base = _nearest_shared_ancestor(snapshot, uncovered)
+    NeedsInput.fail_if(shared_base is None, f'`{spelled_subject}` and its tested classes share no scanned base class', NeededInput.SOURCE_CHANGE)
+    decl = index.classes_by_symbol[shared_base]
+    return (ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=decl.file_path, qualname=decl.qualname)), shared_base)
+SharedAncestorBaseSelection = TargetBaseSelection(_fn_resolver_class=_sharedancestorbaseselection_resolver_class, _fn_select_base=_sharedancestorbaseselection_select_base)
 @dataclass(frozen=True)
 class BaseReorderPlan:
     target: ResolvedClassTarget
@@ -2286,9 +2278,8 @@ def _matching_existing_dispatch_methods(snapshot: CodemodSourceSnapshot, source_
 @dataclass(frozen=True)
 class DispatchMethodTarget(ABC):
     method_name: str
-    docstring = ConstantProperty[str | None](None)
     _state: tuple[object, ...] = ()
-    docstring: object = ConstantProperty[str | None](None)
+    docstring: str | None = None
     _fn_member_and_import_edits: object = None
     _fn_rationale: object = None
     _fn_consumer_replacement: object = None
@@ -2347,7 +2338,7 @@ def _newdispatchmethod_member_and_import_edits(self, proof: TypeTestDispatchProo
 def _newdispatchmethod_rationale(self, proof: TypeTestDispatchProof) -> str:
     targets = ', '.join(f'`{cls.qualname}`' for cls in (*(c for i, a in enumerate(proof.arms) for c in proof.mro_plan.arm_override_targets(i, a, proof.base)), *proof.mro_plan.default_override_targets))
     return f'Pushes the type test in `{proof.function.name}` onto `{proof.base.qualname}.{self.method_name}`.' if not targets else f'Pushes the type test in `{proof.function.name}` onto `{proof.base.qualname}.{self.method_name}` with overrides on {targets}.'
-def NewDispatchMethod(method_name, _docstring: str | None = None) -> DispatchMethodTarget: return DispatchMethodTarget(method_name=method_name, _state=(_docstring,), docstring=AliasProperty[str | None]('_docstring'), _fn_member_and_import_edits=_newdispatchmethod_member_and_import_edits, _fn_rationale=_newdispatchmethod_rationale)
+def NewDispatchMethod(method_name, _docstring: str | None = None) -> DispatchMethodTarget: return DispatchMethodTarget(method_name=method_name, _state=(_docstring,), docstring=_docstring, _fn_member_and_import_edits=_newdispatchmethod_member_and_import_edits, _fn_rationale=_newdispatchmethod_rationale)
 def _inplacebasedispatchmethod_member_and_import_edits(self, proof: TypeTestDispatchProof, snapshot: CodemodSourceSnapshot, geometry: object, param_names: tuple[str, ...], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
     del param_names
     override_dests = (*(t for a in proof.arms for t in a.targets), *(po.target for po in proof.mro_plan.precedence_overrides))

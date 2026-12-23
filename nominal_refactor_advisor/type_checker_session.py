@@ -172,12 +172,14 @@ class AskedFilesRequest(ScannedBuildRequest):
         closure.grow((module_by_path[path] for path in self.paths if path in module_by_path), path_by_module, text_by_module)
         return closure.settled(len(path_by_module))
 
+@dataclass(frozen=True, kw_only=True)
 class TypeCheckerSources(ABC):
-    @abstractmethod
-    def build_sources(self, options: Options) -> list[BuildSource]: raise NotImplementedError
+    def build_sources(self, options: Options) -> list[BuildSource]: return self._fn_build_sources(self, options)
+    _state: tuple[object, ...] = ()
+    _fn_build_sources: object = None
+    _fn_ast_resolver: object = None
     def parsed_trees(self) -> Mapping[str, ast.Module]: return {}
-    @abstractmethod
-    def ast_resolver(self) -> AstAnnotationResolver: raise NotImplementedError
+    def ast_resolver(self) -> AstAnnotationResolver: return self._fn_ast_resolver(self)
     def pathed(self, options: Options) -> tuple[tuple[str, BuildSource], ...]:
         pathed = []
         for source in self.build_sources(options):
@@ -195,12 +197,7 @@ class TypeCheckerSources(ABC):
         try: yield session
         finally: session.stop()
 
-@dataclass(frozen=True)
-class SourceFiles(TypeCheckerSources):
-    paths: frozenset[str]
-    def build_sources(self, options): return importlib.import_module('mypy.find_sources').create_source_list(sorted(self.paths), options)
-    def ast_resolver(self): return build_ast_resolver_for_files(self.paths)
-
+def SourceFiles(paths: frozenset[str]) -> TypeCheckerSources: return TypeCheckerSources(_state=(paths,), _fn_build_sources=lambda self, options: importlib.import_module('mypy.find_sources').create_source_list(sorted(self._state[0]), options), _fn_ast_resolver=lambda self: build_ast_resolver_for_files(self._state[0]))
 class SourceState(TypeCheckerSources):
     @property
     @abstractmethod
@@ -340,14 +337,15 @@ def _elide_unrequested_annotated_bodies(text: str, requested_ranges: tuple[tuple
     output.extend(lines[cursor:])
     return ''.join(output)
 
+@dataclass(frozen=True, kw_only=True)
 class ExpressionExtractionScope(ABC):
-    @abstractmethod
-    def configure_options(self, options: Options, unique: Sequence[tuple[str, BuildSource]]) -> None: raise NotImplementedError
-    @abstractmethod
-    def prepare_sources(self, unique: Sequence[tuple[str, BuildSource]], parsed_trees: Mapping[str, ast.Module] | None=None) -> list[BuildSource]: raise NotImplementedError
+    def configure_options(self, options: Options, unique: Sequence[tuple[str, BuildSource]]) -> None: return self._fn_configure_options(options, unique)
+    _fn_configure_options: object = None
+    _fn_prepare_sources: object = None
+    _fn_extract: object = None
+    def prepare_sources(self, unique: Sequence[tuple[str, BuildSource]], parsed_trees: Mapping[str, ast.Module] | None=None) -> list[BuildSource]: return self._fn_prepare_sources(unique, parsed_trees)
     def cache_policy(self, unique: Sequence[tuple[str, BuildSource]]) -> SourceBuildCachePolicy: return _DEFAULT_SOURCE_BUILD_POLICY
-    @abstractmethod
-    def extract(self, result: BuildResult, options: Options, unique_paths: frozenset[str], compiler_sources: CompilerNamespaceSources) -> Mapping[ReceiverSpan, InferredReceiverType]: raise NotImplementedError
+    def extract(self, result: BuildResult, options: Options, unique_paths: frozenset[str], compiler_sources: CompilerNamespaceSources) -> Mapping[ReceiverSpan, InferredReceiverType]: return self._fn_extract(self, result, options, unique_paths, compiler_sources)
     @staticmethod
     def _inferred_type(found: Type, options: Options, format_type_bare: object, mypy_types: ModuleType | None=None) -> InferredReceiverType:
         types = importlib.import_module('mypy.types') if mypy_types is None else mypy_types
@@ -383,13 +381,7 @@ class LazyInferredTypes(Mapping[ReceiverSpan, InferredReceiverType]):
     def __iter__(self) -> Iterator[ReceiverSpan]: return iter(self._raw)
     def __len__(self) -> int: return len(self._raw)
 
-@dataclass(frozen=True)
-class AllBuiltExpressions(ExpressionExtractionScope):
-    def configure_options(self, options: Options, unique: Sequence[tuple[str, BuildSource]]) -> None: return None
-    def prepare_sources(self, unique: Sequence[tuple[str, BuildSource]], parsed_trees: Mapping[str, ast.Module] | None=None) -> list[BuildSource]: return [source for _path, source in unique]
-    def extract(self, result: BuildResult, options: Options, unique_paths: frozenset[str], compiler_sources: CompilerNamespaceSources) -> Mapping[ReceiverSpan, InferredReceiverType]:
-        return self._extract_raw(result, options, unique_paths, compiler_sources)
-
+def AllBuiltExpressions() -> ExpressionExtractionScope: return ExpressionExtractionScope(_fn_configure_options=lambda options, unique: None, _fn_prepare_sources=lambda unique, parsed_trees=None: [source for _path, source in unique], _fn_extract=lambda self, result, options, unique_paths, compiler_sources: self._extract_raw(result, options, unique_paths, compiler_sources))
 @dataclass(frozen=True)
 class RequestedSpanExpressions(ExpressionExtractionScope):
     file_paths: frozenset[str]

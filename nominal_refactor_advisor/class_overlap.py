@@ -37,13 +37,12 @@ class ClassReceiverBound:
     def union(self, other): return ClassReceiverBound(dataclass_only=self.dataclass_only or other.dataclass_only, explicit_classes=self.explicit_classes | other.explicit_classes, families=self.families | other.families)
 ClassOverlapShape = StrEnum('ClassOverlapShape', {'DUPLICATE_CLASS': 'duplicate_class', 'MISSING_MIXIN': 'missing_mixin'}, module=__name__)
 
+@dataclass(frozen=True, kw_only=True)
 class SubclassAnswers(ABC):
-    @abstractmethod
-    def changes(self, tested_subclass: str | None) -> bool: raise NotImplementedError
+    def changes(self, tested_subclass: str | None) -> bool: return self._fn_changes(tested_subclass)
+    _fn_changes: object = None
 
-class EveryAnswer(SubclassAnswers):
-    def changes(self, tested_subclass): return True
-
+def EveryAnswer() -> SubclassAnswers: return SubclassAnswers(_fn_changes=lambda tested_subclass: True)
 @dataclass(frozen=True)
 class AnswersFor(SubclassAnswers):
     classes: frozenset[str]

@@ -42,6 +42,7 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_c
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from dataclasses import KW_ONLY
 
 @dataclass(frozen=True, kw_only=True)
 class ClassMemberPromotionTargets(CodemodSourceSnapshot):
@@ -185,9 +186,10 @@ class ClassBaseAdditionReplacementPlan:
 class ClassMemberPromotionReplacementPlanABC(ClassMemberSetSpec, ABC):
     base_name: str
     rationale: str
+    _: KW_ONLY
+    _fn_promoted_base_header: object = None
     def promoted_base_source(self, targets: ClassMemberPromotionTargets) -> str: return f'{self.promoted_base_header()}\n{self.promoted_member_source(targets)}'
-    @abstractmethod
-    def promoted_base_header(self) -> str: raise NotImplementedError
+    def promoted_base_header(self) -> str: return self._fn_promoted_base_header(self)
     def promoted_member_source(self, targets: ClassMemberPromotionTargets) -> str: return ''.join(ClassMemberSourceSelection(member_names=self.member_names, statement_type=self.statement_type, source_text=targets.first_source, source_class=targets.insertion_target.node).member_sources)
     def source_edits(self, targets: ClassMemberPromotionTargets) -> tuple[PhysicalSourceEdit, ...]:
         return (self.base_insertion_replacement(targets), *ClassBaseAdditionReplacementPlan(base_name=self.base_name, rationale=self.rationale).source_edits(targets), *ClassMemberDeletionReplacementPlan(member_names=self.member_names, statement_type=self.statement_type, rationale=self.rationale).source_edits(targets))
@@ -203,9 +205,7 @@ class ClassMemberSourceSelection(ClassMemberSetSpec):
         if len((members := tuple((self.statement_type(statement).source_from(self.source_text) for statement in self.source_class.body if self.statement_type(statement).name in self.member_names)))) != len(self.member_names):
             raise ValueError(f'Could not find promoted members {self.member_names!r} on {self.source_class.name!r}')
         return members
-@dataclass(frozen=True)
-class LayoutNeutralClassMemberPromotionReplacementPlan(ClassMemberPromotionReplacementPlanABC):
-    def promoted_base_header(self): return f'class {self.base_name}:\n    __slots__ = ()\n'
+def LayoutNeutralClassMemberPromotionReplacementPlan(*args, **kwargs) -> ClassMemberPromotionReplacementPlanABC: return ClassMemberPromotionReplacementPlanABC(*args, _fn_promoted_base_header=lambda self: f'class {self.base_name}:\n    __slots__ = ()\n', **kwargs)
 @dataclass(frozen=True)
 class DataclassFieldPromotionReplacementPlan(ClassMemberPromotionReplacementPlanABC):
     decorator_source: str

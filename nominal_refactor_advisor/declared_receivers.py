@@ -21,6 +21,7 @@ from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.typeshed_stubs import AnswerT, StubAnswers, StubRoot, installed_stub_root
 from nominal_refactor_advisor.semantic_match import is_ast
 from functools import partial
+from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 # --- declared types ----------------------------------------------------------
 def container_of(value: object) -> str | None:
@@ -624,7 +625,7 @@ class _MemberRead(ClassMemberAnswersABC[DeclaredType]):
     def scope(self, owner: CompactIndexedClass) -> AnnotationScope: return AnnotationScope(self.receiver, self.typing.generic_arguments(self.symbol, owner.symbol))
     def annotated_property(self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty) -> DeclaredType: return self.typing.annotation_source_type(owner.module_name, declaration.return_annotation_expression, self.scope(owner))
     def annotated_method(self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod) -> DeclaredType: return UndeclaredType(f'`{self.name}` read uncalled is a bound method')
-    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactUnannotatedCallable) -> DeclaredType: return UndeclaredType(f'`{owner.symbol}.{self.name}` declares no return annotation')
+    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration) -> DeclaredType: return UndeclaredType(f'`{owner.symbol}.{self.name}` declares no return annotation')
     def missing(self) -> DeclaredType: return UndeclaredType(f"no class in `{self.symbol}`'s MRO declares `{self.name}`")
     def ambiguous(self) -> DeclaredType: return UndeclaredType(f'`{self.name}` is bound more than once on `{self.symbol}`')
     def open(self) -> DeclaredType: return UndeclaredType(f"`{self.symbol}`'s MRO is open before `{self.name}`")
@@ -674,11 +675,12 @@ class ReceiverRoot(ABC):
     _fn_branch_paths: object = None
     _fn_called_holder_symbols: object = None
     _fn_carried_parts: object = None
+    _fn_call_of: object = None
     def attribute_of(self, path: ReceiverPath, name: str) -> ReceiverPath: return path.then(AttributeStep(name))
     def method_call_of(self, path: ReceiverPath, name: str) -> ReceiverPath: return path.then(CallStep(name))
     def awaited_method_call_of(self, path: ReceiverPath, name: str) -> ReceiverPath: return path.then(AwaitCallStep(name))
     def awaited_call_of(self, path: ReceiverPath) -> ReceiverPath: return unresolved("the awaited call's callee is not a declared async callable")
-    def call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath: return unresolved("the call's callee is not a declared callable")
+    def call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath: return self._fn_call_of(self, path, builder, arguments, pending) if self._fn_call_of is not None else self._base_call_of(path, builder, arguments, pending)
     def cast_roots(self) -> tuple[AnnotatedRoot, ...]:
         if self._fn_cast_roots is not None: return self._fn_cast_roots(self)
         return ()
@@ -695,6 +697,7 @@ class ReceiverRoot(ABC):
     def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
         if self._fn_called_holder_symbols is not None: return self._fn_called_holder_symbols(self, typing)
         return ()
+    def _base_call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath: return unresolved("the call's callee is not a declared callable")
 
 @dataclass(frozen=True)
 class AnnotatedRoot(ReceiverRoot):
@@ -711,12 +714,7 @@ def InheritedParameterRoot(class_symbol: str, method_name: str, param_index: int
 def _owninstanceroot_declared(self, typing): return DeclaredInstance((self._state[0],))
 def OwnInstanceRoot(class_symbol: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol,), _fn_declared=_owninstanceroot_declared)
 
-@dataclass(frozen=True)
-class OwnClassRoot(ReceiverRoot):
-    class_symbol: str
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType: return DeclaredClassObject((self.class_symbol,))
-    def call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath: return super().call_of(path, builder, arguments, pending) if path.steps else ReceiverPath(OwnInstanceRoot(self.class_symbol))
-
+def OwnClassRoot(class_symbol: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol,), _fn_declared=lambda self, typing: DeclaredClassObject((self._state[0],)), _fn_call_of=lambda self, path, builder, arguments, pending: self._base_call_of(path, builder, arguments, pending) if path.steps else ReceiverPath(OwnInstanceRoot(self._state[0])))
 @dataclass(frozen=True)
 class ReferenceRoot(ReceiverRoot):
     module_name: str

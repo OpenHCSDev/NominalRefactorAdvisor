@@ -14,7 +14,19 @@ class ExitStatus(ForeignValueAdapter):
     def status(self) -> int: ...
 
 @dataclass(frozen=True)
+class _IntExitStatus(ExitStatus):
+    value: int
+    adapts = int
+    def status(self) -> int: return self.value
+
+@dataclass(frozen=True)
+class _NoExitStatus(ExitStatus):
+    value: None
+    adapts = type(None)
+    def status(self) -> int: return 0
+
+@dataclass(frozen=True)
 class _MessageExitStatus(ExitStatus):
     value: object
     adapts = object
-    def status(self): return 1
+    def status(self) -> int: return 1

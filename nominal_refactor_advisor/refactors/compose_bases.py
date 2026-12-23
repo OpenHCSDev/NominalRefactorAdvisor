@@ -503,27 +503,19 @@ class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
             header_lines = header.with_items(slot.items, tuple((item for kw, item in zip(owner.node.keywords, header.keyword_items) if kw.arg != 'metaclass')))
         else: header_lines = header.with_base_items(slot.items)
         return (*(() if composite.file_path == owner.file_path else owner_import(snapshot, composite, owner, rationale).edits()), *header.source_edits(header_lines, file_path=owner.file_path, rationale=rationale), *obsolete_import_edits(snapshot, owner.file_path, replaced, rationale))
+@dataclass(frozen=True, kw_only=True)
 class _CompositePlacement(ABC):
     @property
-    @abstractmethod
-    def destination_path(self): return None
+    def destination_path(self): return self._fn_destination_path(self)
+    _state: tuple[object, ...] = ()
+    _fn_destination_path: object = None
+    _fn_relocation: object = None
+    _fn_steps: object = None
     @property
-    @abstractmethod
-    def relocation(self): return None
-    @abstractmethod
-    def steps(self, declaration, rebases): return None
-@dataclass(frozen=True)
-class _InPlaceComposite(_CompositePlacement):
-    file_path: str
-    destination_path = AliasProperty[str]('file_path')
-    relocation = ConstantProperty[None](None)
-    def steps(self, declaration, rebases): return (declaration, *rebases)
-@dataclass(frozen=True)
-class _RelocatedComposite(_CompositePlacement):
-    move: RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation
-    destination_path = AliasProperty[str]('move.destination_path')
-    relocation = AliasProperty[RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation]('move')
-    def steps(self, declaration, rebases): return (declaration, self.move, *rebases)
+    def relocation(self): return self._fn_relocation(self)
+    def steps(self, declaration, rebases): return self._fn_steps(self, declaration, rebases)
+def _InPlaceComposite(file_path: str) -> _CompositePlacement: return _CompositePlacement(_state=(file_path,), _fn_destination_path=lambda self: self._state[0], _fn_relocation=lambda self: None, _fn_steps=lambda self, declaration, rebases: (declaration, *rebases))
+def _RelocatedComposite(move: RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation) -> _CompositePlacement: return _CompositePlacement(_state=(move,), _fn_destination_path=lambda self: self._state[0].destination_path, _fn_relocation=lambda self: self._state[0], _fn_steps=lambda self, declaration, rebases: (declaration, self._state[0], *rebases))
 
 @dataclass(frozen=True, kw_only=True)
 class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):

@@ -18,6 +18,7 @@ from typing import ClassVar
 from string import Template
 import html
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from functools import partial
 
 @dataclass(frozen=True)
 class HandWiredSite(QueryReportRow):
@@ -69,9 +70,9 @@ class UnitReach:
 class Adoption(ABC):
     #: Whether the consumer has the class at all, whether it has it through an MRO, and
     #: whether it names a class it neither declares nor inherits.
-    held: ClassVar[bool] = True
+    held: bool = True
     inherited: bool = False
-    hand_wired: ClassVar[bool] = False
+    hand_wired: bool = False
     style: str | None = None
     meaning: str | None = None
     _state: tuple[object, ...] = ()
@@ -94,36 +95,13 @@ class Adoption(ABC):
     @classmethod
     def of(cls, name: str, reach: UnitReach) -> Adoption: return next((member for member in cls.strongest_first(len(reach.held_by_hop) - 1) if member.admits(name, reach)))
 
-@dataclass(frozen=True)
-class Declares(Adoption):
-    style = 'declares'
-    meaning = 'declared by the consumer itself: a class only this consumer owns'
-    mark = ConstantProperty[str]('declares')
-    def admits(self, name, reach): return name in reach.declared
-@dataclass(frozen=True)
-class Inherits(Adoption):
-    inherited = True
-    style = 'inherits'
-    meaning = 'in the MRO of a class the consumer declares'
-    mark = ConstantProperty[str]('inherits')
-    def admits(self, name, reach): return name in reach.held_by_hop[0]
+Declares = partial(Adoption, style='declares', meaning='declared by the consumer itself: a class only this consumer owns', _fn_mark=lambda self: 'declares', _fn_admits=lambda self, name, reach: name in reach.declared)
+Inherits = partial(Adoption, style='inherits', meaning='in the MRO of a class the consumer declares', inherited=True, _fn_mark=lambda self: 'inherits', _fn_admits=lambda self, name, reach: name in reach.held_by_hop[0])
 def _inheritsthrough_mark(self): return f'{self._state[0]} hop'
 def _inheritsthrough_admits(self, name, reach): return name in reach.held_by_hop[self._state[0]]
 def InheritsThrough(hops: int) -> Adoption: return Adoption(_state=(hops,), inherited=True, style='through', meaning='in the MRO of a class reached in that many hops (a trainer or model the consumer names)', _fn_mark=_inheritsthrough_mark, _fn_admits=_inheritsthrough_admits)
-@dataclass(frozen=True)
-class ByHand(Adoption):
-    hand_wired = True
-    style = 'by-hand'
-    meaning = "in no MRO the consumer reaches, while a class it declares restates the class's methods (same names and parameters)"
-    mark = ConstantProperty[str]('by hand')
-    def admits(self, name, reach): return bool(reach.hand_sites_for(name))
-@dataclass(frozen=True)
-class Absent(Adoption):
-    held = False
-    style = 'absent'
-    meaning = 'in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)'
-    mark = ConstantProperty[str]('–')
-    def admits(self, name, reach): return True
+ByHand = partial(Adoption, style='by-hand', meaning="in no MRO the consumer reaches, while a class it declares restates the class's methods (same names and parameters)", hand_wired=True, _fn_mark=lambda self: 'by hand', _fn_admits=lambda self, name, reach: bool(reach.hand_sites_for(name)))
+Absent = partial(Adoption, style='absent', meaning='in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)', held=False, _fn_mark=lambda self: '–', _fn_admits=lambda self, name, reach: True)
 
 @dataclass(frozen=True)
 class AdoptionCells(CapabilityReportRow):

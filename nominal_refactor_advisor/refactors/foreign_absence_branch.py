@@ -28,6 +28,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeChecke
 from nominal_refactor_advisor.refactors.optional_ast_field import OptionalAstFieldDecoderFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.type_test_dispatch import AnalysisDispatchSiteAdapter, AssigningCallSiteMixin, ClassDispatchKind, CompOffsetsMixin, ComprehensionFlatteningRenderMixin, CapturedArgument, DispatchKind, DispatchSite, ElifSiteMixin, FunctionEnclosure, GeneratorComprehensionRenderMixin, InlineCallReplacementMixin, InstanceDispatchKind, LocalEscapeCheckedNonPropagatingSiteMixin, MethodTargetProofABC, NestedFunctionEnclosure, NodeOffsetsMixin, OrElseGuardedRenderMixin, PrefixGuardedAndAssigningRenderMixin, PrefixGuardedAndReturningSiteMixin, PrefixGuardedAndStatementSiteMixin, PrefixGuardedAndTernaryRenderMixin, PrefixGuardedOrSiteMixin, PrefixGuardedOrTernaryRenderMixin, PrefixGuardedTernarySiteMixin, PushableCallSiteMixin, ResolvedMethodAnnotations, ReturningCallSiteMixin, StatementSpanSiteMixin, TypeTestDispatchProof, VoidSiteMixin, VoidStatementSiteMixin, _all_returns_proved_non_none, _always_terminates, _always_void_terminates, _analyze_arm_bodies, _body_without_docstring, _class_append_edits, _cross_module_imports_for_body, _definitely_assigns_in_block, _ends_with_continue_only, _expr_call, _expr_name_id, _expr_proved_non_none, _has_any_return, _has_break_or_continue, _has_loop_escape, _has_non_continue_loop_escape, _has_value_return, _is_definitely_bound_before, _is_dispatchable_match_subject, _is_none_const_expr, _is_not_none_guard_dumps, _is_pure_subject, _normalized_body_dumps, _outer_receiver_aliases, _reads_before_assign_in_block, _render_method, _rewrite_bare_returns_for_assigning_targets, _rewrite_loop_continues_to_returns, _rewrite_subject_to_receiver, _statement_list_children, _trivial_pure_return, require_non_trampoline_dispatch
 from nominal_refactor_advisor.relocation_observations import PURE_BUILTINS, effective_method_statements
+from dataclasses import KW_ONLY
 
 NON_CONCRETE_OWNER_BASES = frozenset(('typing.Protocol', 'typing_extensions.Protocol', 'typing.TypedDict', 'typing_extensions.TypedDict'))
 _UNPUSHABLE_EXPR_NODES = (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Lambda)
@@ -123,7 +124,18 @@ class _StatementAbsenceBranchSite(StatementSpanSiteMixin, AbsenceBranchSite): pa
 @dataclass(frozen=True)
 class _SingleExprAbsenceBranchSite(InlineCallReplacementMixin, NodeOffsetsMixin, AbsenceBranchSite):
     node: ast.expr
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_returns_bool: object = None
+    _fn_guard_exprs: object = None
+    _fn_subject_allowed: object = None
+    _fn_render_call_replacement: object = None
     def replaced_ast_nodes(self): return (self.node,)
+    @property
+    def returns_bool(self) -> bool: return self._fn_returns_bool(self) if self._fn_returns_bool is not None else super().returns_bool
+    def guard_exprs(self) -> tuple[ast.expr, ...]: return self._fn_guard_exprs(self) if self._fn_guard_exprs is not None else super().guard_exprs()
+    def subject_allowed(self) -> bool: return self._fn_subject_allowed(self) if self._fn_subject_allowed is not None else super().subject_allowed()
+    def render_call_replacement(self, call_expr: str, line_indent: str = '') -> str: return self._fn_render_call_replacement(self, call_expr, line_indent) if self._fn_render_call_replacement is not None else super().render_call_replacement(call_expr, line_indent)
 @dataclass(frozen=True)
 class ReturningAbsenceBranchSite(ReturningCallSiteMixin, _StatementAbsenceBranchSite): pass
 @dataclass(frozen=True)
@@ -165,20 +177,7 @@ class _TemplatedStatementSite(LocalEscapeCheckedNonPropagatingSiteMixin, _Statem
     def guard_exprs(self) -> tuple[ast.expr, ...]: return self.guards
     def render_call_replacement(self, call_expr: str, line_indent: str='') -> str: return self.render_fn(call_expr, line_indent)
 
-@dataclass(frozen=True)
-class _TemplatedExprSite(_SingleExprAbsenceBranchSite):
-    render_fn: Callable[[str, str], str] | None = None
-    guards: tuple[ast.expr, ...] = ()
-    returns_bool_flag: bool = False
-    pure_or_subscript_only: bool = False
-    @property
-    def returns_bool(self) -> bool: return self.returns_bool_flag
-    def guard_exprs(self) -> tuple[ast.expr, ...]: return self.guards
-    def subject_allowed(self) -> bool:
-        return (_is_pure_subject(self.subject) or _is_pure_subscript(self.subject)) if self.pure_or_subscript_only else super().subject_allowed()
-    def render_call_replacement(self, call_expr: str, line_indent: str='') -> str:
-        return self.render_fn(call_expr, line_indent) if self.render_fn is not None else super().render_call_replacement(call_expr, line_indent)
-
+def _TemplatedExprSite(subject, probe_nodes, method_body, is_whole_function, node, render_fn: Callable[[str, str], str] | None = None, guards: tuple[ast.expr, ...] = (), returns_bool_flag: bool = False, pure_or_subscript_only: bool = False) -> _SingleExprAbsenceBranchSite: return _SingleExprAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=method_body, is_whole_function=is_whole_function, node=node, _state=(render_fn, guards, returns_bool_flag, pure_or_subscript_only), _fn_returns_bool=lambda self: self._state[2], _fn_guard_exprs=lambda self: self._state[1], _fn_subject_allowed=lambda self: (_is_pure_subject(self.subject) or _is_pure_subscript(self.subject)) if self._state[3] else super(_SingleExprAbsenceBranchSite, self).subject_allowed(), _fn_render_call_replacement=lambda self, call_expr, line_indent='': self._state[0](call_expr, line_indent) if self._state[0] is not None else super(_SingleExprAbsenceBranchSite, self).render_call_replacement(call_expr, line_indent))
 @dataclass(frozen=True)
 class _ElifAbsenceBranchSite(ElifSiteMixin, AbsenceBranchSite):
     inner: AbsenceBranchSite

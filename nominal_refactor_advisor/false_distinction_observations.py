@@ -388,32 +388,32 @@ EMPTY_SIBLING_TESTS = EmptySiblingTests()
 @dataclass(frozen=True)
 class MentioningSiblingTests(SiblingTestFilter):
     str_pattern: re.Pattern[str]
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_matches_bytes: object = None
     @classmethod
     def for_names(cls, names: frozenset[str]) -> SiblingTestFilter:
         if not names: return EMPTY_SIBLING_TESTS
         ordered = sorted(names)
         str_pattern = re.compile('|'.join((re.escape(name) for name in ordered)))
         return AsciiMentioningSiblingTests(str_pattern=str_pattern, bytes_pattern=re.compile(b'|'.join((re.escape(name.encode('ascii')) for name in ordered)))) if all((name.isascii() for name in ordered)) else cls(str_pattern=str_pattern)
-    def matches_bytes(self, raw: bytes) -> bool:
-        try: text = raw.decode('utf-8')
-        except UnicodeDecodeError: return True
-        return True if self.str_pattern.search(text) is not None else self.str_pattern.search(unicodedata.normalize('NFKC', text)) is not None
+    def matches_bytes(self, raw: bytes) -> bool: return self._fn_matches_bytes(self, raw) if self._fn_matches_bytes is not None else self._base_matches_bytes(raw)
     def matches(self, path: Path) -> bool:
         if ScanCache.active() is not None: return True if (raw := _cached_sibling_test_bytes(path)) is None else self.matches_bytes(raw)
         try: raw = path.read_bytes()
         except OSError: return True
         return self.matches_bytes(raw)
+    def _base_matches_bytes(self, raw: bytes) -> bool:
+        try: text = raw.decode('utf-8')
+        except UnicodeDecodeError: return True
+        return True if self.str_pattern.search(text) is not None else self.str_pattern.search(unicodedata.normalize('NFKC', text)) is not None
 
 @ScanCache.cached
 def _cached_sibling_test_bytes(path: Path) -> bytes | None:
     try: return path.read_bytes()
     except OSError: return None
 
-@dataclass(frozen=True)
-class AsciiMentioningSiblingTests(MentioningSiblingTests):
-    bytes_pattern: re.Pattern[bytes]
-    def matches_bytes(self, raw: bytes) -> bool: return self.bytes_pattern.search(raw) is not None if raw.isascii() else super().matches_bytes(raw)
-
+def AsciiMentioningSiblingTests(str_pattern, bytes_pattern: re.Pattern[bytes], *, is_empty=False) -> MentioningSiblingTests: return MentioningSiblingTests(is_empty=is_empty, str_pattern=str_pattern, _state=(bytes_pattern,), _fn_matches_bytes=lambda self, raw: self._state[0].search(raw) is not None if raw.isascii() else self._base_matches_bytes(raw))
 @ScanCache.cached
 def _repository_test_paths(root: Path, pyproject: Path | None) -> tuple[Path, ...]: return tuple((path for path in PythonSourcePathDiscovery(root, PythonSourcePathPolicy(include_tests=True)).paths() if PythonSourcePathPolicy.is_test_path(path.relative_to(root)) and DeclaredRoot.nearest_pyproject(path) == pyproject))
 
@@ -669,10 +669,11 @@ def spelled_through(member: ast.Attribute, owner: str) -> bool:
 @dataclass(frozen=True)
 class MemberGroup(ABC):
     members: tuple[ast.Attribute, ...]
-    @abstractmethod
-    def use(self, owner: str, member: ast.Attribute) -> EnumMemberUse: raise NotImplementedError
-    @abstractmethod
-    def folded(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str], file_path: str) -> Iterator[SourceTextSpanReplacement]: raise NotImplementedError
+    _: KW_ONLY
+    _fn_use: object = None
+    _fn_folded: object = None
+    def use(self, owner: str, member: ast.Attribute) -> EnumMemberUse: return self._fn_use(owner, member)
+    def folded(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str], file_path: str) -> Iterator[SourceTextSpanReplacement]: return self._fn_folded(self, geometry, owner, folded, file_path)
     def names(self, owner: str) -> tuple[str, ...]: return tuple(sorted({member.attr for member in self.members if spelled_through(member, owner)}))
     @classmethod
     def of(cls, member: ast.Attribute, parents: Mapping[ast.AST, ast.AST]) -> MemberGroup:
@@ -719,11 +720,8 @@ class GroupedMembers(MemberGroup):
             case ast.MatchValue(value=ast.Attribute() as member) | ast.Compare(comparators=[ast.Attribute() as member]) | (ast.Attribute() as member): return member.attr in folded and spelled_through(member, owner)
         return False
 
-@dataclass(frozen=True)
-class LoneMember(MemberGroup):
-    def use(self, owner: str, member: ast.Attribute) -> EnumMemberUse: return LoneMemberUse(owner, member.attr, (member.attr,), member.lineno)
-    def folded(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str], file_path: str) -> Iterator[SourceTextSpanReplacement]: yield from ()
-
+def _lonemember_folded(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str], file_path: str) -> Iterator[SourceTextSpanReplacement]: yield from ()
+LoneMember = partial(MemberGroup, _fn_use=lambda owner, member: LoneMemberUse(owner, member.attr, (member.attr,), member.lineno), _fn_folded=_lonemember_folded)
 class EnumUseKind(StrEnum):
     MEMBER = 'member'
     TYPE = 'type'

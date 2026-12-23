@@ -3,7 +3,7 @@ import ast
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import cast
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -21,11 +21,29 @@ from functools import partial
 _NO_DEFAULT: ast.expr = ast.Constant(value=Ellipsis)
 'Stands in for the default a parameter does not declare.'
 
+class _IdentityOperator(ForeignAdapter):
+    __registry_key__ = 'adapts'
+    absent_when_true = ConstantProperty[bool | None](None)
+class _IsOperator(_IdentityOperator):
+    adapts = ast.Is
+    absent_when_true = ConstantProperty[bool | None](True)
+class _IsNotOperator(_IdentityOperator):
+    adapts = ast.IsNot
+    absent_when_true = ConstantProperty[bool | None](False)
+class _OtherOperator(_IdentityOperator):
+    adapts = object
+
 class _NoneTest(ForeignAdapter):
     __registry_key__ = 'adapts'
     def absent_when_true(self, name: str) -> bool | None: return None
     @property
     def line(self) -> int: return cast(ast.expr, self.node).lineno
+class _ComparisonTest(_NoneTest):
+    adapts = ast.Compare
+    def absent_when_true(self, name: str) -> bool | None:
+        return None if len((compare := cast(ast.Compare, self.node)).ops) != 1 or ExpressionReference.decoded(compare.left).identifier != name or (not spells_none(compare.comparators[0])) else None if (operator := _IdentityOperator.decoded(compare.ops[0])) is None else operator.absent_when_true
+class _OtherTest(_NoneTest):
+    adapts = object
 
 def _none_test(node: object) -> _NoneTest: return cast(_NoneTest, _NoneTest.decoded(node))
 
@@ -34,10 +52,23 @@ class _Guard(ForeignAdapter):
     def absent_when_true(self, name: str) -> bool | None: return None
     def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit: raise NeedsInput(f'{file_path}: only conditionals are guards', NeededInput.OPERATION)
     def test_node(self) -> ast.expr | None: return None
+class _ConditionalGuard(_Guard):
+    def absent_when_true(self, name: str) -> bool | None: return _none_test(cast(ast.If, self.node).test).absent_when_true(name)
+    def test_node(self) -> ast.expr | None: return cast(ast.If, self.node).test
+    @abstractmethod
+    def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit: raise NotImplementedError
+class _NotAGuard(_Guard):
+    adapts = object
 
 class _StatementList(ForeignAdapter):
     __registry_key__ = 'adapts'
     statements = ConstantProperty(())
+class _ListField(_StatementList):
+    adapts = list
+    @property
+    def statements(self) -> tuple[ast.stmt, ...]: return tuple((statement for statement in cast(list[object], self.node) if isinstance(statement, ast.stmt)))
+class _OtherField(_StatementList):
+    adapts = object
 
 @dataclass(frozen=True)
 class StatementBlocks:
@@ -70,6 +101,11 @@ _KeywordOnlySlot = partial(_Slot, _fn_bound=lambda self: self, _fn_passed=lambda
 class _OptionalAnnotation(ForeignAdapter):
     __registry_key__ = 'adapts'
     def present(self, source: str) -> str: return f': {ast.get_source_segment(source, self.node) or ast.unparse(cast(ast.expr, self.node))}'
+class _NoAnnotation(_OptionalAnnotation):
+    adapts = type(None)
+    def present(self, source: str) -> str: return ''
+class _OtherAnnotation(_OptionalAnnotation):
+    adapts = object
 
 @dataclass(frozen=True, kw_only=True)
 class RequireParameterOperation(RepositorySourceReprovedOperation):

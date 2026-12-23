@@ -12,6 +12,7 @@ from nominal_refactor_advisor.ast_field_decoders import alias_names, declared_an
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace, PythonModulePathIdentity
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from dataclasses import KW_ONLY
 
 class CompactParameterKind(AttributedStrEnum):
     POSITIONAL_ONLY = ('positional_only', True, False, False)
@@ -28,16 +29,19 @@ class CompactParameterKind(AttributedStrEnum):
 
 DefaultAnswerT = TypeVar('DefaultAnswerT')
 
+@dataclass(frozen=True, kw_only=True)
 class ParameterDefaultQuestion(ABC, Generic[DefaultAnswerT]):
-    @abstractmethod
-    def defaulted(self, source: DefaultedParameterSource) -> DefaultAnswerT: raise NotImplementedError
-    @abstractmethod
-    def undefaulted(self, source: UndefaultedParameterSource) -> DefaultAnswerT: raise NotImplementedError
+    def defaulted(self, source: DefaultedParameterSource) -> DefaultAnswerT: return self._fn_defaulted(source)
+    _fn_defaulted: object = None
+    _fn_undefaulted: object = None
+    def undefaulted(self, source: FunctionParameterSource) -> DefaultAnswerT: return self._fn_undefaulted(source)
 
 @dataclass(frozen=True, slots=True)
 class FunctionParameterSource(ABC):
     argument: ast.arg
     kind: CompactParameterKind
+    _: KW_ONLY
+    _fn_answer: object = None
     @staticmethod
     def annotation_roots(parameters: Iterable[FunctionParameterSource], function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.expr, ...]: return tuple((declared_annotation for parameter in parameters for declared_annotation in declared_annotations(parameter.argument))) + declared_annotations(function)
     @classmethod
@@ -69,16 +73,13 @@ class FunctionParameterSource(ABC):
             else UndefaultedParameterSource(arg, kind)
             for arg, kind in raw_params
         )
-    @abstractmethod
-    def answer(self, question: ParameterDefaultQuestion[DefaultAnswerT]) -> DefaultAnswerT: raise NotImplementedError
+    def answer(self, question: ParameterDefaultQuestion[DefaultAnswerT]) -> DefaultAnswerT: return self._fn_answer(self, question)
 
 @dataclass(frozen=True, slots=True)
 class DefaultedParameterSource(FunctionParameterSource):
     default: ast.expr
     def answer(self, question): return question.defaulted(self)
-@dataclass(frozen=True, slots=True)
-class UndefaultedParameterSource(FunctionParameterSource):
-    def answer(self, question): return question.undefaulted(self)
+def UndefaultedParameterSource(*args, **kwargs) -> FunctionParameterSource: return FunctionParameterSource(*args, _fn_answer=lambda self, question: question.undefaulted(self), **kwargs)
 
 class FunctionAnnotationVisitor:
     __slots__ = ()

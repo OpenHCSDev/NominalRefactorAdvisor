@@ -73,6 +73,19 @@ class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def decode(cls, raw_code: str) -> type[_GitDiffStatus]: return cls.__registry__.get(raw_code, _GitModifiedStatus)
 
+class _GitAddedStatus(_GitDiffStatus):
+    code = 'A'
+    @classmethod
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
+        present.append(rel_path)
+        added.append(rel_path)
+
+class _GitDeletedStatus(_GitDiffStatus):
+    code = 'D'
+    @classmethod
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
+        restore.append(rel_path)
+
 class _GitModifiedStatus(_GitDiffStatus):
     code = 'M'
 
@@ -165,15 +178,14 @@ def _git_changed_lines_by_file(repo_root: Path, base_commit: str, changed_files:
         else: lines_by_file[current_file].update(range(start, start + count))
     return ({path: frozenset(nums) for path, nums in lines_by_file.items()}, whole_files)
 
+@dataclass(frozen=True, kw_only=True)
 class DiffInputSelection(ABC):
     @classmethod
     def current(cls): return _DIFF_INPUT_SELECTION.get()
-    @abstractmethod
-    def resolve(self, invocation, base_ref, policy): return None
+    _fn_resolve: object = None
+    def resolve(self, invocation, base_ref, policy): return self._fn_resolve(invocation, base_ref, policy)
 
-class LiveDiffInputs(DiffInputSelection):
-    def resolve(self, invocation, base_ref, policy): return SubmittedDiffInputs.capture(invocation, base_ref, policy)
-
+def LiveDiffInputs() -> DiffInputSelection: return DiffInputSelection(_fn_resolve=lambda invocation, base_ref, policy: SubmittedDiffInputs.capture(invocation, base_ref, policy))
 @dataclass(frozen=True)
 class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):
     submitted_ref: SubmittedGitRef

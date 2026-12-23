@@ -138,7 +138,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         return False
     def require_not_stored(self, context: CodemodSourceSnapshot, target: ResolvedClassTarget) -> None:
         NeedsInput.fail_if((symbol := target.required_symbol(context)) in StoredRecords.of(context, target.file_path).records, f"`{symbol}`'s values are already stored: holding the carrier moves its keys ({', '.join((f'{name} -> {self.carrier_field_name}.{attribute}' for name, attribute in self.field_projection_map.items()))}), a migration this move does not carry", NeededInput.OPERATION)
-    def resolve_carrier_and_import(self, context: CodemodSourceSnapshot, field: AnsweredField, file_path: str, target_symbol: str, rationale: str) -> tuple[str | None, ModuleImportMutation | None]:
+    def resolve_carrier_and_import(self, context: CodemodSourceSnapshot, field: AnsweredMethod, file_path: str, target_symbol: str, rationale: str) -> tuple[str | None, ModuleImportMutation | None]:
         declaration = self.carrier_field.parsed_field_statement
         assert isinstance(declaration, ast.AnnAssign)
         if not isinstance((annotation := declaration.annotation), ast.Name): return (None, None)

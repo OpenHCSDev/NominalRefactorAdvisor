@@ -62,7 +62,8 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.semantic_algebra import ConfusabilityGraph, VertexIndexEdge
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
 from nominal_refactor_advisor.source_identity import canonical_source_mapping
-from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, IndexedSourceAuthority, SourceIndex, SourceIndexBuildArtifacts, build_lazy_source_index_artifacts
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, CodemodSourceIndexReport, IndexedSourceAuthority, SourceIndex, SourceIndexBuildArtifacts, build_lazy_source_index_artifacts
+from nominal_refactor_advisor.codemod_target_selectors import CodemodSelectorResolutionReport, CodemodTargetSelector, CodemodTargetSourceReport
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 import importlib.metadata as importlib_metadata
 import json
@@ -80,6 +81,7 @@ from nominal_refactor_advisor.runtime_dependency_sources import distribution_nam
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from functools import partial
+from dataclasses import KW_ONLY
 
 _REQ_NAME_RE = re.compile('^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
 _MAX_SIBLING_PARENT_ENTRIES = 64
@@ -177,13 +179,14 @@ class SiblingConsumerRepository(ABC):
     entry_points: tuple[tuple[str, str, str], ...]
     top_packages: frozenset[str]
     with_hint: str
-    @abstractmethod
-    def preferred_over(self, existing): return None
+    _: KW_ONLY
+    _fn_preferred_over: object = None
+    _fn_entry_point_location: object = None
+    _fn_is_covered: object = None
+    def preferred_over(self, existing): return self._fn_preferred_over(existing)
     @property
-    @abstractmethod
-    def entry_point_location(self): return None
-    @abstractmethod
-    def is_covered(self, covered_project_names, covered_repos, covered_top_packages): return None
+    def entry_point_location(self): return self._fn_entry_point_location(self)
+    def is_covered(self, covered_project_names, covered_repos, covered_top_packages): return self._fn_is_covered(self, covered_project_names, covered_repos, covered_top_packages)
     def build_reference(self, *, module, name, file_path, lineno, reason): return CrossRepoConsumerReference(module=module, name=name, file_path=file_path, lineno=lineno, consumer_repo=self.display_name, reason=reason, with_hint=self.with_hint)
 @dataclass(frozen=True)
 class CheckoutConsumerRepository(SiblingConsumerRepository):
@@ -200,12 +203,7 @@ class CheckoutConsumerRepository(SiblingConsumerRepository):
     entry_point_location = AliasProperty[str]('pyproject_location')
     def is_covered(self, covered_project_names: frozenset[str], covered_repos: frozenset[Path], covered_top_packages: frozenset[str]) -> bool:
         return True if self.project_name in covered_project_names else any((self.repo_root == covered or self.repo_root.is_relative_to(covered) or covered.is_relative_to(self.repo_root) for covered in covered_repos))
-@dataclass(frozen=True)
-class InstalledConsumerRepository(SiblingConsumerRepository):
-    def preferred_over(self, existing): return existing
-    @property
-    def entry_point_location(self): return f'{self.project_name} entry-points'
-    def is_covered(self, covered_project_names, covered_repos, covered_top_packages): return True if self.project_name in covered_project_names else bool(self.top_packages) and self.top_packages.issubset(covered_top_packages)
+InstalledConsumerRepository = partial(SiblingConsumerRepository, _fn_preferred_over=lambda existing: existing, _fn_entry_point_location=lambda self: f'{self.project_name} entry-points', _fn_is_covered=lambda self, covered_project_names, covered_repos, covered_top_packages: True if self.project_name in covered_project_names else bool(self.top_packages) and self.top_packages.issubset(covered_top_packages))
 def _top_packages_for_checkout(source_roots: tuple[Path, ...]) -> frozenset[str]:
     packages: set[str] = set()
     for root in source_roots:
@@ -972,6 +970,9 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     def validate_rewrites(self, rewrites: Iterable[PlannedSourceRewrite], *, backend: CodemodBackend | None=None) -> dict[str, str]: return validate_planned_rewrites(self.source_index, rewrites, self.sources_by_file_path, backend=backend)
     def evaluate_guard_suite(self, guard_suite: ArchitectureGuardSuite) -> ArchitectureGuardReport: return guard_suite.evaluate(self.source_index, self.sources_by_file_path, module_nodes_by_file_path=self.module_nodes_by_file_path)
     def plan_from_findings(self, findings: Iterable[RefactorFinding], *, detector_ids: Iterable[str]=(), frontier_budget: FindingRecipeFrontierBudget | None=None) -> FindingRecipePlan: return codemod_plan_from_findings(findings, detector_ids=detector_ids, frontier_budget=frontier_budget, selector_context=self)
+    def source_index_report(self) -> CodemodSourceIndexReport: return CodemodSourceIndexReport(self.source_index)
+    def resolve_selector(self, selector: CodemodTargetSelector) -> CodemodSelectorResolutionReport: return CodemodSelectorResolutionReport.from_selector_context(selector, self)
+    def target_source_report(self, selector: CodemodTargetSelector) -> CodemodTargetSourceReport: return CodemodTargetSourceReport.from_selector_context(selector, self)
     def unified_diff(self, simulation: CodemodSimulationReport, *, fromfile_prefix: str='a/', tofile_prefix: str='b/') -> str: return format_codemod_unified_diff(simulation, self.sources_by_file_path, fromfile_prefix=fromfile_prefix, tofile_prefix=tofile_prefix)
     @staticmethod
     def _referenced_import_modules_for_parsed(parsed: ParsedModule) -> frozenset[str]:
@@ -1823,8 +1824,9 @@ class FindingRecipeSynthesisBoundary(DataclassJsonReport):
     report: FindingRecipeSynthesisReport = json_report_field(field_name=FindingRecipeSynthesisReport.payload_key, default_factory=FindingRecipeSynthesisReport)
 @dataclass(frozen=True, kw_only=True)
 class FindingRecipeEvaluation(ABC):
-    status: ClassVar[FindingRecipeSynthesisStatus]
-    rejection_reason = ConstantProperty[str]('')
+    status: FindingRecipeSynthesisStatus | None = None
+    @property
+    def rejection_reason(self) -> str: return self._fn_rejection_reason(self) if self._fn_rejection_reason is not None else ''
     recipe_id = ConstantProperty[str]('')
     recipe = ConstantProperty[RefactorRecipe | None](None)
     proposal = ConstantProperty[RefactorRecipe | None](None)
@@ -1836,6 +1838,7 @@ class FindingRecipeEvaluation(ABC):
     conflict_evidence = ConstantProperty[CurrentSnapshotRecipeConflictEvidence | None](None)
     planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.NONE)
     covering_finding_id = ConstantProperty[str]('')
+    _fn_rejection_reason: object = None
     def reconciled_against_plan(self, records_by_id: Mapping[str, FindingRecipeSynthesisRecord]) -> FindingRecipeEvaluation: return self
     @cached_property
     def needs(self) -> tuple[NeededInput, ...]: return self.status.default_needs
@@ -1849,10 +1852,7 @@ class FindingRecipeEvaluation(ABC):
     def required_evaluation_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no declaration owner')
     @property
     def required_executable_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no executable declaration')
-@dataclass(frozen=True, kw_only=True)
-class MissingRecipeEvaluatorEvaluation(FindingRecipeEvaluation):
-    status = FindingRecipeSynthesisStatus.NO_EVALUATOR
-    rejection_reason = AliasProperty[str]('status.default_reason')
+MissingRecipeEvaluatorEvaluation = partial(FindingRecipeEvaluation, status=FindingRecipeSynthesisStatus.NO_EVALUATOR, _fn_rejection_reason=lambda self: self.status.default_reason)
 @dataclass(frozen=True, kw_only=True)
 class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
     evaluation_declaration_type: type[object]
@@ -1905,7 +1905,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
     recipe_id = AliasProperty[str]('executable_recipe.recipe_id')
     recipe = AliasProperty[RefactorRecipe]('executable_recipe')
     _state: tuple[object, ...] = ()
-    planning_horizon: object = ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.NONE)
+    planning_horizon: FindingRecipePlanningHorizon = FindingRecipePlanningHorizon.NONE
     _fn_gated_by_authority_claim: object = None
     _fn_gated_by_effective_claims: object = None
     @property
@@ -1940,7 +1940,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
             return self.rejected_by_preflight(CodemodPlanPreflightReport((CodemodOperationPreflightReport(operation=self.executable_recipe.operations[0].operation_key() if self.executable_recipe.operations else self.executable_recipe.recipe_id, status=CodemodPreflightStatus.FAILED, message=f'Recipe failed post-edit lexical-scope proof: {error}', detail=RecipeEditConflictPreflightDetail(recipe_id=self.executable_recipe.recipe_id, conflict_reason=str(error)), needs=(NeededInput.OPERATION,)),)))
         return self if has_effective_rewrites else IneffectiveRecipeEvaluation(executable_recipe=self.executable_recipe, evaluation_declaration_type=self.evaluation_declaration_type)
     def gated_by_effective_claims(self, context): return self._fn_gated_by_effective_claims(self, context) if self._fn_gated_by_effective_claims is not None else super().gated_by_effective_claims(context)
-CurrentSnapshotBatchCandidateEvaluation = partial(ExecutableRecipeEvaluation, planning_horizon=ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.CURRENT_SNAPSHOT))
+CurrentSnapshotBatchCandidateEvaluation = partial(ExecutableRecipeEvaluation, planning_horizon=FindingRecipePlanningHorizon.CURRENT_SNAPSHOT)
 @dataclass(frozen=True, kw_only=True)
 class NonPlanningExecutableRecipeEvaluation(ExecutableRecipeEvaluation):
     @property
@@ -2006,6 +2006,72 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
     def exportable_plan_document(self) -> CodemodPlanDocument | None: return self.document if not self.application_blocked else self.trajectory_frontier.branches[0].document if len(self.trajectory_frontier.branches) == 1 and self.trajectory_frontier.branches[0].document.has_recipes else self.document if self.document.has_recipes else None
     def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> FindingRecipePlanSimulation: return FindingRecipePlanSimulation.from_document_simulation(plan=self, document_simulation=self.document.simulate(snapshot, backend=backend))
     def preflight_snapshot(self, snapshot: CodemodSourceSnapshot) -> FindingRecipePlanPreflight: return FindingRecipePlanPreflight(plan=self, preflight_report=self.document.preflight_snapshot(snapshot))
+    def resilient_json_payload(self) -> JsonObject:
+        try: return json_report_object(self)
+        except (ValueError, TypeError): pass
+        errors: list[CodemodPlanSerializationError] = []
+        seen_errors: set[tuple[str, int | None, str]] = set()
+        def _record_error(err: CodemodPlanSerializationError) -> None:
+            if (key := (err.recipe_id, err.step_index, err.error)) not in seen_errors:
+                seen_errors.add(key)
+                errors.append(err)
+        def _filter_document(doc: CodemodPlanDocument) -> CodemodPlanDocument:
+            valid: list[RefactorRecipe] = []
+            for recipe in doc.recipes:
+                if not (recipe_errors := _diagnose_recipe_serialization_errors(recipe)): valid.append(recipe)
+                else:
+                    for err in recipe_errors: _record_error(err)
+            return CodemodPlanDocument(recipes=tuple(valid), guard_suite=doc.guard_suite)
+        sanitized_document = _filter_document(self.document)
+        sanitized_records: list[FindingRecipeSynthesisRecord] = []
+        for record in self.report.records:
+            try:
+                json_report_object(record)
+                sanitized_records.append(record)
+            except (ValueError, TypeError) as exc:
+                record_errors: list[CodemodPlanSerializationError] = []
+                for recipe in record.candidate_recipes:
+                    for err in _diagnose_recipe_serialization_errors(recipe):
+                        _record_error(err)
+                        record_errors.append(err)
+                reason = '; '.join((err.format_summary() for err in record_errors)) if record_errors else str(exc)
+                sanitized_records.append(FindingRecipeSynthesisRecord(finding=record.finding, action_keys=record.action_keys, evaluation=RejectedRecipeEvaluation(evaluation_declaration_type=type(record.evaluation), reason=f'SERIALIZATION ERROR: {reason}', needs=(NeededInput.OPERATION,))))
+        sanitized_report = FindingRecipeSynthesisReport(records=tuple(sanitized_records))
+        frontier_payload: JsonObject | None = None
+        try: frontier_payload = json_report_object(self.trajectory_frontier)
+        except (ValueError, TypeError):
+            serialized_branches: list[JsonValue] = []
+            for branch in self.trajectory_frontier.branches:
+                try: serialized_branches.append(json_report_object(branch))
+                except (ValueError, TypeError):
+                    branch_doc = _filter_document(branch.document)
+                    serialized_branches.append(JsonObject({'finding_ids': list(branch.finding_ids), 'assessment': json_report_object(branch.assessment), 'candidate_indices': list(branch.candidate_indices), 'document': json_report_object(branch_doc)}))
+            frontier_payload = JsonObject({'budget': json_report_object(self.trajectory_frontier.budget), 'branches': serialized_branches, 'obstacles': [json_report_object(obs) for obs in self.trajectory_frontier.obstacles], 'complete': self.trajectory_frontier.complete, 'branch_count': len(serialized_branches)})
+        payload = json_report_object(FindingRecipePlan(report=sanitized_report, document=sanitized_document, trajectory_frontier=FindingRecipeTrajectoryFrontier(budget=self.trajectory_frontier.budget, branches=(), obstacles=self.trajectory_frontier.obstacles)))
+        payload['trajectory_frontier'] = frontier_payload
+        payload['serialization_errors'] = [json_report_object(err) for err in errors]
+        return payload
+
+@dataclass(frozen=True)
+class CodemodPlanSerializationError(DataclassJsonReport):
+    recipe_id: str
+    step_index: int | None
+    operation_type: str
+    error: str
+    def format_summary(self) -> str: return f'{self.operation_type}[{self.step_index}]: {self.error}' if self.step_index is not None else f'{self.operation_type}: {self.error}'
+
+def _diagnose_recipe_serialization_errors(recipe: RefactorRecipe) -> tuple[CodemodPlanSerializationError, ...]:
+    try:
+        json_report_object(recipe)
+        return ()
+    except (ValueError, TypeError) as recipe_exc:
+        raw_failures: list[tuple[int | None, str, str]] = []
+        for step_index, operation in enumerate(recipe.operations):
+            try: json_report_object(operation)
+            except (ValueError, TypeError) as op_exc: raw_failures.append((step_index, type(operation).__name__, str(op_exc)))
+        if not raw_failures: raw_failures.append((None, type(recipe).__name__, str(recipe_exc)))
+        return tuple((CodemodPlanSerializationError(recipe_id=recipe.recipe_id, step_index=step_idx, operation_type=op_type, error=err_text) for step_idx, op_type, err_text in raw_failures))
+
 @dataclass(frozen=True)
 class FindingRecipePlanPreflight(DataclassJsonReport):
     plan: FindingRecipePlan = json_report_field(flattened=True)

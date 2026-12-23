@@ -247,11 +247,11 @@ class ImportedTypeAliasSubject(ForeignSubject):
 @dataclass(frozen=True)
 class DecodedOwnedClassSubject(ForeignSubject):
     decoded: tuple[str, ...]
+    _: KW_ONLY
+    _variant: str = ''
     def restated(self, names, scope): return tuple((name for name in names if name not in self.decoded))
-@dataclass(frozen=True)
-class BinaryOperandSubject(DecodedOwnedClassSubject): pass
-@dataclass(frozen=True)
-class OwnClassBoundaryCoercerSubject(DecodedOwnedClassSubject): pass
+def BinaryOperandSubject(*args, **kwargs) -> DecodedOwnedClassSubject: return DecodedOwnedClassSubject(*args, _variant='BinaryOperandSubject', **kwargs)
+def OwnClassBoundaryCoercerSubject(*args, **kwargs) -> DecodedOwnedClassSubject: return DecodedOwnedClassSubject(*args, _variant='OwnClassBoundaryCoercerSubject', **kwargs)
 @dataclass(frozen=True)
 class TypeTestShape(RestatingSite):
     reading: SubjectReading = SubjectReading()

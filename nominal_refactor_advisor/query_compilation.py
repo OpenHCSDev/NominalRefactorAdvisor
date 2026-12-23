@@ -154,7 +154,8 @@ class ForeignSyntaxSkip(ModuleCompilationOutcome):
     reason: str
     def format_notice(self): return f"{(f'{self.source_path}:{self.lineno}' if self.lineno is not None else self.source_path)} ({self.reason})"
     def record_into(self, request, *, on_compiled, on_skipped): return (on_skipped(self), None)[1]
-def CompiledModuleSummary(summary: ModuleSummary, syntax: bytes) -> ModuleCompilationOutcome: return ModuleCompilationOutcome(_state=(summary, syntax), _fn_record_into=lambda self, request, *, on_compiled, on_skipped: (on_compiled(request, self._state[0], self._state[1]), None)[1])
+def _compiled_module_summary_record_into(self, request, *, on_compiled, on_skipped): return (on_compiled(request, self._state[0], self._state[1]), None)[1]
+def CompiledModuleSummary(summary: ModuleSummary, syntax: bytes) -> ModuleCompilationOutcome: return ModuleCompilationOutcome(_state=(summary, syntax), _fn_record_into=_compiled_module_summary_record_into)
 @dataclass(frozen=True)
 class ModuleSummary(PositionedModuleSummary):
     record_factory: partial[QueryModuleRecord]

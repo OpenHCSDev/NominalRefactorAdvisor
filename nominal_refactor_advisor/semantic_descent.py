@@ -372,12 +372,6 @@ class AuthorityClaim(CodemodPayloadRecord):
     def matches_source_identity(self, *, authority_id: str, name: str, file_path: str, qualname: str) -> bool: return (not self.authority_id or authority_id == self.authority_id) and name == self.claimed_symbol and self.matches_file_qualname(file_path, qualname)
     def matches_file_qualname(self, file_path: str, qualname: str) -> bool: return (not self.file_path or file_path == self.file_path) and (not self.qualname or qualname == self.qualname)
 
-@dataclass(frozen=True, kw_only=True)
-class AuthorityClaimCarrier(SemanticRecord):
-    authority_claim: AuthorityClaim
-    _state: tuple[object, ...] = ()
-    _fn_recipe_for: object = None
-    def recipe_for(self, finding): return self._fn_recipe_for(self, finding)
 @dataclass(frozen=True)
 class AuthorityProofEdge(SemanticRecord):
     edge_kind: AuthorityProofEdgeKind
@@ -856,7 +850,6 @@ class ResolvedDescentCertificateSelection:
             resolutions_by_claim[resolution.claim] = resolution
         return tuple(resolutions_by_claim.values())
 
-def RepositoryBackedDescentCertificateSelection(graph, certificates, repository_graph: SemanticDescentGraph) -> ResolvedDescentCertificateSelection: return ResolvedDescentCertificateSelection(graph=graph, certificates=certificates, _state=(repository_graph,), _fn_authority_claim_for_certificate=lambda certificate: AuthorityClaim(claimed_symbol=certificate.authority.name), _fn_authority_claim_resolver=lambda self: AuthorityClaimResolver(self._state[0]))
 @dataclass(frozen=True)
 class FindingDescentCertificateAuthority:
     graph: SemanticDescentGraph
@@ -2377,3 +2370,11 @@ def argument_field_name(node: ast.AST) -> str | None:
     return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else chain[-1] if isinstance(node, ast.Call) and (chain := ExpressionReference.decoded(node.func).attribute_chain) else node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) and _looks_like_semantic_literal(node.value) else None
 
 def _source_file_hash(path: Path) -> str: return hashlib.blake2s(PythonModuleInputs.current().read_bytes(path), digest_size=semantic_descent_graph_cache_schema.digest_size).hexdigest()
+
+
+@dataclass(frozen=True)
+class RepositoryBackedDescentCertificateSelection(ResolvedDescentCertificateSelection):
+    repository_graph: SemanticDescentGraph
+    def authority_claim_resolver(self) -> AuthorityClaimResolver: return AuthorityClaimResolver(self.repository_graph)
+    def authority_claim_for_certificate(self, certificate: ResolvedDescentCertificate) -> AuthorityClaim: return AuthorityClaim(claimed_symbol=certificate.authority.name)
+

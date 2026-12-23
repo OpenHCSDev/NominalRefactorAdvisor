@@ -172,28 +172,3 @@ class IntrospectionRecorder(Recording):
                 if dataclasses.is_dataclass(introspected)
             ),
         )
-
-
-def recording_for(out: Path | None, prefixes: tuple[str, ...]) -> Recording:
-    """The pytest options decoded once into what this run records."""
-    if out is None:
-        return IdleRecording()
-    if not prefixes:
-        import pytest
-
-        raise pytest.UsageError(
-            "--introspection-trace-out needs at least one --introspection-trace-prefix"
-        )
-    recorder = IntrospectionRecorder(prefixes, out)
-    recorder.install()
-    return recorder
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    config.pluginmanager.register(
-        recording_for(
-            config.getoption("--introspection-trace-out"),
-            tuple(config.getoption("--introspection-trace-prefix")),
-        ),
-        "nra-introspection-recording",
-    )

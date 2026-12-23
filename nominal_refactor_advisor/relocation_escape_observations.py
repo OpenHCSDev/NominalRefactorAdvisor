@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator, Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import ClassVar, Generic, TypeVar
-from nominal_refactor_advisor.ast_tools import CollectedFamilySpec, ModuleSyntaxIndex, ParsedModule, PresenceSiteModuleFamilyMixin, _site_items_have_sites
+from nominal_refactor_advisor.ast_tools import CollectedFamilySpec, ModuleSyntaxIndex, ParsedModule, _site_items_have_sites
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule, SiteModuleFamily
@@ -41,7 +41,8 @@ class ScanModule(RestatingSiteModule, Generic[ScanSiteT, ScanFactsT]):
     sites: tuple[ScanSiteT, ...]
     facts: ScanFactsT
 
-class ScanSiteFamily(PresenceSiteModuleFamilyMixin, SiteModuleFamily[ScanModule[ScanSiteT, ScanFactsT]], Generic[ScanSiteT, ScanFactsT]):
+class ScanSiteFamily(SiteModuleFamily[ScanModule[ScanSiteT, ScanFactsT]], Generic[ScanSiteT, ScanFactsT]):
+    report_presence_predicate = staticmethod(_site_items_have_sites)
     _registry_skip = True
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ScanModule[ScanSiteT, ScanFactsT]]: return [cls.item_type(module_name=parsed_module.module_name, sites=tuple(cls.sites(parsed_module)), facts=cls.facts(parsed_module))]

@@ -32,6 +32,7 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceLineS
 from nominal_refactor_advisor.source_identity import python_source_cache_signature, source_path_text
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
 from nominal_refactor_advisor.value_graph import DataclassGraphNode, DataclassGraphValue, StoredDataclassState
+from dataclasses import KW_ONLY
 class _DualMethod:
     def __init__(self, fn): self._fn = fn
     def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
@@ -107,7 +108,7 @@ class NativeClassCaptureResolverABC(ABC, Generic[NativeResolutionT]):
     _state: tuple[object, ...] = ()
     _fn__exact_class_capture_resolution: object = None
     _fn__open_class_capture_resolution: object = None
-    def _open_class_capture_resolution(self, capture: OpenNativeClassCapture) -> NativeResolutionT:
+    def _open_class_capture_resolution(self, capture: NativeClassCapture) -> NativeResolutionT:
         if self._fn__open_class_capture_resolution is not None: return self._fn__open_class_capture_resolution(self, capture)
         raise NotImplementedError
 
@@ -502,16 +503,17 @@ class NativeValueInventoryABC(StoredDataclassState, ABC):
     def require_value(self, value: NativeProducedValue) -> None:
         if id(value) not in self._production_identities: raise ValueError('Native value requires its original production')
 
+@dataclass(frozen=True, kw_only=True)
 class NativeClassPrologue(ABC):
-    __slots__ = ()
+    _state: tuple[object, ...] = ()
+    _fn_resolve: object = None
+    _fn_require_fresh_cell_store: object = None
     def require_prior_production(self, instruction_offset: int) -> NativeProducedValue: raise ValueError('Native prologue production remains unproved')
     def require_body_start(self) -> int: raise ValueError('Native prologue has no proved body boundary')
     def require_fresh_cell(self, name: str, operand_index: int | None, offset: int) -> None: raise ValueError('Native prologue cell remains unproved')
     def require_value(self, value: NativeProducedValue) -> None: raise ValueError('Native prologue value remains unproved')
-    @abstractmethod
-    def require_fresh_cell_store(self, binding: NativeBindingTransfer) -> None: raise NotImplementedError
-    @abstractmethod
-    def resolve(self, resolver: object[NativeResolutionT]) -> NativeResolutionT: raise NotImplementedError
+    def require_fresh_cell_store(self, binding: NativeBindingTransfer) -> None: return self._fn_require_fresh_cell_store(self, binding)
+    def resolve(self, resolver: object[NativeResolutionT]) -> NativeResolutionT: return self._fn_resolve(self, resolver)
 
 @dataclass(frozen=True)
 class ExactNativeClassPrologue(NativeValueInventoryABC, NativeClassPrologue):
@@ -531,12 +533,8 @@ class ExactNativeClassPrologue(NativeValueInventoryABC, NativeClassPrologue):
         self.require_fresh_cell(binding.name, binding.operand_index, binding.instruction_offset)
     def resolve(self, resolver: object[NativeResolutionT]) -> NativeResolutionT: return resolver._exact_class_prologue_resolution(self)
 
-@dataclass(frozen=True, slots=True)
-class OpenNativeClassPrologue(NativeClassPrologue):
-    reason: NativeExecutionUnavailable
-    def require_fresh_cell_store(self, binding: NativeBindingTransfer) -> None: raise ValueError(f'Native cell creation remains unresolved: {self.reason.value}')
-    def resolve(self, resolver: object[NativeResolutionT]) -> NativeResolutionT: return resolver._open_class_prologue_resolution(self)
-
+def _opennativeclassprologue_require_fresh_cell_store(self, binding: NativeBindingTransfer) -> None: raise ValueError(f'Native cell creation remains unresolved: {self._state[0].value}')
+def OpenNativeClassPrologue(reason: NativeExecutionUnavailable) -> NativeClassPrologue: return NativeClassPrologue(_state=(reason,), _fn_resolve=lambda self, resolver: resolver._open_class_prologue_resolution(self), _fn_require_fresh_cell_store=_opennativeclassprologue_require_fresh_cell_store)
 @dataclass(frozen=True, slots=True)
 class NativeCallMarker(NativeCallSlotABC):
     instruction_offset: int
@@ -753,8 +751,10 @@ class NativeDefinitionApplication(DataclassGraphValue, NativeCaptureSite):
 class NativeClassCapture(ABC):
     compilation: NativeCompilationIdentity
     source_span: SourceByteSpan
-    @abstractmethod
-    def resolve(self, resolver: NativeClassCaptureResolverABC[NativeResolutionT]) -> NativeResolutionT: raise NotImplementedError
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_resolve: object = None
+    def resolve(self, resolver: NativeClassCaptureResolverABC[NativeResolutionT]) -> NativeResolutionT: return self._fn_resolve(self, resolver)
 
 @dataclass(frozen=True, slots=True)
 class ExactNativeClassCapture(NativeClassCapture):
@@ -784,11 +784,7 @@ class ExactNativeClassCapture(NativeClassCapture):
         return self.prologue.require_prior_production(value.instruction_offset)
     def resolve(self, resolver: NativeClassCaptureResolverABC[NativeResolutionT]) -> NativeResolutionT: return resolver._exact_class_capture_resolution(self)
 
-@dataclass(frozen=True, slots=True)
-class OpenNativeClassCapture(NativeClassCapture):
-    reason: NativeExecutionUnavailable
-    def resolve(self, resolver): return resolver._open_class_capture_resolution(self)
-
+def OpenNativeClassCapture(compilation, source_span, reason: NativeExecutionUnavailable) -> NativeClassCapture: return NativeClassCapture(compilation=compilation, source_span=source_span, _state=(reason,), _fn_resolve=lambda self, resolver: resolver._open_class_capture_resolution(self))
 @dataclass(eq=False, slots=True)
 class NativeInstructionSite:
     containing_code: CodeType
@@ -1226,6 +1222,9 @@ class NativeCreationInventory(NativeScopeInventoryABC):
 @dataclass(frozen=True, slots=True)
 class NativeCompilationOutcome(ABC):
     compilation: NativeCompilationIdentity
+    _: KW_ONLY
+    _fn_class_capture_for: object = None
+    _fn_execution_for: object = None
     @property
     def module_annotation_setup(self) -> NativeValueStore | None: raise ValueError('Native module entry work remains unproved')
     def return_after_binding(self, span: SourceByteSpan, name: str) -> NativeReturn: raise ValueError('Native source binding has no proved return continuation')
@@ -1240,15 +1239,10 @@ class NativeCompilationOutcome(ABC):
     def return_after(self, execution: NativeFunctionExecution) -> NativeReturn: raise ValueError('Native function store has no proved return continuation')
     def scalar_store_for(self, production_span: SourceByteSpan, target_span: SourceByteSpan, name: str) -> NativeValueStore: raise ValueError('Native scalar store remains unproved')
     def constant_store_for(self, source_span: SourceByteSpan, name: str) -> NativeConstantStore: raise ValueError('Native constant store remains unproved')
-    @abstractmethod
-    def class_capture_for(self, source_span: SourceByteSpan) -> NativeClassCapture: raise NotImplementedError
-    @abstractmethod
-    def execution_for(self, source_span: SourceByteSpan) -> NativeFunctionExecution: raise NotImplementedError
+    def class_capture_for(self, source_span: SourceByteSpan) -> NativeClassCapture: return self._fn_class_capture_for(self, source_span)
+    def execution_for(self, source_span: SourceByteSpan) -> NativeFunctionExecution: return self._fn_execution_for(self, source_span)
 
-class _RejectedNativeCompilation(NativeCompilationOutcome):
-    def class_capture_for(self, source_span): return OpenNativeClassCapture(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED)
-    def execution_for(self, source_span): return OpenNativeFunctionExecution(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED)
-
+_RejectedNativeCompilation = partial(NativeCompilationOutcome, _fn_class_capture_for=lambda self, source_span: OpenNativeClassCapture(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED), _fn_execution_for=lambda self, source_span: OpenNativeFunctionExecution(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED))
 @dataclass(frozen=True)
 class _NativeExecutionIndex(NativeScopeInventoryABC, NativeCompilationOutcome):
     declarations: IdentityHandleMultiplicityProjection[SourceByteSpan, ExactNativeFunctionExecution]
@@ -1363,20 +1357,22 @@ class NativeEmissionBinding:
             return AppliedNativeFunctionExecution(*arguments, creation, tuple(applications), source.installation)
         return InstalledNativeFunctionExecution(*arguments, creation, source.installation)
 
+@dataclass(frozen=True, kw_only=True)
 class NativeCreationOperation(ABC, metaclass=AutoRegisterMeta):
-    __slots__ = ()
     __registry__: ClassVar[dict[str, type[NativeCreationOperation]]] = {}
     __registry_key__ = 'native_name'
     __skip_if_no_key__ = True
-    native_name: ClassVar[str]
+    native_name: str
     @classmethod
     def capture_prologue(cls, stack: NativeOperandStack, prefix: NativeDeclarationObservation, instruction: dis.Instruction) -> None: raise ValueError('Native creation has no prologue value proof')
     @classmethod
     def capture_operands(cls, stack: NativeOperandStack, emission: NativeCodeEmission, instruction: dis.Instruction) -> None: raise ValueError('Native creation operation has no function operand proof')
-    @classmethod
-    @abstractmethod
-    def advance(cls, backend: CPythonCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: raise NotImplementedError
+    @_DualMethod
+    def advance(cls, backend: CPythonCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: return cls._fn_advance(backend, current, instruction, emission)
     register_instance = classmethod(lambda cls, m: (NativeCreationOperation.__registry__.__setitem__(m.native_name, m), m)[1])
+    declared_name: str = ''
+    _fn_advance: object = None
+    def __call__(self): return self
 
 @dataclass(frozen=True, kw_only=True)
 class CreatedNativeFunctionOperation(NativeCreationOperation):
@@ -1390,11 +1386,7 @@ class CreatedNativeFunctionOperation(NativeCreationOperation):
         raise NotImplementedError
     def __call__(self): return self
 
-class LoadNativeCode(NativeCreationOperation):
-    native_name = 'LOAD_CONST'
-    @classmethod
-    def advance(cls, backend: CPythonCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: return emission
-
+LoadNativeCode = NativeCreationOperation.register_instance(NativeCreationOperation(declared_name='LoadNativeCode', native_name='LOAD_CONST', _fn_advance=lambda backend, current, instruction, emission: emission))
 class NativeFunctionCreationOperation(NativeCreationOperation):
     __slots__ = ()
     @classmethod
@@ -1620,12 +1612,14 @@ NativeAnnotationOrderUnavailable = StrEnum('NativeAnnotationOrderUnavailable', {
 @dataclass(frozen=True, slots=True)
 class NativeAnnotationOrder(ABC):
     compilation: NativeCompilationIdentity
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_visit_roots: object = None
     @staticmethod
     def probe_compilation() -> NativePythonCompilation: return NativePythonCompilation('def probe(a: first, b: second, /, c: third, d: fourth, *rest: fifth, e: sixth, f: seventh, **kw: eighth) -> ninth: pass\n', '<native-annotation-order>')
     def parameter_sources(self, arguments: ast.arguments) -> tuple[FunctionParameterSource, ...]: return FunctionParameterSource.from_arguments(arguments)
     def visit_in(self, visitor: FunctionAnnotationVisitor, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: self.visit_roots(visitor, FunctionParameterSource.annotation_roots(self.parameter_sources(node.args), node))
-    @abstractmethod
-    def visit_roots(self, visitor: FunctionAnnotationVisitor, roots: tuple[ast.expr, ...]) -> None: raise NotImplementedError
+    def visit_roots(self, visitor: FunctionAnnotationVisitor, roots: tuple[ast.expr, ...]) -> None: return self._fn_visit_roots(visitor, roots)
 
 @dataclass(frozen=True, slots=True)
 class ExactNativeAnnotationOrder(NativeAnnotationOrder):
@@ -1637,11 +1631,7 @@ class ExactNativeAnnotationOrder(NativeAnnotationOrder):
         return tuple((parameter for kind in self.parameter_kinds for parameter in parameters if parameter.kind is kind))
     def visit_roots(self, visitor: FunctionAnnotationVisitor, roots: tuple[ast.expr, ...]) -> None: visitor.visit_ordered_annotations(roots)
 
-@dataclass(frozen=True, slots=True)
-class OpenNativeAnnotationOrder(NativeAnnotationOrder):
-    reason: NativeAnnotationOrderUnavailable
-    def visit_roots(self, visitor, roots): return (visitor.visit_unordered_annotations(roots), None)[1]
-
+def OpenNativeAnnotationOrder(compilation, reason: NativeAnnotationOrderUnavailable) -> NativeAnnotationOrder: return NativeAnnotationOrder(compilation=compilation, _state=(reason,), _fn_visit_roots=lambda visitor, roots: (visitor.visit_unordered_annotations(roots), None)[1])
 class CPythonCreationBackend(NativeCreationBackend):
     class_capture_fallback = NativeExecutionUnavailable.NO_EMITTED_CODE
     attribute_flags: frozenset[int]

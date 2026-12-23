@@ -57,6 +57,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression, LexicalValueReference
 from pathlib import Path
 from typing import ClassVar, Self, TypeVar, cast
+from dataclasses import KW_ONLY
 
 @dataclass(frozen=True)
 class ShadowedSiblingMixinSite:
@@ -70,13 +71,11 @@ class ShadowedSiblingMixinSite:
     mixin_file_path: str
     mixin_method_line: int
     mixin_qualname: str
-    def describe(self): return f'`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to base default `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin `{self.mixin_qualname}.{self.method_name}`, silently disabling the mixin; have `{self.mixin_qualname}` inherit from `{self.base_qualname}` (or place it ahead of `{self.base_qualname}` in the base list).'
-@dataclass(frozen=True)
-class FieldShadowedSiblingMixinSite(ShadowedSiblingMixinSite):
-    def describe(self): return f'`{self.subclass_qualname}.{self.method_name}` inherits dataclass field `{self.base_qualname}.{self.method_name}` which shadows sibling mixin method `{self.mixin_qualname}.{self.method_name}` at runtime (instance attribute hides callable); rename the field or the method.'
-@dataclass(frozen=True)
-class AbstractMethodShadowedSiblingMixinSite(ShadowedSiblingMixinSite):
-    def describe(self): return f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to `@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving `{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); place `{self.mixin_qualname}` (or its owning base) ahead of `{self.base_qualname}` in `{self.subclass_qualname}`'s base list."
+    _: KW_ONLY
+    _fn_describe: object = None
+    def describe(self): return self._fn_describe(self) if self._fn_describe is not None else f'`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to base default `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin `{self.mixin_qualname}.{self.method_name}`, silently disabling the mixin; have `{self.mixin_qualname}` inherit from `{self.base_qualname}` (or place it ahead of `{self.base_qualname}` in the base list).'
+def FieldShadowedSiblingMixinSite(*args, **kwargs) -> ShadowedSiblingMixinSite: return ShadowedSiblingMixinSite(*args, _fn_describe=lambda self: f'`{self.subclass_qualname}.{self.method_name}` inherits dataclass field `{self.base_qualname}.{self.method_name}` which shadows sibling mixin method `{self.mixin_qualname}.{self.method_name}` at runtime (instance attribute hides callable); rename the field or the method.', **kwargs)
+def AbstractMethodShadowedSiblingMixinSite(*args, **kwargs) -> ShadowedSiblingMixinSite: return ShadowedSiblingMixinSite(*args, _fn_describe=lambda self: f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to `@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving `{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); place `{self.mixin_qualname}` (or its owning base) ahead of `{self.base_qualname}` in `{self.subclass_qualname}`'s base list.", **kwargs)
 @dataclass(frozen=True)
 class ClassMethodStubSite(RestatingSite):
     class_symbol: str

@@ -61,6 +61,7 @@ from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.source_geometry import ClassHeaderSourceSpan as ClassHeaderSourceSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from nominal_refactor_advisor.read_sources import ReadSource
+from dataclasses import KW_ONLY
 
 class CompactProductAuthorityViolation(AttributedStrEnum):
     explanation: str
@@ -351,17 +352,17 @@ _NON_PROPERTY_BINDING_LABELS: dict[str, str] = {'instance': 'method', 'classmeth
 
 @dataclass(frozen=True)
 class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
-    __slots__ = ()
     parameter_annotations: tuple[tuple[int, str, str], ...] = field(default=(), kw_only=True)
     binding_kind: str = field(default='instance', kw_only=True)
     is_coroutine: bool = field(default=False, kw_only=True)
     min_call_args: int = field(default=0, kw_only=True)
     max_call_args: int | None = field(default=None, kw_only=True)
+    _: KW_ONLY
+    _fn_answer: object = None
     def non_property_kind_label(self) -> str | None: return _NON_PROPERTY_BINDING_LABELS.get(self.binding_kind)
     def signature_compatible_with(self, other: CompactCallableMemberDeclaration) -> bool:
         return not (self.binding_kind != other.binding_kind or self.is_coroutine != other.is_coroutine or (self.max_call_args is not None and other.min_call_args > self.max_call_args) or (other.max_call_args is not None and self.min_call_args > other.max_call_args))
-    @abstractmethod
-    def answer(self, owner: CompactIndexedClass, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT: raise NotImplementedError
+    def answer(self, owner: CompactIndexedClass, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT: return self._fn_answer(self, owner, answers)
 
 @dataclass(frozen=True, slots=True)
 class CompactAnnotatedProperty(CompactAnnotatedReturnDeclaration, CompactCallableMemberDeclaration):
@@ -369,9 +370,8 @@ class CompactAnnotatedProperty(CompactAnnotatedReturnDeclaration, CompactCallabl
 @dataclass(frozen=True, slots=True)
 class CompactAnnotatedMethod(CompactAnnotatedFunctionReturn, CompactCallableMemberDeclaration):
     def answer(self, owner, answers): return answers.annotated_method(owner, self)
-@dataclass(frozen=True, slots=True)
-class CompactUnannotatedCallable(CompactCallableMemberDeclaration):
-    def answer(self, owner, answers): return answers.unannotated_callable(owner, self)
+def _compact_unannotated_callable_answer(self, owner, answers): return answers.unannotated_callable(owner, self)
+def CompactUnannotatedCallable(*args, **kwargs) -> CompactCallableMemberDeclaration: return CompactCallableMemberDeclaration(*args, _fn_answer=_compact_unannotated_callable_answer, **kwargs)
 
 class ClassMemberAnswersABC(ABC, Generic[MemberAnswerT]):
     @abstractmethod
@@ -381,7 +381,7 @@ class ClassMemberAnswersABC(ABC, Generic[MemberAnswerT]):
     @abstractmethod
     def annotated_method(self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod) -> MemberAnswerT: raise NotImplementedError
     @abstractmethod
-    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactUnannotatedCallable) -> MemberAnswerT: raise NotImplementedError
+    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration) -> MemberAnswerT: raise NotImplementedError
     @abstractmethod
     def missing(self) -> MemberAnswerT: raise NotImplementedError
     @abstractmethod
@@ -394,7 +394,7 @@ class DefinedMemberAnswers(ClassMemberAnswersABC[MemberAnswerT]):
     def defined(self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration) -> MemberAnswerT: raise NotImplementedError
     def annotated_property(self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty) -> MemberAnswerT: return self.defined(owner, declaration)
     def annotated_method(self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod) -> MemberAnswerT: return self.defined(owner, declaration)
-    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactUnannotatedCallable) -> MemberAnswerT: return self.defined(owner, declaration)
+    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration) -> MemberAnswerT: return self.defined(owner, declaration)
 
 DefinedT = TypeVar('DefinedT')
 @dataclass(frozen=True, kw_only=True)
@@ -726,18 +726,19 @@ class StarSettlements(Generic[KeyT]):
         for key, settlement in pairs: settlement.sort_into(key, settled, unsettled)
         return cls(tuple(settled), tuple(unsettled))
 
+@dataclass(frozen=True, kw_only=True)
 class CompactModuleStarImportOrigin(ABC):
     @staticmethod
     def resolved_as(module_name: str | None) -> CompactModuleStarImportOrigin: return UnresolvedStarImportOrigin() if module_name is None else ResolvedStarImportOrigin(module_name)
     resolved_module_name = ConstantProperty[str | None](None)
-    @abstractmethod
-    def exposure_in(self, authority: RepositoryPublicExposureAuthority, binding_name: str) -> CompactPublicNameExposure: raise NotImplementedError
-    @abstractmethod
-    def settlement_in(self, authority: CompactRepositoryPublicExposureIndex, name: str, untouched: UntouchedSettlement) -> StarNameSettlement: raise NotImplementedError
-    @abstractmethod
-    def within(self, module_names: Collection[str]) -> bool: raise NotImplementedError
-    @abstractmethod
-    def leaves_open(self, consumer: CompactModuleClassProjection, name: str) -> bool: raise NotImplementedError
+    _fn_exposure_in: object = None
+    _fn_settlement_in: object = None
+    _fn_within: object = None
+    _fn_leaves_open: object = None
+    def exposure_in(self, authority: RepositoryPublicExposureAuthority, binding_name: str) -> CompactPublicNameExposure: return self._fn_exposure_in(authority, binding_name)
+    def settlement_in(self, authority: CompactRepositoryPublicExposureIndex, name: str, untouched: UntouchedSettlement) -> StarNameSettlement: return self._fn_settlement_in(authority, name, untouched)
+    def within(self, module_names: Collection[str]) -> bool: return self._fn_within(module_names)
+    def leaves_open(self, consumer: CompactModuleClassProjection, name: str) -> bool: return self._fn_leaves_open(consumer, name)
     def for_origin_scope_binding_resolution(self, root_name, reference: LexicalValueReference):
         if self.module_name is not None: yield '.'.join((self.module_name, root_name, *reference.attribute_path))
 
@@ -751,13 +752,11 @@ class ResolvedStarImportOrigin(CompactModuleStarImportOrigin):
     def within(self, module_names: Collection[str]) -> bool: return self.module_name in module_names
     def leaves_open(self, consumer: CompactModuleClassProjection, name: str) -> bool: return False
 
-@dataclass(frozen=True)
-class UnresolvedStarImportOrigin(CompactModuleStarImportOrigin):
-    def exposure_in(self, authority, binding_name): return CompactPublicNameExposure.UNRESOLVED
-    def settlement_in(self, authority, name, untouched): return NameUncertain()
-    def within(self, module_names): return False
-    def leaves_open(self, consumer, name): return consumer.public_export_contract.exposure_for(name).blocks_closed_boundary
-
+def _unresolved_star_exposure_in(authority, binding_name): return CompactPublicNameExposure.UNRESOLVED
+def _unresolved_star_settlement_in(authority, name, untouched): return NameUncertain()
+def _unresolved_star_within(module_names): return False
+def _unresolved_star_leaves_open(consumer, name): return consumer.public_export_contract.exposure_for(name).blocks_closed_boundary
+def UnresolvedStarImportOrigin() -> CompactModuleStarImportOrigin: return CompactModuleStarImportOrigin(_fn_exposure_in=_unresolved_star_exposure_in, _fn_settlement_in=_unresolved_star_settlement_in, _fn_within=_unresolved_star_within, _fn_leaves_open=_unresolved_star_leaves_open)
 class RepositoryPublicExposureAuthority(ABC):
     @abstractmethod
     def contains_module(self, module_name: str) -> bool: raise NotImplementedError
@@ -1546,8 +1545,11 @@ def nominal_reference_root(reference: ast.AST) -> ast.Name | None:
 
 def nominal_reference_root_name(reference: ast.AST) -> str | None: return None if (root := nominal_reference_root(reference)) is None else root.id
 
+@dataclass(frozen=True, kw_only=True)
 class ModuleNominalBindingView(ABC):
     source_entry = staticmethod(SourceModuleEntryPremise.from_source)
+    _fn_unshadowed_builtin_witness: object = None
+    _fn_reference_witness_at: object = None
     @cached_property
     def _source_projections(self) -> dict[int, SourceProductFlowProjection]: return {}
     def source_projection(self, module: ParsedModule) -> SourceProductFlowProjection:
@@ -1570,10 +1572,8 @@ class ModuleNominalBindingView(ABC):
         witness = self.reference_or_builtin_witness_at(module, ast.Name(id=name, ctx=ast.Load()), line=owner.lineno, preceding_class_bound_names=class_names)
         qualified_name = NativeDeclaration(declaration).qualified_name
         if witness is None or witness.qualified_name != qualified_name: raise ValueError(f'Class creation does not prove native type binding {qualified_name!r}')
-    @abstractmethod
-    def unshadowed_builtin_witness(self, module: ParsedModule, name: str, *, line: int, preceding_class_bound_names: frozenset[str]) -> ModuleNominalBindingWitness | None: raise NotImplementedError
-    @abstractmethod
-    def reference_witness_at(self, module: ParsedModule, reference: ast.expr, *, line: int) -> ModuleNominalBindingWitness | None: raise NotImplementedError
+    def unshadowed_builtin_witness(self, module: ParsedModule, name: str, *, line: int, preceding_class_bound_names: frozenset[str]) -> ModuleNominalBindingWitness | None: return self._fn_unshadowed_builtin_witness(module, name, line=line, preceding_class_bound_names=preceding_class_bound_names)
+    def reference_witness_at(self, module: ParsedModule, reference: ast.expr, *, line: int) -> ModuleNominalBindingWitness | None: return self._fn_reference_witness_at(module, reference, line=line)
 
 @dataclass(frozen=True)
 class ModuleNominalBindingWitness:
@@ -1605,13 +1605,15 @@ class StarDeferredName(NamedTuple):
 
 IdentityT = TypeVar('IdentityT')
 
+@dataclass(frozen=True, kw_only=True)
 class CompactFieldFact(ABC):
-    __slots__ = ()
-    depends_on_repository: ClassVar[bool] = False
+    depends_on_repository: bool = False
+    _state: tuple[object, ...] = ()
+    _fn_resolved_body_declaration: object = None
+    _fn_field_identity: object = None
     def static_field_identity(self, identity: IdentityT) -> IdentityT | None: return None
-    @abstractmethod
-    def field_identity(self, identity: IdentityT, bare_identity: Callable[[ClassBodyDeclarationDigest], IdentityT | None], field_declarations: FieldDeclarationIndex) -> IdentityT | None: raise NotImplementedError
-    def resolved_body_declaration(self, identity, module_name, declaration, owner): return self.static_field_identity(identity)
+    def field_identity(self, identity: IdentityT, bare_identity: Callable[[ClassBodyDeclarationDigest], IdentityT | None], field_declarations: FieldDeclarationIndex) -> IdentityT | None: return self._fn_field_identity(self, identity, bare_identity, field_declarations)
+    def resolved_body_declaration(self, identity, module_name, declaration, owner): return self._fn_resolved_body_declaration(identity, module_name, declaration, owner) if self._fn_resolved_body_declaration is not None else self.static_field_identity(identity)
 
 @dataclass(frozen=True, slots=True)
 class NoFieldFact(CompactFieldFact, SingletonValue):
@@ -1620,13 +1622,9 @@ class NoFieldFact(CompactFieldFact, SingletonValue):
 class CompactBareFieldFact(CompactFieldFact, SingletonValue):
     def static_field_identity(self, identity): return identity
     def field_identity(self, identity, bare_identity, field_declarations): return identity
-@dataclass(frozen=True, slots=True)
-class CompactCalledFieldFact(CompactFieldFact):
-    depends_on_repository: ClassVar[bool] = True
-    call: CompactFieldDeclarationCall
-    bare: ClassBodyDeclarationDigest
-    def field_identity(self, identity, bare_identity, field_declarations): return None if field_declarations.declares_bare_field(self.call) is not True else bare_identity(self.bare)
-    def resolved_body_declaration(self, identity, module_name, declaration, owner): return owner._field_identity(module_name, declaration, identity)
+def _compact_called_field_resolved_body(identity, module_name, declaration, owner): return owner._field_identity(module_name, declaration, identity)
+def _compact_called_field_identity(self, identity, bare_identity, field_declarations): return None if field_declarations.declares_bare_field(self._state[0]) is not True else bare_identity(self._state[1])
+def CompactCalledFieldFact(call: CompactFieldDeclarationCall, bare: ClassBodyDeclarationDigest) -> CompactFieldFact: return CompactFieldFact(_state=(call, bare), depends_on_repository=True, _fn_resolved_body_declaration=_compact_called_field_resolved_body, _fn_field_identity=_compact_called_field_identity)
 AnnotatedFieldFact = StatementValueQuestion(_fn_supplied=lambda self, value: NoFieldFact(), _fn_bare=lambda self, value: CompactBareFieldFact())
 
 class ClassBodyDeclarationDigest(NamedTuple):
@@ -1789,11 +1787,7 @@ class ClassBodyNormalForm:
         normalized.body = [cast(ast.stmt, _substitute_receiver_alias(copy.deepcopy(remaining_statement), alias_name, receiver_name))]
         return ast.fix_missing_locations(normalized)
 
-@dataclass(frozen=True)
-class NamedImportModuleBindingProjection(ModuleNominalBindingView):
-    def unshadowed_builtin_witness(self, module, name, *, line, preceding_class_bound_names): return ModuleNominalBindingWitness(f'builtins.{name}', name) if ModuleNominalBindingAuthority(module).snapshot_before(line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION).resolves_unshadowed_builtin(name, preceding_class_bound_names=preceding_class_bound_names) else None
-    def reference_witness_at(self, module, reference, *, line): return None if (root_name := nominal_reference_root_name(reference)) is None else None if (qualified_name := ModuleNominalBindingAuthority(module).qualified_name_at(reference, line=line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION)) is None else ModuleNominalBindingWitness(qualified_name, root_name)
-
+def NamedImportModuleBindingProjection() -> ModuleNominalBindingView: return ModuleNominalBindingView(_fn_unshadowed_builtin_witness=lambda module, name, *, line, preceding_class_bound_names: ModuleNominalBindingWitness(f'builtins.{name}', name) if ModuleNominalBindingAuthority(module).snapshot_before(line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION).resolves_unshadowed_builtin(name, preceding_class_bound_names=preceding_class_bound_names) else None, _fn_reference_witness_at=lambda module, reference, *, line: None if (root_name := nominal_reference_root_name(reference)) is None else None if (qualified_name := ModuleNominalBindingAuthority(module).qualified_name_at(reference, line=line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION)) is None else ModuleNominalBindingWitness(qualified_name, root_name))
 def _direct_binding_target_names(target: ast.AST) -> tuple[str, ...]:
     return (target.id,) if isinstance(target, ast.Name) else _direct_binding_target_names(target.value) if isinstance(target, ast.Starred) else tuple((name for element in target.elts for name in _direct_binding_target_names(element))) if isinstance(target, ast.Tuple | ast.List) else ()
 

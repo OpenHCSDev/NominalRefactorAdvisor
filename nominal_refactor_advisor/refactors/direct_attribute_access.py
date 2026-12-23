@@ -21,6 +21,7 @@ from nominal_refactor_advisor.refactors.latent_roster import is_effectively_abst
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 from nominal_refactor_advisor.type_checker_session import InferredReceiverType
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from dataclasses import KW_ONLY
 _ATTRIBUTE_BUILTINS = frozenset({'getattr', 'hasattr', 'setattr', 'delattr'})
 _LOOKUP_HOOKS = ('__getattr__', '__getattribute__')
 _SLOTS_ATTR = '__slots__'
@@ -162,13 +163,19 @@ class _ResolvedAttributeCall(ABC):
     builtin_name: str
     receiver_node: ast.expr
     attr_name: str
-    require_instance_dict = ConstantProperty[bool](False)
-    shadow_checked_builtin = ConstantProperty[str | None](None)
+    @property
+    def require_instance_dict(self) -> bool: return self._fn_require_instance_dict if self._fn_require_instance_dict is not None else False
+    @property
+    def shadow_checked_builtin(self) -> str | None: return self._fn_shadow_checked_builtin(self) if self._fn_shadow_checked_builtin is not None else None
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_require_instance_dict: object = None
+    _fn_shadow_checked_builtin: object = None
+    _fn_default_arg: object = None
+    _fn_validate_direct_access: object = None
     def non_direct_builtin_names(self): return ()
-    @abstractmethod
-    def validate_direct_access(self, receiver_source): return None
-    @abstractmethod
-    def default_arg(self): return None
+    def validate_direct_access(self, receiver_source): return self._fn_validate_direct_access(self, receiver_source)
+    def default_arg(self): return self._fn_default_arg(self)
 
 @dataclass(frozen=True)
 class _GetattrAttributeCall(_ResolvedAttributeCall):
@@ -178,16 +185,9 @@ class _GetattrAttributeCall(_ResolvedAttributeCall):
     def default_arg(self) -> ast.expr | None: return self.call_node.args[2] if len(self.call_node.args) == 3 else None
     shadow_checked_builtin = AliasProperty[str | None]('builtin_name')
 
-@dataclass(frozen=True)
-class _NamespaceGetAttributeCall(_ResolvedAttributeCall):
-    uses_vars_builtin: bool = False
-    require_instance_dict = ConstantProperty[bool](True)
-    @property
-    def shadow_checked_builtin(self) -> str | None: return _VARS_BUILTIN if self.uses_vars_builtin else None
-    def validate_direct_access(self, receiver_source: str) -> None:
-        if len(self.call_node.args) not in (1, 2): raise NeedsInput(f'`{self.builtin_name}` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}', NeededInput.PROOF)
-    def default_arg(self) -> ast.expr | None: return self.call_node.args[1] if len(self.call_node.args) == 2 else ast.Constant(value=None)
-
+def __namespacegetattributecall_validate_direct_access(self, receiver_source: str) -> None:
+    if len(self.call_node.args) not in (1, 2): raise NeedsInput(f'`{self.builtin_name}` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}', NeededInput.PROOF)
+def _NamespaceGetAttributeCall(call_node, builtin_name, receiver_node, attr_name, uses_vars_builtin: bool = False) -> _ResolvedAttributeCall: return _ResolvedAttributeCall(call_node=call_node, builtin_name=builtin_name, receiver_node=receiver_node, attr_name=attr_name, _state=(uses_vars_builtin,), _fn_require_instance_dict=True, _fn_shadow_checked_builtin=lambda self: _VARS_BUILTIN if self._state[0] else None, _fn_default_arg=lambda self: self.call_node.args[1] if len(self.call_node.args) == 2 else ast.Constant(value=None), _fn_validate_direct_access=__namespacegetattributecall_validate_direct_access)
 def _match_attribute_call(node: ast.Call, receiver_source: str) -> _ResolvedAttributeCall | None:
     if node.keywords: return None
     match node:

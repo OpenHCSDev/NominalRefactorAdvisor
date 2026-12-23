@@ -1,4 +1,5 @@
 from __future__ import annotations
+import abc
 import argparse
 import ast
 import re
@@ -16,7 +17,7 @@ from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge, TopLevelImp
 from nominal_refactor_advisor.query_fast_absent import ABSENT_CLASS_PRECHECK
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex, _tarjan_sccs
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import ClassDecl, QueryClassRecord, QueryModuleRecord, ReadAccess, ResolvedFieldAccessTuple, UseAccess, matches_subtrees, normalize_subtree_prefixes
+from nominal_refactor_advisor.query_records import ClassDecl, DeclareAccess, QueryClassRecord, QueryModuleRecord, ReadAccess, ResolvedFieldAccessTuple, UseAccess, WriteAccess, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_root import has_root, reject_directory_as_target
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped, SubtreeScopedQueryVerb, UnscopedQueryVerb, _BatchTargetQueryVerb, _FileTargetQueryVerb, _OptionalTargetQueryVerb
@@ -358,6 +359,27 @@ class _MroAlertReceiverForm(ABC, metaclass=AutoRegisterMeta):
     def known_attrs(cls, closed: _ClosedMro) -> frozenset[str] | None: ...
     @classmethod
     def naming(cls, owner_hint: str, recv: str) -> type[_MroAlertReceiverForm] | None: return next((form for form in cls.__registry__.values() if form.names_receiver(owner_hint, recv)), None)
+class _InstanceReceiverForm(_MroAlertReceiverForm):
+    form_name = 'instance'
+    @classmethod
+    def names_receiver(cls, owner_hint: str, recv: str) -> bool: return owner_hint == 'self'
+    @classmethod
+    def admits_site(cls, src_path: str, mod_source_path: str) -> bool: return src_path == mod_source_path
+    @classmethod
+    def checks_class(cls, cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool: return False if cls_rec.is_abstract or index.all_subclasses(cls_rec.fqn) else True if cls_rec.raw_bases or cls_rec.is_dataclass_class else any((member[0] == '__init__' for member in cls_rec.members))
+    @classmethod
+    def known_attrs(cls, closed: _ClosedMro) -> frozenset[str] | None: return None if closed.instance_lookup_open else closed.attrs
+class _ExplicitClassReceiverForm(_MroAlertReceiverForm):
+    form_name = 'explicit_class'
+    type_level_attrs: ClassVar[frozenset[str]] = frozenset((name for name in dir(abc.ABCMeta) if not (name.startswith('__') and name.endswith('__'))))
+    @classmethod
+    def names_receiver(cls, owner_hint: str, recv: str) -> bool: return owner_hint.rsplit('.', 1)[-1] == recv.rsplit('.', 1)[-1]
+    @classmethod
+    def admits_site(cls, src_path: str, mod_source_path: str) -> bool: return True
+    @classmethod
+    def checks_class(cls, cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool: return True
+    @classmethod
+    def known_attrs(cls, closed: _ClosedMro) -> frozenset[str] | None: return closed.attrs | cls.type_level_attrs
 @dataclass(frozen=True)
 class _MroAlertRead:
     form: type[_MroAlertReceiverForm]
@@ -384,6 +406,10 @@ class _MroAlertAccessHandler(metaclass=AutoRegisterMeta):
     @classmethod
     def record(cls, *, attr_name: str, src_path: str, lineno: int, owner_hint: str, recv: str, mod_source_path: str, file_class_fqns: set[str], mro_ancestors: set[str], writes_by_cls: dict[str, set[str]], reads_by_cls: dict[str, list[_MroAlertRead]]) -> None:
         if recv in mro_ancestors: writes_by_cls[recv].add(attr_name)
+class _MroAlertWriteHandler(_MroAlertAccessHandler):
+    mode_name = WriteAccess.label
+class _MroAlertDeclareHandler(_MroAlertAccessHandler):
+    mode_name = DeclareAccess.label
 def _injects_subclass_attrs(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
     if (owner := index.modules_by_name.get(cls_rec.owner_module)) is None: return False
     hook_scope = f'{cls_rec.fqn}.__init_subclass__'

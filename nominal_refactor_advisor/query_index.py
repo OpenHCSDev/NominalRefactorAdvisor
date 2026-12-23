@@ -29,7 +29,7 @@ from nominal_refactor_advisor.python_module_identity import PythonModulePathIden
 from nominal_refactor_advisor.query_ast import member_source_spans
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
-from nominal_refactor_advisor.query_records import AccessMode, WriteAccess, CallSiteTuple, ClassMemberTuple, FieldAccessTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, ReferenceSiteTuple, ResolvedFieldAccessTuple, SELF_TYPE_SENTINEL, _CALLABLE_MEMBER_KINDS, _CLASS_FACTORY_METHOD_PREFIXES, _EXTERNAL_BASE_SKIP_NAMES, _FAMILY_ITER_METHOD_NAMES, _declared_words, _suggest_close_names
+from nominal_refactor_advisor.query_records import AccessMode, WriteAccess, CallSiteTuple, ClassMemberTuple, FieldAccessTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, ReferenceSiteTuple, ResolvedFieldAccessTuple, SELF_TYPE_SENTINEL, _CALLABLE_MEMBER_KINDS, iterated_type, mapping_value_type, _CLASS_FACTORY_METHOD_PREFIXES, _EXTERNAL_BASE_SKIP_NAMES, _FAMILY_ITER_METHOD_NAMES, _declared_words, _suggest_close_names
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource, _CachedModuleSummaries, _CapturedQuerySource, _CapturedSourceTextBase, _DiskQuerySource, _ModuleSummaries, _QuerySource, _RecordedQuerySource
 from nominal_refactor_advisor.query_syntax import QuerySourceText, QuerySourceSnapshot
 from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy, SourceRoot
@@ -42,6 +42,21 @@ class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
     @staticmethod
     @abstractmethod
     def through(elem: str) -> tuple[str, str]: pass
+
+class _IndexHop(_ContainerHop):
+    token = '[]'
+    @staticmethod
+    def through(elem: str) -> tuple[str, str]: return (mapping_value_type(elem), '')
+
+class _IterateHop(_ContainerHop):
+    token = '*'
+    @staticmethod
+    def through(elem: str) -> tuple[str, str]: return (iterated_type(elem), '')
+
+class _ValuesViewHop(_ContainerHop):
+    token = 'values'
+    @staticmethod
+    def through(elem: str) -> tuple[str, str]: return ('', mapping_value_type(elem))
 
 @dataclass(frozen=True, slots=True)
 class QueryResult:
@@ -1337,7 +1352,13 @@ class _MemberAccessMap(Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]):
     def __iter__(self) -> Iterator[str]: return iter(self._names)
     def __len__(self) -> int: return len(self._names)
 
-def _admitted_access_labels(kinds: tuple[type[AccessMode], ...]) -> frozenset[str]: return frozenset((label for label, entry in AccessMode.__registry__.items() if (issubclass(entry, kinds) if isinstance(entry, type) else isinstance(entry, kinds))))
+def _admitted_access_labels(kinds: tuple[type[AccessMode] | AccessMode, ...]) -> frozenset[str]:
+    cls_kinds = tuple(k for k in kinds if isinstance(k, type))
+    inst_kinds = tuple(k for k in kinds if not isinstance(k, type))
+    return frozenset(
+        label for label, entry in AccessMode.__registry__.items()
+        if (entry in inst_kinds) or (cls_kinds and (issubclass(entry, cls_kinds) if isinstance(entry, type) else isinstance(entry, cls_kinds)))
+    )
 
 class _ModeMemberAccessMap(_MemberAccessMap):
     def __init__(self, index: RepositoryQueryIndex, kinds: tuple[type[AccessMode], ...]) -> None:

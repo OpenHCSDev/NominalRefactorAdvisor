@@ -16,6 +16,7 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relation_factorization import RelationFactorizationCertificate
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
+from enum import Enum
 _EvaluationT = TypeVar('_EvaluationT')
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CERTIFIED, HIGH_CONFIDENCE, MEDIUM_CONFIDENCE, STRONG_HEURISTIC, CapabilityTag, CertificationLevel, ConfidenceLevel, ObservationTag
@@ -25,14 +26,13 @@ class NominalDeclarationIdentity(SemanticRecord):
     qualname: str
     @classmethod
     def from_declaration(cls, declaration_type): return cls(module_name=declaration_type.__module__, qualname=declaration_type.__qualname__)
-class RequiredRelationIdentity(NominalDeclarationIdentity): pass
 
 class RequiredRelationDeclaration(ABC):
     @classmethod
     @abstractmethod
     def required_relation_pattern_id(cls) -> PatternId: raise NotImplementedError
     @classmethod
-    def required_relation_identity(cls) -> RequiredRelationIdentity: return RequiredRelationIdentity.from_declaration(cls)
+    def required_relation_identity(cls) -> NominalDeclarationIdentity: return NominalDeclarationIdentity.from_declaration(cls)
 
 class SemanticFieldRole(StrEnum):
     mixin_name: str | None
@@ -99,17 +99,14 @@ class ImpactDelta(SemanticRecord):
     def from_repeated_mapping_family(cls, owner_count: int, repeated_component_count: int) -> ImpactDelta:
         return cls(lower_bound_removable_loc=(removable := max((owner_count - 1) * repeated_component_count, 0)), upper_bound_removable_loc=removable, loci_of_change_before=owner_count, loci_of_change_after=1, repeated_mappings_centralized=removable)
 
-@dataclass(frozen=True)
-class OutcomeEstimate(ImpactDelta): pass
 
-class CheckoutPathField(ABC):
-    @abstractmethod
-    def moved(self, value, rebase): return None
+class CheckoutPathField(Enum):
+    ONE_CHECKOUT_PATH = ('one_checkout_path', lambda value, rebase: rebase(str(value)))
+    CHECKOUT_PATHS = ('checkout_paths', lambda value, rebase: tuple((rebase(path) for path in cast(tuple[str, ...], value))))
+    def __init__(self, _key: str, _m_moved) -> None:
+        self._m_moved = _m_moved
+    def moved(self, value, rebase): return self._m_moved(value, rebase)
 
-class OneCheckoutPath(CheckoutPathField):
-    def moved(self, value, rebase): return rebase(str(value))
-class CheckoutPaths(CheckoutPathField):
-    def moved(self, value, rebase): return tuple((rebase(path) for path in cast(tuple[str, ...], value)))
 
 def _local_symbol_for_file(file_path: str, symbol: str) -> str:
     if not symbol or symbol == '<module>': return ''
@@ -232,11 +229,17 @@ class SemanticMirrorMetricRelation:
 @dataclass(frozen=True, kw_only=True)
 class BehaviorFindingMetrics(FindingMetrics):
     _state: tuple[object, ...] = ()
-    shared_algorithm_sites: AliasProperty[int] = ConstantProperty[int](0)
-    plan_field_names: AliasProperty[tuple[str, ...]] = ConstantProperty[tuple[str, ...]](())
-    plan_class_names: AliasProperty[tuple[str, ...]] = ConstantProperty[tuple[str, ...]](())
+    _shared_algorithm_sites: int | None = None
+    _plan_field_names: tuple[str, ...] | None = None
+    _plan_class_names: tuple[str, ...] | None = None
     _fn_impact_delta: object = None
     _fn_semantic_fact_names: object = None
+    @property
+    def shared_algorithm_sites(self) -> int: return 0 if self._shared_algorithm_sites is None else self._shared_algorithm_sites
+    @property
+    def plan_field_names(self) -> tuple[str, ...]: return () if self._plan_field_names is None else self._plan_field_names
+    @property
+    def plan_class_names(self) -> tuple[str, ...]: return () if self._plan_class_names is None else self._plan_class_names
     @property
     def impact_delta(self) -> ImpactDelta: return self._fn_impact_delta(self) if self._fn_impact_delta is not None else super().impact_delta
     def semantic_fact_names(self): return self._fn_semantic_fact_names(self) if self._fn_semantic_fact_names is not None else super().semantic_fact_names()
@@ -263,10 +266,10 @@ class CoveredReferenceRewrites(DeclarationReferenceMetrics):
     def uncarried_evaluation(self, *, reject, cover): return cover(', '.join((f'the {kind} rewrite carried at {where}' for kind, where in self.carriers)))
 @dataclass(frozen=True)
 class PackageDestinationMetrics(FindingMetrics):
-    destination_path: str = field(metadata={CheckoutPathField: OneCheckoutPath()})
-    cluster_paths: tuple[str, ...] = field(metadata={CheckoutPathField: CheckoutPaths()})
-    cluster_destination_paths: tuple[str, ...] = field(metadata={CheckoutPathField: CheckoutPaths()})
-    cluster_merge_source_paths: tuple[str, ...] = field(default=(), metadata={CheckoutPathField: CheckoutPaths()})
+    destination_path: str = field(metadata={CheckoutPathField: CheckoutPathField.ONE_CHECKOUT_PATH})
+    cluster_paths: tuple[str, ...] = field(metadata={CheckoutPathField: CheckoutPathField.CHECKOUT_PATHS})
+    cluster_destination_paths: tuple[str, ...] = field(metadata={CheckoutPathField: CheckoutPathField.CHECKOUT_PATHS})
+    cluster_merge_source_paths: tuple[str, ...] = field(default=(), metadata={CheckoutPathField: CheckoutPathField.CHECKOUT_PATHS})
 @dataclass(frozen=True)
 class ForwardingFacadeMetrics(FindingMetrics):
     forwarded_member_count: int
@@ -320,7 +323,7 @@ class HierarchyCandidateMetrics(BehaviorFindingMetrics):
     shared_algorithm_sites = AliasProperty[int]('duplicate_group_count')
 def _witnesscarriermetrics_impact_delta(self): return ImpactDelta.from_repeated_mapping_family(self._state[0], self._state[1])
 def _witnesscarriermetrics_semantic_fact_names(self): return self._state[3]
-def WitnessCarrierMetrics(class_count: int, shared_role_count: int, class_names: tuple[str, ...], shared_role_names: tuple[str, ...]) -> BehaviorFindingMetrics: return BehaviorFindingMetrics(_state=(class_count, shared_role_count, class_names, shared_role_names), plan_field_names=AliasProperty('shared_role_names'), plan_class_names=AliasProperty('class_names'), _fn_impact_delta=_witnesscarriermetrics_impact_delta, _fn_semantic_fact_names=_witnesscarriermetrics_semantic_fact_names)
+def WitnessCarrierMetrics(class_count: int, shared_role_count: int, class_names: tuple[str, ...], shared_role_names: tuple[str, ...]) -> BehaviorFindingMetrics: return BehaviorFindingMetrics(_state=(class_count, shared_role_count, class_names, shared_role_names), _plan_field_names=shared_role_names, _plan_class_names=class_names, _fn_impact_delta=_witnesscarriermetrics_impact_delta, _fn_semantic_fact_names=_witnesscarriermetrics_semantic_fact_names)
 
 @dataclass(frozen=True)
 class MappingMetrics(FindingMetrics):
@@ -609,7 +612,7 @@ class DispatchCountMetrics(CountedDispatchMetrics):
     def from_literal_family(cls, dispatch_axis, literal_cases): return cls(dispatch_site_count=len(literal_cases), dispatch_axis=dispatch_axis, literal_cases=literal_cases)
 
 def _orchestrationmetrics_impact_delta(self) -> ImpactDelta: return ImpactDelta(lower_bound_removable_loc=(removable := max(self._state[1] // 2, 0)), upper_bound_removable_loc=max(self._state[1] - 1, removable), loci_of_change_before=1, loci_of_change_after=max(self._state[4], 2), shared_algorithm_sites_centralized=max(self._state[4] - 1, 0))
-def OrchestrationMetrics(call_site_count: int, function_line_count: int, branch_site_count: int, parameter_count: int, callee_family_count: int) -> BehaviorFindingMetrics: return BehaviorFindingMetrics(_state=(call_site_count, function_line_count, branch_site_count, parameter_count, callee_family_count), shared_algorithm_sites=AliasProperty('branch_site_count'), _fn_impact_delta=_orchestrationmetrics_impact_delta)
+def OrchestrationMetrics(call_site_count: int, function_line_count: int, branch_site_count: int, parameter_count: int, callee_family_count: int) -> BehaviorFindingMetrics: return BehaviorFindingMetrics(_state=(call_site_count, function_line_count, branch_site_count, parameter_count, callee_family_count), _shared_algorithm_sites=branch_site_count, _fn_impact_delta=_orchestrationmetrics_impact_delta)
 @dataclass(frozen=True)
 class ParameterThreadMetrics(FindingMetrics):
     function_count: int
@@ -669,7 +672,7 @@ class FindingBuildContext:
 
 @dataclass(frozen=True, order=True)
 class FindingObligationClass(SemanticRecord):
-    declaration: RequiredRelationIdentity
+    declaration: NominalDeclarationIdentity
     @classmethod
     def from_semantics(cls, semantics: FindingSemantics, *, declaration: type[RequiredRelationDeclaration]) -> FindingObligationClass:
         if semantics.pattern_id is not (pattern_id := declaration.required_relation_pattern_id()):
@@ -749,7 +752,7 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
     certification: CertificationLevel
     findings: tuple[RefactorFinding, ...] = json_report_field(included=False)
     evidence: tuple[SourceLocation, ...]
-    outcome: OutcomeEstimate
+    outcome: ImpactDelta
     relation_factorization: RelationFactorizationCertificate | None = None
     @json_report_property()
     def finding_ids(self) -> tuple[str, ...]: return tuple((finding.stable_id for finding in self.findings))
@@ -763,4 +766,8 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
         if self.outcome.description_length_before: badges.append(f'MDL {self.outcome.description_length_before} -> {self.outcome.description_length_after} (-{self.outcome.description_length_savings})')
         return f"`{self.subsystem}` [{' | '.join(badges)}] — {(self.relation_factorization.headline_action() if self.relation_factorization else self.supporting_findings[0] if self.supporting_findings else self.summary)}"
     def touched_files(self) -> frozenset[str]: return frozenset((item.file_path for item in self.evidence if item.file_path))
+
+class RequiredRelationIdentity(NominalDeclarationIdentity):
+    pass
+
 

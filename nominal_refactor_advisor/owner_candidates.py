@@ -231,18 +231,14 @@ class OwnerPick(BasePickExtensions, SemanticRecord):
         if not self.name or not self.judgement: return (OwnerPickOutcome(finding.stable_id, 'rejected', 'a new base needs its class name and one-line judgement'), None)
         pick_cls = DefaultSynthesizedBasePick if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE else DefaultSynthesizedBasePick
         return (OwnerPickOutcome(finding.stable_id, 'picked', f'base `{self.name}`'), pick_cls(self.name, self.judgement, hoisted_name=self.hoisted_name, hoisted_judgement=self.hoisted_judgement))
+@dataclass(frozen=True, kw_only=True)
 class OwnerPickResolution(ABC):
-    @abstractmethod
-    def outcome(self, finding): return None
+    def outcome(self, finding): return self._fn_outcome(self, finding)
+    _state: tuple[object, ...] = ()
+    _fn_outcome: object = None
     def picked(self): return ()
-@dataclass(frozen=True)
-class DeclinedPick(OwnerPickResolution):
-    because: str
-    def outcome(self, finding): return OwnerPickOutcome(finding, 'declined', self.because)
-@dataclass(frozen=True)
-class RejectedPick(OwnerPickResolution):
-    reason: str
-    def outcome(self, finding): return OwnerPickOutcome(finding, 'rejected', self.reason)
+def DeclinedPick(because: str) -> OwnerPickResolution: return OwnerPickResolution(_state=(because,), _fn_outcome=lambda self, finding: OwnerPickOutcome(finding, 'declined', self._state[0]))
+def RejectedPick(reason: str) -> OwnerPickResolution: return OwnerPickResolution(_state=(reason,), _fn_outcome=lambda self, finding: OwnerPickOutcome(finding, 'rejected', self._state[0]))
 @dataclass(frozen=True, kw_only=True)
 class PickedOwner(OwnerPick, OwnerPickResolution):
     candidate: OwnerCandidate = json_report_field(included=False)

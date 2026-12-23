@@ -9,6 +9,8 @@ from typing import Generic, TYPE_CHECKING, TypeVar, cast
 from nominal_refactor_advisor.native_declarations import QualifiedDeclaration
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from dataclasses import KW_ONLY
+from functools import partial
 if TYPE_CHECKING:
     from nominal_refactor_advisor.class_index import CompactIndexedClass
 
@@ -91,10 +93,12 @@ class ResolvedClassMro(ClassMroResolution):
 @dataclass(frozen=True)
 class OpenClassMro(ClassMroResolution):
     mro_type = ConstantProperty[None](None)
+    _: KW_ONLY
+    _variant: str = ''
     def known_prefix(self, authority, symbol): return authority.single_base_prefix(symbol)
-class MissingDeclaration(OpenClassMro): pass
-class UnresolvedBases(OpenClassMro): pass
-class DynamicClassDeclaration(OpenClassMro): pass
+MissingDeclaration = partial(OpenClassMro, _variant='MissingDeclaration')
+UnresolvedBases = partial(OpenClassMro, _variant='UnresolvedBases')
+DynamicClassDeclaration = partial(OpenClassMro, _variant='DynamicClassDeclaration')
 class HierarchyViolation(OpenClassMro):
     def known_prefix(self, authority, symbol): return ()
 class CyclicHierarchy(HierarchyViolation): pass
@@ -106,7 +110,7 @@ class MroBasePolicy(ABC):
     def creation_may_keep_order(self, declaration: CompactIndexedClass) -> bool: return False
     def creation_keeps_order(self, declaration: CompactIndexedClass, ancestry: tuple[CompactIndexedClass, ...]) -> bool: return False
     def foreign_base(self, qualified_name: str) -> type | None: return native.python_type if (native := NativeMroBase.for_qualified_name(qualified_name)) is not None else None if (stand_in := NativeStandIn.for_qualified_name(qualified_name)) is None else stand_in.entry
-    def subscripted_bases_failure(self, declaration: CompactIndexedClass, bases: list[type]) -> DynamicClassDeclaration | None:
+    def subscripted_bases_failure(self, declaration: CompactIndexedClass, bases: list[type]) -> OpenClassMro | None:
         if (generic_entry := (None if (generic_stand_in := NativeStandIn.for_qualified_name('typing.Generic')) is None else generic_stand_in.entry)) is None or not self.is_opaque(generic_entry):
             for pos in declaration.subscripted_base_positions:
                 if pos >= len(bases): return DynamicClassDeclaration(declaration.symbol)
@@ -129,7 +133,7 @@ class DeclaredBases(MroBasePolicy):
     _placeholders: dict[str, type] = field(default_factory=dict)
     _installed: dict[str, DeclarationMroType[CompactIndexedClass] | None] = field(default_factory=dict)
     def creation_is_static(self, declaration: CompactIndexedClass) -> bool: return True
-    def subscripted_bases_failure(self, declaration: CompactIndexedClass, bases: list[type]) -> DynamicClassDeclaration | None: return None
+    def subscripted_bases_failure(self, declaration: CompactIndexedClass, bases: list[type]) -> OpenClassMro | None: return None
     def foreign_base(self, qualified_name: str) -> type | None: return super().foreign_base(qualified_name) or self.installed_base(qualified_name) or self._placeholders.setdefault(qualified_name, type(qualified_name, (), {}))
     def installed_base(self, qualified_name: str) -> DeclarationMroType[CompactIndexedClass] | None:
         if qualified_name in self._installed: return self._installed[qualified_name]

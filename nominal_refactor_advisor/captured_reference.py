@@ -115,9 +115,6 @@ class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportAB
     def require_native_identity(self, declaration: NativeDeclaration) -> NativeDeclaration: return self.require_native((declaration,))
     def resolve_annotation_mutation(self, context, mutation, owner, occurrence, query): return OpenCapturedReference(CapturedReferenceViolation.UNKNOWN_RECEIVER, mutation)
 
-class InstanceProtocolEvidenceABC(CapturedReferenceResolution):
-    @abstractmethod
-    def require_inert_instance_hooks(self, hooks: tuple[NativeDeclaration, ...], resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> None: raise NotImplementedError
 
 class NativeTypeCapture(CapturedReferenceResolution, ABC):
     def _native_constant_value(self) -> object:

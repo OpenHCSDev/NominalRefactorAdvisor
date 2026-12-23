@@ -31,8 +31,6 @@ def _is_test_only_finding(finding: RefactorFinding) -> bool: return bool(finding
 
 def _run_git_command(start_path: Path, *arguments: str) -> subprocess.CompletedProcess: return subprocess.run(['git', '-C', str(start_path), *arguments], check=False, capture_output=True, text=True)
 
-def _git_root(start_path: Path) -> Path: return start_path.resolve() if (result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0 else Path(result.stdout.strip()).resolve()
-
 @dataclass(frozen=True)
 class RefactorEvidenceEconomics(DataclassJsonReport):
     finding_count: int = 0
@@ -159,7 +157,33 @@ class RepositoryChangeBudget(DataclassJsonReport):
     def category_for_path(path: str) -> str:
         return 'tests' if (normalized := path.replace('\\', '/')).startswith('tests/') or '/tests/' in normalized else 'detectors' if normalized.startswith('nominal_refactor_advisor/detectors/') else 'advisor_backend' if normalized.startswith('nominal_refactor_advisor/') else 'docs' if normalized.startswith('docs/') else 'generated' if normalized.startswith('build/') or normalized.startswith('dist/') or '.egg-info/' in normalized else 'other'
 
+
+@dataclass(frozen=True, kw_only=True)
+class TimedScan:
+    label: str
+    elapsed_seconds: float
+    finding_count: int
+
+
+def _git_root(start_path: Path) -> Path:
+    return start_path.resolve() if (result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0 else Path(result.stdout.strip()).resolve()
+
+
 def _scan_modules_for_proof(label: str, path: Path, modules: ParsedModuleSet, config: DetectorConfig, scan_budget_seconds: float) -> ScanEconomicsProof:
     started = perf_counter()
     findings = analyze_modules(modules, config)
     return ScanEconomicsProof.from_findings_and_plans(label=label, path=path, elapsed_seconds=perf_counter() - started, scan_budget_seconds=scan_budget_seconds, findings=findings, plans=build_refactor_plans(findings, path))
+
+
+def build_economics_proof_report(root: Path, *, config: DetectorConfig | None = None, compare_ref: str = 'HEAD', scan_budget_seconds: float | None = None, cache_dir: Path | None = None, use_parse_cache: bool = True) -> EconomicsProofReport:
+    if scan_budget_seconds is None:
+        scan_budget_seconds = _DEFAULT_SCAN_BUDGET_SECONDS
+    config = config or DetectorConfig()
+    if not (package_path := ((repo_root := _git_root(root)) / 'nominal_refactor_advisor')).exists():
+        package_path = root
+        parsed_modules = parse_python_modules(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
+    else:
+        parsed_modules = parse_python_modules(repo_root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
+    package_root = package_path.resolve()
+    return EconomicsProofReport(package_scan=_scan_modules_for_proof('package', package_path, ParsedModuleSet.of((module for module in parsed_modules if module.path.resolve().is_relative_to(package_root))), config, scan_budget_seconds), repository_scan=_scan_modules_for_proof('repository', repo_root, parsed_modules, config, scan_budget_seconds), change_budget=RepositoryChangeBudget.from_git_diff(repo_root, compare_ref=compare_ref))
+

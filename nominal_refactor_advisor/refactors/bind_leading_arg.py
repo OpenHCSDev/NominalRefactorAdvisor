@@ -189,6 +189,34 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
         return None if len((positional := (*method.args.posonlyargs, *method.args.args))) <= (parameter_index := variant.binding_kind.implicit_parameter_count) else None if (parameter := positional[parameter_index]).arg != name else variant.from_parameter(file_path, method, parameter)
     receiver_name = ConstantProperty[str]('self')
 
+class _StaticBoundMethod(_ConstructorBoundMethod):
+    native_constructor = NativeDeclaration(staticmethod)
+    binding_kind = CompactFunctionBindingKind.STATIC_METHOD
+    def owns_receiver(self, expression: ast.expr) -> bool: return False
+    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
+        self.require_free_receiver()
+        start, end = geometry.required_node_offsets(self.parameter)
+        edits.add(start, end, self.receiver_name)
+
+class _ClassBoundMethod(_ConstructorBoundMethod):
+    native_constructor = NativeDeclaration(classmethod)
+    binding_kind = CompactFunctionBindingKind.CLASS_METHOD
+    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
+        self.require_free_receiver()
+        super().edit_signature(edits, geometry)
+        start, end = geometry.required_node_offsets((*self.method.args.posonlyargs, *self.method.args.args)[0])
+        edits.add(start, end, self.receiver_name)
+    def edit_receiver_uses(self, edits: _FileEdits, geometry: SourceTextGeometry, instance_nodes: frozenset[ast.Name]) -> None:
+        scope = ScopeBindingCollector()
+        for statement in self.method.body: scope.visit(statement)
+        NeedsInput.fail_if(scope.binding_nodes.get(self.original_receiver_name), f'{self.where} rebinds its class receiver', NeededInput.SOURCE_CHANGE)
+        for parameters in _Parameters.within((node for statement in self.method.body for node in ast.walk(statement))):
+            NeedsInput.fail_if(self.original_receiver_name in _Parameters.parameter_names(parameters), f'{self.where} shadows its class receiver in a nested scope', NeededInput.SOURCE_CHANGE)
+        for node in _names((node for statement in self.method.body for node in ast.walk(statement))):
+            if node.id != self.original_receiver_name: continue
+            start, end = geometry.required_node_offsets(node)
+            edits.rename(start, end, self.receiver_name if node in instance_nodes else f'type({self.receiver_name})')
+
 @dataclass(frozen=True)
 class _AboveTheBase:
     snapshot: CodemodSourceSnapshot
@@ -214,11 +242,7 @@ class _AboveTheBase:
         checkout = Path.cwd()
         return tuple((str(package.parent.relative_to(checkout)) for pattern in self.SOURCE_LAYOUTS for package in sorted(checkout.glob(pattern.format(package=top))) if (package / '__init__.py').is_file()))[:1]
 
-@dataclass(frozen=True)
-class _BindingShapeReads(FamilySuperReads):
-    signatures: tuple[CompactFunctionSignature, ...] = ()
-    def references(self) -> list[TypedReceiver]: return [receiver for receiver in super().references() if receiver.may_bind_signatures(self.signatures)]
-
+def _BindingShapeReads(snapshot, source_class, method, signatures: tuple[CompactFunctionSignature, ...] = ()) -> FamilySuperReads: return FamilySuperReads(snapshot=snapshot, source_class=source_class, method=method, _state=(signatures,), _fn_references=lambda self: [receiver for receiver in super(FamilySuperReads, self).references() if receiver.may_bind_signatures(self._state[0])])
 @dataclass(frozen=True, kw_only=True)
 class BindLeadingArgOperation(RepositorySourceReprovedOperation):
     parameter: str

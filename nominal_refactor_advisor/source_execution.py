@@ -11,7 +11,7 @@ from typing import ClassVar, Generic, TypeVar, cast
 from nominal_refactor_advisor.ast_projection import explicit_metaclass, require_explicit_metaclass
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import CompactCallArgument, CompactCallBinding, CompactFunctionParameter, CompactFunctionSignature
-from nominal_refactor_advisor.captured_reference import AdmittedExecutionPrefixABC, CapturedFlowPrefix, CapturedEntryContents, CapturedReferenceKernel, CapturedReferenceResolution, CapturedReferenceViolation, CapturedSlotQuery, ClassArgumentTransportABC, ChildExecutionPrefix, ContextualMutation, CreatedNamespaceDictionary, DefinitionApplicationPrefix, EmptyDictionaryCreation, FunctionInvocationPrefix, InitializerInvocationPrefix, InitialNamespaceContents, InitialNativeFrame, InitialNativeIsland, InstanceProtocolEvidenceABC, ImportQuery, NamespaceContentsABC, NamespaceCreationEvidenceABC, NamespaceEvidenceABC, NamespaceMemberInventory, CapturedNativeObject, NativeTypeCapture, NativeTypePremise, OpaqueCapturedObjectOperations, OpenCapturedReference, RecordedNamespace, SequentialExecutionPrefix, SingleFlowPrefix, SourceActivationAuthorityABC, ValueQuery
+from nominal_refactor_advisor.captured_reference import AdmittedExecutionPrefixABC, CapturedFlowPrefix, CapturedEntryContents, CapturedReferenceKernel, CapturedReferenceResolution, CapturedReferenceViolation, CapturedSlotQuery, ClassArgumentTransportABC, ChildExecutionPrefix, ContextualMutation, CreatedNamespaceDictionary, DefinitionApplicationPrefix, EmptyDictionaryCreation, FunctionInvocationPrefix, InitializerInvocationPrefix, InitialNamespaceContents, InitialNativeFrame, InitialNativeIsland, ImportQuery, NamespaceContentsABC, NamespaceCreationEvidenceABC, NamespaceEvidenceABC, NamespaceMemberInventory, CapturedNativeObject, NativeTypeCapture, NativeTypePremise, OpaqueCapturedObjectOperations, OpenCapturedReference, RecordedNamespace, SequentialExecutionPrefix, SingleFlowPrefix, SourceActivationAuthorityABC, ValueQuery
 from nominal_refactor_advisor.class_namespace import SourceExecutionEffectEvidence
 from nominal_refactor_advisor.class_mro import DeclarationMroType
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
@@ -27,6 +27,8 @@ from nominal_refactor_advisor.source_entry import SourceDefinitionAvailabilityAB
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.value_expression import FunctionExpression, LexicalValueReference, LiteralExpressionEffects, OpaqueValueExpression
 from nominal_refactor_advisor.native_compilation import NativeFrameOrigin
+from nominal_refactor_advisor.native_compilation import NativeClassCapture
+from nominal_refactor_advisor.native_compilation import NativeClassPrologue
 SourceDefinitionNodeT = TypeVar('SourceDefinitionNodeT', bound=ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
 
 class SourceNativeFrameResolver(ABC):
@@ -233,7 +235,7 @@ class _UnboundEntryParameter(ParameterDefaultQuestion[CapturedReferenceResolutio
         value = self.execution.capture_value(source.default)
         value.require_closed()
         return value
-    def undefaulted(self, source: UndefaultedParameterSource) -> CapturedReferenceResolution: raise ValueError('Function entry has no bound parameter value')
+    def undefaulted(self, source: FunctionParameterSource) -> CapturedReferenceResolution: raise ValueError('Function entry has no bound parameter value')
 
 class SourceFunctionActivationABC(ClassArgumentTransportABC):
     environment: NativeReferenceEnvironment
@@ -444,7 +446,6 @@ class SourceDefinitionFunctionActivation(SourceFunctionActivationABC):
 class SourceCreatedClassCapture(
     SourceDefinitionCapture,
     NativeTypeCapture,
-    InstanceProtocolEvidenceABC,
     OpaqueCapturedObjectOperations,
     SourceNativeOperandInventoryABC,
 ):
@@ -531,8 +532,8 @@ class SourceInitializerSignatureCall(SignatureCallAuthorityABC, DefaultObjectCon
     @cached_property
     def initializer_activation(self) -> SourceInitializerActivation: return SourceInitializerActivation(self)
     @cached_property
-    def constructor(self) -> InstanceProtocolEvidenceABC:
-        if not isinstance(self.callee, InstanceProtocolEvidenceABC): raise ValueError('Callee has no instance protocol evidence')
+    def constructor(self) -> SourceCreatedClassCapture:
+        if not isinstance(self.callee, SourceCreatedClassCapture): raise ValueError('Callee has no instance protocol evidence')
         return self.callee
     @property
     def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]: return (self.initializer.declaration,)
@@ -990,11 +991,13 @@ class SourceBindingReturnABC(SourceEventReturnABC, SourceInstalledReturnABC):
     binding: CompactMutation
     event = AliasProperty[CompactMutation]('binding')
 
+@dataclass(frozen=True, kw_only=True)
 class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC):
     environment = AliasProperty[NativeReferenceEnvironment]('execution')
     activation_context = AliasProperty[CompactFlowContext]('native_frame_context')
     activation_prefix = AliasProperty[AdmittedExecutionPrefixABC]('native_frame_prefix')
     activation_position = AliasProperty[CompactFlowPosition]('binding.position')
+    _fn_require_original_request: object = None
     def require_operation_kind(self) -> None: _ = self.origin
     @property
     def origin(self) -> ImportedNameOrigin:
@@ -1007,8 +1010,7 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
         store = self.execution.module.native_compilation.value_store_for(span, span, self.origin.bound_name)
         store.frame.resolve(self)
         return store
-    @abstractmethod
-    def require_original_request(self, store: NativeValueStore) -> NativeImportValue: raise NotImplementedError
+    def require_original_request(self, store: NativeValueStore) -> NativeImportValue: return self._fn_require_original_request(self, store)
     def require_native_importer(self) -> None:
         self.require_original_operation()
         if (importer := self.execution.kernel._slot(self.native_frame_prefix.endpoint.frame.builtins, self.execution.native_import.declaration.__name__, self.native_frame_context, self.activation_position, frozenset())) is None:
@@ -1025,13 +1027,12 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
         self.native_completion_offset(prefix)
         return self.production.require_return()
 
-class SourceModuleImportStore(SourceImportStoreABC):
-    def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
-        if not isinstance((value := store.value), NativeImportValue): raise ValueError('Module import has no original native request result')
-        for operand in value.inputs: store.require_value(operand)
-        value.require_request(self.origin.alias.name, 0, None)
-        return value
-
+def _sourcemoduleimportstore_require_original_request(self, store: NativeValueStore) -> NativeImportValue:
+    if not isinstance((value := store.value), NativeImportValue): raise ValueError('Module import has no original native request result')
+    for operand in value.inputs: store.require_value(operand)
+    value.require_request(self.origin.alias.name, 0, None)
+    return value
+def SourceModuleImportStore(*args, **kwargs) -> SourceImportStoreABC: return SourceImportStoreABC(*args, _fn_require_original_request=_sourcemoduleimportstore_require_original_request, **kwargs)
 class SourceMemberImportStore(SourceImportStoreABC, SourceMemberImportAuthorityABC):
     def require_original_member(self, store: NativeValueStore) -> NativeImportMemberValue:
         if not isinstance((value := store.value), NativeImportMemberValue) or value.name != self.origin.alias.name: raise ValueError('Member import differs from its original source alias')
@@ -1497,7 +1498,7 @@ class SourceClassBodyEntryABC(SourceDefinitionEntry[ast.ClassDef], QualifiedDecl
     initial = AliasProperty[InitialNativeIsland]('execution.initial')
     @cached_property
     def capture(self) -> ExactNativeClassCapture: return self.context.flow.owner.capture.resolve(self)
-    def _open_class_capture_resolution(self, capture: OpenNativeClassCapture) -> ExactNativeClassCapture: raise ValueError('Native class capture remains unproved')
+    def _open_class_capture_resolution(self, capture: NativeClassCapture) -> ExactNativeClassCapture: raise ValueError('Native class capture remains unproved')
     def capture_operation(self, native_site: NativeCaptureSite) -> SourceFlowOperation:
         if len((sites := tuple((site for site in self.execution.source.operations if site.node is self.node and site.owner is self.operation.owner and isinstance(site.event, CompactNativeCapture) and (site.event.site is native_site))))) != 1:
             raise ValueError('Native class capture has no unique source operation')
@@ -1530,7 +1531,7 @@ class SourceClassBodyEntryABC(SourceDefinitionEntry[ast.ClassDef], QualifiedDecl
     def _exact_class_prologue_resolution(self, prologue: ExactNativeClassPrologue) -> dict[NativeDictionaryKey, CapturedReferenceResolution]:
         for value in prologue.values: self.native_value(value).require_closed()
         return dict((resolved for binding in prologue.bindings if (resolved := binding.resolve(self)) is not None))
-    def _open_class_prologue_resolution(self, prologue: OpenNativeClassPrologue) -> dict[NativeDictionaryKey, CapturedReferenceResolution]: raise ValueError('Native class prologue remains unproved')
+    def _open_class_prologue_resolution(self, prologue: NativeClassPrologue) -> dict[NativeDictionaryKey, CapturedReferenceResolution]: raise ValueError('Native class prologue remains unproved')
     def _cell_store_resolution(self, binding: NativeBindingTransfer) -> None: self.capture.prologue.require_fresh_cell_store(binding)
     def _cell_creation_resolution(self, binding: NativeBindingTransfer) -> None:
         # The native MAKE_CELL receipt creates frame-owned storage, not a key

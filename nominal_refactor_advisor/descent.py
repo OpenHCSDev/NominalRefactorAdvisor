@@ -28,12 +28,19 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_with
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection, ImportFromModuleName
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from functools import partial
 
 class Question(ABC):
     def __init__(self, module: ParsedModule, node: ast.AST) -> None: self.site = f'{module.file_path}:{node.lineno}'
+    _fn_prompt: object = None
     @property
-    @abstractmethod
-    def prompt(self) -> str: raise NotImplementedError
+    def prompt(self) -> str: return self._fn_prompt
+    @classmethod
+    def _make_variant(cls, _attrs, *args, **kwargs):
+        obj = object.__new__(cls)
+        obj.__dict__.update(_attrs)
+        obj.__init__(*args, **kwargs)
+        return obj
 
 class GroupName(Question):
     def __init__(self, module: ParsedModule, node: ast.AST, members: Iterable[str]):
@@ -41,12 +48,9 @@ class GroupName(Question):
         self.members = tuple(members)
     @property
     def prompt(self) -> str: return f"name of the parent shared by {', '.join(self.members)}"
-class MethodName(Question):
-    prompt = ConstantProperty[str]('name of the method this branch becomes on the family')
-class ReceiverName(Question):
-    prompt = ConstantProperty[str]('parameter name for the object the branch was read from')
-class TailName(Question):
-    prompt = ConstantProperty[str]("name of the method holding the branch's fall-through")
+MethodName = partial(Question._make_variant, {'_fn_prompt': 'name of the method this branch becomes on the family'})
+ReceiverName = partial(Question._make_variant, {'_fn_prompt': 'parameter name for the object the branch was read from'})
+TailName = partial(Question._make_variant, {'_fn_prompt': "name of the method holding the branch's fall-through"})
 
 @dataclass
 class Answers:
@@ -414,11 +418,11 @@ class Holder:
     name = AliasProperty[str]('node.name')
     field_name = AliasProperty[str]('field.target.id')
 
+@dataclass(kw_only=True)
 class Outcome(ABC):
-    @abstractmethod
-    def source(self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str) -> str: raise NotImplementedError
-class Abstract(Outcome):
-    def source(self, branch, rewrite, family, class_name): return f'@abstractmethod\n{branch.signature()}\n    ...\n'
+    def source(self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str) -> str: return self._fn_source(branch, rewrite, family, class_name)
+    _fn_source: object = None
+def Abstract() -> Outcome: return Outcome(_fn_source=lambda branch, rewrite, family, class_name: f'@abstractmethod\n{branch.signature()}\n    ...\n')
 @dataclass(eq=False)
 class Arm(Outcome):
     node: ast.If

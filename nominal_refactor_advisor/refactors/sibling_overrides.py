@@ -410,17 +410,15 @@ def _insert_return_annotation_before_colon(source: str, return_annotation: str) 
             return f'{source[:insert_at]} -> {return_annotation}{source[insert_at:]}'
     return source
 
+@dataclass(frozen=True, kw_only=True)
 class HomePlacement(ABC):
-    @abstractmethod
-    def replacement(self, snapshot: CodemodSourceSnapshot, home: OverlapClass, first: RestatedDeclarations, documentation: KeptDocumentation, annotation_plan: HeaderAnnotationPlan=HeaderAnnotationPlan()) -> SourceTextSpanReplacement: raise NotImplementedError
+    def replacement(self, snapshot: CodemodSourceSnapshot, home: OverlapClass, first: RestatedDeclarations, documentation: KeptDocumentation, annotation_plan: HeaderAnnotationPlan=HeaderAnnotationPlan()) -> SourceTextSpanReplacement: return self._fn_replacement(snapshot, home, first, documentation, annotation_plan)
+    _fn_replacement: object = None
+    _fn_obsolete_home_edits: object = None
     def lifted_statements_for_imports(self, home: OverlapClass, first: RestatedDeclarations, annotation_plan: HeaderAnnotationPlan) -> tuple[ast.stmt, ...]: return annotation_plan.rewritten_statements(first.statements, strip_typing_self=True)
     def effective_extra_imports(self, home: OverlapClass, first: RestatedDeclarations, annotation_plan: HeaderAnnotationPlan, rationale: str) -> tuple[ModuleImportMutation, ...]: return annotation_plan.extra_imports(home.file_path, rationale)
-    @abstractmethod
-    def obsolete_home_edits(self, snapshot: CodemodSourceSnapshot, home: OverlapClass, lifted_statements: tuple[ast.stmt, ...], rationale: str) -> tuple[NominalSourceEdit, ...]: raise NotImplementedError
-@dataclass(frozen=True)
-class InsertIntoHome(HomePlacement):
-    def replacement(self, snapshot, home, first, documentation, annotation_plan=HeaderAnnotationPlan()): return (body := ClassBodySourceAuthority(home.node, snapshot.sources_by_file_path[home.file_path])).declaration_block_replacement(annotation_plan.member_sources(snapshot, first, body.indentation, documentation))
-    def obsolete_home_edits(self, snapshot, home, lifted_statements, rationale): return ()
+    def obsolete_home_edits(self, snapshot: CodemodSourceSnapshot, home: OverlapClass, lifted_statements: tuple[ast.stmt, ...], rationale: str) -> tuple[NominalSourceEdit, ...]: return self._fn_obsolete_home_edits(snapshot, home, lifted_statements, rationale)
+def InsertIntoHome() -> HomePlacement: return HomePlacement(_fn_replacement=lambda snapshot, home, first, documentation, annotation_plan=HeaderAnnotationPlan(): (body := ClassBodySourceAuthority(home.node, snapshot.sources_by_file_path[home.file_path])).declaration_block_replacement(annotation_plan.member_sources(snapshot, first, body.indentation, documentation)), _fn_obsolete_home_edits=lambda snapshot, home, lifted_statements, rationale: ())
 
 @dataclass(frozen=True)
 class ReplaceHomeStub(HomePlacement):
@@ -906,14 +904,15 @@ class DirectSubclassReadIndex(ParsedModuleSetFact):
                         case ast.Attribute(attr='__subclasses__', value=value): first_read.setdefault(ast.unparse(value).rsplit('.', 1)[-1], (parsed_module.file_path, node.lineno))
         return cls(first_read)
 
+@dataclass(frozen=True, kw_only=True)
 class ChildBaseRebase(ABC):
-    replaces_parent: bool = False
-    @abstractmethod
-    def new_base_items(self, header: ClassHeaderSpanSourceAuthority, base_name: str) -> tuple[str, ...]: raise NotImplementedError
-    @abstractmethod
-    def replaced_base_nodes(self) -> tuple[ast.AST, ...]: raise NotImplementedError
-    @abstractmethod
-    def new_base_symbols(self, current_bases: tuple[str, ...], new_symbol: str) -> tuple[str, ...]: raise NotImplementedError
+    replaces_parent = False
+    _fn_new_base_items: object = None
+    _fn_replaced_base_nodes: object = None
+    _fn_new_base_symbols: object = None
+    def new_base_items(self, header: ClassHeaderSpanSourceAuthority, base_name: str) -> tuple[str, ...]: return self._fn_new_base_items(header, base_name)
+    def replaced_base_nodes(self) -> tuple[ast.AST, ...]: return self._fn_replaced_base_nodes
+    def new_base_symbols(self, current_bases: tuple[str, ...], new_symbol: str) -> tuple[str, ...]: return self._fn_new_base_symbols(current_bases, new_symbol)
     def direct_base_spelling(self) -> str | None: return None
     def changed_direct_bases(self) -> frozenset[str]: return frozenset()
 @dataclass(frozen=True)
@@ -926,11 +925,7 @@ class ReplaceDirectBase(ChildBaseRebase):
     def new_base_symbols(self, current_bases, new_symbol): return tuple((new_symbol if symbol == self.parent_symbol else symbol for symbol in current_bases))
     def direct_base_spelling(self): return ast.unparse(self.base_expr)
     def changed_direct_bases(self): return frozenset((self.parent_symbol,))
-@dataclass(frozen=True)
-class PrependIntermediateBase(ChildBaseRebase):
-    def new_base_items(self, header, base_name): return (base_name, *(header.item_source_in(header.source, base) for base in header.node.bases))
-    def replaced_base_nodes(self): return ()
-    def new_base_symbols(self, current_bases, new_symbol): return (new_symbol, *current_bases)
+def PrependIntermediateBase() -> ChildBaseRebase: return ChildBaseRebase(_fn_new_base_items=lambda header, base_name: (base_name, *(header.item_source_in(header.source, base) for base in header.node.bases)), _fn_replaced_base_nodes=(), _fn_new_base_symbols=lambda current_bases, new_symbol: (new_symbol, *current_bases))
 
 @dataclass(frozen=True)
 class SiblingBaseRebase:

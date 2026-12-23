@@ -596,11 +596,13 @@ class HoistedStepExpression:
     var_name: str
     expr: ast.expr
 
+@dataclass(frozen=True, kw_only=True)
 class SiblingHookBody(ABC):
-    preserve_return_annotation: bool = False
+    preserve_return_annotation = False
+    _state: tuple[object, ...] = ()
+    _fn_render_body: object = None
     def render_header(self, method, hook_name, source_lines, *, extra_params): return _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=self.preserve_return_annotation)
-    @abstractmethod
-    def render_body(self, source, source_lines, inner_indent): return None
+    def render_body(self, source, source_lines, inner_indent): return self._fn_render_body(self, source, source_lines, inner_indent)
 
 @dataclass(frozen=True)
 class DirectMiddleHookBody(SiblingHookBody):
@@ -642,16 +644,13 @@ def _render_statement_with_continues_as_returns(source: str, statement: ast.stmt
     for rel_start, rel_end in sorted(spans, reverse=True): spliced = f'{spliced[:rel_start]}return{spliced[rel_end:]}'
     return text if (text := ''.join([f'{indent}{line}' if line.strip() else line for line in textwrap.dedent(spliced).splitlines(keepends=True)])).endswith('\n') else f'{text}\n'
 
-@dataclass(frozen=True)
-class LoopBodyHookBody(SiblingHookBody):
-    body: tuple[ast.stmt, ...]
-    def render_body(self, source: str, source_lines: Sequence[str], inner_indent: str) -> list[str]:
-        pieces: list[str] = []
-        for statement in self.body:
-            if (continues := _outer_loop_continues((statement,))): pieces.append(_render_statement_with_continues_as_returns(source, statement, continues, inner_indent))
-            else: pieces.append(_statement_source_block(source_lines, statement, inner_indent))
-        return pieces
-
+def _loopbodyhookbody_render_body(self, source: str, source_lines: Sequence[str], inner_indent: str) -> list[str]:
+    pieces: list[str] = []
+    for statement in self._state[0]:
+        if (continues := _outer_loop_continues((statement,))): pieces.append(_render_statement_with_continues_as_returns(source, statement, continues, inner_indent))
+        else: pieces.append(_statement_source_block(source_lines, statement, inner_indent))
+    return pieces
+def LoopBodyHookBody(body: tuple[ast.stmt, ...]) -> SiblingHookBody: return SiblingHookBody(_state=(body,), _fn_render_body=_loopbodyhookbody_render_body)
 @dataclass(frozen=True)
 class ReturningExprHookBody(SiblingHookBody):
     prep: tuple[ast.stmt, ...]
@@ -704,12 +703,7 @@ class SiblingBodyTemplate(ABC):
 
 def _directhooktemplate_render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return (f'{inner_indent}return (yield from {hook_call})\n' if self._state[0] else f'{inner_indent}yield from {hook_call}\n') if self._state[1] else f'{inner_indent}return {hook_call}\n' if self._state[0] else f'{inner_indent}{hook_call}\n'
 def DirectHookTemplate(forward_return: bool, is_generator: bool) -> SiblingBodyTemplate: return SiblingBodyTemplate(_state=(forward_return, is_generator), _fn_render_template_call=_directhooktemplate_render_template_call, _fn_import_checked_statements=lambda self: (), _fn_render_hook_declaration=lambda self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params: hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=True))
-@dataclass(frozen=True)
-class _SingleImportCheckedStatementTemplate(SiblingBodyTemplate):
-    import_checked_stmt: ast.stmt
-    def import_checked_statements(self): return (self.import_checked_stmt,)
-    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return self._fn_render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent)
-def ReturnCallTemplate(import_checked_stmt, template_stmt: ast.stmt, template_call: ast.Call, varying_slot_expr: ast.expr, hoist_var_name: str | None = None) -> _SingleImportCheckedStatementTemplate: return _SingleImportCheckedStatementTemplate(import_checked_stmt=import_checked_stmt, _state=(template_stmt, template_call, varying_slot_expr, hoist_var_name), _fn_render_template_call=lambda self, hoist_source, hoist_source_lines, hook_call, inner_indent: f'{inner_indent}{self._state[3]} = {hook_call}\n{_render_statement_with_expr_replaced(hoist_source, self._state[0], self._state[2], self._state[3], inner_indent)}' if self._state[3] is not None else _render_statement_with_expr_replaced(hoist_source, self._state[0], self._state[2], hook_call, inner_indent))
+def ReturnCallTemplate(import_checked_stmt: ast.stmt, template_stmt: ast.stmt, template_call: ast.Call, varying_slot_expr: ast.expr, hoist_var_name: str | None = None) -> SiblingBodyTemplate: return SiblingBodyTemplate(_state=(template_stmt, template_call, varying_slot_expr, hoist_var_name, import_checked_stmt), _fn_import_checked_statements=lambda self: (self._state[4],), _fn_render_template_call=lambda self, hoist_source, hoist_source_lines, hook_call, inner_indent: f'{inner_indent}{self._state[3]} = {hook_call}\n{_render_statement_with_expr_replaced(hoist_source, self._state[0], self._state[2], self._state[3], inner_indent)}' if self._state[3] is not None else _render_statement_with_expr_replaced(hoist_source, self._state[0], self._state[2], hook_call, inner_indent))
 
 def _variadicreturncalltemplate_render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
     func_src = _render_expr_source(hoist_source, self._state[0].func)
@@ -717,7 +711,7 @@ def _variadicreturncalltemplate_render_template_call(self, hoist_source: str, ho
     call_text = f'await {func_src}({all_args})' if self._state[2] else f'{func_src}({all_args})'
     stmt_text = f'return {call_text}' if self._state[1] else call_text
     return f'{inner_indent}{self._state[4]} = {hook_call}\n{inner_indent}{stmt_text}\n' if self._state[4] is not None else f'{inner_indent}{stmt_text}\n'
-def VariadicReturnCallTemplate(import_checked_stmt, template_call: ast.Call, is_return: bool, is_await: bool, fixed_keywords: tuple[ast.keyword, ...], hoist_var_name: str | None = None) -> _SingleImportCheckedStatementTemplate: return _SingleImportCheckedStatementTemplate(import_checked_stmt=import_checked_stmt, _state=(template_call, is_return, is_await, fixed_keywords, hoist_var_name), _fn_render_template_call=_variadicreturncalltemplate_render_template_call)
+def VariadicReturnCallTemplate(import_checked_stmt: ast.stmt, template_call: ast.Call, is_return: bool, is_await: bool, fixed_keywords: tuple[ast.keyword, ...], hoist_var_name: str | None = None) -> SiblingBodyTemplate: return SiblingBodyTemplate(_state=(template_call, is_return, is_await, fixed_keywords, hoist_var_name, import_checked_stmt), _fn_import_checked_statements=lambda self: (self._state[5],), _fn_render_template_call=_variadicreturncalltemplate_render_template_call)
 @dataclass(frozen=True)
 class BoolOpTemplate(SiblingBodyTemplate):
     op: ast.boolop
@@ -1209,7 +1203,7 @@ class SiblingOverrideStepHoist:
         wrapper_cls, is_await = wrappers[0]
         return (calls, preps, wrapper_cls, is_await)
     @classmethod
-    def _detect_return_call_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[_SingleImportCheckedStatementTemplate, tuple[SiblingHookBody, ...]] | None:
+    def _detect_return_call_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SiblingBodyTemplate, tuple[SiblingHookBody, ...]] | None:
         if (extracted := cls._extract_uniform_call_middles(raw_middles)) is None: return None
         calls, preps, _, _ = extracted
         if _receiver_call_path((first_call := calls[0]).func, receiver_name) not in restated_calls or any((isinstance(arg, ast.Starred) for arg in first_call.args)) or CallKeywords.of(first_call.keywords).splats:
@@ -1245,7 +1239,7 @@ class SiblingOverrideStepHoist:
             if (hoist_var_name := next((name for name in ('_step_value', '_step_arg', '_hook_value') if name not in forbidden), None)) is None: return None
         return (ReturnCallTemplate(template_stmt=raw_middles[0][-1], template_call=first_call, varying_slot_expr=slot_exprs[0], import_checked_stmt=ast.Expr(value=sanitized_call), hoist_var_name=hoist_var_name), ReturningExprHookBody.from_pairs(preps, slot_exprs))
     @classmethod
-    def _detect_variadic_return_call_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[_SingleImportCheckedStatementTemplate, tuple[SiblingHookBody, ...]] | None:
+    def _detect_variadic_return_call_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SiblingBodyTemplate, tuple[SiblingHookBody, ...]] | None:
         if (extracted := cls._extract_uniform_call_middles(raw_middles)) is None: return None
         calls, preps, wrapper_cls, is_await = extracted
         if _receiver_call_path((first_call := calls[0]).func, receiver_name) not in restated_calls or any((any((isinstance(arg, ast.Starred) for arg in call.args)) or CallKeywords.of(call.keywords).splats for call in calls)):

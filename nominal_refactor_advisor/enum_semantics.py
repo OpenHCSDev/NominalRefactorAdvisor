@@ -28,10 +28,11 @@ class PythonEnumBaseKind(AttributedStrEnum):
         except StopIteration as error: raise ValueError(f'{qualified_name!r} is not an exact standard-library enum base') from error
     def plain_enum_declaration(self, indexed): return not indexed.method_names if self is PythonEnumBaseKind.ENUM else False
 
+@dataclass(frozen=True, kw_only=True)
 class PythonEnumMemberValueABC(ABC):
-    __slots__ = ()
-    @abstractmethod
-    def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object: raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_native_value: object = None
+    def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object: return self._fn_native_value(self, base, name, count, previous_values, values_by_name)
 
 @dataclass(frozen=True, slots=True)
 class PythonEnumLiteralMemberValue(PythonEnumMemberValueABC):
@@ -42,12 +43,10 @@ class PythonEnumAutoMemberValue(PythonEnumMemberValueABC, SingletonValue):
     __slots__ = ()
     def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object: return base.native_type._generate_next_value_(name, 1, count, list(previous_values))
 
-@dataclass(frozen=True, slots=True)
-class PythonEnumAliasMemberValue(PythonEnumMemberValueABC):
-    member_name: str
-    def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object:
-        try: return values_by_name[self.member_name]
-        except KeyError as error: raise ValueError(f'Enum alias {self.member_name!r} has no preceding member') from error
+def _pythonenumaliasmembervalue_native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object:
+    try: return values_by_name[self._state[0]]
+    except KeyError as error: raise ValueError(f'Enum alias {self._state[0]!r} has no preceding member') from error
+def PythonEnumAliasMemberValue(member_name: str) -> PythonEnumMemberValueABC: return PythonEnumMemberValueABC(_state=(member_name,), _fn_native_value=_pythonenumaliasmembervalue_native_value)
 @dataclass(frozen=True, slots=True)
 class PythonEnumMemberDeclaration:
     name: str
