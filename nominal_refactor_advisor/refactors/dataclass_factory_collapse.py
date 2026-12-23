@@ -852,8 +852,6 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if folded_fields:
                 seen_fn = {f.name for f in lfields}
                 lfields = tuple([*(f for f in folded_fields if f.name not in seen_fn), *lfields])
-            if base_bare_ann_names and lfields:
-                lfields = tuple(f for f in lfields if f.name not in base_bare_ann_names)
             dname = _extract_declared_name(leaf.node, leaf.facts.simple_name, affix, _extract_class_body_attrs(leaf.node, leaf_parsed.source)) if uses_df else leaf.facts.simple_name
             is_frz = _class_has_dataclass_flag(leaf.node, 'frozen') if lis_dc else True
             base_expr_src = next((ast.unparse(b) for b in leaf.node.bases if base_simple_name(b) == base.facts.simple_name), base.facts.simple_name)
@@ -948,7 +946,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 field_bad = ''
                 sp_fdefs: dict[str, tuple[str, str]] = {}
                 for f in sp.extra_fields:
-                    if f.name in existing_param_names or f.name in base_mro_member_names:
+                    if f.name not in base_bare_ann_names and (f.name in existing_param_names or f.name in base_mro_member_names):
                         field_bad = f'Leaf `{sp.cls_obj.qualname}` field `{f.name}` collides with base member; skip private `_state` factory.'
                         break
                     if f.has_default and f.source_expr_nodes:
@@ -965,8 +963,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 if field_bad:
                     last_priv_err = field_bad
                     continue
-                priv_names = frozenset(f.name for f in sp.extra_fields)
-                if (ext_err := _private_field_external_read_reason(snapshot, base_simple=base.facts.simple_name, leaf_spec=sp, private_names=priv_names, mro_nodes=mro_nodes, access_index=access_index, parsed_by_path=parsed_by_path)) is not None:
+                priv_names = frozenset(f.name for f in sp.extra_fields if f.name not in base_bare_ann_names)
+                if priv_names and (ext_err := _private_field_external_read_reason(snapshot, base_simple=base.facts.simple_name, leaf_spec=sp, private_names=priv_names, mro_nodes=mro_nodes, access_index=access_index, parsed_by_path=parsed_by_path)) is not None:
                     last_priv_err = ext_err
                     continue
                 leaf_private_fields[sp.simple_name] = sp.extra_fields
@@ -1252,6 +1250,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         if needs_private_state and '_state' not in existing_param_names:
             kw_added_fields.append(f'{body_indent}_state: tuple[object, ...] = ()\n')
 
+        in_place_kw_ok = base_is_kw or (needs_dataclass_imp and not hoisted_field_lines and not base_bare_ann_names)
         for aname in attr_order:
             if aname in existing_param_names:
                 continue
@@ -1274,8 +1273,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 ann_s = f'{ann_s} | None'
             fline = f'{body_indent}{aname}: {ann_s} = {def_s}\n'
             if b_stmt is not None:
-                base_raw_spans.append((b_stmt.lineno, b_stmt.end_lineno or b_stmt.lineno, (fline,) if (base_is_kw or needs_dataclass_imp) else ()))
-                if not (base_is_kw or needs_dataclass_imp):
+                base_raw_spans.append((b_stmt.lineno, b_stmt.end_lineno or b_stmt.lineno, (fline,) if in_place_kw_ok else ()))
+                if not in_place_kw_ok:
                     kw_added_fields.append(fline)
             else:
                 kw_added_fields.append(fline)
@@ -1420,7 +1419,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             leaf_src_lines = lp.source.splitlines()
             leaf_indent = ' ' * sp.cls_obj.node.col_offset
             sp_priv = leaf_private_fields.get(sp.simple_name, ())
-            priv_idx = {f.name: i for i, f in enumerate(sp_priv)}
+            sp_priv_state = tuple(f for f in sp_priv if f.name not in base_bare_ann_names)
+            priv_idx = {f.name: i for i, f in enumerate(sp_priv_state)}
 
             kw_parts: list[str] = []
             if needs_variant_tag:
@@ -1485,7 +1485,10 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 pos_params: list[str] = []
                 kw_params: list[str] = []
                 fwd_base_args: list[str] = []
+                sp_priv_names = {lf.name for lf in sp_priv}
                 for bp_name, bp_def, bp_has_def, bp_kw, bp_def_node in base_param_specs:
+                    if bp_name in sp_priv_names and bp_name in base_bare_ann_names:
+                        continue
                     if bp_has_def:
                         if bp_def_node is not None:
                             NeedsInput.fail_if(_is_field_call_rhs(bp_def_node), f'Base `{base.qualname}` field `{bp_name}` uses `field(...)`; cannot synthesize factory wrapper for `{sp.cls_obj.qualname}`.', NeededInput.PROOF)
@@ -1505,17 +1508,21 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         d_src, fac_src = f_ovr
                         if fac_src:
                             p_decl = f'{lf.name}: {lf.annotation_src} | None = None'
-                            state_items.append(f'({fac_src}() if {lf.name} is None else {lf.name})')
+                            val_expr = f'({fac_src}() if {lf.name} is None else {lf.name})'
                         else:
                             p_decl = f'{lf.name}: {lf.annotation_src} = {d_src}'
-                            state_items.append(lf.name)
+                            val_expr = lf.name
                     else:
                         p_decl = f'{lf.name}: {lf.annotation_src} = {lf.default_src}' if (lf.has_default and lf.default_src) else f'{lf.name}: {lf.annotation_src}'
-                        state_items.append(lf.name)
+                        val_expr = lf.name
+                    if lf.name in base_bare_ann_names:
+                        fwd_base_args.append(f'{lf.name}={val_expr}')
+                    else:
+                        state_items.append(val_expr)
                     (kw_params if lf.kw_only else pos_params).append(p_decl)
                 sig_parts = [*pos_params, *(('*', *kw_params) if kw_params else ())]
-                state_tuple = f'({state_items[0]},)' if len(state_items) == 1 else f"({', '.join(state_items)})"
-                call_args = [*fwd_base_args, f'_state={state_tuple}', *kw_parts]
+                state_part = (f'_state=({state_items[0]},)' if len(state_items) == 1 else f"_state=({', '.join(state_items)})",) if state_items else ()
+                call_args = [*fwd_base_args, *state_part, *kw_parts]
                 factory_line = f"{leaf_indent}def {sp.simple_name}({', '.join(sig_parts)}) -> {sp.base_expr_src}: return {sp.base_expr_src}({', '.join(call_args)})\n"
                 repl_lines = (*helper_lines, factory_line)
             else:

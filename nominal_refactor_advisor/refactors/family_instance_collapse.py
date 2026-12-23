@@ -567,6 +567,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             all_def_t = len(defining) == len(specs)
             bfn = base_fn_by_name.get(mname)
             blam = base_lambda_by_name.get(mname)
+            if (bfn is not None and any(_decorator_leaf_name(d) == 'staticmethod' for d in bfn.decorator_list)) or (blam is not None and blam[2] == 'staticmethod'):
+                raise NeedsInput(f'`{base.qualname}.{mname}` is a `@staticmethod`; cannot convert to instance `_fn_{mname}` dispatch.', NeededInput.PROOF)
             if not all_def_t:
                 base_is_concrete_t = (bfn is not None and not _fn_is_abstract(bfn)) or blam is not None
                 if not base_is_concrete_t and mname not in anc_concrete_methods and mname in unimpl_abstract:
@@ -594,6 +596,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             all_def_b = all(mname in sp.body_methods or mname in sp.trivial_methods for sp in specs)
             bfn_b = base_fn_by_name.get(mname)
             blam_b = base_lambda_by_name.get(mname)
+            if (bfn_b is not None and any(_decorator_leaf_name(d) == 'staticmethod' for d in bfn_b.decorator_list)) or (blam_b is not None and blam_b[2] == 'staticmethod'):
+                raise NeedsInput(f'`{base.qualname}.{mname}` is a `@staticmethod`; cannot convert to instance `_fn_{mname}` dispatch.', NeededInput.PROOF)
             base_is_concrete_b = (bfn_b is not None and not _fn_is_abstract(bfn_b)) or blam_b is not None
             if not all_def_b and not base_is_concrete_b and mname not in anc_concrete_methods and mname in unimpl_abstract:
                 raise NeedsInput(f'Abstract method `{mname}` is missing on some leaves of `{base.qualname}` and has no concrete base default.', NeededInput.PROOF)
