@@ -1267,7 +1267,11 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
                 for anc_eb in index.c3_mro(eb):
                     if anc_eb in bmro_set or anc_eb.rsplit('.', 1)[-1] in ('object', 'ABC', 'Generic'): continue
                     ebr = index.classes_by_fqn.get(anc_eb)
-                    if ebr is None or ebr.is_dataclass_class or any(m[5] for m in ebr.members):
+                    if ebr is None or ebr.is_dataclass_class:
+                        bad_extra = True
+                        break
+                    eb_meths = [m[0] for m in ebr.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
+                    if len(eb_meths) > 4 or any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
                         bad_extra = True
                         break
                 if bad_extra: break
@@ -1363,9 +1367,6 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
                         if len(eb_meths) > 4 or any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
                             bad_extra = True
                             break
-                        if eb_meths and anc_eb != eb:
-                            bad_extra = True
-                            break
                     if bad_extra: break
                 if bad_extra: continue
             sp_abs = str(index.module_source_path(s.owner_module))
@@ -1374,27 +1375,17 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
             if s.fqn in type_tested_fqns: continue
             non_dunder_meths = [m[0] for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
             if len(non_dunder_meths) > 4: continue
-            has_any_fields = bool(s.dataclass_fields) or any((ebr := index.classes_by_fqn.get(eb)) is not None and bool(ebr.dataclass_fields) for eb in s.resolved_bases if eb != base.fqn)
-            if has_any_fields and not non_dunder_meths and (base_has_fields or len(dsubs) < 2): continue
             ssrc, snodes = _load_class_nodes_by_line(sp_abs, ast_cache)
             if (sn := snodes.get(s.start_line)) is None: continue
             if is_dataclass_factory_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df, allow_extra_fields=True, allow_extra_bases=True):
                 cands.append(s)
         if not cands: continue
-        # If any field-adding leaf has 0 methods, keep only if full uniform-schema collapse; otherwise drop 0-method field-adding leaves
-        has_0m_field_leaf = any(bool(s.dataclass_fields) and not any(m[5] and not (m[0].startswith('__') and m[0].endswith('__')) for m in s.members) for s in cands)
-        if has_0m_field_leaf:
-            first_fnames = tuple(fn for fn, _, _ in cands[0].dataclass_fields)
-            uniform_ok = (len(cands) == len(dsubs) and len(cands) >= 2 and not base_has_fields and bool(first_fnames) and all(tuple(fn for fn, _, _ in s.dataclass_fields) == first_fnames for s in cands[1:]))
-            if not uniform_ok:
-                cands = [s for s in cands if not s.dataclass_fields or any(m[5] and not (m[0].startswith('__') and m[0].endswith('__')) for m in s.members)]
-                if not cands: continue
         del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in cands)
         base_m_names = {m[0] for m in base.members} | {fn for fn, _, _ in base.dataclass_fields}
         cand_attrs = {m[0] for s in cands for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name') and m[0] not in {fn for fn, _, _ in s.dataclass_fields}}
         cand_meths = {m[0] for s in cands for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))}
-        uses_state = any(bool(s.dataclass_fields) for s in cands) and not (len(cands) == len(dsubs) and len(cands) >= 2 and not base_has_fields and all(tuple(fn for fn, _, _ in s.dataclass_fields) == tuple(fn for fn, _, _ in cands[0].dataclass_fields) for s in cands))
-        base_oh = (1 if not base.is_dataclass_class else 0) + (1 if uses_state else 0) + len(cand_attrs - base_m_names) + sum(1 if mn in base_m_names else 2 for mn in cand_meths)
+        cand_extra_f = {fn for s in cands for fn, _, _ in s.dataclass_fields} - base_m_names
+        base_oh = (1 if not base.is_dataclass_class else 0) + min(len(cand_extra_f), 1 + len(cand_extra_f)) + len(cand_attrs - base_m_names) + sum(1 if mn in base_m_names else 2 for mn in cand_meths)
         leaf_oh = len(cands)
         est_net_loc = base_oh + leaf_oh - del_lines
         max_allowed_net = 1 if len(cands) == 1 else (5 if len(cands) == 2 else min(18, 3 * len(cands)))

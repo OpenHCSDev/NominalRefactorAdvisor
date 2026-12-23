@@ -9,6 +9,7 @@ import tokenize
 from types import MappingProxyType
 from nominal_refactor_advisor.ast_field_decoders import end_column_offsets, end_line_numbers, statement_start_line, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords, visit_children
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
@@ -245,6 +246,81 @@ def _append_import_lines_edit(file_path: str, source: str, tree: ast.Module, imp
     return SourceInsertion(file_path=file_path, insertion_line=ins + 1, inserted_lines=(*lead, *(f'{l}\n' for l in merged)), rationale=rationale)
 
 
+def _merge_or_append_import_lines_edits(
+    file_path: str,
+    source: str,
+    tree: ast.Module,
+    import_nodes: list[ast.Import | ast.ImportFrom],
+    new_lines: tuple[str, ...],
+    skip_lines: frozenset[int],
+    rationale: str,
+) -> tuple[NominalSourceEdit, ...]:
+    """Merge single-line `from mod import A` into an existing single-line `from mod import B` (0 net LOC) when possible."""
+    merged = _coalesce_import_lines(new_lines)
+    if not merged:
+        return ()
+    src_lines = source.splitlines(keepends=True)
+    existing_by_mod: dict[str, tuple[int, str, list[str]]] = {}
+    for im in import_nodes:
+        if (
+            isinstance(im, ast.ImportFrom)
+            and im.level == 0
+            and im.module
+            and im.lineno == (im.end_lineno or im.lineno)
+            and im.lineno not in skip_lines
+            and all(a.name != '*' and a.asname is None for a in im.names)
+        ):
+            raw_ln = src_lines[im.lineno - 1]
+            if '(' not in raw_ln and '#' not in raw_ln and ';' not in raw_ln and im.module not in existing_by_mod:
+                existing_by_mod[im.module] = (im.lineno, raw_ln[: len(raw_ln) - len(raw_ln.lstrip(' '))], [a.name for a in im.names])
+    out_edits: list[NominalSourceEdit] = []
+    remaining: list[str] = []
+    for line in merged:
+        s = line.strip()
+        if s.startswith('from ') and ' import ' in s and ' as ' not in s and '(' not in s:
+            mod_p, names_p = s[5:].split(' import ', 1)
+            mod_k = mod_p.strip()
+            if (hit := existing_by_mod.get(mod_k)) is not None:
+                ln_no, indent_s, ex_names = hit
+                add_names = [n.strip() for n in names_p.split(',') if n.strip() and n.strip() not in ex_names]
+                if add_names:
+                    comb = [*ex_names, *add_names]
+                    out_edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=ln_no, end_line=ln_no, replacement_lines=(f"{indent_s}from {mod_k} import {', '.join(comb)}\n",), rationale=rationale))
+                continue
+        remaining.append(line)
+    if remaining:
+        out_edits.append(_append_import_lines_edit(file_path, source, tree, import_nodes, tuple(remaining), skip_lines, rationale))
+    return tuple(out_edits)
+
+
+def _count_unmerged_import_lines(source: str, import_nodes: list[ast.Import | ast.ImportFrom], new_lines: Sequence[str], skip_lines: frozenset[int]) -> int:
+    merged = _coalesce_import_lines(new_lines)
+    if not merged:
+        return 0
+    src_lines = source.splitlines(keepends=True)
+    existing_mods: set[str] = set()
+    for im in import_nodes:
+        if (
+            isinstance(im, ast.ImportFrom)
+            and im.level == 0
+            and im.module
+            and im.lineno == (im.end_lineno or im.lineno)
+            and im.lineno not in skip_lines
+            and all(a.name != '*' and a.asname is None for a in im.names)
+        ):
+            raw_ln = src_lines[im.lineno - 1]
+            if '(' not in raw_ln and '#' not in raw_ln and ';' not in raw_ln:
+                existing_mods.add(im.module)
+    extra = 0
+    for line in merged:
+        s = line.strip()
+        if s.startswith('from ') and ' import ' in s and ' as ' not in s and '(' not in s:
+            if s[5:].split(' import ', 1)[0].strip() in existing_mods:
+                continue
+        extra += 1
+    return extra
+
+
 def _apply_span_replacements_to_lines(src_lines: Sequence[str], replacements: Sequence[tuple[int, int, int, str]], old_name: str) -> dict[int, str]:
     if not replacements: return {}
     by_line: dict[int, list[tuple[int, int, str]]] = {}
@@ -428,53 +504,120 @@ def _open_extension_ancestor_refusal_reason(snapshot: CodemodSourceSnapshot, tar
     return ''
 
 
-def _string_import_refusal_reason(snapshot: CodemodSourceSnapshot, target_module: str, target_name: str) -> str:
-    def _build_string_import_candidates() -> tuple[tuple[str, int, str], ...]:
-        hits: list[tuple[str, int, str]] = []
+_IDENT_TOKEN_RE = re.compile(r'[A-Za-z_]\w*')
+_MODULE_TOKEN_SET_CACHE: dict[tuple[str, str], frozenset[str]] = {}
+_MODULE_TOKEN_SET_CACHE_LIMIT = 4096
+
+
+def _snapshot_modules_by_token(snapshot: CodemodSourceSnapshot) -> Mapping[str, tuple[ParsedModule, ...]]:
+    def _build() -> dict[str, tuple[ParsedModule, ...]]:
+        by_tok: dict[str, list[ParsedModule]] = {}
         for parsed in snapshot.parsed_modules:
-            if 'import' not in parsed.source and ':' not in parsed.source:
-                continue
-            for node in iter_ast_nodes(parsed.module, ast.Constant):
-                if isinstance(node.value, str) and (('from ' in node.value and 'import' in node.value) or ':' in node.value):
-                    hits.append((parsed.file_path, node.lineno, node.value))
-        return tuple(hits)
-    candidates = snapshot.retained_operation_derivation(('collapse_mixin_string_import_candidates',), _build_string_import_candidates)
+            ck = (parsed.file_path, parsed.source_signature)
+            toks = _MODULE_TOKEN_SET_CACHE.get(ck)
+            if toks is None:
+                toks = frozenset(_IDENT_TOKEN_RE.findall(parsed.source))
+                if len(_MODULE_TOKEN_SET_CACHE) >= _MODULE_TOKEN_SET_CACHE_LIMIT:
+                    _MODULE_TOKEN_SET_CACHE.clear()
+                _MODULE_TOKEN_SET_CACHE[ck] = toks
+            for tok in toks:
+                if (bucket := by_tok.get(tok)) is not None:
+                    bucket.append(parsed)
+                else:
+                    by_tok[tok] = [parsed]
+        return {k: tuple(v) for k, v in by_tok.items()}
+    return snapshot.retained_operation_derivation(('snapshot_modules_by_token',), _build)
+
+
+_STRING_IMPORT_MODULE_CACHE: dict[tuple[str, str], tuple[tuple[int, str], ...]] = {}
+_STRING_IMPORT_MODULE_CACHE_LIMIT = 4096
+
+
+def _string_import_refusal_reason(snapshot: CodemodSourceSnapshot, target_module: str, target_name: str) -> str:
+    cands = _snapshot_modules_by_token(snapshot).get(target_name, ())
+    if not cands:
+        return ''
     mod_pat = f'(?:[A-Za-z_][A-Za-z0-9_]*\\.)*{re.escape(target_module)}'
     imp_re = re.compile(f'\\bfrom\\s+{mod_pat}\\s+import\\b[^\\n;]*\\b{re.escape(target_name)}\\b')
     entry_re = re.compile(f'\\b{mod_pat}:{re.escape(target_name)}\\b')
-    for fp, ln, text in candidates:
-        if target_name in text and target_module in text and (imp_re.search(text) or entry_re.search(text)):
-            return f'`{target_name}` is dynamically imported via string literal in `{fp}:{ln}` and cannot be safely deleted.'
+    for parsed in cands:
+        src = parsed.source
+        if target_module not in src:
+            continue
+        if imp_re.search(src) is None and entry_re.search(src) is None:
+            continue
+        ck = (parsed.file_path, parsed.source_signature)
+        str_lits = _STRING_IMPORT_MODULE_CACHE.get(ck)
+        if str_lits is None:
+            str_lits = tuple(
+                (node.lineno, node.value)
+                for node in iter_ast_nodes(parsed.module, ast.Constant)
+                if isinstance(node.value, str) and (('from ' in node.value and 'import' in node.value) or ':' in node.value)
+            )
+            if len(_STRING_IMPORT_MODULE_CACHE) >= _STRING_IMPORT_MODULE_CACHE_LIMIT:
+                _STRING_IMPORT_MODULE_CACHE.clear()
+            _STRING_IMPORT_MODULE_CACHE[ck] = str_lits
+        for ln, text in str_lits:
+            if target_name in text and target_module in text and (imp_re.search(text) or entry_re.search(text)):
+                return f'`{target_name}` is dynamically imported via string literal in `{parsed.file_path}:{ln}` and cannot be safely deleted.'
     return ''
+
+
+_NON_DIRECT_MOD_CACHE: dict[tuple[str, str], tuple[frozenset[str], Mapping[str, tuple[tuple[int, str, bool], ...]]]] = {}
+_NON_DIRECT_MOD_CACHE_LIMIT = 4096
+
+
+def _module_non_direct_imports(p: ParsedModule) -> tuple[frozenset[str], Mapping[str, tuple[tuple[int, str, bool], ...]]]:
+    ck = (p.file_path, p.source_signature)
+    cached = _NON_DIRECT_MOD_CACHE.get(ck)
+    if cached is not None:
+        return cached
+    if (tm := as_ast(p.module, ast.Module)) is None:
+        entry: tuple[frozenset[str], Mapping[str, tuple[tuple[int, str, bool], ...]]] = (frozenset(), {})
+    else:
+        b = _bindings_for_parsed_module(p, p.module_name, p.file_path)
+        b.collect_module(tm)
+        t_ids = {id(n) for n in b.import_nodes}
+        by_nm: dict[str, list[tuple[int, str, bool]]] = {}
+        for im in iter_ast_nodes(tm, ast.ImportFrom):
+            res = b._resolve_import_from_module(im)
+            if not res:
+                continue
+            is_top = id(im) in t_ids
+            for a in im.names:
+                by_nm.setdefault(a.name, []).append((im.lineno, res, is_top))
+        entry = (frozenset(b.local_defs), {k: tuple(v) for k, v in by_nm.items()})
+    if len(_NON_DIRECT_MOD_CACHE) >= _NON_DIRECT_MOD_CACHE_LIMIT:
+        _NON_DIRECT_MOD_CACHE.clear()
+    _NON_DIRECT_MOD_CACHE[ck] = entry
+    return entry
 
 
 def _non_direct_import_refusal_reason(snapshot: CodemodSourceSnapshot, dropped_by_module: dict[str, frozenset[str]], defining_files_by_name: dict[str, str]) -> str:
     if not (all_dropped := frozenset().union(*dropped_by_module.values())): return ''
-    def _build_import_index():
-        parsed_by_mod = {}
-        local_defs: dict[str, frozenset[str]] = {}
-        imps_by_name = {}
+    def _build_meta():
+        parsed_by_mod = {p.module_name: p for p in snapshot.parsed_modules}
         cls_defs_by_name: dict[str, list[tuple[str, str]]] = {}
         for cf in snapshot.overlap_class_index.classes_by_symbol.values():
             cls_defs_by_name.setdefault(cf.simple_name, []).append((cf.file_path, cf.module_name))
-        for p in snapshot.parsed_modules:
-            parsed_by_mod[p.module_name] = p
-            if (tm := as_ast(p.module, ast.Module)) is None: continue
-            b = _bindings_for_parsed_module(p, p.module_name, p.file_path); b.collect_module(tm)
-            t_ids = {id(n) for n in b.import_nodes}
-            local_defs[p.module_name] = frozenset(b.local_defs)
-            for im in iter_ast_nodes(tm, ast.ImportFrom):
-                res = b._resolve_import_from_module(im)
-                if not res: continue
-                is_top = id(im) in t_ids
-                for a in im.names:
-                    imps_by_name.setdefault(a.name, []).append((p, im, res, is_top))
-        return (parsed_by_mod, local_defs, imps_by_name, cls_defs_by_name)
-    parsed_by_mod, local_defs, imps_by_name, cls_defs_by_name = snapshot.retained_operation_derivation(('collapse_mixin_non_direct_import_index',), _build_import_index)
+        return (parsed_by_mod, cls_defs_by_name)
+    parsed_by_mod, cls_defs_by_name = snapshot.retained_operation_derivation(('collapse_mixin_non_direct_meta',), _build_meta)
+    by_tok = _snapshot_modules_by_token(snapshot)
     def _mod_match(r: str, t: str) -> bool: return r == t or r.endswith(f'.{t}') or t.endswith(f'.{r}')
     src_mod_by_name = {n: m for m, ns in dropped_by_module.items() for n in ns}
     distinct_defs: dict[str, set[str]] = {n: {m for fp, m in cls_defs_by_name.get(n, ()) if fp != defining_files_by_name.get(n, '')} for n in all_dropped}
-    relevant = [(nm, imps_by_name.get(nm, ())) for nm in all_dropped if nm in imps_by_name]
+    relevant: list[tuple[str, list[tuple[ParsedModule, int, str, bool]]]] = []
+    for nm in all_dropped:
+        entries: list[tuple[ParsedModule, int, str, bool]] = []
+        for p in by_tok.get(nm, ()):
+            if 'import' not in p.source:
+                continue
+            _, by_nm = _module_non_direct_imports(p)
+            if (hits := by_nm.get(nm)):
+                for ln, res, is_top in hits:
+                    entries.append((p, ln, res, is_top))
+        if entries:
+            relevant.append((nm, entries))
     if not relevant: return ''
     reexport_mods = {n: {m} for n, m in src_mod_by_name.items()}
     changed = True
@@ -482,7 +625,7 @@ def _non_direct_import_refusal_reason(snapshot: CodemodSourceSnapshot, dropped_b
         changed = False
         for nm, entries in relevant:
             srcs = reexport_mods[nm]
-            for p, _im, res, _is_top in entries:
+            for p, _ln, res, _is_top in entries:
                 if p.module_name not in srcs and any(_mod_match(res, s) for s in srcs):
                     srcs.add(p.module_name); changed = True
     for nm, entries in relevant:
@@ -490,17 +633,18 @@ def _non_direct_import_refusal_reason(snapshot: CodemodSourceSnapshot, dropped_b
         ddefs = distinct_defs[nm]
         rmods = reexport_mods[nm]
         def_fp = defining_files_by_name.get(nm, '')
-        for p, im, res, is_top in entries:
+        for p, ln, res, is_top in entries:
             rp = parsed_by_mod.get(res)
-            if (is_top and (res == sm or res.endswith(f'.{sm}'))) or any(_mod_match(res, dm) for dm in ddefs) or (rp is not None and rp.file_path != def_fp and nm in local_defs.get(res, frozenset())):
+            rp_local = _module_non_direct_imports(rp)[0] if (rp is not None and rp.file_path != def_fp) else frozenset()
+            if (is_top and (res == sm or res.endswith(f'.{sm}'))) or any(_mod_match(res, dm) for dm in ddefs) or (rp is not None and rp.file_path != def_fp and nm in rp_local):
                 continue
             if any(_mod_match(res, s) for s in rmods):
-                return f'`{p.file_path}:{im.lineno}` locally imports `{nm}` from `{res}`; promote or migrate local imports before deleting `{nm}`.' if not is_top else f'`{p.file_path}:{im.lineno}` imports `{nm}` via re-export / prefixed module `{res}` (owner: `{sm}`); deleting `{nm}` would leave `{p.file_path}` broken.'
+                return f'`{p.file_path}:{ln}` locally imports `{nm}` from `{res}`; promote or migrate local imports before deleting `{nm}`.' if not is_top else f'`{p.file_path}:{ln}` imports `{nm}` via re-export / prefixed module `{res}` (owner: `{sm}`); deleting `{nm}` would leave `{p.file_path}` broken.'
             if rp is None:
                 spkg, rpkg = (sm.split('.', 1)[0] if '.' in sm else ''), (res.split('.', 1)[0] if '.' in res else '')
                 sleaf = sm.rsplit('.', 1)[-1]
                 if (spkg and rpkg and spkg == rpkg) or (sleaf and sleaf != '__init__' and sleaf == res.rsplit('.', 1)[-1]):
-                    return f'`{p.file_path}:{im.lineno}` imports `{nm}` from cross-repo / aliased module `{res}` (owner: `{sm}`); deleting `{nm}` would break `{p.file_path}`.'
+                    return f'`{p.file_path}:{ln}` imports `{nm}` from cross-repo / aliased module `{res}` (owner: `{sm}`); deleting `{nm}` would break `{p.file_path}`.'
     return ''
 
 
@@ -1344,8 +1488,12 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if((r := _string_import_refusal_reason(snapshot, mixin_parsed.module_name, mixin_simple)), r, NeededInput.PROOF)
         NeedsInput.fail_if((r := _non_direct_import_refusal_reason(snapshot, {mixin_parsed.module_name: frozenset({mixin_simple})}, {mixin_simple: mixin.file_path})), r, NeededInput.PROOF)
         short_mod = mixin_parsed.module_name.rsplit('.', 1)[-1]
-        for p in snapshot.parsed_modules:
-            if p.module_name != mixin_parsed.module_name and short_mod in p.source and mixin_simple in p.source:
+        mention_idx = snapshot.retained_operation_derivation(
+            ('collapse_mixin_token_index',),
+            lambda: tuple((p, p.source) for p in snapshot.parsed_modules),
+        )
+        for p, p_src in mention_idx:
+            if p.module_name != mixin_parsed.module_name and short_mod in p_src and mixin_simple in p_src:
                 try: _SourceModuleObjectReads.of(p, PythonModulePathIdentity.from_retained_name(Path(p.file_path), p.module_name), source_module_name=mixin_parsed.module_name, moved_names=frozenset({mixin_simple}), file_path=p.file_path, selector_context=snapshot)
                 except ValueError as exc: raise NeedsInput(f'module `{mixin_parsed.module_name}` escapes as a module object ({exc}); collapsing `{mixin_simple}` could break runtime MRO or member enumeration.', NeededInput.PROOF) from exc
         index, verdicts = snapshot.overlap_class_index, snapshot.class_overlap_verdicts
@@ -1483,8 +1631,8 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         owner_name, pb_root, owner_end = owner.facts.simple_name, promoted_base.split('.', 1)[0], owner.node.end_lineno or owner.node.lineno
         ext_edits: list[NominalSourceEdit] = []
         owner_updated_lines: dict[int, str] = {}
-        for parsed in snapshot.parsed_modules:
-            if mixin_simple not in parsed.source: continue
+        for parsed, parsed_src in mention_idx:
+            if mixin_simple not in parsed_src: continue
             fp, syntax = parsed.file_path, parsed.syntax_index
             tree = syntax.module
             excl, owner_nid, in_def = set(), 0, fp in (mixin.file_path, owner.file_path)
@@ -1493,7 +1641,11 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 if fp == owner.file_path:
                     co = syntax.classes_by_line[owner.node.lineno]
                     excl.update(id(b) for b in co.bases); owner_nid = id(co)
-            bindings = _bindings_for_parsed_module(parsed, parsed.module_name, fp); bindings.collect_module(tree)
+            def _collect_bindings(p=parsed, t=tree, f=fp):
+                b = _bindings_for_parsed_module(p, p.module_name, f)
+                b.collect_module(t)
+                return b
+            bindings = snapshot.retained_operation_derivation(('factory_module_bindings', fp), _collect_bindings)
             is_owner_file = fp == owner.file_path
             col = _mk_collector(excluded_ids=frozenset(excl), can_use_promoted_base=bool(promoted_base) and (in_def or pb_root in bindings.all_bound), in_owner_file=is_owner_file, owner_lineno=owner.node.lineno, has_future_annotations=_module_has_future_annotations(tree), owner_end_lineno=owner_end if is_owner_file else 0, owner_node_id=owner_nid)
             col.visit(tree)

@@ -714,7 +714,9 @@ def InheritedParameterRoot(class_symbol: str, method_name: str, param_index: int
 def _owninstanceroot_declared(self, typing): return DeclaredInstance((self._state[0],))
 def OwnInstanceRoot(class_symbol: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol,), _fn_declared=_owninstanceroot_declared)
 
-def OwnClassRoot(class_symbol: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol,), _fn_declared=lambda self, typing: DeclaredClassObject((self._state[0],)), _fn_call_of=lambda self, path, builder, arguments, pending: self._base_call_of(path, builder, arguments, pending) if path.steps else ReceiverPath(OwnInstanceRoot(self._state[0])))
+def _ownclassroot_declared(self, typing): return DeclaredClassObject((self._state[0],))
+def _ownclassroot_call_of(self, path, builder, arguments, pending): return self._base_call_of(path, builder, arguments, pending) if path.steps else ReceiverPath(OwnInstanceRoot(self._state[0]))
+def OwnClassRoot(class_symbol: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol,), _fn_declared=_ownclassroot_declared, _fn_call_of=_ownclassroot_call_of)
 @dataclass(frozen=True)
 class ReferenceRoot(ReceiverRoot):
     module_name: str

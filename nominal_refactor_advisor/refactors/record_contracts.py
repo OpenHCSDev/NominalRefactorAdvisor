@@ -2,6 +2,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.declared_receivers import ReceiverPath
 import ast
 import builtins
+import re
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -9,7 +10,7 @@ from dataclasses import asdict, astuple, dataclass, fields
 from inspect import signature
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_identity_observations import NameBindings
 from nominal_refactor_advisor.class_index import module_import_aliases, native_identity
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping, ReceiverPathBuilder
@@ -83,9 +84,29 @@ def _recorddecoratorobservation_require_boundary_preserved(self, typing: Declare
     NeedsInput.fail_if(self._state[4], f'Dataclass options {self._state[4]} need their actual declared values before tagging.', NeededInput.PROOF)
 def RecordDecoratorObservation(file_path, line, values, class_symbol: str, callee: RecordCallable, positional_count: int, changed_options: tuple[str, ...], unprojected_options: tuple[str, ...]) -> RecordContractObservation: return RecordContractObservation(file_path=file_path, line=line, values=values, _state=(class_symbol, callee, positional_count, changed_options, unprojected_options), _fn_carried_symbols=lambda self, typing: frozenset({self._state[0]}), _fn_require_boundary_preserved=_recorddecoratorobservation_require_boundary_preserved)
 
+_SCHEMA_SOURCE_RE = re.compile(
+    r'\b(?:asdict|astuple|fields|vars|type|dumps)\s*\('
+    r'|\b(?:asdict|astuple|fields|vars)\s+as\b'
+    r'|\b(?:FieldCodec|TypedTable|LockedStore)\b'
+    r'|\b__(?:dict|class|dataclass_fields|dataclass_params|match_args|slots)__\b'
+)
+_IDENT_TOKEN_RE = re.compile(r'[A-Za-z_]\w*')
+_FAST_SCHEMA_OBSERVATIONS_CACHE: dict[tuple[str, str], tuple[RecordContractObservation, ...]] = {}
+_FAST_DECL_OBSERVATIONS_CACHE: dict[tuple[str, str], tuple[RecordContractObservation, ...]] = {}
+_FAST_MODULE_OBSERVATIONS_LIMIT = 4096
+
+
 class RecordSyntaxCollector(ReceiverPathBuilder):
     uncertain_globals: frozenset[str]
-    def __init__(self, parsed: ParsedModule) -> None:
+    def __init__(
+        self,
+        parsed: ParsedModule,
+        *,
+        include_formatting: bool = True,
+        known_class_names: frozenset[str] | None = None,
+        schema_only: bool = False,
+        decorators_only: bool = False,
+    ) -> None:
         aliases = module_import_aliases(parsed)
         NeedsInput.fail_if((parents := parsed.syntax_index.parent_index).root is not (module := parsed.module), 'Record observations need one coherent module parse.', NeededInput.PROOF)
         non_imports, imports = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(module.body)
@@ -94,6 +115,11 @@ class RecordSyntaxCollector(ReceiverPathBuilder):
         super().__init__(parsed.module_name, module, aliases, parents)
         self.uncertain_globals = uncertain
         self.file_path = parsed.file_path
+        self.include_formatting = include_formatting
+        self.known_class_names = known_class_names
+        self.schema_only = schema_only
+        self.decorators_only = decorators_only
+        self._alias_names = frozenset(aliases)
         self._schema_aliases = frozenset(
             alias_name for alias_name, target in aliases.items()
             if target.rsplit('.', 1)[-1] in _SCHEMA_CALL_TAIL_NAMES or target.split('.', 1)[0] in ('json', 'pickle') or target.rsplit('.', 1)[-1] in _WIRE_CODEC_NAMES
@@ -110,15 +136,25 @@ class RecordSyntaxCollector(ReceiverPathBuilder):
                 root = root.value
             return isinstance(root, ast.Name) and (root.id in _WIRE_CODEC_NAMES or root.id in self._schema_aliases)
         return True
+    def _maybe_class_constructor_call(self, func: ast.expr) -> bool:
+        if self.known_class_names is None:
+            return True
+        if isinstance(func, ast.Name):
+            return func.id in self.known_class_names or func.id in self._alias_names
+        if isinstance(func, ast.Attribute):
+            return func.attr in self.known_class_names
+        return False
     def collect_all(self) -> list[RecordContractObservation]:
-        type_name_call_ids = {
-            id(sub.value)
-            for sub in ast.walk(self.module)
-            if isinstance(sub, ast.Attribute) and sub.attr == '__name__' and isinstance(sub.value, ast.Call)
-        }
+        type_name_call_ids: set[int] = set()
+        if not self.decorators_only:
+            type_name_call_ids = {
+                id(sub.value)
+                for sub in ast.walk(self.module)
+                if isinstance(sub, ast.Attribute) and sub.attr == '__name__' and isinstance(sub.value, ast.Call)
+            }
         for node in ast.walk(self.module):
             match node:
-                case ast.ClassDef():
+                case ast.ClassDef() if not self.schema_only:
                     for decorator in node.decorator_list:
                         reference = ExpressionReference.decoded(decorator)
                         changed: list[str] = []
@@ -132,14 +168,24 @@ class RecordSyntaxCollector(ReceiverPathBuilder):
                             if val is not True and val is not False: unprojected.append(kw.source())
                             elif kw.names[0] not in ('frozen', 'kw_only', 'slots') and val != _DATACLASS_DEFAULTS[kw.names[0]]: changed.append(kw.source())
                         self.observations.append(RecordDecoratorObservation(self.file_path, decorator.lineno, (), f'{self.module_name}.{self.class_qualnames[id(node)]}', self.observed_callable(reference.callee.referenced), len(reference.arguments), tuple(changed), tuple(unprojected)))
-                case ast.Call():
+                case ast.Call() if not self.decorators_only:
                     if isinstance(node.func, ast.Name) and node.func.id in _SKIP_NON_SCHEMA_BUILTINS and node.func.id not in self.uncertain_globals:
                         continue
                     need_args = self._maybe_schema_or_wire_call(node.func)
+                    if self.schema_only and not need_args:
+                        continue
+                    if not need_args:
+                        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == 'self':
+                            continue
+                        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call) and isinstance(node.func.value.func, ast.Name) and node.func.value.func.id == 'super':
+                            continue
+                        if not self._maybe_class_constructor_call(node.func):
+                            continue
                     arg_paths = tuple(self.path_of(a) for a in (*node.args, *(kw.value for kw in node.keywords))) if need_args else ()
                     self.observations.append(RecordCallObservation(self.file_path, node.lineno, arg_paths, self.observed_callable(node.func), is_type_name_only=(id(node) in type_name_call_ids)))
-                case ast.FormattedValue(): self.observe_escape(node, node.value, 'a formatted string')
-                case ast.Attribute() if node.attr in _SCHEMA_ATTRIBUTES:
+                case ast.FormattedValue() if self.include_formatting and not self.schema_only and not self.decorators_only:
+                    self.observe_escape(node, node.value, 'a formatted string')
+                case ast.Attribute() if not self.decorators_only and node.attr in _SCHEMA_ATTRIBUTES:
                     self.observations.append(RecordLayoutObservation(self.file_path, node.lineno, (self.path_of(node.value),), node.attr))
         return self.observations
     def observe_escape(self, node: ast.stmt | ast.expr, value: ast.expr, boundary: str) -> None: self.observations.append(RecordEscapeObservation(self.file_path, node.lineno, (self.path_of(value),), boundary))
@@ -158,12 +204,45 @@ class RecordContractIndex:
     typing: DeclaredReceiverTyping
     by_class: Mapping[str, tuple[RecordContractObservation, ...]]
     constructors_by_class: Mapping[str, tuple[RecordContractObservation, ...]]
+    _lazy_modules: tuple[ParsedModule, ...] = ()
+    _lazy_modules_by_path: Mapping[str, ParsedModule] = ()  # type: ignore[assignment]
+    _lazy_schema_modules_by_token: Mapping[str, tuple[ParsedModule, ...]] = ()  # type: ignore[assignment]
+    _lazy_schema_wildcard_modules: tuple[ParsedModule, ...] = ()
+    _lazy_schema_scanned: set[str] = None  # type: ignore[assignment]
+    _lazy_decl_scanned: set[str] = None  # type: ignore[assignment]
+    _lazy_ctor_cache: dict[str, tuple[RecordContractObservation, ...]] = None  # type: ignore[assignment]
+    _lazy_by_class_mut: dict[str, list[RecordContractObservation]] = None  # type: ignore[assignment]
     @classmethod
-    @ScanCache.cached
-    def from_modules(cls, modules: ParsedModuleSet) -> RecordContractIndex:
-        typing = DeclaredReceiverTyping.from_modules(modules).scanned_instance_typing(allowed_stub_roots=frozenset({'builtins'}))
+    def from_modules(cls, modules: ParsedModuleSet, *, declared_typing: DeclaredReceiverTyping | None = None, include_formatting: bool = True) -> RecordContractIndex:
+        base_typing = declared_typing if declared_typing is not None else DeclaredReceiverTyping.from_modules(modules)
+        typing = base_typing.scanned_instance_typing(allowed_stub_roots=frozenset({'builtins'}))
         by_class: dict[str, list[RecordContractObservation]] = defaultdict(list)
         constructors: dict[str, list[RecordContractObservation]] = defaultdict(list)
+        if not include_formatting:
+            mod_tuple = tuple(modules)
+            by_tok: dict[str, list[ParsedModule]] = defaultdict(list)
+            wildcard_mods: list[ParsedModule] = []
+            for m in mod_tuple:
+                if _SCHEMA_SOURCE_RE.search(m.source) is None:
+                    continue
+                if 'import *' in m.source:
+                    wildcard_mods.append(m)
+                for tok in set(_IDENT_TOKEN_RE.findall(m.source)):
+                    by_tok[tok].append(m)
+            return cls(
+                typing,
+                by_class,  # type: ignore[arg-type]
+                {},
+                _lazy_modules=mod_tuple,
+                _lazy_modules_by_path={m.file_path: m for m in mod_tuple},
+                _lazy_schema_modules_by_token={k: tuple(v) for k, v in by_tok.items()},
+                _lazy_schema_wildcard_modules=tuple(wildcard_mods),
+                _lazy_schema_scanned=set(),
+                _lazy_decl_scanned=set(),
+                _lazy_ctor_cache={},
+                _lazy_by_class_mut=by_class,
+            )
+        CollectedFamilyCacheContext.preload_family_batches(modules.modules, RecordContractObservationFamily)
         for module in modules:
             for observation in collect_family_items(module, RecordContractObservationFamily):
                 if isinstance(observation, RecordCallObservation):
@@ -171,11 +250,80 @@ class RecordContractIndex:
                     if not observation.is_schema_or_wire_call(typing): continue
                 for symbol in observation.carried_symbols(typing): by_class[symbol].append(observation)
         return cls(typing, {symbol: tuple(items) for symbol, items in by_class.items()}, {symbol: tuple(items) for symbol, items in constructors.items()})
+    def _ensure_decl_scanned(self, symbol: str) -> None:
+        if self._lazy_decl_scanned is None:
+            return
+        cls_rec = self.typing.class_index.classes_by_symbol.get(symbol)
+        if cls_rec is None:
+            return
+        fp = cls_rec.file_path
+        if fp in self._lazy_decl_scanned:
+            return
+        self._lazy_decl_scanned.add(fp)
+        module = self._lazy_modules_by_path.get(fp)
+        if module is None:
+            return
+        ck = (module.file_path, module.source_signature)
+        obs_tuple = _FAST_DECL_OBSERVATIONS_CACHE.get(ck)
+        if obs_tuple is None:
+            obs_tuple = tuple(RecordSyntaxCollector(module, include_formatting=False, decorators_only=True).collect_all())
+            if len(_FAST_DECL_OBSERVATIONS_CACHE) >= _FAST_MODULE_OBSERVATIONS_LIMIT:
+                _FAST_DECL_OBSERVATIONS_CACHE.clear()
+            _FAST_DECL_OBSERVATIONS_CACHE[ck] = obs_tuple
+        for obs in obs_tuple:
+            for sym in obs.carried_symbols(self.typing):
+                self._lazy_by_class_mut[sym].append(obs)
+    def constructors_for_class(self, symbol: str) -> tuple[RecordContractObservation, ...]:
+        if self._lazy_ctor_cache is None:
+            return self.constructors_by_class.get(symbol, ())
+        if (cached := self._lazy_ctor_cache.get(symbol)) is not None:
+            return cached
+        simple = symbol.rsplit('.', 1)[-1]
+        needle = f'{simple}('
+        found: list[RecordContractObservation] = []
+        for module in self._lazy_modules:
+            if needle not in module.source:
+                continue
+            for obs in RecordSyntaxCollector(module, include_formatting=False, known_class_names=frozenset({simple})).collect_all():
+                if isinstance(obs, RecordCallObservation) and symbol in obs.constructor_symbols(self.typing):
+                    found.append(obs)
+        res = tuple(found)
+        self._lazy_ctor_cache[symbol] = res
+        return res
     def require_base_constructor_preserved(self, symbol: str) -> None:
-        for site in self.constructors_by_class.get(symbol, ()):
+        for site in self.constructors_for_class(symbol):
             raise NeedsInput(f'`{site.file_path}:{site.line}` calls the existing base constructor; a required tag changes that public signature. Keep the base or supply the complete constructor mapping proof.', NeededInput.PROOF)
+    def _ensure_schema_scanned(self, symbol: str) -> None:
+        if self._lazy_schema_scanned is None:
+            return
+        simple = symbol.rsplit('.', 1)[-1]
+        cls_rec = self.typing.class_index.classes_by_symbol.get(symbol)
+        cand_mods: list[ParsedModule] = []
+        if cls_rec is not None and (owner_m := self._lazy_modules_by_path.get(cls_rec.file_path)) is not None and _SCHEMA_SOURCE_RE.search(owner_m.source) is not None:
+            cand_mods.append(owner_m)
+        cand_mods.extend(self._lazy_schema_modules_by_token.get(simple, ()))
+        cand_mods.extend(self._lazy_schema_wildcard_modules)
+        for module in cand_mods:
+            fp = module.file_path
+            if fp in self._lazy_schema_scanned:
+                continue
+            self._lazy_schema_scanned.add(fp)
+            ck = (fp, module.source_signature)
+            obs_tuple = _FAST_SCHEMA_OBSERVATIONS_CACHE.get(ck)
+            if obs_tuple is None:
+                obs_tuple = tuple(RecordSyntaxCollector(module, include_formatting=False, schema_only=True).collect_all())
+                if len(_FAST_SCHEMA_OBSERVATIONS_CACHE) >= _FAST_MODULE_OBSERVATIONS_LIMIT:
+                    _FAST_SCHEMA_OBSERVATIONS_CACHE.clear()
+                _FAST_SCHEMA_OBSERVATIONS_CACHE[ck] = obs_tuple
+            for observation in obs_tuple:
+                if isinstance(observation, RecordCallObservation) and not observation.is_schema_or_wire_call(self.typing):
+                    continue
+                for sym in observation.carried_symbols(self.typing):
+                    self._lazy_by_class_mut[sym].append(observation)
     def require_consumers_preserved(self, changed_symbols: frozenset[str], *, ignore_formatting: bool = False) -> None:
         for symbol in sorted(changed_symbols):
+            self._ensure_decl_scanned(symbol)
+            self._ensure_schema_scanned(symbol)
             for observation in self.by_class.get(symbol, ()):
                 if ignore_formatting:
                     if isinstance(observation, RecordContractObservation) and observation._state == ('a formatted string',):

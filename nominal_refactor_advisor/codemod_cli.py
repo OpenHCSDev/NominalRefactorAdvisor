@@ -145,7 +145,7 @@ def _release_superseded_snapshot_caches(previous: CodemodSourceSnapshot, current
         if id(mod) not in live_ids: mod.release_transient_ast_caches()
     previous.release_transient_caches(release_derived_indexes=True, keep_signatures=previous is anchor_snapshot)
     if had_heavy_flow or reclaim_heap:
-        current.release_transient_caches(release_module_caches=True)
+        current.release_transient_caches(release_module_caches=False)
         gc.collect()
         release_process_heap_pages()
 
