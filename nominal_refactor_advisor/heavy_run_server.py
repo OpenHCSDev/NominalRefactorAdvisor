@@ -701,6 +701,20 @@ class HeavyRunServer(ExecutionServer):
                 self._resolve_or_fail_exited_job(job.job_id, OtherNraCode(f'its {backend.name} (PID {pid}) {_WorkerBackend.format_exit_status(backend.proc)}'))
                 return False
         return True
+    def _dispatch_run_job(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> bool:
+        with self._cancel_lock:
+            if (waiting := self._waiting.get(job.job_id)) is None or waiting.done(): return True
+            if job.job_id in self._cancelled:
+                self._waiting.pop(job.job_id, None)
+                waiting.set_result(HeavyAnswer.failed(self._cancel_reasons.pop(job.job_id, '') or 'cancelled'))
+                return True
+        target: _WorkerTarget = job.admission_lane.select_backend(self)
+        with self._sending:
+            if self._stopping:
+                self._fail_waiting(job.job_id, OtherNraCode('heavy-run server is stopping'))
+                return False
+            target.dispatch(job)
+        return True
     def _dispatch_drain_resident(self) -> bool:
         with self._sending:
             if self._stopping: return False
