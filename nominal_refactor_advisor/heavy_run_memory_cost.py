@@ -10,7 +10,7 @@ from nominal_refactor_advisor.worker_plan import WorkerMemoryCost
 class WorkloadMemoryCost(WorkerMemoryCost):
     _DOWNWARD_DECAY_NUMERATOR: ClassVar[int] = 1
     _DOWNWARD_DECAY_DENOMINATOR: ClassVar[int] = 2
-    repository_cost: WorkloadMemoryCost
+    repository_cost: WorkloadMemoryCost | None = None
     cold_cap_kib: int = HeavyAuditLane.cold_fallback_cap_kib
     shares_repo_peak: bool = True
     @classmethod
@@ -19,8 +19,8 @@ class WorkloadMemoryCost(WorkerMemoryCost):
     def forecast_kib(self, parent_resident_kib: int) -> int:
         if (measured := self.measured_kib()) > 0: return max(parent_resident_kib * 6 // 5, measured)
         cold_floor = max(parent_resident_kib * 6 // 5, self.cold_cap_kib)
-        return cold_floor if not self.shares_repo_peak else cold_floor if (repo_measured := self.repository_cost.measured_kib()) <= 0 else max(parent_resident_kib * 6 // 5, repo_measured, cold_floor)
-    def _propagated_costs(self) -> tuple[WorkloadMemoryCost, ...]: return (self.repository_cost,) if self.shares_repo_peak else ()
+        return cold_floor if not self.shares_repo_peak or self.repository_cost is None else cold_floor if (repo_measured := self.repository_cost.measured_kib()) <= 0 else max(parent_resident_kib * 6 // 5, repo_measured, cold_floor)
+    def _propagated_costs(self) -> tuple[WorkloadMemoryCost, ...]: return (self.repository_cost,) if self.shares_repo_peak and self.repository_cost is not None else ()
     _RECORD_DIRECTORY = 'heavy-job-peak'
     def measured_kib(self) -> int: return max(self._session_peaks.get(self.record, 0), self._remembered_kib())
     def _store_peak(self, recorded: int) -> None:
