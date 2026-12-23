@@ -306,6 +306,10 @@ class RepoCompressionDefaults:
     fail_on_new: bool = False
     fail_on_partial_sweep: bool = False
     allow_partial_sweep: bool = False
+    @property
+    def optional_min_net_reduction(self) -> int | None: return self.min_net_reduction if self.min_net_reduction > 0 else None
+    @property
+    def optional_min_gone(self) -> int | None: return self.min_gone if self.min_gone > 0 else None
 
 def _parse_nonneg_int_setting(raw: object) -> int: return 0 if raw in (True, False) or raw is None else max(int(str(raw)), 0)
 

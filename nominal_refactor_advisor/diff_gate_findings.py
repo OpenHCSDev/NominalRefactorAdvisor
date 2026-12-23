@@ -25,6 +25,11 @@ class DiffGateFinding(ABC):
     _fn_relation: object = None
     _fn_summary: object = None
     _fn_evidence: object = None
+    def __post_init__(self) -> None:
+        cls = type(self)
+        for attr in ('pattern_id', 'detector_id', 'title', 'why', 'capability_gap', 'capability_tags', 'observation_tags'):
+            if getattr(self, attr) is None and (cls_val := getattr(cls, attr, None)) is not None:
+                object.__setattr__(self, attr, cls_val)
     @property
     def summary(self): return self._fn_summary(self)
     @property

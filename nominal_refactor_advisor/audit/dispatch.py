@@ -102,14 +102,15 @@ class DispatchMeasure(PerFileOccurrenceMeasure, NodeCount):
 class StringDispatch(DispatchMeasure):
     @classmethod
     def collector(cls): return LiteralDispatchCases()
+class TypeSwitch(DispatchMeasure):
+    @classmethod
+    def collector(cls): return TypeDispatchCases()
 class DispatchArms(DispatchMeasure):
     weight = 1
     @classmethod
     def occurrences(cls, node): return sum((len(group) for group in cls.groups(node)))
 class StringDispatchArms(DispatchArms, StringDispatch): pass
-class TypeSwitchArms(DispatchArms, DispatchMeasure):
-    @classmethod
-    def collector(cls): return TypeDispatchCases()
+class TypeSwitchArms(DispatchArms, TypeSwitch): pass
 
 class BuiltinHandlerTypeSwitch(PerFileModuleMeasure):
     builtin_types = (dict, list, str, int, float, bool, tuple)

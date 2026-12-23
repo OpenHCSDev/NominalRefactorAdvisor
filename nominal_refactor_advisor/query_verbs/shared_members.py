@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import ClassVar, cast
 from weakref import ReferenceType, finalize, ref
 from metaclass_registry import AutoRegisterMeta
-from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, ExtractMixinArguments
+from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, ComposeBasesArguments, ExtractMixinArguments
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
 from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, PlanEmittingQueryMixin, SubtreeScopedQueryVerb
+from nominal_refactor_advisor.refactors.compose_bases import collect_direct_base_introspection_sites
 _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
 _TYPED_DICT_BASE_NAMES = frozenset({'TypedDict'})
 _NAMED_TUPLE_BASE_NAMES = frozenset({'NamedTuple'})
@@ -177,6 +178,66 @@ class MemberKind(SharedKind):
         yield from FieldKind.declarations(index, record)
         yield from MethodKind.declarations(index, record)
 _INTROSPECTED_BASES_CACHE: dict[int, frozenset[str]] = {}
+
+def _direct_base_introspected_fqns(index: RepositoryQueryIndex) -> frozenset[str]:
+    if (cached := _INTROSPECTED_BASES_CACHE.get((index_id := id(index)))) is not None: return cached
+    probed: set[str] = set()
+    cls_probed_roots: set[str] = set()
+    for module_name, mod_rec in index.modules_by_name.items():
+        if '__bases__' not in (text := (snap := index.module_source_snapshot(module_name)).source_text.text) and '__subclasses__' not in text: continue
+        tree = index.module_source_tree(snap)
+        bindings = dict(mod_rec.top_import_bindings)
+        def _resolve_parts(parts: tuple[str, ...], _module_name: str=module_name, _bindings: Mapping[str, str]=bindings) -> str | None:
+            __module_name, import_bindings = (_module_name, _bindings)
+            if len(parts) == 1:
+                ident = parts[0]
+                return local_fqn if (local_fqn := f'{__module_name}.{ident}') in index.classes_by_fqn else index._resolve_class_fqn(imported) or imported if (imported := import_bindings.get(ident)) is not None else index._resolve_class_fqn(ident)
+            return index._resolve_class_fqn((candidate := '.'.join((imported_root, *parts[1:])))) or candidate if (imported_root := import_bindings.get(parts[0])) is not None else index._resolve_class_fqn('.'.join(parts))
+        for site in collect_direct_base_introspection_sites(tree, module_name=module_name): site.record_query_targets(resolve_parts=_resolve_parts, probed=probed, cls_probed_roots=cls_probed_roots)
+    for root in cls_probed_roots:
+        probed.add(root)
+        probed.update((subclass.fqn for subclass in index.all_subclasses(root)))
+    result = frozenset(probed)
+    _INTROSPECTED_BASES_CACHE[index_id] = result
+    finalize(index, _INTROSPECTED_BASES_CACHE.pop, index_id, None)
+    return result
+
+class BaseKind(SharedKind):
+    label = 'base'
+    target_suffix = 'Composite'
+    default_min_classes = 3
+    _UNCOMPOSABLE_BASES: ClassVar[frozenset[str]] = frozenset({'typing.Generic', 'typing_extensions.Generic'})
+    @classmethod
+    def existing_pure_owner(cls, index: RepositoryQueryIndex, block: SharedBlock, import_cache: dict[str, frozenset[str]]) -> str | None: return None
+    @classmethod
+    def preferred_destination_modules(cls, index: RepositoryQueryIndex, declarations: tuple[Declaration, ...]) -> tuple[str, ...]:
+        mods: list[str] = []
+        seen: set[str] = set()
+        for decl in declarations:
+            if (rec := index.classes_by_fqn.get(decl.text)) is not None and rec.owner_module not in seen:
+                seen.add(rec.owner_module)
+                mods.append(rec.owner_module)
+        return tuple(mods)
+    @classmethod
+    def skips_covered_non_methods(cls, declarations: tuple[Declaration, ...], covered_names: frozenset[str]) -> bool: return False
+    @classmethod
+    def non_negative_tier(cls, estimated_net_loc: int) -> int: return 1
+    @classmethod
+    def admits_chain_block(cls, block: SharedBlock) -> bool: return len(block.classes) >= cls.default_min_classes
+    @classmethod
+    def format_block_header(cls, class_count: int, decl_count: int, copies: int, estimated_net_loc: int) -> str: return f'  {class_count} classes x {decl_count} bases: {copies} header copies (+1 class, ~{estimated_net_loc:+d} net LOC — base-bundle dedup only, 0 impl LOC deleted)'
+    @classmethod
+    def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str: return ComposeBasesArguments.example_command(bases=','.join((item.text for item in declarations)), sources=','.join(sources), root=root)
+    @classmethod
+    def chain_step_args(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], destination: str, *, partial: bool=False) -> list[str]:
+        step = [ComposeBasesArguments.verb_name, '--bases', ','.join((item.text for item in declarations)), '--from', ','.join(sources), '--to', destination]
+        if partial: step.append('--partial')
+        return step
+    @classmethod
+    def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]:
+        introspected = _direct_base_introspected_fqns(index)
+        for base in record.resolved_bases:
+            if not (base in cls._UNCOMPOSABLE_BASES or base in introspected): yield Declaration(base.rsplit('.', 1)[-1], base, loc=0)
 
 @dataclass(frozen=True)
 class SharedBlock(TextReportRow):

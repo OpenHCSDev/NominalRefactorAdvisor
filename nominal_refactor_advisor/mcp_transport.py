@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import json
 from dataclasses import dataclass
 from typing import IO, ClassVar
@@ -19,10 +19,64 @@ class _JsonValueAdapter(ForeignValueAdapter):
     def as_str_tuple(self, key: str) -> tuple[str, ...]: raise ValueError(f'Parameter {key!r} must be a string or list of strings')
     def as_mapping(self, label: str) -> Mapping[str, object]: raise ValueError(f'{label} must be an object')
     def as_optional_mapping(self, label: str) -> Mapping[str, object]: return self.as_mapping(label)
+    def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]: raise ValueError(f'Parameter {key!r} must be a list of objects')
     def as_rpc_id(self) -> JsonRpcId: raise ValueError("JSON-RPC 'id' must be string, integer, or null")
 @dataclass(frozen=True)
 class _UnsupportedJsonAdapter(_JsonValueAdapter):
     adapts = object
+@dataclass(frozen=True)
+class _RpcIdJsonAdapter(_JsonValueAdapter):
+    value: JsonRpcId
+    def as_rpc_id(self) -> JsonRpcId: return self.value
+@dataclass(frozen=True)
+class _NoneJsonAdapter(_RpcIdJsonAdapter):
+    value: None
+    adapts = type(None)
+    def as_optional_str(self, key: str, default: str='') -> str: return default
+    def as_optional_bool(self, key: str, default: bool=False) -> bool: return default
+    def as_optional_int(self, key: str) -> int | None: return None
+    def as_optional_float(self, key: str) -> float | None: return None
+    def as_str_tuple(self, key: str) -> tuple[str, ...]: return ()
+    def as_optional_mapping(self, label: str) -> Mapping[str, object]: return {}
+    def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]: return ()
+@dataclass(frozen=True)
+class _StrJsonAdapter(_RpcIdJsonAdapter):
+    value: str
+    adapts = str
+    def as_optional_str(self, key: str, default: str='') -> str: return self.value
+    def as_str_tuple(self, key: str) -> tuple[str, ...]: return (stripped,) if (stripped := self.value.strip()) else ()
+@dataclass(frozen=True)
+class _BoolJsonAdapter(_JsonValueAdapter):
+    value: bool
+    adapts = bool
+    def as_optional_bool(self, key: str, default: bool=False) -> bool: return self.value
+@dataclass(frozen=True)
+class _IntJsonAdapter(_RpcIdJsonAdapter):
+    value: int
+    adapts = int
+    def as_optional_int(self, key: str) -> int | None: return self.value
+    def as_optional_float(self, key: str) -> float | None: return float(self.value)
+@dataclass(frozen=True)
+class _FloatJsonAdapter(_JsonValueAdapter):
+    value: float
+    adapts = float
+    def as_optional_float(self, key: str) -> float | None: return self.value
+@dataclass(frozen=True)
+class _IterableJsonAdapter(_JsonValueAdapter):
+    value: Sequence[object]
+    def as_str_tuple(self, key: str) -> tuple[str, ...]: return tuple((text for item in self.value if (text := _JsonValueAdapter.decode(item).as_optional_str(f'{key}[]').strip())))
+    def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]: return tuple((_JsonValueAdapter.decode(item).as_mapping(f'{key}[{idx}]') for idx, item in enumerate(self.value)))
+@dataclass(frozen=True)
+class _ListJsonAdapter(_IterableJsonAdapter):
+    adapts = list
+@dataclass(frozen=True)
+class _TupleJsonAdapter(_IterableJsonAdapter):
+    adapts = tuple
+@dataclass(frozen=True)
+class _DictJsonAdapter(_JsonValueAdapter):
+    value: dict[str, object]
+    adapts = dict
+    def as_mapping(self, label: str) -> Mapping[str, object]: return self.value
 @dataclass(frozen=True)
 class _RpcRequest:
     id: JsonRpcId

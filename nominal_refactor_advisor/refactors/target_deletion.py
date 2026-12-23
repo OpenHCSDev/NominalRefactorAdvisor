@@ -90,7 +90,7 @@ class DeleteTargetOperation(TargetDeletionOperationABC):
     def deletion_guard_rules(self, context): return ()
 _SAFE_DECLARATION_DECORATORS = frozenset({'dataclass', 'final', 'runtime_checkable', 'total_ordering', 'unique', 'verify', 'lru_cache', 'cache', 'overload', 'deprecated', 'override'})
 _SAFE_CLASS_METACLASSES = frozenset({'ABCMeta', 'type'})
-_UNSAFE_REGISTRATION_METACLASSES = frozenset({'AutoRegisterMeta'})
+_UNSAFE_REGISTRATION_METACLASSES = frozenset({'AutoRegisterMeta', 'AutoRegistry', 'KeyedAutoRegistry', 'DeclaredFamily', 'FamilyMember', 'DeclaredChoice', 'TitledChoice', 'ForeignAdapter', 'ForeignValueAdapter'})
 
 def _simple_expr_tail_visitor(_root):
     (tail): str = ''
@@ -164,15 +164,31 @@ def _check_declaration_registration_effects(target_node: ast.AST, target_qualnam
     if unsafe_metaclasses: raise NeedsInput(f"`{target_qualname}` declares custom metaclass `{', '.join(dict.fromkeys(unsafe_metaclasses))}` which may have registration side effects", NeededInput.PROOF)
     if (target_indexed := (overlap_index := snapshot.overlap_class_index).classes_by_symbol.get(target_symbol)) is None: return
     visited: set[str] = set()
+    ancestor_simple_names: set[str] = set()
     frontier = list(target_indexed.resolved_base_symbols)
+    for raw_base in target_indexed.declared_base_names:
+        tail = raw_base.split('[', 1)[0].rsplit('.', maxsplit=1)[-1]
+        NeedsInput.fail_if(tail in _UNSAFE_REGISTRATION_METACLASSES, f'`{target_qualname}` inherits registration base `{raw_base}` which may register subclasses at class-creation time', NeededInput.PROOF)
+        if tail: ancestor_simple_names.add(tail)
     while frontier:
         if (base_sym := frontier.pop()) in visited: continue
         visited.add(base_sym)
-        NeedsInput.fail_if(base_sym.rsplit('.', maxsplit=1)[-1] in _UNSAFE_REGISTRATION_METACLASSES, f'`{target_qualname}` inherits registration base `{base_sym}` which may register subclasses at class-creation time', NeededInput.PROOF)
+        base_tail = base_sym.rsplit('.', maxsplit=1)[-1]
+        if base_tail: ancestor_simple_names.add(base_tail)
+        NeedsInput.fail_if(base_tail in _UNSAFE_REGISTRATION_METACLASSES, f'`{target_qualname}` inherits registration base `{base_sym}` which may register subclasses at class-creation time', NeededInput.PROOF)
         if (base_cls := overlap_index.classes_by_symbol.get(base_sym)) is None: continue
         NeedsInput.fail_if(base_cls.declares_autoregister_meta or base_cls.is_registration_authority, f'`{target_qualname}` inherits registration authority `{base_sym}` (potential class-creation registration side effect)', NeededInput.PROOF)
         NeedsInput.fail_if('__init_subclass__' in base_cls.method_names, f'`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` (potential class-creation registration side effect)', NeededInput.PROOF)
+        for raw_base in base_cls.declared_base_names:
+            tail = raw_base.split('[', 1)[0].rsplit('.', maxsplit=1)[-1]
+            NeedsInput.fail_if(tail in _UNSAFE_REGISTRATION_METACLASSES, f'`{target_qualname}` inherits registration base `{raw_base}` via `{base_sym}`', NeededInput.PROOF)
         frontier.extend(base_cls.resolved_base_symbols)
+    if ancestor_simple_names:
+        for mod in snapshot.parsed_modules:
+            if '__subclasses__' not in mod.source: continue
+            for anc_name in ancestor_simple_names:
+                if f'{anc_name}.__subclasses__' in mod.source:
+                    raise NeedsInput(f'`{target_qualname}` inherits `{anc_name}` which is enumerated via `__subclasses__()` in {mod.file_path}', NeededInput.PROOF)
 
 def _find_declaration_references(target_node: ast.AST, target_file: str, target_module: str, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
     refs: list[str] = []

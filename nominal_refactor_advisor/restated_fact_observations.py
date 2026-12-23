@@ -4,10 +4,12 @@ from nominal_refactor_advisor.probe_owner import ProbeOwner
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver
 import ast
+import builtins
 import configparser
 import dataclasses
 import os
 import re
+import sys
 import tomllib
 from abc import ABC, abstractmethod
 from metaclass_registry import AutoRegisterMeta
@@ -256,6 +258,31 @@ class AttributeProbeSyntax:
     def function(self): return None if (position := self.index.scopes[self.index.scope_ids[self.node_index]].executable_function_index) < 0 else self.index.depth_first_nodes[position]
     @property
     def scope(self): return self.function or self.module
+    @cached_property
+    def receiver_spelled(self) -> str: return ast.unparse(self.receiver)
+    def receiver_bindings(self) -> tuple[ast.expr, ...] | None: return _assigned_values(self.receiver, self.scope)
+    def receiver_iterated_from(self) -> tuple[ast.expr, ...]: return () if not isinstance(self.receiver, ast.Name) else tuple((generator.iter for ancestor in self.ancestors if isinstance(ancestor, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) for generator in ancestor.generators if isinstance(generator.target, ast.Name) and generator.target.id == self.receiver.id))
+    def receiver_is_argument_of(self, callees: frozenset[str]) -> bool: return any((isinstance(node, ast.Call) and node.args and (ast.unparse(node.args[0]) == self.receiver_spelled) and (ExpressionReference.decoded(node.func).terminal_name in callees) for node in ast.walk(self.scope)))
+
+def _assigned_values(receiver: ast.expr, scope: ast.AST) -> tuple[ast.expr, ...] | None:
+    if not isinstance(receiver, ast.Name): return None
+    name = receiver.id
+    values: list[ast.expr] = []
+    plain_targets: set[int] = set()
+    for node in ast.walk(scope):
+        match node:
+            case ast.Assign(targets=targets, value=value):
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id == name:
+                        values.append(value)
+                        plain_targets.add(id(target))
+            case ast.AnnAssign(target=ast.Name(id=bound) as target, value=value) if bound == name:
+                plain_targets.add(id(target))
+                if value is not None: values.append(value)
+            case ast.arg(arg=bound) if bound == name: return None
+    for node in ast.walk(scope):
+        if isinstance(node, ast.Name) and node.id == name and (not isinstance(node.ctx, ast.Load)) and (id(node) not in plain_targets): return None
+    return tuple(values)
 
 class AttributeProbeExemption(ABC):
     reason: ClassVar[str]
@@ -264,6 +291,126 @@ class AttributeProbeExemption(ABC):
     def exempts(cls, probe: AttributeProbeSyntax) -> bool: raise NotImplementedError
     @classmethod
     def first_for(cls, probe: AttributeProbeSyntax) -> str | None: return next((exemption.reason for exemption in EXEMPTIONS if exemption.exempts(probe)), None)
+
+class CallableMetadataProbe(AttributeProbeExemption):
+    reason = 'stdlib attribute of a callable'
+    RUNTIME_NAMES: ClassVar[frozenset[str]] = frozenset(('__qualname__', '__name__'))
+    PARTIAL_NAMES: ClassVar[frozenset[str]] = frozenset(('func', 'args', 'keywords'))
+    INSPECTIONS: ClassVar[frozenset[str]] = frozenset(('callable', 'iscoroutinefunction', 'isfunction', 'ismethod', 'isgeneratorfunction', 'isasyncgenfunction', 'signature'))
+    @classmethod
+    def exempts(cls, probe: AttributeProbeSyntax) -> bool: return True if probe.name in cls.RUNTIME_NAMES else probe.name in cls.PARTIAL_NAMES and probe.receiver_is_argument_of(cls.INSPECTIONS)
+
+class StdlibObjectProbe(AttributeProbeExemption):
+    reason = 'standard-library object'
+    BUILTIN_CONSTRUCTORS: ClassVar[frozenset[str]] = frozenset(('iter', 'open', 'memoryview'))
+    @classmethod
+    def exempts(cls, probe: AttributeProbeSyntax) -> bool: return False if not (bindings := probe.receiver_bindings()) else bool((values := [value for value in bindings if not cls.is_none(value)])) and all((cls.is_stdlib_call(value, probe) for value in values))
+    @staticmethod
+    def is_none(value: ast.expr) -> bool: return isinstance(value, ast.Constant) and value.value is None
+    @classmethod
+    def is_stdlib_call(cls, value: ast.expr, probe: AttributeProbeSyntax) -> bool:
+        if not isinstance(value, ast.Call): return False
+        if isinstance((callee := value.func), ast.Name): return callee.id in cls.BUILTIN_CONSTRUCTORS
+        while isinstance(callee, ast.Attribute):
+            callee = callee.value
+        return False if not isinstance(callee, ast.Name) or callee.id not in probe.imported_modules else probe.imported_modules[callee.id].partition('.')[0] in sys.stdlib_module_names
+
+class StdlibExceptionProbe(AttributeProbeExemption):
+    reason = 'standard-library exception'
+    @classmethod
+    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
+        match probe.receiver:
+            case ast.Name(id=receiver_name): pass
+            case _: return False
+        for ancestor in reversed(probe.ancestors):
+            match ancestor:
+                case ast.ExceptHandler(name=bound_name, type=exc_type) if bound_name == receiver_name: return cls.is_stdlib_exception_type(exc_type, probe)
+        return False
+    @classmethod
+    def is_stdlib_exception_type(cls, exc_type: ast.expr | None, probe: AttributeProbeSyntax) -> bool:
+        match exc_type:
+            case ast.Tuple(elts=elements): return bool(elements) and all((cls.is_stdlib_exception_type(element, probe) for element in elements))
+            case ast.Name(id=name):
+                return probe.imported_modules[name].partition('.')[0] in sys.stdlib_module_names if name in probe.imported_modules else (builtin_value := builtins.__dict__.get(name)).__class__ is type and builtin_value not in (BaseException, Exception) and (BaseException in builtin_value.__mro__)
+            case ast.Attribute():
+                root: ast.expr = exc_type
+                while isinstance(root, ast.Attribute):
+                    root = root.value
+                match root:
+                    case ast.Name(id=root_name) if root_name in probe.imported_modules: return probe.imported_modules[root_name].partition('.')[0] in sys.stdlib_module_names
+                return False
+            case _: return False
+
+class DunderProtocolProbe(AttributeProbeExemption):
+    reason = 'dunder protocol'
+    @classmethod
+    def exempts(cls, probe: AttributeProbeSyntax) -> bool: return is_dunder(probe.name)
+
+class ModuleObjectProbe(AttributeProbeExemption):
+    reason = 'module object'
+    LOADER = 'import_module'
+    @classmethod
+    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
+        bound = probe.receiver_bindings()
+        iterated = probe.receiver_iterated_from()
+        return bool((sources := ((*iterated, *(bound or ())) if iterated else bound))) and all((cls.loads_modules(source, probe.scope, frozenset()) for source in sources))
+    @classmethod
+    def loads_modules(cls, value: ast.expr, scope: ast.AST, seen: frozenset[str]) -> bool:
+        match value:
+            case ast.Call(func=callee): return ExpressionReference.decoded(callee).terminal_name == cls.LOADER
+            case ast.ListComp(elt=element) | ast.SetComp(elt=element) | ast.GeneratorExp(elt=element): return cls.loads_modules(element, scope, seen)
+            case ast.Name(id=name) if name not in seen: return bool((values := _assigned_values(value, scope))) and all((cls.loads_modules(bound, scope, seen | {name}) for bound in values))
+        return False
+
+class InitializationGuardProbe(AttributeProbeExemption):
+    reason = 'initialization or misuse guard'
+    REPRESENTATIONS: ClassVar[frozenset[str]] = frozenset(('__repr__', '__rich_repr__', '__str__'))
+    REPORTS: ClassVar[frozenset[str]] = frozenset(('warn', 'warning', 'error', 'exception', 'critical'))
+    @classmethod
+    def exempts(cls, probe: AttributeProbeSyntax) -> bool: return cls.in_own_representation(probe) or cls.tests_a_report(probe)
+    @classmethod
+    def in_own_representation(cls, probe: AttributeProbeSyntax) -> bool: return False if (function := probe.function) is None or function.name not in cls.REPRESENTATIONS else bool((arguments := [*function.args.posonlyargs, *function.args.args])) and isinstance(probe.receiver, ast.Name) and (probe.receiver.id == arguments[0].arg)
+    @classmethod
+    def tests_a_report(cls, probe: AttributeProbeSyntax) -> bool:
+        tested = probe.access.node
+        if (ancestors := probe.ancestors) and isinstance(ancestors[-1], ast.UnaryOp) and isinstance(ancestors[-1].op, ast.Not): tested, ancestors = (ancestors[-1], ancestors[:-1])
+        return bool(ancestors) and isinstance(ancestors[-1], ast.If) and (ancestors[-1].test is tested) and cls.only_reports(ancestors[-1].body)
+    @classmethod
+    def only_reports(cls, statements: list[ast.stmt]) -> bool: return bool(statements) and all((cls.reports(statement) for statement in statements))
+    @classmethod
+    def reports(cls, statement: ast.stmt) -> bool:
+        match statement:
+            case ast.Raise() | ast.Pass() | ast.Import() | ast.ImportFrom(): return True
+            case ast.Expr(value=ast.Call(func=callee)): return ExpressionReference.decoded(callee).terminal_name in cls.REPORTS
+            case ast.If(body=body, orelse=orelse): return cls.only_reports(body) and (not orelse or cls.only_reports(orelse))
+        return False
+
+class LambdaAssignmentProbe(AttributeProbeExemption):
+    reason = 'assignment inside a lambda'
+    @classmethod
+    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
+        ancestors = probe.ancestors
+        return probe.access.assigns and bool(ancestors) and isinstance(ancestors[-1], ast.Lambda) and (ancestors[-1].body is probe.access.node)
+
+class NominalFallbackProbe(AttributeProbeExemption):
+    reason = 'fallback of an isinstance decoder'
+    TEST = 'isinstance'
+    EXITS: ClassVar[tuple[type[ast.stmt], ...]] = (ast.Return, ast.Raise, ast.Continue, ast.Break)
+    @classmethod
+    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
+        chain = (*probe.ancestors, probe.access.node)
+        return any((cls.reached_when_refused(parent, child, probe) for parent, child in zip(chain, chain[1:])))
+    @classmethod
+    def tests_receiver(cls, expression: ast.AST, probe: AttributeProbeSyntax) -> bool: return isinstance(expression, ast.Call) and ExpressionReference.decoded(expression.func).terminal_name == cls.TEST and bool(expression.args) and (ast.unparse(expression.args[0]) == probe.receiver_spelled)
+    @classmethod
+    def reached_when_refused(cls, parent: ast.AST, child: ast.AST, probe: AttributeProbeSyntax) -> bool:
+        match parent:
+            case ast.BoolOp(op=ast.Or(), values=values): return any((cls.tests_receiver(value, probe) for value in values[:values.index(child)]))
+            case ast.If(test=test, orelse=orelse) if child in orelse: return cls.tests_receiver(test, probe)
+        for field in ('body', 'orelse', 'finalbody'):
+            if isinstance((statements := getattr(parent, field, None)), list) and child in statements:
+                return any((isinstance(earlier, ast.If) and cls.tests_receiver(earlier.test, probe) and bool(earlier.body) and isinstance(earlier.body[-1], cls.EXITS) for earlier in statements[:statements.index(child)]))
+        return False
 
 EXEMPTIONS: tuple[type[AttributeProbeExemption], ...] = tuple(AttributeProbeExemption.__subclasses__())
 def is_dunder(name: str) -> bool: return len(name) > 4 and name.startswith('__') and name.endswith('__')
@@ -670,6 +817,7 @@ class PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
     def __call__(self): return self
     register_instance = classmethod(lambda cls, m: (PathJoinMethod.__registry__.__setitem__(m.attr, m), m)[1])
 
+_JoinpathMethod = PathJoinMethod.register_instance(PathJoinMethod(attr='joinpath', _fn_matches=lambda node, arg_count: arg_count >= 1))
 _OsPathJoinMethod = PathJoinMethod.register_instance(PathJoinMethod(attr='join', _fn_matches=lambda node, arg_count: arg_count >= 2 and isinstance(node.value, ast.Attribute) and (node.value.attr == 'path')))
 class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
     item_type = ModuleReferenceFacts

@@ -767,3 +767,7 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
         return f"`{self.subsystem}` [{' | '.join(badges)}] — {(self.relation_factorization.headline_action() if self.relation_factorization else self.supporting_findings[0] if self.supporting_findings else self.summary)}"
     def touched_files(self) -> frozenset[str]: return frozenset((item.file_path for item in self.evidence if item.file_path))
 
+class RequiredRelationIdentity(NominalDeclarationIdentity):
+    pass
+
+

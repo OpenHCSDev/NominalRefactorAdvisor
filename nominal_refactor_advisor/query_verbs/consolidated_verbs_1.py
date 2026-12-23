@@ -16,6 +16,7 @@ from nominal_refactor_advisor.codemod_arguments import BindLeadingArgArguments
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.dependency_invalidation import SourceDependencyGraph
 from nominal_refactor_advisor.ghost_telemetry import GhostHitRecord, GhostTelemetryStore
+from nominal_refactor_advisor.query_ast_probes import _constant_str_values
 from nominal_refactor_advisor.query_callers import CallerEdge, DefaultFactoryEdge, ReportedKind, StaticCallers, TypedReceiverEdge
 from nominal_refactor_advisor.query_cross_repo import with_sibling_field_uses
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -24,7 +25,8 @@ from nominal_refactor_advisor.query_records import AccessMode, CallSiteTuple, Ca
 from nominal_refactor_advisor.query_report_rows import CallSiteRow, QueryReportRow, TextReportRow
 from nominal_refactor_advisor.query_stale_references import SourceMemberReadCoverage, StaleReferences
 from nominal_refactor_advisor.query_verbs.base import IndexRepoMap, MergedSiblingsQueryVerbMixin, SubtreeScoped, SubtreeScopedQueryVerb, _BatchTargetQueryVerb, _FileTargetQueryVerb
-from nominal_refactor_advisor.query_verbs.sinks import _InterproceduralCallResolver, _resolve_entrypoint_scopes
+from nominal_refactor_advisor.query_verbs.sinks import _InterproceduralCallResolver, _ProcSinkCategory, _resolve_entrypoint_scopes
+from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily, ProjectEntryPoints
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from pathlib import Path
 from typing import ClassVar
@@ -54,6 +56,34 @@ class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     @abstractmethod
     def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]: pass
+class _MainGuardEntry(_EntryPointKind):
+    label = 'main-guard'
+    @classmethod
+    def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]:
+        for import_name, path in own_modules:
+            source = path.read_text(encoding='utf-8', errors='replace')
+            if '__main__' not in source: continue
+            for statement in ast.parse(source).body:
+                if ModuleReferenceFamily.is_main_guard(statement):
+                    yield _EntryPoint(import_name, 'if __name__ == "__main__"', f'{index.relpath(str(path))}:{statement.lineno}')
+class _PackageMainEntry(_EntryPointKind):
+    label = 'package-main'
+    @classmethod
+    def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]:
+        for import_name, path in own_modules:
+            if path.name == '__main__.py': yield _EntryPoint(import_name, '__main__.py', f'{index.relpath(str(path))}:1')
+class _ProjectScriptEntry(_EntryPointKind):
+    label = 'project-script'
+    @classmethod
+    def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]:
+        directories = {directory for _name, path in own_modules for directory in (path.parent, *path.parent.parents) if directory.is_relative_to(index.root)}
+        declared_lines = {sym.fqn: f'{index.relpath(mod.source_path)}:{sym.start_line}' for mod in index.modules for sym in mod.symbols}
+        for pyproject in sorted((directory / 'pyproject.toml' for directory in directories if (directory / 'pyproject.toml').is_file())):
+            for name, target in ProjectEntryPoints.declared_targets(pyproject):
+                module, _colon, attr = target.partition('[')[0].strip().partition(':')
+                scope = f'{module.strip()}.{attr.strip()}' if attr.strip() else module.strip()
+                yield _EntryPoint(scope, f'pyproject {name} = {target!r}', declared_lines.get(scope, index.relpath(str(pyproject))))
+def _string_argument(call: ast.Call, position: int) -> str: return ''.join((text for argument in ExpressionReference.decoded(call).arguments[position:position + 1] for text in _constant_str_values(argument)))
 @dataclass(frozen=True)
 class _SiteSyntax:
     calls_by_line: dict[str, dict[int, tuple[ast.Call, ...]]] = field(default_factory=dict)
@@ -63,6 +93,7 @@ class _SiteSyntax:
             for call in iter_ast_nodes(ast.parse(Path(src_path).read_text(encoding='utf-8', errors='replace')), ast.Call): grouped[call.lineno].append(call)
             self.calls_by_line[src_path] = {lineno: tuple(calls) for lineno, calls in grouped.items()}
         return tuple((call for call in self.calls_by_line[src_path].get(line, ()) if ExpressionReference.decoded(call).called_name == name))
+    def called_on_the_spot(self, src_path: str, call: ast.Call) -> bool: return any((other.func is call for other in self.calls_by_line[src_path].get(call.lineno, ())))
 @dataclass(frozen=True)
 class _OpenProbe:
     index: RepositoryQueryIndex
@@ -83,6 +114,23 @@ class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
     def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool: pass
     @classmethod
     def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool: return True
+class _GetattrOpen(_OpenEdgeKind):
+    label = 'getattr'
+    meaning = 'a member fetched by name and called where it is fetched (`getattr(obj, name)(...)`); a literal name counts only when it names a method that reaches the target. A fetched member bound to a name and called later is a callable-value site'
+    @classmethod
+    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool: return site[1] in {'getattr', 'builtins.getattr'} and any((probe.syntax.called_on_the_spot(src_path, call) for call in probe.syntax.calls(src_path, site[2], 'getattr')))
+    @classmethod
+    def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool: return any((_string_argument(call, 1) in {'', *view.reacher_leaves} for call in probe.syntax.calls(src_path, site[2], 'getattr')))
+class _ComputedImportOpen(_OpenEdgeKind):
+    label = 'computed-import'
+    meaning = 'a module named by a value computed at run time (a literal name is a static import)'
+    @classmethod
+    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool: return site[0] in {'import_module', '__import__'} and any((not _string_argument(call, 0) for call in probe.syntax.calls(src_path, site[2], site[0])))
+class _SubprocessOpen(_OpenEdgeKind):
+    label = 'subprocess'
+    meaning = "starts another process; that process's own entry point is reported on its own"
+    @classmethod
+    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool: return bool(_ProcSinkCategory.matched_category(site[0], site[1], site[5]))
 @dataclass(frozen=True)
 class _OpenSite(CallSiteRow):
     kind: str

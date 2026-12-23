@@ -1,0 +1,98 @@
+from __future__ import annotations
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from nominal_refactor_advisor.models import RefactorFinding
+
+_TYPE_AND_NAME_DETECTORS: frozenset[str] = frozenset({'new_type_error_written', 'unresolved_name_written'})
+_MYPY_MISSING_NAME_RE = re.compile('Name "([^"]+)" is not defined')
+_RUFF_UNDEFINED_NAME_RE = re.compile('Undefined name `([^`]+)`')
+_MYPY_OVERRIDE_RE = re.compile('of "([^"]+)" (?:is )?incompatible with (?:return type .*? in )?supertype "([^"]+)"')
+
+
+def _finding_loc(finding: RefactorFinding) -> tuple[str, int, str]:
+    return ('', 0, '') if (primary := finding.primary_evidence) is None else (primary.file_path, primary.line, primary.symbol)
+
+
+@dataclass(frozen=True, slots=True)
+class RootCauseErrorGroup:
+    kind: str
+    root_label: str
+    findings: tuple[RefactorFinding, ...]
+
+    @property
+    def count(self) -> int:
+        return len(self.findings)
+
+    def compact_summary_line(self) -> str:
+        first = self.findings[0]
+        file_path, line, _symbol = _finding_loc(first)
+        return (
+            f'  - [{first.detector_id}] {file_path}:{line} — {self.root_label}'
+            if len(self.findings) == 1
+            else f"  - [{self.kind}] {self.root_label} ({len(self.findings)} diagnostics: {', '.join((f'{_finding_loc(f)[0]}:{_finding_loc(f)[1]}' for f in self.findings[:4]))}{(f' (+{len(self.findings) - 4} more)' if len(self.findings) > 4 else '')})"
+        )
+
+
+def is_type_or_name_cascade(finding: RefactorFinding) -> bool:
+    return finding.detector_id in _TYPE_AND_NAME_DETECTORS
+
+
+def partition_new_findings(findings: Sequence[RefactorFinding]) -> tuple[tuple[RefactorFinding, ...], tuple[RefactorFinding, ...]]:
+    structural: list[RefactorFinding] = []
+    type_and_name: list[RefactorFinding] = []
+    for finding in findings:
+        if is_type_or_name_cascade(finding):
+            type_and_name.append(finding)
+        else:
+            structural.append(finding)
+    return (tuple(structural), tuple(type_and_name))
+
+
+def _extract_root_cause_key(finding: RefactorFinding) -> tuple[str, str, str]:
+    file_path, line, symbol = _finding_loc(finding)
+    if (missing_match := (_MYPY_MISSING_NAME_RE.search((text := f'{finding.summary} {symbol}')) or _RUFF_UNDEFINED_NAME_RE.search(text))) is not None:
+        name = missing_match.group(1)
+        return ('missing_name', f'{file_path}::{name}', f'Missing/undefined name `{name}` in `{file_path}`')
+    if (override_match := _MYPY_OVERRIDE_RE.search(text)) is not None:
+        method_name, supertype_name = (override_match.group(1), override_match.group(2))
+        return ('override_mismatch', f'{supertype_name}.{method_name}', f'Override signature mismatch against `{supertype_name}.{method_name}`')
+    return (finding.detector_id, f'{file_path}:{line}:{finding.summary}', finding.summary)
+
+
+def group_type_and_name_cascades(findings: Sequence[RefactorFinding]) -> tuple[RootCauseErrorGroup, ...]:
+    buckets: dict[tuple[str, str], tuple[str, list[RefactorFinding]]] = {}
+    for finding in findings:
+        kind, key, label = _extract_root_cause_key(finding)
+        if (bucket_key := (kind, key)) not in buckets:
+            buckets[bucket_key] = (label, [finding])
+        else:
+            buckets[bucket_key][1].append(finding)
+    return tuple((RootCauseErrorGroup(kind=kind, root_label=label, findings=tuple(items)) for (kind, _key), (label, items) in buckets.items()))
+
+
+def format_grouped_type_errors(findings: Sequence[RefactorFinding]) -> tuple[str, ...]:
+    if not findings:
+        return ()
+    groups = group_type_and_name_cascades(findings)
+    lines: list[str] = [f'### Root-Cause Type/Name Errors ({len(groups)} root cause(s) from {len(findings)} diagnostic(s))' if len(groups) < len(findings) else f'### Type/Name Errors ({len(findings)})']
+    for group in groups:
+        lines.append(group.compact_summary_line())
+        if group.count > 1:
+            for item in group.findings:
+                file_path, line, _sym = _finding_loc(item)
+                lines.append(f'      {file_path}:{line} [{item.detector_id}]: {item.summary}')
+    return tuple(lines)
+
+
+def format_compact_new_summary(structural: Sequence[RefactorFinding], type_groups: Sequence[RootCauseErrorGroup]) -> tuple[str, ...]:
+    total_structural = len(structural)
+    total_type_raw = sum((group.count for group in type_groups))
+    if total_structural == 0 and total_type_raw == 0:
+        return ()
+    lines: list[str] = ['', f'## SUMMARY (Structural NEW: {total_structural} | Type/Name Root Causes: {len(type_groups)} from {total_type_raw} diagnostic(s))']
+    for finding in structural:
+        file_path, line, symbol = _finding_loc(finding)
+        lines.append(f'  - [structural:{finding.detector_id}] {file_path}:{line} ({symbol or finding.title})')
+    lines.extend((group.compact_summary_line() for group in type_groups))
+    return tuple(lines)

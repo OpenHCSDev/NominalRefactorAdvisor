@@ -80,6 +80,9 @@ class _ListRosterContainer(_OrderedRosterContainer):
 class _SetRosterContainer(_LatentRosterContainer):
     @classmethod
     def builtin_type(cls): return set
+class _FrozensetRosterContainer(_LatentRosterContainer):
+    @classmethod
+    def builtin_type(cls): return frozenset
 
 def _extract_container_elements(value: ast.expr) -> tuple[type[_LatentRosterContainer], tuple[ast.expr, ...]] | None:
     match value:

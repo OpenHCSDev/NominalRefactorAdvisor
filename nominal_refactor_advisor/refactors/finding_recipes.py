@@ -258,3 +258,8 @@ def _cached_declarations_for_concept(synthesizer_type: type[FindingRecipeSynthes
 @cache
 def _cached_detector_ids_for_concept(synthesizer_type: type[FindingRecipeSynthesizer], concept_type: type[RefactorConcept], registered_detectors: tuple[type[IssueDetector], ...]) -> frozenset[str]:
     return frozenset((detector_id for detector_type in _cached_declarations_for_concept(synthesizer_type, concept_type, registered_detectors) for detector_id in (detector_type.effective_detector_id(),) if detector_id is not None))
+
+
+def codemod_class_plan_from_findings(findings: Iterable[RefactorFinding], *, root: Path, selector_context: CodemodSourceSnapshot, detector_ids: Iterable[str] = ()) -> FindingRecipeClassPlanReport:
+    return FindingRecipeClassPlanReport.from_findings(findings, root=root, context=selector_context, detector_ids=detector_ids)
+

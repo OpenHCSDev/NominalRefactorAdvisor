@@ -19,7 +19,7 @@ from nominal_refactor_advisor.dataclass_projectors import CONSTRUCTOR_DATACLASS_
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values
 from nominal_refactor_advisor.refactors.converter_chain import _build_module_default_context, _CachedModuleDefaultContext, _has_kw_splat, _is_class_only_local, _is_instance_method, _iter_named_keywords, _load_module_default_context, _LocalBindingCollector, _node_end_line, collect_class_body_field_facts, collect_loaded_names, collect_scope_rebindings, extract_annotation_base, extract_field_projection, extract_pure_attr_chain, iter_simple_ann_assigns, resolve_omitted_dataclass_field_defaults
-from nominal_refactor_advisor.query_records import matches_subtrees
+from nominal_refactor_advisor.query_records import DeclareAccess, ReadAccess, WriteAccess, matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
 from nominal_refactor_advisor.query_verbs.shared_members import SharedDeclarations, _pascal_token
 class _DualMethod:
@@ -139,6 +139,28 @@ class _SlotAccess(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     @abstractmethod
     def record_site(cls, ledger: _SlotLedger, index: RepositoryQueryIndex, classes_by_fqn: Mapping[str, object], site: tuple[str, int, str, str, str, int, str, str], rel_file: str) -> None: ...
+
+class _DeclaredSlot(_SlotAccess):
+    mode_name = DeclareAccess.label
+    @classmethod
+    def record_site(cls, ledger: _SlotLedger, index: RepositoryQueryIndex, classes_by_fqn: Mapping[str, object], site: tuple[str, int, str, str, str, int, str, str], rel_file: str) -> None:
+        if (receiver := index.resolve_access_receiver(site)) in classes_by_fqn: ledger.add_slot(receiver, site[0], f'{rel_file}:{site[1]}')
+
+class _WrittenSlot(_SlotAccess):
+    mode_name = WriteAccess.label
+    @classmethod
+    def record_site(cls, ledger: _SlotLedger, index: RepositoryQueryIndex, classes_by_fqn: Mapping[str, object], site: tuple[str, int, str, str, str, int, str, str], rel_file: str) -> None:
+        if site[4] != 'self': return
+        if (receiver := index.resolve_access_receiver(site)) in classes_by_fqn:
+            ledger.add_slot(receiver, site[0], f'{rel_file}:{site[1]}')
+            ledger.writers[receiver, site[0]].add(site[2].rsplit('.', 1)[-1])
+
+class _ReadSlot(_SlotAccess):
+    mode_name = ReadAccess.label
+    @classmethod
+    def record_site(cls, ledger: _SlotLedger, index: RepositoryQueryIndex, classes_by_fqn: Mapping[str, object], site: tuple[str, int, str, str, str, int, str, str], rel_file: str) -> None:
+        if site[4] != 'self': return
+        if (receiver := index.resolve_access_receiver(site)) in classes_by_fqn: ledger.readers[receiver, site[0]].add(site[2].rsplit('.', 1)[-1])
 
 @dataclass(frozen=True)
 class _SlotCollector:

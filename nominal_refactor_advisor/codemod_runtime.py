@@ -62,7 +62,8 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.semantic_algebra import ConfusabilityGraph, VertexIndexEdge
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
 from nominal_refactor_advisor.source_identity import canonical_source_mapping
-from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, IndexedSourceAuthority, SourceIndex, SourceIndexBuildArtifacts, build_lazy_source_index_artifacts
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, CodemodSourceIndexReport, IndexedSourceAuthority, SourceIndex, SourceIndexBuildArtifacts, build_lazy_source_index_artifacts
+from nominal_refactor_advisor.codemod_target_selectors import CodemodSelectorResolutionReport, CodemodTargetSelector, CodemodTargetSourceReport
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 import importlib.metadata as importlib_metadata
 import json
@@ -969,6 +970,9 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     def validate_rewrites(self, rewrites: Iterable[PlannedSourceRewrite], *, backend: CodemodBackend | None=None) -> dict[str, str]: return validate_planned_rewrites(self.source_index, rewrites, self.sources_by_file_path, backend=backend)
     def evaluate_guard_suite(self, guard_suite: ArchitectureGuardSuite) -> ArchitectureGuardReport: return guard_suite.evaluate(self.source_index, self.sources_by_file_path, module_nodes_by_file_path=self.module_nodes_by_file_path)
     def plan_from_findings(self, findings: Iterable[RefactorFinding], *, detector_ids: Iterable[str]=(), frontier_budget: FindingRecipeFrontierBudget | None=None) -> FindingRecipePlan: return codemod_plan_from_findings(findings, detector_ids=detector_ids, frontier_budget=frontier_budget, selector_context=self)
+    def source_index_report(self) -> CodemodSourceIndexReport: return CodemodSourceIndexReport(self.source_index)
+    def resolve_selector(self, selector: CodemodTargetSelector) -> CodemodSelectorResolutionReport: return CodemodSelectorResolutionReport.from_selector_context(selector, self)
+    def target_source_report(self, selector: CodemodTargetSelector) -> CodemodTargetSourceReport: return CodemodTargetSourceReport.from_selector_context(selector, self)
     def unified_diff(self, simulation: CodemodSimulationReport, *, fromfile_prefix: str='a/', tofile_prefix: str='b/') -> str: return format_codemod_unified_diff(simulation, self.sources_by_file_path, fromfile_prefix=fromfile_prefix, tofile_prefix=tofile_prefix)
     @staticmethod
     def _referenced_import_modules_for_parsed(parsed: ParsedModule) -> frozenset[str]:
@@ -2002,6 +2006,72 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
     def exportable_plan_document(self) -> CodemodPlanDocument | None: return self.document if not self.application_blocked else self.trajectory_frontier.branches[0].document if len(self.trajectory_frontier.branches) == 1 and self.trajectory_frontier.branches[0].document.has_recipes else self.document if self.document.has_recipes else None
     def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> FindingRecipePlanSimulation: return FindingRecipePlanSimulation.from_document_simulation(plan=self, document_simulation=self.document.simulate(snapshot, backend=backend))
     def preflight_snapshot(self, snapshot: CodemodSourceSnapshot) -> FindingRecipePlanPreflight: return FindingRecipePlanPreflight(plan=self, preflight_report=self.document.preflight_snapshot(snapshot))
+    def resilient_json_payload(self) -> JsonObject:
+        try: return json_report_object(self)
+        except (ValueError, TypeError): pass
+        errors: list[CodemodPlanSerializationError] = []
+        seen_errors: set[tuple[str, int | None, str]] = set()
+        def _record_error(err: CodemodPlanSerializationError) -> None:
+            if (key := (err.recipe_id, err.step_index, err.error)) not in seen_errors:
+                seen_errors.add(key)
+                errors.append(err)
+        def _filter_document(doc: CodemodPlanDocument) -> CodemodPlanDocument:
+            valid: list[RefactorRecipe] = []
+            for recipe in doc.recipes:
+                if not (recipe_errors := _diagnose_recipe_serialization_errors(recipe)): valid.append(recipe)
+                else:
+                    for err in recipe_errors: _record_error(err)
+            return CodemodPlanDocument(recipes=tuple(valid), guard_suite=doc.guard_suite)
+        sanitized_document = _filter_document(self.document)
+        sanitized_records: list[FindingRecipeSynthesisRecord] = []
+        for record in self.report.records:
+            try:
+                json_report_object(record)
+                sanitized_records.append(record)
+            except (ValueError, TypeError) as exc:
+                record_errors: list[CodemodPlanSerializationError] = []
+                for recipe in record.candidate_recipes:
+                    for err in _diagnose_recipe_serialization_errors(recipe):
+                        _record_error(err)
+                        record_errors.append(err)
+                reason = '; '.join((err.format_summary() for err in record_errors)) if record_errors else str(exc)
+                sanitized_records.append(FindingRecipeSynthesisRecord(finding=record.finding, action_keys=record.action_keys, evaluation=RejectedRecipeEvaluation(evaluation_declaration_type=type(record.evaluation), reason=f'SERIALIZATION ERROR: {reason}', needs=(NeededInput.OPERATION,))))
+        sanitized_report = FindingRecipeSynthesisReport(records=tuple(sanitized_records))
+        frontier_payload: JsonObject | None = None
+        try: frontier_payload = json_report_object(self.trajectory_frontier)
+        except (ValueError, TypeError):
+            serialized_branches: list[JsonValue] = []
+            for branch in self.trajectory_frontier.branches:
+                try: serialized_branches.append(json_report_object(branch))
+                except (ValueError, TypeError):
+                    branch_doc = _filter_document(branch.document)
+                    serialized_branches.append(JsonObject({'finding_ids': list(branch.finding_ids), 'assessment': json_report_object(branch.assessment), 'candidate_indices': list(branch.candidate_indices), 'document': json_report_object(branch_doc)}))
+            frontier_payload = JsonObject({'budget': json_report_object(self.trajectory_frontier.budget), 'branches': serialized_branches, 'obstacles': [json_report_object(obs) for obs in self.trajectory_frontier.obstacles], 'complete': self.trajectory_frontier.complete, 'branch_count': len(serialized_branches)})
+        payload = json_report_object(FindingRecipePlan(report=sanitized_report, document=sanitized_document, trajectory_frontier=FindingRecipeTrajectoryFrontier(budget=self.trajectory_frontier.budget, branches=(), obstacles=self.trajectory_frontier.obstacles)))
+        payload['trajectory_frontier'] = frontier_payload
+        payload['serialization_errors'] = [json_report_object(err) for err in errors]
+        return payload
+
+@dataclass(frozen=True)
+class CodemodPlanSerializationError(DataclassJsonReport):
+    recipe_id: str
+    step_index: int | None
+    operation_type: str
+    error: str
+    def format_summary(self) -> str: return f'{self.operation_type}[{self.step_index}]: {self.error}' if self.step_index is not None else f'{self.operation_type}: {self.error}'
+
+def _diagnose_recipe_serialization_errors(recipe: RefactorRecipe) -> tuple[CodemodPlanSerializationError, ...]:
+    try:
+        json_report_object(recipe)
+        return ()
+    except (ValueError, TypeError) as recipe_exc:
+        raw_failures: list[tuple[int | None, str, str]] = []
+        for step_index, operation in enumerate(recipe.operations):
+            try: json_report_object(operation)
+            except (ValueError, TypeError) as op_exc: raw_failures.append((step_index, type(operation).__name__, str(op_exc)))
+        if not raw_failures: raw_failures.append((None, type(recipe).__name__, str(recipe_exc)))
+        return tuple((CodemodPlanSerializationError(recipe_id=recipe.recipe_id, step_index=step_idx, operation_type=op_type, error=err_text) for step_idx, op_type, err_text in raw_failures))
+
 @dataclass(frozen=True)
 class FindingRecipePlanPreflight(DataclassJsonReport):
     plan: FindingRecipePlan = json_report_field(flattened=True)

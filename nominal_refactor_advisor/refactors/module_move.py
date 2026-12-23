@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 import ast
 import builtins
 import os
@@ -15,6 +15,7 @@ from typing import ClassVar, cast
 from nominal_refactor_advisor.ast_field_decoders import alias_names
 from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrigin
 from nominal_refactor_advisor.declared_family import ForeignAdapter
+from nominal_refactor_advisor.foreign_family import _SequenceDisplay
 from nominal_refactor_advisor.refactors.module_move_redirects import _NOQA_F401_RE, FilesReachingModule, ModuleNameRedirect, InertRelocationNameRedirect, RelocationNameRedirect, WholeModuleNameRedirect, _DestinationOwners, _EmbeddedImportFrom, _noqa_f401_bound_names, _reads_dotted_path, _RunOnlyImports, _SourceModuleAliasRetargets, _SourceModuleObjectReads
 from nominal_refactor_advisor.refactors.module_move_registration_wiring import DestinationRegistrationWiring, NoDestinationRegistrationWiring, _left_behind_registered_source_subclasses, registration_anchor_edits, _moved_class_statements, _moved_selection_is_self_owned_registration_family, _source_runtime_imports_package, _stranded_import_side_effect_declarations, _table_runtime_imports_module
 from nominal_refactor_advisor.refactors.module_move_sibling_data import _ModuleSiblingData, project_manifests_governing
@@ -902,6 +903,59 @@ class _NameBinding(ForeignAdapter):
     def decoded(cls, node: object) -> _NameBinding: return cast(_NameBinding, super().decoded(node))
     def binds(self, name: str) -> bool: return False
     def literals(self, name: str) -> tuple[ast.Constant, ...] | None: return None
+
+class _NoBinding(_NameBinding):
+    adapts = object
+
+class _ForBinding(_NameBinding):
+    adapts = ast.For
+    def binds(self, name: str) -> bool: return ExpressionReference.decoded(self.node.target).identifier == name
+    def literals(self, name: str) -> tuple[ast.Constant, ...] | None: return _SequenceDisplay.decoded(self.node.iter).literals
+
+class _ComprehensionBinding(_NameBinding):
+    adapts = ast.ListComp
+    def _generator(self, name: str): return next((generator for generator in self.node.generators if ExpressionReference.decoded(generator.target).identifier == name), None)
+    def binds(self, name: str) -> bool: return self._generator(name) is not None
+    def literals(self, name: str) -> tuple[ast.Constant, ...] | None: return None if (generator := self._generator(name)) is None else _SequenceDisplay.decoded(generator.iter).literals
+
+class _SetComprehensionBinding(_ComprehensionBinding): adapts = ast.SetComp
+class _GeneratorBinding(_ComprehensionBinding): adapts = ast.GeneratorExp
+class _DictComprehensionBinding(_ComprehensionBinding): adapts = ast.DictComp
+
+class _LambdaBinding(_NameBinding):
+    adapts = ast.Lambda
+    def binds(self, name: str) -> bool: return name in {argument.arg for argument in self.node.args.args}
+
+class _FunctionBinding(_LambdaBinding):
+    adapts = ast.FunctionDef
+    def literals(self, name: str) -> tuple[ast.Constant, ...] | None: return next((literals for decorator in self.node.decorator_list for literals in (_parametrized(decorator, name),) if literals is not None), None)
+
+class _AsyncFunctionBinding(_FunctionBinding): adapts = ast.AsyncFunctionDef
+
+def _parametrized(decorator: ast.expr, name: str) -> tuple[ast.Constant, ...] | None:
+    match decorator:
+        case ast.Call(func=ast.Attribute(attr='parametrize'), args=[ast.Constant(value=str(argnames)), rows_node, *_]): names = [part.strip() for part in argnames.split(',')]
+        case _: return None
+    rows = _SequenceDisplay.decoded(rows_node).elements
+    if name not in names or rows is None: return None
+    column = names.index(name)
+    cells = tuple((_ParametrizeRow.decoded(row).cells(len(names)) for row in rows))
+    return None if any((len(row_cells) <= column for row_cells in cells)) else _SequenceDisplay.decoded(ast.Tuple(elts=[row_cells[column] for row_cells in cells])).literals
+
+class _ParametrizeRow(ForeignAdapter):
+    __registry_key__ = 'adapts'
+    @classmethod
+    def decoded(cls, node: object) -> _ParametrizeRow: return cast(_ParametrizeRow, super().decoded(node))
+    def cells(self, width: int) -> tuple[ast.expr, ...]: return (self.node,)
+
+class _ScalarRow(_ParametrizeRow): adapts = object
+class _ParamRow(_ParametrizeRow):
+    adapts = ast.Call
+    def cells(self, width: int) -> tuple[ast.expr, ...]: return tuple(self.node.args)
+class _TupleRow(_ParametrizeRow):
+    adapts = ast.Tuple
+    def cells(self, width: int) -> tuple[ast.expr, ...]: return tuple(self.node.elts) if width > 1 else (self.node,)
+class _ListRow(_TupleRow): adapts = ast.List
 
 skipped_directories: frozenset[str] = frozenset(('node_modules', '__pycache__', 'venv'))
 

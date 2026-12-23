@@ -73,6 +73,19 @@ class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def decode(cls, raw_code: str) -> type[_GitDiffStatus]: return cls.__registry__.get(raw_code, _GitModifiedStatus)
 
+class _GitAddedStatus(_GitDiffStatus):
+    code = 'A'
+    @classmethod
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
+        present.append(rel_path)
+        added.append(rel_path)
+
+class _GitDeletedStatus(_GitDiffStatus):
+    code = 'D'
+    @classmethod
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
+        restore.append(rel_path)
+
 class _GitModifiedStatus(_GitDiffStatus):
     code = 'M'
 

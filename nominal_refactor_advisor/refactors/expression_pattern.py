@@ -61,6 +61,41 @@ class _AstFieldValueAdapter(ForeignAdapter):
     def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool: return self.node == candidate_val
     def equals_ignoring_ctx(self, candidate_val: object) -> bool: return self.node == candidate_val
 
+class _AstNodeFieldAdapter(_AstFieldValueAdapter):
+    adapts = ast.AST
+    def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool: return False if (other := _AstNodeFieldAdapter.decoded(candidate_val)) is None else _match_ast(cast(ast.AST, self.node), cast(ast.AST, other.node), bindings)
+    def equals_ignoring_ctx(self, candidate_val: object) -> bool:
+        if (other := _AstNodeFieldAdapter.decoded(candidate_val)) is None: return False
+        left = cast(ast.AST, self.node)
+        right = cast(ast.AST, other.node)
+        if type(left) is not type(right): return False
+        right_fields = dict(ast.iter_fields(right))
+        for field_name, left_val in ast.iter_fields(left):
+            if field_name != 'ctx' and ((adapter := _AstFieldValueAdapter.decoded(left_val)) is None or not adapter.equals_ignoring_ctx(right_fields.get(field_name))): return False
+        return True
+
+class _AstListFieldAdapter(_AstFieldValueAdapter):
+    adapts = list
+    def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool:
+        if (other := _AstListFieldAdapter.decoded(candidate_val)) is None: return False
+        t_items = cast(list[object], self.node)
+        c_items = cast(list[object], other.node)
+        if len(t_items) != len(c_items): return False
+        for t_item, c_item in zip(t_items, c_items, strict=True):
+            if (adapter := _AstFieldValueAdapter.decoded(t_item)) is None or not adapter.matches_candidate(c_item, bindings): return False
+        return True
+    def equals_ignoring_ctx(self, candidate_val: object) -> bool:
+        if (other := _AstListFieldAdapter.decoded(candidate_val)) is None: return False
+        l_items = cast(list[object], self.node)
+        r_items = cast(list[object], other.node)
+        if len(l_items) != len(r_items): return False
+        for l_item, r_item in zip(l_items, r_items, strict=True):
+            if (adapter := _AstFieldValueAdapter.decoded(l_item)) is None or not adapter.equals_ignoring_ctx(r_item): return False
+        return True
+
+class _AstScalarFieldAdapter(_AstFieldValueAdapter):
+    adapts = object
+
 class _ExprNodeAdapter(ForeignAdapter):
     __registry_key__ = 'adapts'
     adapts = ast.expr

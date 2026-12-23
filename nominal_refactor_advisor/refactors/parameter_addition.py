@@ -161,6 +161,50 @@ class SourceShape(metaclass=AutoRegisterMeta):
     def bound_class(self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...]) -> ClassBinding | None: return AnsweredMethod.bound_class(self.moved, receiver, file_path, enclosing, scopes)
     def admits(self, binding: ReceiverBinding, where: str) -> None: pass
 @dataclass(frozen=True)
+class ImplicitClass(ClassBinding):
+    describes: ClassVar[str] = 'through cls or self'
+@dataclass(frozen=True)
+class InstanceSource(SourceShape):
+    decorators: ClassVar[tuple[str, ...] | None] = ()
+    leading_name: ClassVar[str | None] = 'self'
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.moved.receiver_parameter in self.moved.locals: raise ValueError(f'{self.moved.name!r} already binds {self.moved.receiver_parameter!r}')
+    def _require_receiver_parameter(self) -> None:
+        if self.moved.receiver_parameter is None: raise ValueError(f'{self.moved.name!r} is {self.describes}; receiver_parameter is required')
+    def require_dropped_receiver(self, call: MethodCall) -> None: return
+    def require_moved_argument_order(self, call: MethodCall, parameter_name: str, value: ast.expr, preceding: Sequence[ast.AST]) -> None: super().require_moved_argument_order(call, parameter_name, value, (call.attribute.value, *preceding))
+    def destination_argument_replacement(self, geometry: SourceTextGeometry, call: MethodCall, argument: PassedArgument, passed: Sequence[ast.AST], index: int) -> SourceTextSpanReplacement:
+        receiver_start, receiver_end = geometry.required_node_offsets(call.attribute.value)
+        argument_start, argument_end = geometry.required_node_offsets(argument.node)
+        return SourceTextSpanReplacement.from_offsets(start_offset=argument_start, end_offset=argument_end, replacement_source=argument.spelled(str(self.moved.receiver_parameter), geometry.source[receiver_start:receiver_end]))
+    def append_classmethod_receiver_replacement(self, replacements: list[SourceTextSpanReplacement], geometry: SourceTextGeometry, call: MethodCall, receiver: str) -> None:
+        end = geometry.required_node_offsets(call.call)[1]
+        if '\n' in (lead := (inner := geometry.source[(opening := ((attribute_end := geometry.required_node_offsets(call.attribute)[1]) + geometry.source[attribute_end:end].index('(') + 1)):end - 1])[:len(inner) - len(inner.lstrip())]):
+            inserted, span_end = (f'{lead}{receiver},', opening)
+        elif inner.strip(): inserted, span_end = (f'{receiver}, ', opening + len(lead))
+        else: inserted, span_end = (receiver, opening + len(lead))
+        replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=opening, end_offset=span_end, replacement_source=inserted))
+    def leading_body_rename_target(self) -> str: return str(self.moved.receiver_parameter)
+@dataclass(frozen=True)
+class ClassBoundSource(SourceShape):
+    def bound_class(self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...]) -> ClassBinding | None:
+        return (None if enclosing not in self.moved.family else ImplicitClass(enclosing)) if isinstance(receiver, ast.Name) and receiver.id in {'cls', 'self'} else super().bound_class(receiver, file_path, enclosing, scopes)
+@dataclass(frozen=True)
+class StaticSource(ClassBoundSource):
+    decorators: ClassVar[tuple[str, ...] | None] = ('staticmethod',)
+    describes: ClassVar[str] = 'a staticmethod'
+@dataclass(frozen=True)
+class ClassSource(ClassBoundSource):
+    decorators: ClassVar[tuple[str, ...] | None] = ('classmethod',)
+    leading_name: ClassVar[str | None] = 'cls'
+    describes: ClassVar[str] = 'a classmethod'
+    def admits(self, binding: ReceiverBinding, where: str) -> None:
+        if self.moved.body_reads('cls') and self.moved.descendants and (not binding.names(self.moved.symbol)):
+            raise ValueError(f'{where} calls {self.moved.name!r} {binding.describes}, which may bind cls to a descendant of {self.moved.source_class.name}; move that caller first or call the class')
+    def leading_body_rename_target(self) -> str: return self.moved.source_class.name
+    def free_names(self) -> frozenset[str]: return frozenset({self.moved.source_class.name}) if self.moved.body_reads('cls') else frozenset()
+@dataclass(frozen=True)
 class PassedArgument:
     node: ast.AST
     value: ast.expr

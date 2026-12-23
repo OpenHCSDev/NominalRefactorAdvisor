@@ -41,6 +41,18 @@ class _TableMethodRule(ABC, metaclass=AutoRegisterMeta):
     @abstractmethod
     def allows_call(cls, node: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool: ...
 
+class GetTableMethodRule(_TableMethodRule):
+    @classmethod
+    def allows_call(cls, node: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool: return True
+
+class ValuesTableMethodRule(_TableMethodRule):
+    @classmethod
+    def allows_call(cls, node: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool: return not node.args and (not node.keywords) and _is_order_independent_fields_call(node, parents)
+
+class KeysTableMethodRule(_TableMethodRule):
+    @classmethod
+    def allows_call(cls, node: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool: return not node.args and (not node.keywords) and (parent := parents.get(node)) is not None and _is_unordered_keys_usage(parent, node, parents)
+
 def _table_method_call_probe(node: ast.AST, func_attr: ast.Attribute, parents: Mapping[ast.AST, ast.AST]):
     if (node := as_ast(node, ast.Call)) is None: return False
     _result = False
