@@ -523,34 +523,66 @@ def _module_calls_subclasses_on_names(tree: ast.AST, target_names: frozenset[str
     return 0
 
 
+def _snapshot_declared_family_usage_index(snapshot: CodemodSourceSnapshot):
+    def _build():
+        all_hits: dict[str, tuple[str, int, str]] = {}
+        non_enum_hits: dict[str, tuple[str, int, str]] = {}
+        enum_compat_attrs: dict[str, set[str]] = {}
+        has_declared_name_attr = False
+        for parsed in snapshot.parsed_modules:
+            if (tree_mod := as_ast(parsed.module, ast.Module)) is None: continue
+            fp = parsed.file_path
+            for node in iter_ast_preorder(tree_mod):
+                if isinstance(node, ast.Attribute):
+                    attr = node.attr
+                    if attr == 'declared_name':
+                        has_declared_name_attr = True
+                    on = name_id(node.value)
+                    if on is not None:
+                        if attr in _ENUM_COMPAT_DECLARED_FAMILY_APIS:
+                            enum_compat_attrs.setdefault(on, set()).add(attr)
+                        if attr in _DECLARED_FAMILY_API_ATTRS:
+                            hit = (fp, node.lineno, f'calls/reads `DeclaredFamily` API `{on}.{attr}`')
+                            if on not in all_hits: all_hits[on] = hit
+                            if attr in _NON_ENUM_DECLARED_FAMILY_APIS and on not in non_enum_hits: non_enum_hits[on] = hit
+                elif isinstance(node, ast.Call):
+                    if name_id(node.func) == 'issubclass':
+                        for arg in node.args:
+                            if (an := name_id(arg)) is not None:
+                                hit = (fp, node.lineno, f'calls `issubclass(..., {an})`')
+                                if an not in all_hits: all_hits[an] = hit
+                                if an not in non_enum_hits: non_enum_hits[an] = hit
+                    elif isinstance(node.func, ast.Attribute) and (name_id(node.func.value) or '') in _DECLARED_FAMILY_CODEC_OWNERS:
+                        for arg in node.args:
+                            if (an := name_id(arg)) is not None:
+                                hit = (fp, node.lineno, f'passes `{an}` to `{ast.unparse(node.func)}(...)`')
+                                if an not in all_hits: all_hits[an] = hit
+                                if an not in non_enum_hits: non_enum_hits[an] = hit
+        return (all_hits, non_enum_hits, {k: frozenset(v) for k, v in enum_compat_attrs.items()}, has_declared_name_attr)
+    return snapshot.retained_operation_derivation(('horizontal_collapse_df_usage_index',), _build)
+
+
 def _find_declared_family_usage_hit(snapshot: CodemodSourceSnapshot, tracked_names: frozenset[str], *, allow_enum_compat_apis: bool = False) -> tuple[str, int, str] | None:
-    blocked_attrs = _NON_ENUM_DECLARED_FAMILY_APIS if allow_enum_compat_apis else _DECLARED_FAMILY_API_ATTRS
-    for parsed in snapshot.parsed_modules:
-        if not any(n in parsed.source for n in tracked_names) or (tree_mod := as_ast(parsed.module, ast.Module)) is None: continue
-        for node in iter_ast_preorder(tree_mod):
-            if isinstance(node, ast.Attribute) and node.attr in blocked_attrs and (on := name_id(node.value)) in tracked_names:
-                return (parsed.file_path, node.lineno, f'calls/reads `DeclaredFamily` API `{on}.{node.attr}`')
-            if isinstance(node, ast.Call):
-                if name_id(node.func) == 'issubclass':
-                    for arg in node.args:
-                        if (an := name_id(arg)) in tracked_names: return (parsed.file_path, node.lineno, f'calls `issubclass(..., {an})`')
-                elif isinstance(node.func, ast.Attribute) and (name_id(node.func.value) or '') in _DECLARED_FAMILY_CODEC_OWNERS:
-                    for arg in node.args:
-                        if (an := name_id(arg)) in tracked_names: return (parsed.file_path, node.lineno, f'passes `{an}` to `{ast.unparse(node.func)}(...)`')
+    all_hits, non_enum_hits, _, _ = _snapshot_declared_family_usage_index(snapshot)
+    table = non_enum_hits if allow_enum_compat_apis else all_hits
+    for nm in tracked_names:
+        if (hit := table.get(nm)) is not None:
+            return hit
     return None
 
 
 def _collect_enum_compat_df_apis(snapshot: CodemodSourceSnapshot, tracked_names: frozenset[str], extra_nodes: Sequence[ast.AST] = ()) -> frozenset[str]:
+    _, _, enum_compat_attrs, has_declared_name_attr = _snapshot_declared_family_usage_index(snapshot)
     used: set[str] = set()
+    if has_declared_name_attr:
+        used.add('declared_name')
     for node in extra_nodes:
         for attr_node in iter_ast_nodes(node, ast.Attribute):
             if attr_node.attr in _ENUM_COMPAT_DECLARED_FAMILY_APIS:
                 used.add(attr_node.attr)
-    for parsed in snapshot.parsed_modules:
-        if not any(n in parsed.source for n in tracked_names) or (tree_mod := as_ast(parsed.module, ast.Module)) is None: continue
-        for attr_node in iter_ast_nodes(tree_mod, ast.Attribute):
-            if attr_node.attr in _ENUM_COMPAT_DECLARED_FAMILY_APIS and (name_id(attr_node.value) in tracked_names or attr_node.attr == 'declared_name'):
-                used.add(attr_node.attr)
+    for nm in tracked_names:
+        if (attrs := enum_compat_attrs.get(nm)):
+            used.update(attrs)
     return frozenset(used)
 
 

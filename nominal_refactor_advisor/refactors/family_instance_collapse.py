@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -115,9 +116,15 @@ def _is_callable_leaf_body_ok(
     attrs: dict[str, str] = {}
     attr_types: dict[str, str] = {}
     for aname in body.attr_order:
-        if aname not in body.attr_values or not body.attr_is_pure.get(aname, False):
+        if aname not in body.attr_values:
             return None
-        attrs[aname] = body.attr_values[aname]
+        aval = body.attr_values[aname]
+        if '\n' in aval or aval.startswith(('property(', 'classmethod(', 'staticmethod(', 'abstractmethod(')):
+            return None
+        val_node = body.attr_nodes.get(aname)
+        if val_node is not None and any(isinstance(sub, (ast.Yield, ast.YieldFrom, ast.Await, ast.NamedExpr)) for sub in ast.walk(val_node)):
+            return None
+        attrs[aname] = aval
         if (at := body.attr_annotations.get(aname, '')):
             attr_types[aname] = at
     triv: dict[str, TrivialReturnMethodDecl] = {}
@@ -195,6 +202,18 @@ def _base_direct_classmethod_call_hit(
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == base_name and node.attr in cm_names:
                 return (parsed.file_path, node.lineno, node.attr)
     return None
+
+
+def _fi_modules_by_mention(snapshot: CodemodSourceSnapshot) -> Mapping[str, tuple[str, ...]]:
+    def _build() -> dict[str, tuple[str, ...]]:
+        ident_re = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+        by_tok: dict[str, list[str]] = defaultdict(list)
+        for m in snapshot.parsed_modules:
+            fp = m.file_path
+            for tok in set(ident_re.findall(m.source)):
+                by_tok[tok].append(fp)
+        return {k: tuple(v) for k, v in by_tok.items()}
+    return snapshot.retained_operation_derivation(('fi_modules_by_mention',), _build)
 
 
 def _scan_and_rewrite_instance_leaf_refs(
@@ -709,15 +728,20 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         frozen_dropped = {m: frozenset(ns) for m, ns in dropped_by_mod.items()}
         all_leaf_names = frozenset(specs_by_name)
 
-        # Scan all modules for unsafe references (`issubclass`, `isinstance`, construction with args) and type annotations
+        # Scan candidate modules in O(1) via per-snapshot mention index and cached bindings
+        mention_idx = _fi_modules_by_mention(snapshot)
+        cand_ref_files = {base.file_path, *(sp.cls_obj.file_path for sp in specs)}
+        for lname in all_leaf_names:
+            cand_ref_files.update(mention_idx.get(lname, ()))
         per_module_spans: dict[str, tuple[ParsedModule, list[_TextSpanEdit], bool, set[str]]] = {}
         all_referenced_leaves: set[str] = set()
-        for parsed in snapshot.parsed_modules:
-            if parsed.file_path != base.file_path and not any(n in parsed.source for n in all_leaf_names):
-                continue
+        for fp_ref in sorted(cand_ref_files):
+            parsed = parsed_by_path[fp_ref]
             tree_mod = parsed.syntax_index.module
-            bindings = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
-            bindings.collect_module(tree_mod)
+            bindings = snapshot.retained_operation_derivation(
+                ('factory_module_bindings', fp_ref),
+                lambda p=parsed, t=tree_mod: ((b := _bindings_for_parsed_module(p, p.module_name, p.file_path)).collect_module(t), b)[1],
+            )
             active = _active_targets_in_module(parsed=parsed, bindings=bindings, specs_by_name=specs_by_name, dropped_by_module=frozen_dropped)
             if not active:
                 continue
@@ -1055,11 +1079,11 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             target_fields = root_added_lines if reg_owner_is_root else added_fields
             target_methods = root_added_lines if reg_owner_is_root else added_methods
             target_fields.append(f'{ro_indent}_registered_instances = []\n')
-            if reg_owner_is_root:
+            if reg_owner_is_root and has_synth_caps:
                 target_fields.append(f'{ro_indent}_spec_capabilities = ()\n')
             target_methods.append(f"{ro_indent}register_instance = classmethod(lambda cls, name, m: (object.__setattr__(m, 'declared_name', name), {ro_name}._registered_instances.append(m), m)[2])\n")
             if 'members_with' not in reg_owner_fn_by_name and (not used_df_apis or (used_df_apis & frozenset({'members_with', 'members', 'names', 'member_names', 'declared_names', 'by_name', 'decode', 'member_selected', 'external_names', 'assessment_for'}))):
-                cap_pred = '(isinstance(m, cap) or any(issubclass(c, cap) for c in m._spec_capabilities))' if (has_synth_caps or reg_owner_is_root) else 'isinstance(m, cap)'
+                cap_pred = '(isinstance(m, cap) or any(issubclass(c, cap) for c in m._spec_capabilities))' if has_synth_caps else 'isinstance(m, cap)'
                 target_methods.append(f'{ro_indent}members_with = classmethod(lambda cls, cap: (*super({ro_name}, cls).members_with(cap), *(m for m in {ro_name}._registered_instances if isinstance(m, cls) and {cap_pred})))\n')
             if 'member_named' not in reg_owner_fn_by_name and (used_df_apis & frozenset({'member_named', 'decode', 'member_selected'})):
                 target_methods.append(f'{ro_indent}member_named = classmethod(lambda cls, name: hit if (hit := next((m for m in {ro_name}._registered_instances if isinstance(m, cls) and m.declared_name == name), None)) is not None else super({ro_name}, cls).member_named(name))\n')
@@ -1073,12 +1097,16 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     target_methods.append(f'{ro_indent}by_name = classmethod(lambda cls: {{m.declared_name: m for m in cls.members_with(cls)}})\n')
                 if 'recorded_member' in used_df_apis and 'recorded_member' not in reg_owner_fn_by_name:
                     target_methods.append(f'{ro_indent}recorded_member = classmethod(lambda cls, name: hit if (hit := next((m for m in {ro_name}._registered_instances if isinstance(m, cls) and m.declared_name == name), None)) is not None else super({ro_name}, cls).recorded_member(name))\n')
-                if ('selection_key' in used_df_apis or 'member_selected' in used_df_apis) and 'selection_key' not in reg_owner_fn_by_name:
+                need_sk = ('selection_key' in used_df_apis or 'member_selected' in used_df_apis) and 'selection_key' not in reg_owner_fn_by_name
+                need_cn = 'compact_name' in used_df_apis and 'compact_name' not in reg_owner_fn_by_name
+                if need_sk and need_cn:
+                    target_methods.append(f'{ro_indent}selection_key = compact_name = lambda self: self.declared_name\n')
+                elif need_sk:
                     target_methods.append(f'{ro_indent}def selection_key(self): return self.declared_name\n')
+                elif need_cn:
+                    target_methods.append(f'{ro_indent}def compact_name(self): return self.declared_name\n')
                 if 'display_label' in used_df_apis and 'display_label' not in reg_owner_fn_by_name:
                     target_methods.append(f"{ro_indent}def display_label(self): return self.declared_name.replace('_', ' ').replace('-', ' ').title()\n")
-                if 'compact_name' in used_df_apis and 'compact_name' not in reg_owner_fn_by_name:
-                    target_methods.append(f'{ro_indent}def compact_name(self): return self.declared_name\n')
 
         # Compute leaf replacements IN PLACE (zero import cycles!)
         rationale = self.rationale_text(f'Collapses {len(specs)} leaf subclass(es) of `{base.qualname}` into typed `{base.facts.simple_name}` instances in place.')
@@ -1215,7 +1243,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         base_raw_delta = sum(len(ls) - (e - s + 1) for s, e, ls in base_raw_spans) - (1 if only_stub and (added_fields or added_methods) else 0)
         base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(dual_class_lines) + 3 * len(anc_dual_extra_files) + len(added_fields) + len(added_methods) + len(root_added_lines) + len(base_extra_imports) + base_raw_delta
         net_est = base_added_lines_count + total_added_leaf_lines - total_deleted_leaf_lines
-        if net_est > 0 or (len(specs) == 1 and net_est >= 0):
+        max_allowed_net = 0 if len(specs) == 1 else (3 if len(specs) == 2 else min(14, 3 * len(specs)))
+        if net_est > max_allowed_net:
             raise NeedsInput(f'collapsing {len(specs)} leaf(ves) of `{base.qualname}` to instances is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
 
         dc_dec_line = f'{base_indent}@dataclass(frozen=True, kw_only=True)\n'

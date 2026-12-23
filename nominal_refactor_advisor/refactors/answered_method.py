@@ -686,6 +686,18 @@ class AnsweredMethod:
         return self.answers(inferred.classes, receiver.where, non_nominal=not inferred.instances and not inferred.families, member_name=member)
     def declared_reach(self, receivers: Sequence[TypedReceiver]) -> tuple[tuple[tuple[TypedReceiver, ReceiverBinding], ...], dict[ReceiverSpan, TypedReceiver], tuple[tuple[TypedReceiver, tuple[ReceiverSpan, ...], tuple[bool, ...]], ...], tuple[str, ...]]:
         snapshot, typing = self.snapshot, self.snapshot.declared_receiver_typing
+        owner_cache = snapshot.retained_operation_derivation(('answered_method_probe_owner_cache',), dict)
+        call_spans_cache = snapshot.retained_operation_derivation(('answered_method_closed_call_spans_cache',), dict)
+        def _cached_owner(parsed: ParsedModule, expr: ast.expr):
+            key = (parsed.file_path, id(expr))
+            if key not in owner_cache:
+                owner_cache[key] = ProbeOwnerResolver.of(parsed).owner(expr).resolved(typing)
+            return owner_cache[key]
+        def _cached_call_spans(parsed: ParsedModule, expr: ast.Name):
+            key = (parsed.file_path, id(expr))
+            if key not in call_spans_cache:
+                call_spans_cache[key] = closed_parameter_call_argument_spans(snapshot, parsed, expr)
+            return call_spans_cache[key]
         reached: list[tuple[TypedReceiver, ReceiverBinding]] = []
         undeclared: dict[ReceiverSpan, TypedReceiver] = {}
         multi_undeclared: list[tuple[TypedReceiver, tuple[ReceiverSpan, ...], tuple[bool, ...]]] = []
@@ -700,7 +712,7 @@ class AnsweredMethod:
         for receiver in receivers:
             parents = receiver.parsed.fact(ModuleNodeIndex).parents
             if _rebound(receiver.expression, parents):
-                rebound_owner = ProbeOwnerResolver.of(receiver.parsed).owner(receiver.expression).resolved(typing)
+                rebound_owner = _cached_owner(receiver.parsed, receiver.expression)
                 rebound_symbols = () if rebound_owner.type_checker_spans() else rebound_owner.class_symbols()
                 rebound_initial = (True,) if rebound_symbols and all(s in self.family for s in rebound_symbols) else (False,) if rebound_symbols and not any(self.may_be_family(s) for s in rebound_symbols) else None
                 if rebound_initial is not None and (multi_spans := self._multi_bound_value_spans(receiver.parsed, receiver.expression, ast.unparse(receiver.expression))):
@@ -712,10 +724,10 @@ class AnsweredMethod:
             if (bound := self.bound_class(receiver.expression, receiver.parsed.file_path, _enclosing_class(snapshot, receiver.parsed.file_path, receiver.anchor, parents), _name_scopes(receiver.anchor, parents))) is not None:
                 bound.record_if_reaching(reached, receiver)
                 continue
-            if (spans := (owner := ProbeOwnerResolver.of(receiver.parsed).owner(receiver.expression).resolved(typing)).type_checker_spans()):
+            if (spans := (owner := _cached_owner(receiver.parsed, receiver.expression)).type_checker_spans()):
                 if _queue_multi_or_fail(receiver):
                     continue
-                if isinstance(receiver.expression, ast.Name) and (call_spans := closed_parameter_call_argument_spans(snapshot, receiver.parsed, receiver.expression)) is not None:
+                if isinstance(receiver.expression, ast.Name) and (call_spans := _cached_call_spans(receiver.parsed, receiver.expression)) is not None:
                     multi_undeclared.append((receiver, call_spans, ()))
                     continue
                 undeclared[spans[0]] = receiver
@@ -751,6 +763,19 @@ class AnsweredMethod:
     def spelled_in_strings(self) -> tuple[str, ...]:
         return self.string_spelling(self.name)
     def string_spelling(self, name: str) -> tuple[str, ...]:
+        if name.isidentifier():
+            def _build_index() -> dict[str, tuple[str, ...]]:
+                tok_re = re.compile(r'[A-Za-z0-9_]+')
+                buckets: dict[str, list[str]] = {}
+                for parsed in self.snapshot.parsed_modules:
+                    entries = parsed.fact(_ModuleNonDocstringStringsFact).entries
+                    fp = parsed.file_path
+                    for lineno, text in entries:
+                        loc = f'{fp}:{lineno}'
+                        for tok in set(tok_re.findall(text)):
+                            buckets.setdefault(tok, []).append(loc)
+                return {k: tuple(v) for k, v in buckets.items()}
+            return self.snapshot.retained_operation_derivation(('answered_method_string_spelling_index',), _build_index).get(name, ())
         def _build() -> tuple[str, ...]:
             word = re.compile(f'(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])')
             found: list[str] = []

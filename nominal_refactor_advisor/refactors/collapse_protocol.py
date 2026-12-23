@@ -666,7 +666,7 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
                     owner = OverlapClass.for_symbol(snapshot, rsym)
                 else:
                     NeedsInput.fail_if(all_descs, f'`{contract.qualname}` is subclassed in test file(s); cannot delete without migrating subclasses.', NeededInput.PROOF)
-                    if (len(req_methods | req_attrs) >= 2 and req_methods) or len(req_attrs) >= 3:
+                    if (len(req_methods | req_attrs) >= 1 and req_methods) or len(req_attrs) >= 2:
                         roots = _minimal_inheritance_roots(index, _structural_satisfiers(index, contract.symbol, req_methods, req_attrs))
                         if len(roots) == 1: owner = OverlapClass.for_symbol(snapshot, roots[0])
                         elif len(roots) > 1 or fallback is None:

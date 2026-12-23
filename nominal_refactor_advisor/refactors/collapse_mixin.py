@@ -420,61 +420,78 @@ def _open_extension_ancestor_refusal_reason(snapshot: CodemodSourceSnapshot, tar
 
 
 def _string_import_refusal_reason(snapshot: CodemodSourceSnapshot, target_module: str, target_name: str) -> str:
+    def _build_string_import_candidates() -> tuple[tuple[str, int, str], ...]:
+        hits: list[tuple[str, int, str]] = []
+        for parsed in snapshot.parsed_modules:
+            if 'import' not in parsed.source and ':' not in parsed.source:
+                continue
+            for node in iter_ast_nodes(parsed.module, ast.Constant):
+                if isinstance(node.value, str) and (('from ' in node.value and 'import' in node.value) or ':' in node.value):
+                    hits.append((parsed.file_path, node.lineno, node.value))
+        return tuple(hits)
+    candidates = snapshot.retained_operation_derivation(('collapse_mixin_string_import_candidates',), _build_string_import_candidates)
     mod_pat = f'(?:[A-Za-z_][A-Za-z0-9_]*\\.)*{re.escape(target_module)}'
     imp_re = re.compile(f'\\bfrom\\s+{mod_pat}\\s+import\\b[^\\n;]*\\b{re.escape(target_name)}\\b')
     entry_re = re.compile(f'\\b{mod_pat}:{re.escape(target_name)}\\b')
-    for parsed in snapshot.parsed_modules:
-        if target_name not in parsed.source or target_module not in parsed.source: continue
-        for node in iter_ast_nodes(parsed.module, ast.Constant):
-            if isinstance(node.value, str) and (imp_re.search(node.value) or entry_re.search(node.value)):
-                return f'`{target_name}` is dynamically imported via string literal in `{parsed.file_path}:{node.lineno}` and cannot be safely deleted.'
+    for fp, ln, text in candidates:
+        if target_name in text and target_module in text and (imp_re.search(text) or entry_re.search(text)):
+            return f'`{target_name}` is dynamically imported via string literal in `{fp}:{ln}` and cannot be safely deleted.'
     return ''
 
 
 def _non_direct_import_refusal_reason(snapshot: CodemodSourceSnapshot, dropped_by_module: dict[str, frozenset[str]], defining_files_by_name: dict[str, str]) -> str:
     if not (all_dropped := frozenset().union(*dropped_by_module.values())): return ''
+    def _build_import_index():
+        parsed_by_mod = {}
+        local_defs: dict[str, frozenset[str]] = {}
+        imps_by_name = {}
+        cls_defs_by_name: dict[str, list[tuple[str, str]]] = {}
+        for cf in snapshot.overlap_class_index.classes_by_symbol.values():
+            cls_defs_by_name.setdefault(cf.simple_name, []).append((cf.file_path, cf.module_name))
+        for p in snapshot.parsed_modules:
+            parsed_by_mod[p.module_name] = p
+            if (tm := as_ast(p.module, ast.Module)) is None: continue
+            b = _bindings_for_parsed_module(p, p.module_name, p.file_path); b.collect_module(tm)
+            t_ids = {id(n) for n in b.import_nodes}
+            local_defs[p.module_name] = frozenset(b.local_defs)
+            for im in iter_ast_nodes(tm, ast.ImportFrom):
+                res = b._resolve_import_from_module(im)
+                if not res: continue
+                is_top = id(im) in t_ids
+                for a in im.names:
+                    imps_by_name.setdefault(a.name, []).append((p, im, res, is_top))
+        return (parsed_by_mod, local_defs, imps_by_name, cls_defs_by_name)
+    parsed_by_mod, local_defs, imps_by_name, cls_defs_by_name = snapshot.retained_operation_derivation(('collapse_mixin_non_direct_import_index',), _build_import_index)
     def _mod_match(r: str, t: str) -> bool: return r == t or r.endswith(f'.{t}') or t.endswith(f'.{r}')
     src_mod_by_name = {n: m for m, ns in dropped_by_module.items() for n in ns}
-    parsed_by_mod = {p.module_name: p for p in snapshot.parsed_modules}
-    distinct_defs: dict[str, set[str]] = {n: set() for n in all_dropped}
-    for cf in snapshot.overlap_class_index.classes_by_symbol.values():
-        if cf.simple_name in all_dropped and cf.file_path != defining_files_by_name.get(cf.simple_name, ''): distinct_defs[cf.simple_name].add(cf.module_name)
-    cands = [p for p in snapshot.parsed_modules if any(n in p.source for n in all_dropped)]
-    top_imps, all_imps, local_defs = {}, {}, {}
-    for p in cands:
-        if (tm := as_ast(p.module, ast.Module)) is None: continue
-        b = _bindings_for_parsed_module(p, p.module_name, p.file_path); b.collect_module(tm)
-        top_imps[p.file_path] = {id(n) for n in b.import_nodes}
-        local_defs[p.module_name] = frozenset(b.local_defs)
-        all_imps[p.file_path] = [(im, b._resolve_import_from_module(im)) for im in iter_ast_nodes(tm, ast.ImportFrom)]
+    distinct_defs: dict[str, set[str]] = {n: {m for fp, m in cls_defs_by_name.get(n, ()) if fp != defining_files_by_name.get(n, '')} for n in all_dropped}
+    relevant = [(nm, imps_by_name.get(nm, ())) for nm in all_dropped if nm in imps_by_name]
+    if not relevant: return ''
     reexport_mods = {n: {m} for n, m in src_mod_by_name.items()}
     changed = True
     while changed:
         changed = False
-        for p in cands:
-            for im, res in all_imps.get(p.file_path, ()):
-                if not res: continue
-                for a in im.names:
-                    if a.name in all_dropped and p.module_name not in (srcs := reexport_mods[a.name]) and any(_mod_match(res, s) for s in srcs):
-                        srcs.add(p.module_name); changed = True
-    for p in cands:
-        t_ids = top_imps.get(p.file_path, set())
-        for im, res in all_imps.get(p.file_path, ()):
-            if not res: continue
-            is_top = id(im) in t_ids
-            for a in im.names:
-                if (nm := a.name) not in all_dropped: continue
-                sm = src_mod_by_name[nm]
-                rp = parsed_by_mod.get(res)
-                if (is_top and (res == sm or res.endswith(f'.{sm}'))) or any(_mod_match(res, dm) for dm in distinct_defs[nm]) or (rp is not None and rp.file_path != defining_files_by_name.get(nm, '') and nm in local_defs.get(res, frozenset())):
-                    continue
-                if any(_mod_match(res, s) for s in reexport_mods[nm]):
-                    return f'`{p.file_path}:{im.lineno}` locally imports `{nm}` from `{res}`; promote or migrate local imports before deleting `{nm}`.' if not is_top else f'`{p.file_path}:{im.lineno}` imports `{nm}` via re-export / prefixed module `{res}` (owner: `{sm}`); deleting `{nm}` would leave `{p.file_path}` broken.'
-                if rp is None:
-                    spkg, rpkg = (sm.split('.', 1)[0] if '.' in sm else ''), (res.split('.', 1)[0] if '.' in res else '')
-                    sleaf = sm.rsplit('.', 1)[-1]
-                    if (spkg and rpkg and spkg == rpkg) or (sleaf and sleaf != '__init__' and sleaf == res.rsplit('.', 1)[-1]):
-                        return f'`{p.file_path}:{im.lineno}` imports `{nm}` from cross-repo / aliased module `{res}` (owner: `{sm}`); deleting `{nm}` would break `{p.file_path}`.'
+        for nm, entries in relevant:
+            srcs = reexport_mods[nm]
+            for p, _im, res, _is_top in entries:
+                if p.module_name not in srcs and any(_mod_match(res, s) for s in srcs):
+                    srcs.add(p.module_name); changed = True
+    for nm, entries in relevant:
+        sm = src_mod_by_name[nm]
+        ddefs = distinct_defs[nm]
+        rmods = reexport_mods[nm]
+        def_fp = defining_files_by_name.get(nm, '')
+        for p, im, res, is_top in entries:
+            rp = parsed_by_mod.get(res)
+            if (is_top and (res == sm or res.endswith(f'.{sm}'))) or any(_mod_match(res, dm) for dm in ddefs) or (rp is not None and rp.file_path != def_fp and nm in local_defs.get(res, frozenset())):
+                continue
+            if any(_mod_match(res, s) for s in rmods):
+                return f'`{p.file_path}:{im.lineno}` locally imports `{nm}` from `{res}`; promote or migrate local imports before deleting `{nm}`.' if not is_top else f'`{p.file_path}:{im.lineno}` imports `{nm}` via re-export / prefixed module `{res}` (owner: `{sm}`); deleting `{nm}` would leave `{p.file_path}` broken.'
+            if rp is None:
+                spkg, rpkg = (sm.split('.', 1)[0] if '.' in sm else ''), (res.split('.', 1)[0] if '.' in res else '')
+                sleaf = sm.rsplit('.', 1)[-1]
+                if (spkg and rpkg and spkg == rpkg) or (sleaf and sleaf != '__init__' and sleaf == res.rsplit('.', 1)[-1]):
+                    return f'`{p.file_path}:{im.lineno}` imports `{nm}` from cross-repo / aliased module `{res}` (owner: `{sm}`); deleting `{nm}` would break `{p.file_path}`.'
     return ''
 
 
