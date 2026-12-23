@@ -23,10 +23,10 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from functools import partial
 
 BOOLEAN_CALLS = frozenset((*BuiltinCallName.type_test_names(), BuiltinCallName.BOOL, BuiltinCallName.CALLABLE, BuiltinCallName.HASATTR))
-class CallbackName(Question):
-    prompt = ConstantProperty[str]('parameter name for the fall-through the family calls back')
+CallbackName = partial(Question._make_variant, {'_fn_prompt': 'parameter name for the fall-through the family calls back'})
 UNKNOWN = object()
 ENUM_BODY_STATEMENT_UNMODELED = 'enum body statement is neither member, field, nor method'
 ENUM_METHOD_DECORATORS = (PROPERTY_DECORATOR, CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR)

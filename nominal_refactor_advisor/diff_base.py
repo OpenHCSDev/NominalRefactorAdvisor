@@ -116,22 +116,8 @@ def ruff_unresolved_names(root: Path, relative_paths: Sequence[str], *, target_v
     completed = RuffInvocation(root).run('check', '--isolated', *target_version.arguments, '--no-cache', '--exit-zero', '--select', ','.join(UNRESOLVED_NAME_RULES), '--output-format', 'concise', *relative_paths)
     lines = {path: (root / path).read_text().splitlines() for path in relative_paths}
     return [RuffNameSite(site.path, site.line, site.message, lines[site.path][site.line - 1].strip()) for site in LintFindings.reported(completed.stdout)]
-@dataclass(frozen=True)
-class UnresolvedNameWritten(DiffGateFinding):
-    diagnostic: RuffNameSite
-    pattern_id: ClassVar[PatternId] = PatternId.UNRESOLVED_NAME_WRITTEN
-    detector_id = 'unresolved_name_written'
-    title = 'Diff writes a name nothing binds'
-    why = 'Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).'
-    capability_gap = 'import the name, or rename the local that shadows it'
-    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
-    observation_tags = (ObservationTag.PARTIAL_VIEW,)
-    relation = ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy')
-    @property
-    def summary(self): return f'{self.diagnostic.message}: `{self.diagnostic.line_text}`. It imports cleanly and fails when this line runs.'
-    @property
-    def evidence(self): return (SourceLocation(self.diagnostic.path, self.diagnostic.line, self.diagnostic.line_text),)
-def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]) -> tuple[UnresolvedNameWritten, ...]:
+def UnresolvedNameWritten(diagnostic: RuffNameSite) -> DiffGateFinding: return DiffGateFinding(_state_diffgatefinding=(diagnostic,), pattern_id=PatternId.UNRESOLVED_NAME_WRITTEN, detector_id='unresolved_name_written', title='Diff writes a name nothing binds', why='Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).', capability_gap='import the name, or rename the local that shadows it', capability_tags=(CapabilityTag.FAIL_LOUD_CONTRACTS,), observation_tags=(ObservationTag.PARTIAL_VIEW,), _fn_relation='ruff F821/F823 in isolated mode, absent from the base copy', _fn_summary=lambda self: f'{self._state_diffgatefinding[0].message}: `{self._state_diffgatefinding[0].line_text}`. It imports cleanly and fails when this line runs.', _fn_evidence=lambda self: (SourceLocation(self._state_diffgatefinding[0].path, self._state_diffgatefinding[0].line, self._state_diffgatefinding[0].line_text),))
+def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]) -> tuple[DiffGateFinding, ...]:
     head_paths = frozenset((path for path in changed_files if path.endswith('.py') and (repo_root / path).is_file()))
     projects: dict[Path | None, list[str]] = {}
     for path in sorted(head_paths | base_sources.keys()): projects.setdefault(DeclaredRoot.nearest_pyproject(repo_root / path), []).append(path)
@@ -2121,9 +2107,6 @@ def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, co
                 built_report = report()
                 result_report = ResultReuse.reports.recall(_make_report_key(deferred_query_readers[0]), lambda: built_report) if deferred_query_readers else built_report
         return replace(result_report, yield_gate=evaluate_yield_gate(actual_gone=len(result_report.gone_findings), min_gone=min_gone or 0, drain_plan=drain_plan, autofix_coverage=result_report.autofix_coverage or AutoFixPlanCoverage())) if min_gone is not None and min_gone > 0 or drain_plan else result_report
-def _installed_nra_version() -> str:
-    try: return package_version('nominal-refactor-advisor')
-    except PackageNotFoundError: return 'unknown'
 def _diff_baseline_store_entry_path(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> Path: return analysis_cache_dir / 'diff-baselines' / (token := key.cache_token)[:2] / f'{token}.pkl'
 def diff_baseline_store_load(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> tuple[RefactorFinding, ...] | None:
     path = _diff_baseline_store_entry_path(analysis_cache_dir, key)

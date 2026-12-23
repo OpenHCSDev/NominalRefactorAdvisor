@@ -479,11 +479,8 @@ class FileText(ABC):
     def identity(self): return self._fn_identity(self)
 def PresentFileText(text: str) -> FileText: return FileText(_state=(text,), _fn_sources=lambda self, file_path: {file_path: self._state[0]}, _fn_required_text=lambda self, path: self._state[0], _fn_identity=lambda self: f'present\x00{self._state[0]}')
 
-@dataclass(frozen=True)
-class AbsentFileText(FileText):
-    def sources(self, file_path: str) -> Mapping[str, str]: return {}
-    def required_text(self, path: Path) -> str: raise ValueError(f'{path.as_posix()!r} is gone in this state of the plan')
-    identity = ConstantProperty[str]('absent')
+def _absentfiletext_required_text(self, path: Path) -> str: raise ValueError(f'{path.as_posix()!r} is gone in this state of the plan')
+AbsentFileText = partial(FileText, _fn_identity=lambda self: 'absent', _fn_sources=lambda self, file_path: {}, _fn_required_text=_absentfiletext_required_text)
 @dataclass(frozen=True, kw_only=True)
 class TextFileRewrite:
     file_path: str

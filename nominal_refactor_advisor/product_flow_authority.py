@@ -37,6 +37,7 @@ from nominal_refactor_advisor.source_execution import SourceInitializerSignature
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration
+from dataclasses import KW_ONLY
 # Hooks through which a class or module answers any attribute name.
 
 @dataclass(frozen=True)
@@ -143,13 +144,13 @@ class OpenCompactFunctionTarget(CompactCallTargetResolution):
     candidate_symbols: tuple[str, ...]
     violation: CompactFunctionTargetResolutionViolation
     possible_symbols = AliasProperty[tuple[str, ...]]('candidate_symbols')
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_candidate_symbols_within: object = None
     def through_alias(self, alias, context): return replace(self, candidate_symbols=tuple(dict.fromkeys((f'{context.owner_symbol}.{alias.target.root_name}', *self.possible_symbols))))
-class UnboundedCompactFunctionTarget(OpenCompactFunctionTarget):
-    def candidate_symbols_within(self, symbols): return symbols
-@dataclass(frozen=True)
-class NamedAttributeCompactFunctionTarget(OpenCompactFunctionTarget):
-    attribute_name: str = ''
-    def candidate_symbols_within(self, symbols): return frozenset((symbol for symbol in symbols if symbol.rpartition('.')[2] == self.attribute_name or symbol in self.candidate_symbols))
+    def candidate_symbols_within(self, symbols): return self._fn_candidate_symbols_within(self, symbols) if self._fn_candidate_symbols_within is not None else super().candidate_symbols_within(symbols)
+def UnboundedCompactFunctionTarget(*args, **kwargs) -> OpenCompactFunctionTarget: return OpenCompactFunctionTarget(*args, _fn_candidate_symbols_within=lambda self, symbols: symbols, **kwargs)
+def NamedAttributeCompactFunctionTarget(candidate_symbols, violation, attribute_name: str = '') -> OpenCompactFunctionTarget: return OpenCompactFunctionTarget(candidate_symbols=candidate_symbols, violation=violation, _state=(attribute_name,), _fn_candidate_symbols_within=lambda self, symbols: frozenset((symbol for symbol in symbols if symbol.rpartition('.')[2] == self._state[0] or symbol in self.candidate_symbols)))
 @dataclass(frozen=True)
 class AlternativeCompactFunctionTargets(CompactCallTargetResolution):
     alternatives: tuple[CompactCallTargetResolution, ...]

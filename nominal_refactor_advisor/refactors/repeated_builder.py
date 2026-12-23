@@ -625,51 +625,43 @@ def DeclaredReceiptHookTarget(hook_declaration: HookDeclaration) -> DeclaringRec
 def _concretereceipthooktarget_render(self, slot_plan, template_method, template_lines, hook_name, method_kind, indent): return slot_plan.render_hook_method(self._state[0], hook_name, method_kind, indent)
 def ConcreteReceiptHookTarget(declaring_sibling: _SiblingReceiptMethod) -> DeclaringReceiptHookTarget: return DeclaringReceiptHookTarget(_state=(declaring_sibling,), _fn_render=_concretereceipthooktarget_render)
 
+@dataclass(frozen=True, kw_only=True)
 class DeclaringReceiptPlacement(ABC):
     @property
-    @abstractmethod
-    def signature_method(self) -> FunctionNode: raise NotImplementedError
-    @abstractmethod
-    def declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
-        raise NotImplementedError
+    def signature_method(self) -> FunctionNode: return self._fn_signature_method(self)
+    _state: tuple[object, ...] = ()
+    _fn_signature_method: object = None
+    _fn_declaring_edits: object = None
+    def declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]: return self._fn_declaring_edits(self, snapshot, declaring, member_name, hook_name, method_kind, hook_target, slot_plan, hoist_source, constructor_name, rationale)
 
-@dataclass(frozen=True)
-class ReplacingDeclaringReceiptMethod(DeclaringReceiptPlacement):
-    declaring_method: FunctionNode
-    signature_method = AliasProperty[FunctionNode]('declaring_method')
-    def declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
-        declaring_source = snapshot.sources_by_file_path[declaring.file_path]
-        declaring_lines = declaring_source.splitlines(keepends=True)
-        body = ClassBodySourceAuthority(declaring.node, declaring_source)
-        indent = body.indentation
-        inner_indent = f'{indent}    '
-        start, end = body.geometry.node_span_offsets(SourceNodeSpan(self.declaring_method, Include))
-        pieces: list[str] = [f'{indent}@{dec}\n' for dec in method_kind.template_decorators(self.declaring_method)]
-        pieces.extend((f'{indent}{line}\n' if line.strip() else '\n' for line in _method_header_signature(self.declaring_method, member_name, declaring_lines).splitlines()))
-        if (docstring := _leading_docstring_stmt(self.declaring_method)) is not None: pieces.append(_statement_source_block(declaring_lines, docstring, inner_indent))
-        pieces.append(slot_plan.render_template_body(hoist_source, constructor_name, _forwarded_hook_call(self.declaring_method, hook_name), inner_indent))
-        pieces.append('\n')
-        pieces.append(hook_target.render(slot_plan, self.declaring_method, declaring_lines, hook_name, method_kind, indent))
-        replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=''.join(pieces))
-        edits: list[NominalSourceEdit] = list(body.geometry.physical_edits(file_path=declaring.file_path, replacements=(replacement,), rationale=rationale))
-        if (dropped_abstract := hook_target.obsolete_declaring_decorators(self.declaring_method)): edits.extend(obsolete_import_edits(snapshot, declaring.file_path, dropped_abstract, rationale))
-        return tuple(edits)
-
-@dataclass(frozen=True)
-class AppendingDeclaringReceiptMethod(DeclaringReceiptPlacement):
-    exemplar_method: FunctionNode
-    exemplar_source: str
-    signature_method = AliasProperty[FunctionNode]('exemplar_method')
-    def declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
-        exemplar_lines = self.exemplar_source.splitlines(keepends=True)
-        body = ClassBodySourceAuthority(declaring.node, snapshot.sources_by_file_path[declaring.file_path])
-        pieces: list[str] = [f'@{dec}\n' for dec in method_kind.template_decorators(self.exemplar_method)]
-        pieces.extend((f'{line}\n' if line.strip() else '\n' for line in _method_header_signature(self.exemplar_method, member_name, exemplar_lines, preserve_return_annotation=False).splitlines()))
-        pieces.append(slot_plan.render_template_body(hoist_source, constructor_name, _forwarded_hook_call(self.exemplar_method, hook_name), '    '))
-        pieces.append('\n')
-        pieces.append(hook_target.render(slot_plan, self.exemplar_method, exemplar_lines, hook_name, method_kind, ''))
-        return tuple(_class_append_edits(declaring.file_path, body.geometry, declaring.node, ''.join(pieces).rstrip('\n'), member_names=(member_name, hook_name), rationale=rationale))
-
+def _replacingdeclaringreceiptmethod_declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
+    declaring_source = snapshot.sources_by_file_path[declaring.file_path]
+    declaring_lines = declaring_source.splitlines(keepends=True)
+    body = ClassBodySourceAuthority(declaring.node, declaring_source)
+    indent = body.indentation
+    inner_indent = f'{indent}    '
+    start, end = body.geometry.node_span_offsets(SourceNodeSpan(self._state[0], Include))
+    pieces: list[str] = [f'{indent}@{dec}\n' for dec in method_kind.template_decorators(self._state[0])]
+    pieces.extend((f'{indent}{line}\n' if line.strip() else '\n' for line in _method_header_signature(self._state[0], member_name, declaring_lines).splitlines()))
+    if (docstring := _leading_docstring_stmt(self._state[0])) is not None: pieces.append(_statement_source_block(declaring_lines, docstring, inner_indent))
+    pieces.append(slot_plan.render_template_body(hoist_source, constructor_name, _forwarded_hook_call(self._state[0], hook_name), inner_indent))
+    pieces.append('\n')
+    pieces.append(hook_target.render(slot_plan, self._state[0], declaring_lines, hook_name, method_kind, indent))
+    replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=''.join(pieces))
+    edits: list[NominalSourceEdit] = list(body.geometry.physical_edits(file_path=declaring.file_path, replacements=(replacement,), rationale=rationale))
+    if (dropped_abstract := hook_target.obsolete_declaring_decorators(self._state[0])): edits.extend(obsolete_import_edits(snapshot, declaring.file_path, dropped_abstract, rationale))
+    return tuple(edits)
+def ReplacingDeclaringReceiptMethod(declaring_method: FunctionNode) -> DeclaringReceiptPlacement: return DeclaringReceiptPlacement(_state=(declaring_method,), _fn_signature_method=lambda self: self._state[0], _fn_declaring_edits=_replacingdeclaringreceiptmethod_declaring_edits)
+def _appendingdeclaringreceiptmethod_declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
+    exemplar_lines = self._state[1].splitlines(keepends=True)
+    body = ClassBodySourceAuthority(declaring.node, snapshot.sources_by_file_path[declaring.file_path])
+    pieces: list[str] = [f'@{dec}\n' for dec in method_kind.template_decorators(self._state[0])]
+    pieces.extend((f'{line}\n' if line.strip() else '\n' for line in _method_header_signature(self._state[0], member_name, exemplar_lines, preserve_return_annotation=False).splitlines()))
+    pieces.append(slot_plan.render_template_body(hoist_source, constructor_name, _forwarded_hook_call(self._state[0], hook_name), '    '))
+    pieces.append('\n')
+    pieces.append(hook_target.render(slot_plan, self._state[0], exemplar_lines, hook_name, method_kind, ''))
+    return tuple(_class_append_edits(declaring.file_path, body.geometry, declaring.node, ''.join(pieces).rstrip('\n'), member_names=(member_name, hook_name), rationale=rationale))
+def AppendingDeclaringReceiptMethod(exemplar_method: FunctionNode, exemplar_source: str) -> DeclaringReceiptPlacement: return DeclaringReceiptPlacement(_state=(exemplar_method, exemplar_source), _fn_signature_method=lambda self: self._state[0], _fn_declaring_edits=_appendingdeclaringreceiptmethod_declaring_edits)
 @dataclass(frozen=True)
 class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
     authority: DataclassPayloadAuthorityTarget

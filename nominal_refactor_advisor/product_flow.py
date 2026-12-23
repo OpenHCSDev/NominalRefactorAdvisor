@@ -603,27 +603,26 @@ class CompactBindingResolverABC(CompactBindingValueResolverABC[TargetResolutionT
     @abstractmethod
     def _installed_alias_resolution(self, resolution: TargetResolutionT, alias: CompactExactValueAlias, context: CompactFlowContext) -> TargetResolutionT: raise NotImplementedError
 
+@dataclass(frozen=True, kw_only=True)
 class CompactBindingSource(ABC):
-    __slots__ = ()
-    @abstractmethod
-    def resolve_binding(self, resolver: CompactBindingResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT: raise NotImplementedError
-    mutation = ConstantProperty[CompactMutation | None](None)
+    def resolve_binding(self, resolver: CompactBindingResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT: return self._fn_resolve_binding(self, resolver, context, reference, use_position, pending_bindings)
+    @property
+    def mutation(self) -> CompactMutation | None: return self._fn_mutation(self) if self._fn_mutation is not None else None
     initial_parameter_binding = ConstantProperty(None)
-    @abstractmethod
-    def value_origin(self, flow: CompactFunctionFlow, reference: LexicalValueReference, visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]]) -> CompactValueOriginResolution: raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_mutation: object = None
+    _fn_resolve_binding: object = None
+    _fn_value_origin: object = None
+    def value_origin(self, flow: CompactFunctionFlow, reference: LexicalValueReference, visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]]) -> CompactValueOriginResolution: return self._fn_value_origin(self, flow, reference, visited_bindings)
 
-@dataclass(frozen=True, slots=True)
-class ExactCompactBindingMutation(CompactBindingSource):
-    selected_mutation: CompactMutation
-    mutation = AliasProperty[CompactMutation]('selected_mutation')
-    def resolve_binding(self, resolver: CompactBindingResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT:
-        return resolver._selected_binding_resolution(context, reference, self.selected_mutation, use_position, pending_bindings)
-    def value_origin(self, flow: CompactFunctionFlow, reference: LexicalValueReference, visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]]) -> CompactValueOriginResolution:
-        mutation = self.selected_mutation
-        possible_origins = flow._possible_alias_origins(reference, flow.mutations_by_root_name[reference.root_name])
-        if (visit := CompactBindingVisit(flow, mutation)) in visited_bindings: return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.CYCLIC_ALIAS)
-        return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.INTERVENING_REBINDING) if (alias := flow.exact_alias_for(mutation)) is None else flow._value_origin_for(alias.source, alias.source_position, visited_bindings | {visit}).through_alias(reference.attribute_path, mutation)
-
+def _exactcompactbindingmutation_mutation(self): return self._state[0]
+def _exactcompactbindingmutation_resolve_binding(self, resolver: CompactBindingResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT: return resolver._selected_binding_resolution(context, reference, self._state[0], use_position, pending_bindings)
+def _exactcompactbindingmutation_value_origin(self, flow: CompactFunctionFlow, reference: LexicalValueReference, visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]]) -> CompactValueOriginResolution:
+    mutation = self._state[0]
+    possible_origins = flow._possible_alias_origins(reference, flow.mutations_by_root_name[reference.root_name])
+    if (visit := CompactBindingVisit(flow, mutation)) in visited_bindings: return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.CYCLIC_ALIAS)
+    return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.INTERVENING_REBINDING) if (alias := flow.exact_alias_for(mutation)) is None else flow._value_origin_for(alias.source, alias.source_position, visited_bindings | {visit}).through_alias(reference.attribute_path, mutation)
+def ExactCompactBindingMutation(selected_mutation: CompactMutation) -> CompactBindingSource: return CompactBindingSource(_state=(selected_mutation,), _fn_mutation=_exactcompactbindingmutation_mutation, _fn_resolve_binding=_exactcompactbindingmutation_resolve_binding, _fn_value_origin=_exactcompactbindingmutation_value_origin)
 class UnresolvedCompactBindingSource(CompactBindingSource):
     __slots__ = ()
     @property

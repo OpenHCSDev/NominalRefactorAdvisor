@@ -1820,8 +1820,9 @@ class FindingRecipeSynthesisBoundary(DataclassJsonReport):
     report: FindingRecipeSynthesisReport = json_report_field(field_name=FindingRecipeSynthesisReport.payload_key, default_factory=FindingRecipeSynthesisReport)
 @dataclass(frozen=True, kw_only=True)
 class FindingRecipeEvaluation(ABC):
-    status: ClassVar[FindingRecipeSynthesisStatus]
-    rejection_reason = ConstantProperty[str]('')
+    status: FindingRecipeSynthesisStatus | None = None
+    @property
+    def rejection_reason(self) -> str: return self._fn_rejection_reason(self) if self._fn_rejection_reason is not None else ''
     recipe_id = ConstantProperty[str]('')
     recipe = ConstantProperty[RefactorRecipe | None](None)
     proposal = ConstantProperty[RefactorRecipe | None](None)
@@ -1833,6 +1834,7 @@ class FindingRecipeEvaluation(ABC):
     conflict_evidence = ConstantProperty[CurrentSnapshotRecipeConflictEvidence | None](None)
     planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.NONE)
     covering_finding_id = ConstantProperty[str]('')
+    _fn_rejection_reason: object = None
     def reconciled_against_plan(self, records_by_id: Mapping[str, FindingRecipeSynthesisRecord]) -> FindingRecipeEvaluation: return self
     @cached_property
     def needs(self) -> tuple[NeededInput, ...]: return self.status.default_needs
@@ -1846,10 +1848,7 @@ class FindingRecipeEvaluation(ABC):
     def required_evaluation_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no declaration owner')
     @property
     def required_executable_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no executable declaration')
-@dataclass(frozen=True, kw_only=True)
-class MissingRecipeEvaluatorEvaluation(FindingRecipeEvaluation):
-    status = FindingRecipeSynthesisStatus.NO_EVALUATOR
-    rejection_reason = AliasProperty[str]('status.default_reason')
+MissingRecipeEvaluatorEvaluation = partial(FindingRecipeEvaluation, status=FindingRecipeSynthesisStatus.NO_EVALUATOR, _fn_rejection_reason=lambda self: self.status.default_reason)
 @dataclass(frozen=True, kw_only=True)
 class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
     evaluation_declaration_type: type[object]
