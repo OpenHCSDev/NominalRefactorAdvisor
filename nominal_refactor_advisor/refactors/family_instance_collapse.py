@@ -754,7 +754,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         if all_demoted_cm_names:
             direct_hit = _base_direct_classmethod_call_hit(snapshot, base.facts.simple_name, base.file_path, id(base.node), all_demoted_cm_names)
             base_is_concrete_df = uses_df and not base.facts.is_abstract and not any(kw.arg == 'declared_name' and isinstance(kw.value, ast.Constant) and kw.value.value is None for kw in base.node.keywords)
-            if not is_full_collapse or direct_hit is not None or base_is_concrete_df:
+            if not is_full_collapse or direct_hit is not None or base_is_concrete_df or has_df_root_anc:
                 needs_dual_method = True
 
         reg_owner = df_root_cls if (uses_df and not has_existing_register and has_df_root_anc and df_root_cls is not None) else base
