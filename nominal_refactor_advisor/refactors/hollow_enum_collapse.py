@@ -3,7 +3,7 @@ import ast
 import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
@@ -193,10 +193,12 @@ class _ClassBodyAttrs:
     methods: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]
     unsupported_reason: str
     attr_nodes: dict[str, ast.expr]
+    descriptor_properties: dict[str, TrivialReturnMethodDecl] = field(default_factory=dict)
 
 _DESCRIPTOR_FACTORY_NAMES: frozenset[str] = frozenset({
     'property', 'cached_property', 'classmethod', 'staticmethod',
     'ConstantProperty', 'AliasProperty', 'ClassAliasProperty',
+    'CollectionAttributeProjection',
     'JsonReportProperty', 'JsonReportCachedProperty', 'JsonReportAliasProperty',
     'attrgetter', 'itemgetter',
 })
@@ -212,7 +214,56 @@ def _is_descriptor_factory_call(val: ast.expr) -> bool:
     return nm in _DESCRIPTOR_FACTORY_NAMES
 
 
-def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBodyAttrs:
+def extract_descriptor_property_decl(name: str, val: ast.expr, source: str, ann_src: str = '') -> TrivialReturnMethodDecl | None:
+    if not isinstance(val, ast.Call) or val.keywords:
+        return None
+    fn = val.func
+    sub_ann = ''
+    if isinstance(fn, ast.Subscript):
+        sub_ann = ast.unparse(fn.slice)
+        fn = fn.value
+    nm = name_id(fn) or (fn.attr if isinstance(fn, ast.Attribute) else '')
+    if nm == 'ConstantProperty' and len(val.args) == 1:
+        v = val.args[0]
+        if any(isinstance(n, (ast.Yield, ast.YieldFrom, ast.Await, ast.NamedExpr)) for n in ast.walk(v)):
+            return None
+        seg = _source_segment_single_line(source, v)
+        if not seg or '\n' in seg:
+            return None
+        return TrivialReturnMethodDecl(
+            name=name, kind='property', param_names=(), kwonly_names=(), has_vararg=False, has_kwarg=False,
+            sig_params_src='', call_args_src='self', lambda_params_src='', return_type_src=sub_ann,
+            normalized_return_type='', return_expr_src=seg, return_expr_node=v,
+            is_constant_value=_is_pure_constant_expr(v), is_void_expr=False, uses_recv=False, recv_name='self',
+        )
+    if nm == 'AliasProperty' and len(val.args) == 1:
+        path = _string_constant(val.args[0])
+        if not path or not all(p.isidentifier() for p in path.split('.')):
+            return None
+        expr_src = f'self.{path}'
+        return TrivialReturnMethodDecl(
+            name=name, kind='property', param_names=(), kwonly_names=(), has_vararg=False, has_kwarg=False,
+            sig_params_src='', call_args_src='self', lambda_params_src='self', return_type_src=sub_ann,
+            normalized_return_type='', return_expr_src=expr_src, return_expr_node=ast.parse(expr_src, mode='eval').body,
+            is_constant_value=False, is_void_expr=False, uses_recv=True, recv_name='self',
+        )
+    if nm == 'CollectionAttributeProjection' and len(val.args) == 2:
+        coll = _string_constant(val.args[0])
+        attr = _string_constant(val.args[1])
+        if not coll or not attr or not all(p.isidentifier() for p in coll.split('.')) or not all(p.isidentifier() for p in attr.split('.')):
+            return None
+        expr_src = f'tuple(_m.{attr} for _m in self.{coll})'
+        ret_ann = f'tuple[{sub_ann}, ...]' if sub_ann else ''
+        return TrivialReturnMethodDecl(
+            name=name, kind='property', param_names=(), kwonly_names=(), has_vararg=False, has_kwarg=False,
+            sig_params_src='', call_args_src='self', lambda_params_src='self', return_type_src=ret_ann,
+            normalized_return_type='', return_expr_src=expr_src, return_expr_node=ast.parse(expr_src, mode='eval').body,
+            is_constant_value=False, is_void_expr=False, uses_recv=True, recv_name='self',
+        )
+    return None
+
+
+def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str, *, lower_descriptor_properties: bool = False) -> _ClassBodyAttrs:
     docstring = ''
     attr_order: list[str] = []
     attr_annotations: dict[str, str] = {}
@@ -220,6 +271,7 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBody
     attr_is_pure: dict[str, bool] = {}
     attr_is_tuple: dict[str, bool] = {}
     attr_nodes: dict[str, ast.expr] = {}
+    descriptor_properties: dict[str, TrivialReturnMethodDecl] = {}
     methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
     def _record_value(name: str, value: ast.expr) -> None:
         seg = ast.get_source_segment(source, value)
@@ -237,51 +289,58 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBody
                 elif isinstance(val, ast.Constant) and val.value is Ellipsis:
                     continue
                 else:
-                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'contains non-docstring expression at line {stmt.lineno}', attr_nodes)
+                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'contains non-docstring expression at line {stmt.lineno}', attr_nodes, descriptor_properties)
             case ast.AnnAssign(target=target, annotation=ann, value=val):
                 if (name := name_id(target)) is None:
-                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'unsupported annotated target at line {stmt.lineno}', attr_nodes)
+                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'unsupported annotated target at line {stmt.lineno}', attr_nodes, descriptor_properties)
                 if name == '__slots__' and isinstance(val, ast.Tuple) and not val.elts:
                     continue
                 if name.startswith('__') and name.endswith('__'):
-                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes)
-                if name not in attr_order: attr_order.append(name)
+                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes, descriptor_properties)
                 stripped = (ast.get_source_segment(source, ann) or ast.unparse(ann)).strip()
-                attr_annotations[name] = next((stripped[len(p):-1].strip() for p in ('ClassVar[', 'typing.ClassVar[') if stripped.startswith(p) and stripped.endswith(']')), stripped)
+                unwrapped_ann = next((stripped[len(p):-1].strip() for p in ('ClassVar[', 'typing.ClassVar[') if stripped.startswith(p) and stripped.endswith(']')), stripped)
+                if val is not None and _is_descriptor_factory_call(val):
+                    if lower_descriptor_properties and (desc_prop := extract_descriptor_property_decl(name, val, source, unwrapped_ann)) is not None:
+                        descriptor_properties[name] = desc_prop
+                        continue
+                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares descriptor attribute `{name}`', attr_nodes, descriptor_properties)
+                if name not in attr_order: attr_order.append(name)
+                attr_annotations[name] = unwrapped_ann
                 if val is not None:
-                    if _is_descriptor_factory_call(val):
-                        return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares descriptor attribute `{name}`', attr_nodes)
                     _record_value(name, val)
             case ast.Assign(targets=targets, value=val):
                 if len(targets) != 1:
-                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'multi-target assignment at line {stmt.lineno}', attr_nodes)
+                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'multi-target assignment at line {stmt.lineno}', attr_nodes, descriptor_properties)
                 tgt = targets[0]
                 if isinstance(tgt, (ast.Tuple, ast.List)) and isinstance(val, (ast.Tuple, ast.List)) and len(tgt.elts) == len(val.elts) and all(name_id(e) is not None for e in tgt.elts):
                     for te, ve in zip(tgt.elts, val.elts, strict=True):
                         name = name_id(te)
                         assert name is not None
                         if name.startswith('__') and name.endswith('__'):
-                            return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes)
+                            return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes, descriptor_properties)
                         if name not in attr_order: attr_order.append(name)
                         _record_value(name, ve)
                     continue
                 if (name := name_id(tgt)) is None:
-                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'non-name assignment target at line {stmt.lineno}', attr_nodes)
+                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'non-name assignment target at line {stmt.lineno}', attr_nodes, descriptor_properties)
                 if name == '__slots__' and isinstance(val, ast.Tuple) and not val.elts:
                     continue
                 if name.startswith('__') and name.endswith('__'):
-                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes)
+                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes, descriptor_properties)
                 if isinstance(val, ast.Call) and ((name_id(val.func) or '').rsplit('.', 1)[-1] == 'abstractmethod' or (isinstance(val.func, ast.Attribute) and val.func.attr == 'abstractmethod')):
                     continue
                 if _is_descriptor_factory_call(val):
-                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares descriptor attribute `{name}`', attr_nodes)
+                    if lower_descriptor_properties and (desc_prop := extract_descriptor_property_decl(name, val, source)) is not None:
+                        descriptor_properties[name] = desc_prop
+                        continue
+                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares descriptor attribute `{name}`', attr_nodes, descriptor_properties)
                 if name not in attr_order: attr_order.append(name)
                 _record_value(name, val)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 methods.append(stmt)
             case _:
-                return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), 'unsupported statement in class body', attr_nodes)
-    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), '', attr_nodes)
+                return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), 'unsupported statement in class body', attr_nodes, descriptor_properties)
+    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), '', attr_nodes, descriptor_properties)
 
 def _classmethod_body_refusal(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     if not fn.args.args: return f'base declares `@classmethod def {fn.name}` without receiver parameter'

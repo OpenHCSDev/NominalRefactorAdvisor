@@ -42,6 +42,7 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
     _extract_affix_keyword,
     _extract_class_body_attrs,
     _extract_declared_name,
+    extract_descriptor_property_decl,
     extract_trivial_return_method_decl,
     merge_base_method_signature,
 )
@@ -191,7 +192,7 @@ def _extract_factory_leaf_parts(
         if fields and not allow_extra_fields:
             return None
     source_lines = source.splitlines()
-    ext = _extract_class_body_attrs(node, source)
+    ext = _extract_class_body_attrs(node, source, lower_descriptor_properties=True)
     if ext.unsupported_reason:
         return None
     dc_field_names = frozenset(f.name for f in fields)
@@ -208,7 +209,7 @@ def _extract_factory_leaf_parts(
         class_attrs[aname] = ext.attr_values[aname]
         if (at := ext.attr_annotations.get(aname, '')):
             class_attr_types[aname] = at
-    triv_methods: dict[str, TrivialReturnMethodDecl] = {}
+    triv_methods: dict[str, TrivialReturnMethodDecl] = dict(ext.descriptor_properties)
     body_methods: dict[str, _BodyMethodDecl] = {}
     method_nodes: dict[str, ast.FunctionDef] = {}
     for mnode in ext.methods:
@@ -1195,7 +1196,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if folded_fields:
                 seen_fn = {f.name for f in lfields}
                 lfields = tuple([*(f for f in folded_fields if f.name not in seen_fn), *lfields])
-            dname = _extract_declared_name(leaf.node, leaf.facts.simple_name, affix, _extract_class_body_attrs(leaf.node, leaf_parsed.source)) if uses_df else leaf.facts.simple_name
+            dname = _extract_declared_name(leaf.node, leaf.facts.simple_name, affix, _extract_class_body_attrs(leaf.node, leaf_parsed.source, lower_descriptor_properties=True)) if uses_df else leaf.facts.simple_name
             is_frz = _class_has_dataclass_flag(leaf.node, 'frozen') if lis_dc else True
             base_expr_src = next((ast.unparse(b) for b in leaf.node.bases if base_simple_name(b) == base.facts.simple_name), base.facts.simple_name)
             specs.append(_FactoryLeafSpec(
@@ -1422,7 +1423,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             sp_src = parsed_by_path[sp.cls_obj.file_path].source
             sp_src_lines = sp_src.splitlines()
             for m, td in sp.trivial_methods.items():
-                if sp_priv and td.uses_recv:
+                if sp_priv and td.uses_recv and m in sp.method_nodes:
                     mnode = sp.method_nodes[m]
                     bd = _extract_dispatchable_method_decl(mnode, sp_src, sp_src_lines, allow_classmethod=False, allow_staticmethod=True)
                     NeedsInput.fail_if(bd is None, f'Private-field leaf method `{sp.cls_obj.qualname}.{m}` could not be extracted for `_state` rewrite.', NeededInput.PROOF)
@@ -1489,12 +1490,14 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
 
         # Check method signatures, abstract methods, and MRO safety
         base_fn_by_name = {st.name: st for st in base.node.body if isinstance(st, ast.FunctionDef)}
+        base_desc_props: dict[str, tuple[ast.stmt, TrivialReturnMethodDecl]] = {}
         anc_concrete_methods: set[str] = set()
         unimpl_abstract: set[str] = set()
         for sym in reversed(linearized_mro):
             if sym not in index.classes_by_symbol:
                 continue
             ac = OverlapClass.for_symbol(snapshot, sym)
+            ac_src = parsed_by_path[ac.file_path].source
             for st in ac.node.body:
                 if isinstance(st, ast.FunctionDef):
                     if _fn_is_abstract(st):
@@ -1503,6 +1506,20 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         unimpl_abstract.discard(st.name)
                         if sym != base.symbol:
                             anc_concrete_methods.add(st.name)
+                elif isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                    if (dp := extract_descriptor_property_decl(st.targets[0].id, st.value, ac_src)) is not None:
+                        unimpl_abstract.discard(dp.name)
+                        if sym == base.symbol:
+                            base_desc_props[dp.name] = (st, dp)
+                        else:
+                            anc_concrete_methods.add(dp.name)
+                elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
+                    if (dp := extract_descriptor_property_decl(st.target.id, st.value, ac_src)) is not None:
+                        unimpl_abstract.discard(dp.name)
+                        if sym == base.symbol:
+                            base_desc_props[dp.name] = (st, dp)
+                        else:
+                            anc_concrete_methods.add(dp.name)
 
         triv_only_order = [m for m in triv_order if m not in body_order]
         for aname in attr_order:
@@ -1531,7 +1548,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             refs_sib = any(isinstance(sub, ast.Name) and sub.id in surv_names for d in decls for sub in ast.walk(d.return_expr_node))
             all_const = (False if (is_var_t or refs_sib) else all(d.is_constant_value and not (isinstance(d.return_expr_node, ast.Constant) and d.return_expr_node.value is None) for d in decls))
             bfn = base_fn_by_name.get(mname)
-            base_is_concrete = bfn is not None and not _fn_is_abstract(bfn)
+            base_is_concrete = (bfn is not None and not _fn_is_abstract(bfn)) or (mname in base_desc_props)
             if not all_def and not base_is_concrete and mname not in anc_concrete_methods and mname in unimpl_abstract:
                 raise NeedsInput(f'Abstract method `{mname}` is missing on some leaves of `{base.qualname}`.', NeededInput.PROOF)
             any_recv = any(d.uses_recv for d in decls) or is_var_t
@@ -1571,7 +1588,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     body_variadic = True
             all_def_b = all(mname in sp.body_methods or mname in sp.trivial_methods or mname in sp.mixin_method_refs for sp in specs)
             bfn_b = base_fn_by_name.get(mname)
-            base_is_concrete_b = bfn_b is not None and not _fn_is_abstract(bfn_b)
+            base_is_concrete_b = (bfn_b is not None and not _fn_is_abstract(bfn_b)) or (mname in base_desc_props)
             if not all_def_b and not base_is_concrete_b and mname not in anc_concrete_methods and mname in unimpl_abstract:
                 raise NeedsInput(f'Abstract method `{mname}` is missing on some leaves of `{base.qualname}`.', NeededInput.PROOF)
             body_meta[mname] = (first_bd, all_def_b and not base_is_concrete_b and mname not in anc_concrete_methods, bfn_b if base_is_concrete_b else None, body_variadic)
@@ -1808,8 +1825,11 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             super_parts_t = ['*args', '**kwargs'] if is_var_t else [*meta.param_names, *(f'*{meta.sig_params_src.split("*", 1)[1].split(",", 1)[0].split(":", 1)[0].strip()}' for _ in (1,) if meta.has_vararg), *(f'{k}={k}' for k in meta.kwonly_names), *(f'**{meta.sig_params_src.rsplit("**", 1)[1].split(":", 1)[0].strip()}' for _ in (1,) if meta.has_kwarg)]
             super_args_t = ', '.join(super_parts_t)
             if meta.kind == 'property':
+                bdesc = base_desc_props.get(mname)
                 if bfn is not None:
                     ret_ann = f' -> {ast.unparse(bfn.returns)}' if bfn.returns is not None else ''
+                elif bdesc is not None and bdesc[1].return_type_src:
+                    ret_ann = _safe_ret_ann(bdesc[1].return_type_src)
                 call_expr = f'self._fn_{mname}' if all_const else f'self._fn_{mname}({meta.call_args_src})'
                 if mname in base_super_needed and bfn_concrete is not None and (def_ls := _extract_dedented_body_lines(bfn_concrete.body[1:] if len(bfn_concrete.body) >= 2 and isinstance(bfn_concrete.body[0], ast.Expr) and isinstance(bfn_concrete.body[0].value, ast.Constant) and isinstance(bfn_concrete.body[0].value.value, str) else bfn_concrete.body, base_src_lines)):
                     if len(def_ls) == 1 and def_ls[0].startswith('return ') and ':=' not in def_ls[0]:
@@ -1824,6 +1844,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         mlines = (f'{body_indent}@property\n', f'{body_indent}def {mname}(self){ret_ann}: return {call_expr} if self._fn_{mname} is not None else {def_ls[0][7:].strip()}\n')
                     else:
                         mlines = (f'{body_indent}@property\n', f'{body_indent}def {mname}(self){ret_ann}:\n', f'{body_indent}    if self._fn_{mname} is not None: {prefix}{call_expr}\n', *(f'{body_indent}    {dl}\n' if dl else '\n' for dl in def_ls))
+                elif bdesc is not None:
+                    mlines = (f'{body_indent}@property\n', f'{body_indent}def {mname}(self){ret_ann}: return {call_expr} if self._fn_{mname} is not None else {bdesc[1].return_expr_src}\n')
                 elif mname in anc_concrete_methods:
                     mlines = (f'{body_indent}@property\n', f'{body_indent}def {mname}(self){ret_ann}: return {call_expr} if self._fn_{mname} is not None else super().{mname}\n')
                 else:
@@ -1879,6 +1901,9 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if bfn is not None:
                 s_l = bfn.decorator_list[0].lineno if bfn.decorator_list else bfn.lineno
                 base_raw_spans.append((s_l, bfn.end_lineno or bfn.lineno, mlines))
+            elif mname in base_desc_props:
+                dst = base_desc_props[mname][0]
+                base_raw_spans.append((dst.lineno, dst.end_lineno or dst.lineno, mlines))
             else:
                 added_methods.extend(mlines)
 
@@ -1906,6 +1931,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         mlines = (p_hdr[0], f'{p_hdr[1]} return {recv_b}._fn_{mname}({recv_b}) if {recv_b}._fn_{mname} is not None else {def_ls[0][7:].strip()}\n')
                     else:
                         mlines = (p_hdr[0], f'{p_hdr[1]}\n', f'{body_indent}    if {recv_b}._fn_{mname} is not None: return {recv_b}._fn_{mname}({recv_b})\n', *(f'{body_indent}    {dl}\n' if dl else '\n' for dl in def_ls))
+                elif mname in base_desc_props:
+                    mlines = (p_hdr[0], f'{p_hdr[1]} return {recv_b}._fn_{mname}({recv_b}) if {recv_b}._fn_{mname} is not None else {base_desc_props[mname][1].return_expr_src}\n')
                 elif mname in anc_concrete_methods:
                     mlines = (p_hdr[0], f'{p_hdr[1]} return {recv_b}._fn_{mname}({recv_b}) if {recv_b}._fn_{mname} is not None else super().{mname}\n')
                 else:
@@ -1957,6 +1984,9 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if bfn_any is not None:
                 s_l = bfn_any.decorator_list[0].lineno if bfn_any.decorator_list else bfn_any.lineno
                 base_raw_spans.append((s_l, bfn_any.end_lineno or bfn_any.lineno, mlines))
+            elif mname in base_desc_props:
+                dst = base_desc_props[mname][0]
+                base_raw_spans.append((dst.lineno, dst.end_lineno or dst.lineno, mlines))
             else:
                 added_methods.extend(mlines)
 
@@ -1979,6 +2009,15 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         used_helper_names_by_file: dict[str, set[str]] = defaultdict(set)
         partial_import_files: set[str] = set()
         base_name = base.facts.simple_name
+        needs_picklable_helpers = base_name.startswith('Compact') or bool(frozenset({'ParsedModuleFact', 'ParsedModuleSetFact', 'FastSlottedState', 'pickle'}) & (base_bindings.all_bound | frozenset(m.rsplit('.', 1)[-1] for m in linearized_mro)))
+
+        def _rewrite_desc_priv(expr_s: str, priv_map: Mapping[str, int]) -> str:
+            if not priv_map:
+                return expr_s
+            for pf, idx in priv_map.items():
+                if f'self.{pf}' in expr_s:
+                    expr_s = expr_s.replace(f'self.{pf}', f'self.{state_field_name}[{idx}]')
+            return expr_s
 
         for sp in specs:
             fp = sp.cls_obj.file_path
@@ -1991,6 +2030,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             priv_idx = {f.name: i for i, f in enumerate(sp_priv_state)}
 
             kw_parts: list[str] = []
+            helper_lines: list[str] = []
             if needs_variant_tag:
                 tag_val = sp.declared_name if uses_df else sp.simple_name
                 kw_parts.append(f'{tag_field_name}={tag_val!r}')
@@ -2002,17 +2042,26 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 if mname in sp.trivial_methods:
                     decl = sp.trivial_methods[mname]
                     meta, _, all_const, _ = triv_meta[mname]
+                    ret_s = _rewrite_desc_priv(decl.return_expr_src, priv_idx) if mname not in sp.method_nodes else decl.return_expr_src
                     if all_const:
-                        kw_parts.append(f'_fn_{mname}={decl.return_expr_src}')
+                        kw_parts.append(f'_fn_{mname}={ret_s}')
                     else:
                         lp_str = decl.lambda_params_src
                         if meta.uses_recv and not decl.uses_recv:
                             r = decl.recv_name or 'self'
                             lp_str = f'{r}, {lp_str}' if lp_str else r
-                        lam = f'lambda {lp_str}: {decl.return_expr_src}' if lp_str else f'lambda: {decl.return_expr_src}'
-                        kw_parts.append(f'_fn_{mname}={lam}')
+                        if needs_picklable_helpers:
+                            hname = f'_{sp.simple_name.lower()}_{mname}'
+                            while hname in lb.all_bound or hname in used_helper_names_by_file[fp]:
+                                hname += '_impl'
+                            used_helper_names_by_file[fp].add(hname)
+                            ret_kw = '' if decl.is_void_expr else 'return '
+                            helper_lines.append(f'{leaf_indent}def {hname}({lp_str}): {ret_kw}{ret_s}\n')
+                            kw_parts.append(f'_fn_{mname}={hname}')
+                        else:
+                            lam = f'lambda {lp_str}: {ret_s}' if lp_str else f'lambda: {ret_s}'
+                            kw_parts.append(f'_fn_{mname}={lam}')
 
-            helper_lines: list[str] = []
             for mname in body_order:
                 bd = sp.body_methods.get(mname) or promoted_triv_to_body.get((sp.simple_name, mname))
                 if bd is not None:
@@ -2039,7 +2088,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     pstr = bd.sig_params_src if bd.kind == 'staticmethod' else (f'{bd.recv_name}, {bd.sig_params_src}' if bd.sig_params_src else bd.recv_name)
                     inlined_lam = ''
                     if (
-                        len(blines_out) == 1
+                        not needs_picklable_helpers
+                        and len(blines_out) == 1
                         and blines_out[0].startswith('return ')
                         and not any(isinstance(sub, (ast.Yield, ast.YieldFrom, ast.Await, ast.NamedExpr)) for bns in bd.body_nodes for sub in ast.walk(bns))
                     ):
@@ -2079,13 +2129,23 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     kw_parts.append(f'_fn_{mname}={sp.mixin_method_refs[mname][0]}')
                 elif mname in sp.trivial_methods:
                     decl = sp.trivial_methods[mname]
+                    ret_s = _rewrite_desc_priv(decl.return_expr_src, priv_idx) if mname not in sp.method_nodes else decl.return_expr_src
                     lp_str = decl.lambda_params_src
                     if decl.kind != 'staticmethod':
                         r = decl.recv_name or 'self'
                         if not decl.uses_recv:
                             lp_str = f'{r}, {lp_str}' if lp_str else r
-                    lam = f'lambda {lp_str}: {decl.return_expr_src}' if lp_str else f'lambda: {decl.return_expr_src}'
-                    kw_parts.append(f'_fn_{mname}={lam}')
+                    if needs_picklable_helpers:
+                        hname = f'_{sp.simple_name.lower()}_{mname}'
+                        while hname in lb.all_bound or hname in used_helper_names_by_file[fp]:
+                            hname += '_impl'
+                        used_helper_names_by_file[fp].add(hname)
+                        ret_kw = '' if decl.is_void_expr else 'return '
+                        helper_lines.append(f'{leaf_indent}def {hname}({lp_str}): {ret_kw}{ret_s}\n')
+                        kw_parts.append(f'_fn_{mname}={hname}')
+                    else:
+                        lam = f'lambda {lp_str}: {ret_s}' if lp_str else f'lambda: {ret_s}'
+                        kw_parts.append(f'_fn_{mname}={lam}')
 
             if sp_priv:
                 # Emit `def Leaf(base_pos..., leaf_pos..., *, base_kw..., leaf_kw...) -> Base: return Base(..., _state=(...), ...)`

@@ -44,6 +44,7 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
     _extract_class_body_attrs,
     _extract_declared_name,
     _is_zero_field_dataclass_leaf,
+    extract_descriptor_property_decl,
     extract_trivial_return_method_decl,
     merge_base_method_signature,
 )
@@ -113,7 +114,7 @@ def _is_callable_leaf_body_ok(
             extra_bases.append(ast.unparse(b))
     if not found_base or (extra_bases and not allow_extra_caps):
         return None
-    body = _extract_class_body_attrs(cls_node, source)
+    body = _extract_class_body_attrs(cls_node, source, lower_descriptor_properties=True)
     if body.unsupported_reason:
         return None
     attrs: dict[str, str] = {}
@@ -130,7 +131,7 @@ def _is_callable_leaf_body_ok(
         attrs[aname] = aval
         if (at := body.attr_annotations.get(aname, '')):
             attr_types[aname] = at
-    triv: dict[str, TrivialReturnMethodDecl] = {}
+    triv: dict[str, TrivialReturnMethodDecl] = dict(body.descriptor_properties)
     body_meths: dict[str, _BodyMethodDecl] = {}
     method_nodes: dict[str, ast.FunctionDef] = {}
     source_lines = source.splitlines()
@@ -542,7 +543,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             if extra_err:
                 last_leaf_err = extra_err
                 continue
-            dname = _extract_declared_name(leaf.node, leaf.facts.simple_name, affix, _extract_class_body_attrs(leaf.node, leaf_parsed.source)) if uses_df else leaf.facts.simple_name
+            dname = _extract_declared_name(leaf.node, leaf.facts.simple_name, affix, _extract_class_body_attrs(leaf.node, leaf_parsed.source, lower_descriptor_properties=True)) if uses_df else leaf.facts.simple_name
             specs.append(_InstanceLeafSpec(cls_obj=leaf, module_name=leaf_parsed.module_name, declared_name=dname, class_attrs=lattrs, class_attr_types=ltypes, trivial_methods=ltriv, extra_marker_bases=lextras, body_methods=lbody, method_nodes=lmnodes))
         if not specs:
             raise NeedsInput(last_leaf_err or f'`{base.qualname}` has no eligible leaf subclasses to collapse to instances.', NeededInput.PROOF)
@@ -608,6 +609,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         base_fn_by_name = {st.name: st for st in base.node.body if isinstance(st, ast.FunctionDef)}
         base_abs_assign_by_name: dict[str, ast.Assign] = {}
         base_lambda_by_name: dict[str, tuple[ast.Assign, ast.Lambda, str]] = {}
+        base_desc_props: dict[str, tuple[ast.stmt, TrivialReturnMethodDecl]] = {}
         for st in base.node.body:
             if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
                 tname = st.targets[0].id
@@ -617,6 +619,11 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     base_lambda_by_name[tname] = (st, st.value, 'method')
                 elif isinstance(st.value, ast.Call) and name_id(st.value.func) == 'classmethod' and len(st.value.args) == 1 and isinstance(st.value.args[0], ast.Lambda):
                     base_lambda_by_name[tname] = (st, st.value.args[0], 'classmethod')
+                elif (dp := extract_descriptor_property_decl(tname, st.value, base_parsed.source)) is not None:
+                    base_desc_props[tname] = (st, dp)
+            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
+                if (dp := extract_descriptor_property_decl(st.target.id, st.value, base_parsed.source)) is not None:
+                    base_desc_props[st.target.id] = (st, dp)
 
         anc_concrete_methods: set[str] = set()
         seen_concrete_mro: set[str] = set()
@@ -625,6 +632,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             if (af := index.classes_by_symbol.get(sym)) is None:
                 continue
             ac = OverlapClass.for_symbol(snapshot, sym)
+            ac_src = parsed_by_path[ac.file_path].source
             for st in ac.node.body:
                 if isinstance(st, ast.FunctionDef):
                     if _fn_is_abstract(st):
@@ -641,10 +649,15 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 elif isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
                     tname = st.targets[0].id
                     is_conc_lam = isinstance(st.value, ast.Lambda) or (isinstance(st.value, ast.Call) and name_id(st.value.func) in ('classmethod', 'staticmethod') and len(st.value.args) == 1 and isinstance(st.value.args[0], ast.Lambda))
-                    if is_conc_lam:
+                    if is_conc_lam or extract_descriptor_property_decl(tname, st.value, ac_src) is not None:
                         seen_concrete_mro.add(tname)
                         if sym != base.symbol:
                             anc_concrete_methods.add(tname)
+                elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
+                    if extract_descriptor_property_decl(st.target.id, st.value, ac_src) is not None:
+                        seen_concrete_mro.add(st.target.id)
+                        if sym != base.symbol:
+                            anc_concrete_methods.add(st.target.id)
 
         # Any method that has BOTH trivial and multi-stmt implementations across leaves stays unified under body_order (called via _fn_mname(self, ...))
         triv_only_order = [m for m in triv_order if m not in body_order]
@@ -700,7 +713,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             blam = base_lambda_by_name.get(mname)
             if (bfn is not None and any(_decorator_leaf_name(d) == 'staticmethod' for d in bfn.decorator_list)) or (blam is not None and blam[2] == 'staticmethod'):
                 raise NeedsInput(f'`{base.qualname}.{mname}` is a `@staticmethod`; cannot convert to instance `_fn_{mname}` dispatch.', NeededInput.PROOF)
-            base_is_concrete_t = (bfn is not None and not _fn_is_abstract(bfn)) or blam is not None
+            base_is_concrete_t = (bfn is not None and not _fn_is_abstract(bfn)) or blam is not None or mname in base_desc_props
             if not all_def_t:
                 if not base_is_concrete_t and mname not in anc_concrete_methods and mname in unimpl_abstract:
                     raise NeedsInput(f'Abstract method `{mname}` is missing on some leaves of `{base.qualname}` and has no concrete base default.', NeededInput.PROOF)
@@ -941,7 +954,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                         ann_s = ast.unparse(st.annotation.slice if is_cv else st.annotation)
                         if not best_ann:
                             best_ann = ann_s
-                        if is_self_base and best_cv_st is None and (is_cv or st.value is not None):
+                        if is_self_base and best_cv_st is None and (is_cv or st.value is not None or not base_is_dc):
                             best_cv_st = st
                         if st.value is not None:
                             return (best_ann or ann_s, ast.unparse(st.value), best_cv_st, ac.file_path, st.value)
@@ -1072,8 +1085,11 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             super_parts_t = ['*args', '**kwargs'] if is_var_t else [*meta.param_names, *(f'*{meta.sig_params_src.split("*", 1)[1].split(",", 1)[0].split(":", 1)[0].strip()}' for _ in (1,) if meta.has_vararg), *(f'{k}={k}' for k in meta.kwonly_names), *(f'**{meta.sig_params_src.rsplit("**", 1)[1].split(":", 1)[0].strip()}' for _ in (1,) if meta.has_kwarg)]
             super_args_t = ', '.join(super_parts_t)
             if meta.kind == 'property':
+                bdesc = base_desc_props.get(mname)
                 if bfn is not None:
                     ret_ann = f' -> {ast.unparse(bfn.returns)}' if bfn.returns is not None else ''
+                elif bdesc is not None and bdesc[1].return_type_src:
+                    ret_ann = _safe_ret_ann(bdesc[1].return_type_src)
                 call_expr = f'self._fn_{mname}' if all_const else f'self._fn_{mname}({meta.call_args_src})'
                 if mname in base_super_needed and bfn_concrete is not None and (def_ls := _extract_dedented_body_lines(bfn_concrete.body[1:] if len(bfn_concrete.body) >= 2 and isinstance(bfn_concrete.body[0], ast.Expr) and isinstance(bfn_concrete.body[0].value, ast.Constant) and isinstance(bfn_concrete.body[0].value.value, str) else bfn_concrete.body, base_src_lines)):
                     if len(def_ls) == 1 and def_ls[0].startswith('return ') and ':=' not in def_ls[0]:
@@ -1085,6 +1101,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     mlines = (f'{body_indent}@property\n', f'{body_indent}def {mname}(self){ret_ann}: {prefix}{call_expr}\n')
                 elif bfn_concrete is not None and (def_ls := _extract_dedented_body_lines(bfn_concrete.body[1:] if len(bfn_concrete.body) >= 2 and isinstance(bfn_concrete.body[0], ast.Expr) and isinstance(bfn_concrete.body[0].value, ast.Constant) and isinstance(bfn_concrete.body[0].value.value, str) else bfn_concrete.body, base_src_lines)):
                     mlines = (f'{body_indent}@property\n', f'{body_indent}def {mname}(self){ret_ann}:\n', f'{body_indent}    if self._fn_{mname} is not None: {prefix}{call_expr}\n', *(f'{body_indent}    {dl}\n' if dl else '\n' for dl in def_ls))
+                elif bdesc is not None:
+                    mlines = (f'{body_indent}@property\n', f'{body_indent}def {mname}(self){ret_ann}: return {call_expr} if self._fn_{mname} is not None else {bdesc[1].return_expr_src}\n')
                 elif mname in anc_concrete_methods:
                     mlines = (f'{body_indent}@property\n', f'{body_indent}def {mname}(self){ret_ann}: return {call_expr} if self._fn_{mname} is not None else super().{mname}\n')
                 else:
@@ -1131,6 +1149,9 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 base_raw_spans.append((blam[0].lineno, blam[0].end_lineno or blam[0].lineno, mlines))
             elif (abs_asgn := base_abs_assign_by_name.get(mname)) is not None:
                 base_raw_spans.append((abs_asgn.lineno, abs_asgn.end_lineno or abs_asgn.lineno, mlines))
+            elif mname in base_desc_props:
+                dst = base_desc_props[mname][0]
+                base_raw_spans.append((dst.lineno, dst.end_lineno or dst.lineno, mlines))
             else:
                 added_methods.extend(mlines)
 
@@ -1162,6 +1183,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                         mlines = (p_hdr[0], f'{p_hdr[1]} return {recv_b}._fn_{mname}({recv_b}) if {recv_b}._fn_{mname} is not None else {def_ls[0][7:].strip()}\n')
                     else:
                         mlines = (p_hdr[0], f'{p_hdr[1]}\n', f'{body_indent}    if {recv_b}._fn_{mname} is not None: return {recv_b}._fn_{mname}({recv_b})\n', *(f'{body_indent}    {dl}\n' if dl else '\n' for dl in def_ls))
+                elif mname in base_desc_props:
+                    mlines = (p_hdr[0], f'{p_hdr[1]} return {recv_b}._fn_{mname}({recv_b}) if {recv_b}._fn_{mname} is not None else {base_desc_props[mname][1].return_expr_src}\n')
                 elif mname in anc_concrete_methods:
                     mlines = (p_hdr[0], f'{p_hdr[1]} return {recv_b}._fn_{mname}({recv_b}) if {recv_b}._fn_{mname} is not None else super().{mname}\n')
                 else:
@@ -1210,6 +1233,9 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 base_raw_spans.append((blam_b[0].lineno, blam_b[0].end_lineno or blam_b[0].lineno, mlines))
             elif (abs_asgn := base_abs_assign_by_name.get(mname)) is not None:
                 base_raw_spans.append((abs_asgn.lineno, abs_asgn.end_lineno or abs_asgn.lineno, mlines))
+            elif mname in base_desc_props:
+                dst = base_desc_props[mname][0]
+                base_raw_spans.append((dst.lineno, dst.end_lineno or dst.lineno, mlines))
             else:
                 added_methods.extend(mlines)
 
@@ -1297,9 +1323,18 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         used_helper_names_by_file: dict[str, set[str]] = defaultdict(set)
 
         base_name = base.facts.simple_name
+        needs_picklable_helpers = base_name.startswith('Compact') or bool(frozenset({'ParsedModuleFact', 'ParsedModuleSetFact', 'FastSlottedState', 'pickle'}) & (base_bindings.all_bound | frozenset(m.rsplit('.', 1)[-1] for m in linearized_mro)))
         for sp in specs:
             leaf_indent = ' ' * sp.cls_obj.node.col_offset
             kw_parts: list[str] = []
+            helper_lines: list[str] = []
+            fp = sp.cls_obj.file_path
+            lb_sp = leaf_bindings_cache.get(fp)
+            if lb_sp is None:
+                lp_sp = parsed_by_path[fp]
+                lb_sp = _bindings_for_parsed_module(lp_sp, lp_sp.module_name, fp)
+                lb_sp.collect_module(lp_sp.syntax_index.module)
+                leaf_bindings_cache[fp] = lb_sp
             if has_existing_register and not uses_df and not has_register_kind:
                 kw_parts.append(f'declared_name={sp.declared_name!r}')
             for aname in attr_order:
@@ -1316,9 +1351,17 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                         if meta.uses_recv and not decl.uses_recv:
                             r = decl.recv_name or 'self'
                             lp = f'{r}, {lp}' if lp else r
-                        lam = f'lambda {lp}: {decl.return_expr_src}' if lp else f'lambda: {decl.return_expr_src}'
-                        kw_parts.append(f'_fn_{mname}={lam}')
-            helper_lines: list[str] = []
+                        if needs_picklable_helpers:
+                            hname = f'_{sp.simple_name.lower()}_{mname}'
+                            while hname in lb_sp.all_bound or hname in used_helper_names_by_file[fp]:
+                                hname += '_impl'
+                            used_helper_names_by_file[fp].add(hname)
+                            ret_kw = '' if decl.is_void_expr else 'return '
+                            helper_lines.append(f'{leaf_indent}def {hname}({lp}): {ret_kw}{decl.return_expr_src}\n')
+                            kw_parts.append(f'_fn_{mname}={hname}')
+                        else:
+                            lam = f'lambda {lp}: {decl.return_expr_src}' if lp else f'lambda: {decl.return_expr_src}'
+                            kw_parts.append(f'_fn_{mname}={lam}')
             for mname in body_order:
                 if mname in sp.body_methods:
                     bd = sp.body_methods[mname]
@@ -1350,7 +1393,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                         assert rewritten is not None
                         blines_out = rewritten
                     inlined_lam = ''
-                    if len(bd.body_nodes) == 1 and isinstance(bd.body_nodes[0], ast.Return) and bd.body_nodes[0].value is not None and len(blines_out) == 1 and blines_out[0].startswith('return ') and not any(isinstance(sub, ast.NamedExpr) for sub in ast.walk(bd.body_nodes[0])):
+                    if not needs_picklable_helpers and len(bd.body_nodes) == 1 and isinstance(bd.body_nodes[0], ast.Return) and bd.body_nodes[0].value is not None and len(blines_out) == 1 and blines_out[0].startswith('return ') and not any(isinstance(sub, ast.NamedExpr) for sub in ast.walk(bd.body_nodes[0])):
                         ret_expr_s = blines_out[0][len('return '):].strip()
                         try:
                             lam_fn = ast.parse(f'def _f({pstr}): pass').body[0]
@@ -1389,8 +1432,17 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                         r = decl.recv_name or 'self'
                         if not decl.uses_recv:
                             lp = f'{r}, {lp}' if lp else r
-                    lam = f'lambda {lp}: {decl.return_expr_src}' if lp else f'lambda: {decl.return_expr_src}'
-                    kw_parts.append(f'_fn_{mname}={lam}')
+                    if needs_picklable_helpers:
+                        hname = f'_{sp.simple_name.lower()}_{mname}'
+                        while hname in lb_sp.all_bound or hname in used_helper_names_by_file[fp]:
+                            hname += '_impl'
+                        used_helper_names_by_file[fp].add(hname)
+                        ret_kw = '' if decl.is_void_expr else 'return '
+                        helper_lines.append(f'{leaf_indent}def {hname}({lp}): {ret_kw}{decl.return_expr_src}\n')
+                        kw_parts.append(f'_fn_{mname}={hname}')
+                    else:
+                        lam = f'lambda {lp}: {decl.return_expr_src}' if lp else f'lambda: {decl.return_expr_src}'
+                        kw_parts.append(f'_fn_{mname}={lam}')
             if has_synth_caps and sp.extra_marker_bases:
                 caps_src = f'({sp.extra_marker_bases[0]},)' if len(sp.extra_marker_bases) == 1 else f"({', '.join(sp.extra_marker_bases)})"
                 kw_parts.append(f'_spec_capabilities={caps_src}')
