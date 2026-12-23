@@ -194,6 +194,24 @@ class _ClassBodyAttrs:
     unsupported_reason: str
     attr_nodes: dict[str, ast.expr]
 
+_DESCRIPTOR_FACTORY_NAMES: frozenset[str] = frozenset({
+    'property', 'cached_property', 'classmethod', 'staticmethod',
+    'ConstantProperty', 'AliasProperty', 'ClassAliasProperty',
+    'JsonReportProperty', 'JsonReportCachedProperty', 'JsonReportAliasProperty',
+    'attrgetter', 'itemgetter',
+})
+
+
+def _is_descriptor_factory_call(val: ast.expr) -> bool:
+    if not isinstance(val, ast.Call):
+        return False
+    fn = val.func
+    if isinstance(fn, ast.Subscript):
+        fn = fn.value
+    nm = name_id(fn) or (fn.attr if isinstance(fn, ast.Attribute) else '')
+    return nm in _DESCRIPTOR_FACTORY_NAMES
+
+
 def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBodyAttrs:
     docstring = ''
     attr_order: list[str] = []
@@ -230,7 +248,10 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBody
                 if name not in attr_order: attr_order.append(name)
                 stripped = (ast.get_source_segment(source, ann) or ast.unparse(ann)).strip()
                 attr_annotations[name] = next((stripped[len(p):-1].strip() for p in ('ClassVar[', 'typing.ClassVar[') if stripped.startswith(p) and stripped.endswith(']')), stripped)
-                if val is not None: _record_value(name, val)
+                if val is not None:
+                    if _is_descriptor_factory_call(val):
+                        return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares descriptor attribute `{name}`', attr_nodes)
+                    _record_value(name, val)
             case ast.Assign(targets=targets, value=val):
                 if len(targets) != 1:
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'multi-target assignment at line {stmt.lineno}', attr_nodes)
@@ -252,6 +273,8 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBody
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes)
                 if isinstance(val, ast.Call) and ((name_id(val.func) or '').rsplit('.', 1)[-1] == 'abstractmethod' or (isinstance(val.func, ast.Attribute) and val.func.attr == 'abstractmethod')):
                     continue
+                if _is_descriptor_factory_call(val):
+                    return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares descriptor attribute `{name}`', attr_nodes)
                 if name not in attr_order: attr_order.append(name)
                 _record_value(name, val)
             case ast.FunctionDef() | ast.AsyncFunctionDef():

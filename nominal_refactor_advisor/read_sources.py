@@ -13,41 +13,45 @@ from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceTextLayout
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from dataclasses import KW_ONLY
 
-@dataclass(frozen=True)
 class ReadSource(ABC):
     file_path: str
     parsed_module: ParsedModule
-    _: KW_ONLY
-    _state: tuple[object, ...] = ()
-    _fn_line_at: object = None
-    _fn_line_of: object = None
-    _fn_holder_line: object = None
-    _fn_file_offset: object = None
     @cached_property
     def layout(self) -> SourceTextLayout: return SourceTextLayout.of(self.parsed_module.source)
     def offsets_in_parse(self, node: ast.AST) -> tuple[int, int]: return SourceByteSpan.require_node(node).character_offsets(self.layout.lines, self.layout.line_offsets)
-    def file_offset(self, offset: int) -> int: return self._fn_file_offset(self, offset)
-    def line_of(self, node: ast.AST) -> int: return self._fn_line_of(self, node)
+    @abstractmethod
+    def file_offset(self, offset: int) -> int: raise NotImplementedError
+    @abstractmethod
+    def line_of(self, node: ast.AST) -> int: raise NotImplementedError
     def node_offsets(self, node: ast.AST) -> tuple[int, int]:
         start, end = self.offsets_in_parse(node)
         return (self.file_offset(start), self.file_offset(end))
-    def line_at(self, offset: int) -> int:
-        if self._fn_line_at is not None: return self._fn_line_at(self, offset)
-        raise AttributeError('line_at')
-    def holder_line(self, line: int) -> int:
-        if self._fn_holder_line is not None: return self._fn_holder_line(self, line)
-        raise AttributeError('holder_line')
 
-def ModuleSource(parsed_module: ParsedModule) -> ReadSource: return ReadSource(parsed_module=parsed_module, file_path=AliasProperty[str]('parsed_module.file_path'), _fn_line_of=lambda self, node: node.lineno, _fn_file_offset=lambda self, offset: offset)
-def _embeddedsource_file_offset(self, offset: int) -> int:
-    NeedsInput.fail_if(not self._state[2], f'{self.file_path}:{self._state[1].lineno} holds Python source whose characters NRA cannot place back in the file', NeededInput.OPERATION)
-    return self._state[2][offset]
-def EmbeddedSource(holder: ParsedModule, parsed_module: ParsedModule, literal: ast.Constant, positions: tuple[int, ...]) -> ReadSource: return ReadSource(parsed_module=parsed_module, _state=(holder, literal, positions), file_path=AliasProperty[str]('holder.file_path'), _fn_line_at=lambda self, offset: self._state[1].lineno if not self._state[2] else self._state[0].source.count('\n', 0, self._state[2][offset]) + 1, _fn_line_of=lambda self, node: self.line_at(self.offsets_in_parse(node)[0]), _fn_holder_line=lambda self, line: self.line_at(self.layout.line_offsets[line - 1]), _fn_file_offset=_embeddedsource_file_offset)
+@dataclass(frozen=True)
+class ModuleSource(ReadSource):
+    parsed_module: ParsedModule
+    file_path = AliasProperty[str]('parsed_module.file_path')
+    def file_offset(self, offset): return offset
+    def line_of(self, node): return node.lineno
+
+@dataclass(frozen=True)
+class EmbeddedSource(ReadSource):
+    holder: ParsedModule
+    parsed_module: ParsedModule
+    literal: ast.Constant
+    positions: tuple[int, ...]
+    file_path = AliasProperty[str]('holder.file_path')
+    def file_offset(self, offset: int) -> int:
+        NeedsInput.fail_if(not self.positions, f'{self.file_path}:{self.literal.lineno} holds Python source whose characters NRA cannot place back in the file', NeededInput.OPERATION)
+        return self.positions[offset]
+    def line_at(self, offset: int) -> int: return self.literal.lineno if not self.positions else self.holder.source.count('\n', 0, self.positions[offset]) + 1
+    def line_of(self, node: ast.AST) -> int: return self.line_at(self.offsets_in_parse(node)[0])
+    def holder_line(self, line: int) -> int: return self.line_at(self.layout.line_offsets[line - 1])
+
 @dataclass(frozen=True)
 class EmbeddedSources(ParsedModuleFact):
-    sources: tuple[ReadSource, ...]
+    sources: tuple[EmbeddedSource, ...]
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> Self:
         index = parsed_module.syntax_index
@@ -64,7 +68,7 @@ class EmbeddedSources(ParsedModuleFact):
         )
         return cls(tuple(source for literal in literals for source in cls.parsed(parsed_module, literal)))
     @staticmethod
-    def parsed(holder: ParsedModule, literal: ast.Constant) -> Iterator[ReadSource]:
+    def parsed(holder: ParsedModule, literal: ast.Constant) -> Iterator[EmbeddedSource]:
         value = cast(str, literal.value)
         for text in dict.fromkeys((value, textwrap.dedent(value))):
             try: module = ast.parse(text)

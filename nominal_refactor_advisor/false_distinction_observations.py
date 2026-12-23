@@ -655,10 +655,12 @@ class EnumMemberUse(ABC):
 def _groupedmemberuse_refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]:
     missing = [other for other in folded if other not in self.together]
     if self.member in folded and missing: yield f"{file_path}:{self.line} names `{self.owner}.{self.member}` without {', '.join((f'`{other}`' for other in missing))}"
-GroupedMemberUse = partial(EnumMemberUse, _fn_record=lambda self, groups_by_member, alone: groups_by_member[self.member].add(self.together), _fn_refusals=_groupedmemberuse_refusals)
+def _groupedmemberuse_record(self, groups_by_member, alone): groups_by_member[self.member].add(self.together)
+GroupedMemberUse = partial(EnumMemberUse, _fn_record=_groupedmemberuse_record, _fn_refusals=_groupedmemberuse_refusals)
 def _lonememberuse_refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]:
     if self.member in folded: yield f'{file_path}:{self.line} names `{self.owner}.{self.member}` outside a grouped test'
-LoneMemberUse = partial(EnumMemberUse, _fn_record=lambda self, groups_by_member, alone: alone.add(self.member), _fn_refusals=_lonememberuse_refusals)
+def _lonememberuse_record(self, groups_by_member, alone): alone.add(self.member)
+LoneMemberUse = partial(EnumMemberUse, _fn_record=_lonememberuse_record, _fn_refusals=_lonememberuse_refusals)
 def spelled_through(member: ast.Attribute, owner: str) -> bool:
     match member.value:
         case ast.Name(id=spelled) | ast.Attribute(attr=spelled): return spelled == owner

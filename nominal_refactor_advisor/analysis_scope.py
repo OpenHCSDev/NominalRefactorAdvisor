@@ -25,13 +25,18 @@ class ReportRoot(ABC):
     def includes(self, candidate): return self._fn_includes(self, candidate)
     def contains_selected_root(self, selection): return self._fn_contains_selected_root(self, selection)
     def register_text_matcher(self, exact_files, exact_dirs, dir_prefixes): return self._fn_register_text_matcher(self, exact_files, exact_dirs, dir_prefixes)
-FileReportRoot = partial(ReportRoot, _fn_includes=lambda self, candidate: candidate == self.path, _fn_contains_selected_root=lambda self, selection: self.path in selection._by_path, _fn_register_text_matcher=lambda self, exact_files, exact_dirs, dir_prefixes: (exact_files.add(os.fspath(self.path)), None)[1])
+def _filereportroot_includes(self: ReportRoot, candidate: Path) -> bool: return candidate == self.path
+def _filereportroot_contains_selected_root(self: ReportRoot, selection: ReportRootSelection) -> bool: return self.path in selection._by_path
+def _filereportroot_register_text_matcher(self: ReportRoot, exact_files: set[str], exact_dirs: set[str], dir_prefixes: list[str]) -> None: exact_files.add(os.fspath(self.path))
+FileReportRoot = partial(ReportRoot, _fn_includes=_filereportroot_includes, _fn_contains_selected_root=_filereportroot_contains_selected_root, _fn_register_text_matcher=_filereportroot_register_text_matcher)
 
+def _directoryreportroot_includes(self: ReportRoot, candidate: Path) -> bool: return candidate.is_relative_to(self.path)
+def _directoryreportroot_contains_selected_root(self: ReportRoot, selection: ReportRootSelection) -> bool: return self.path in selection._by_path or self.path in selection._ancestor_paths
 def _directoryreportroot_register_text_matcher(self, exact_files: set[str], exact_dirs: set[str], dir_prefixes: list[str]) -> None:
     text = os.fspath(self.path)
     exact_dirs.add(text)
     dir_prefixes.append(text if text.endswith('/') else f'{text}/')
-DirectoryReportRoot = partial(ReportRoot, _fn_includes=lambda self, candidate: candidate.is_relative_to(self.path), _fn_contains_selected_root=lambda self, selection: self.path in selection._by_path or self.path in selection._ancestor_paths, _fn_register_text_matcher=_directoryreportroot_register_text_matcher)
+DirectoryReportRoot = partial(ReportRoot, _fn_includes=_directoryreportroot_includes, _fn_contains_selected_root=_directoryreportroot_contains_selected_root, _fn_register_text_matcher=_directoryreportroot_register_text_matcher)
 @dataclass(frozen=True)
 class ReportRootSelection:
     roots: tuple[ReportRoot, ...]

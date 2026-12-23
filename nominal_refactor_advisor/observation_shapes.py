@@ -172,15 +172,11 @@ class RestatingSite(LinenoSymbolObservationMixin):
     _variant: str = ''
     _state: tuple[object, ...] = ()
     _fn_targets_enclosing_class: object = None
-    _fn_foreign_owner: object = None
     @property
     def location(self): return SourceLocation(self.file_path, self.lineno, self.symbol)
     def targets_enclosing_class(self):
         if self._fn_targets_enclosing_class is not None: return self._fn_targets_enclosing_class(self)
         raise AttributeError('targets_enclosing_class')
-    def foreign_owner(self):
-        if self._fn_foreign_owner is not None: return self._fn_foreign_owner(self)
-        raise AttributeError('foreign_owner')
 class DetailNamedSite:
     detail: tuple[str, ...]
     @property

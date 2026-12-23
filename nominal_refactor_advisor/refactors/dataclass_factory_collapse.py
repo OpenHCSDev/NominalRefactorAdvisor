@@ -480,6 +480,8 @@ def _private_field_external_read_reason(
                     return f'`{fp}:{rd.lineno}` reads `.{fname}` on `{base_simple}`-typed receiver `{rd.recv_name}`; cannot keep private in `_state`.'
                 if rd.recv_name and rd.recv_name[:1].isupper() and rd.recv_name != base_simple:
                     continue
+                if not rd.recv_ann_names:
+                    return f'`{fp}:{rd.lineno}` reads `.{fname}` on unannotated receiver `{rd.recv_name}` in module mentioning `{leaf_name}`/`{base_simple}`; cannot keep private in `_state`.'
                 if leaf_name in rd.scope_mentions:
                     if rd.recv_ann_names and base_simple not in rd.recv_ann_names and leaf_name not in rd.recv_ann_names:
                         continue

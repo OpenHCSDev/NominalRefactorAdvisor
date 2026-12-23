@@ -40,7 +40,6 @@ def changed_python_paths(root: Path, compare_ref: str='HEAD') -> tuple[str, ...]
     untracked_paths = git_command_output_success_lines(run_git_authority_run(root, 'ls-files', '--others', '--exclude-standard', '*.py'))
     return sorted_tuple({path for path in (*diff_result.stdout.splitlines(), *untracked_paths) if path.endswith('.py')})
 
-
 @dataclass(frozen=True)
 class _EntryPoint:
     scope: str

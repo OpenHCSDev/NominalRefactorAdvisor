@@ -39,7 +39,9 @@ class AdmissionBudget:
     def required_spare_kib(self, lane, requested_kib, *, has_active_counted): return self._fn_required_spare_kib(lane, requested_kib, has_active_counted=has_active_counted)
     _fn_required_spare_kib: object = None
     def __call__(self): return self
-ForecastAdmissionBudget = AdmissionBudget(_fn_required_spare_kib=lambda lane, requested_kib, *, has_active_counted: lane.required_budget_kib(requested_kib, has_active_counted=has_active_counted))
+def _forecast_required_spare_kib(lane: AdmissionLane, requested_kib: int, *, has_active_counted: bool) -> int:
+    return lane.required_budget_kib(requested_kib, has_active_counted=has_active_counted)
+ForecastAdmissionBudget = AdmissionBudget(_fn_required_spare_kib=_forecast_required_spare_kib)
 
 @dataclass(frozen=True)
 class AdmissionLane(ABC):
@@ -79,7 +81,9 @@ class AdmissionLane(ABC):
     def permits_claim(self, channel: str, forecast_kib: int, live: tuple[MemoryReservation, ...], memory: HostMemory, *, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         return False if len((same_pool := tuple((item for item in live if self.shares_slot_pool_with(item.lane))))) >= self.slot_limit() or any((item.channel == channel for item in same_pool)) else self.budget_kib(memory) - self.reserved_growth_kib(live) >= budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
     def __call__(self): return self
-HeavyAuditLane = AdmissionLane(lane_name='heavy-audit', priority=2, aging_promotion_seconds=180.0, max_jobs=3, reserve_share=HostMemory.reserve_share, min_reserve_kib=3145728, idle_admit_cap_kib=1048576, _fn_channel_for=lambda repository, directory: repository)
+def _heavy_audit_channel_for(repository: str, directory: str) -> str:
+    return repository
+HeavyAuditLane = AdmissionLane(lane_name='heavy-audit', priority=2, aging_promotion_seconds=180.0, max_jobs=3, reserve_share=HostMemory.reserve_share, min_reserve_kib=3145728, idle_admit_cap_kib=1048576, _fn_channel_for=_heavy_audit_channel_for)
 
 @dataclass(frozen=True)
 class IsolatedWorktreeLane(AdmissionLane):

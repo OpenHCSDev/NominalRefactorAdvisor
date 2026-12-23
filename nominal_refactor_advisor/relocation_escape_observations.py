@@ -75,8 +75,11 @@ class NumberedDefinitionSite(RestatingSite, ABC):
 def _numberedclasssite_numbers_existing(self, names: DefinitionNames) -> bool:
     _name, *bases = self.detail
     return self.group in names.class_names and self.group not in bases
-NumberedClassSite = partial(NumberedDefinitionSite, is_class_site=True, _fn_restater=lambda self: ('', '', self.group), _fn_numbers_existing=_numberedclasssite_numbers_existing)
-NumberedFunctionSite = partial(NumberedDefinitionSite, _fn_restater=lambda self: (self.file_path, '', self.group), _fn_numbers_existing=lambda self, names: self.group in names.function_names_by_module.get(self.module_name, frozenset()))
+def _numberedclasssite_restater(self): return ('', '', self.group)
+def _numberedfunctionsite_restater(self): return (self.file_path, '', self.group)
+def _numberedfunctionsite_numbers_existing(self, names): return self.group in names.function_names_by_module.get(self.module_name, frozenset())
+NumberedClassSite = partial(NumberedDefinitionSite, is_class_site=True, _fn_restater=_numberedclasssite_restater, _fn_numbers_existing=_numberedclasssite_numbers_existing)
+NumberedFunctionSite = partial(NumberedDefinitionSite, _fn_restater=_numberedfunctionsite_restater, _fn_numbers_existing=_numberedfunctionsite_numbers_existing)
 @dataclass(frozen=True)
 class ModuleDefinitionNames:
     class_names: tuple[str, ...]

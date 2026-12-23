@@ -1823,8 +1823,8 @@ class FindingRecipeSynthesisBoundary(DataclassJsonReport):
     report: FindingRecipeSynthesisReport = json_report_field(field_name=FindingRecipeSynthesisReport.payload_key, default_factory=FindingRecipeSynthesisReport)
 @dataclass(frozen=True, kw_only=True)
 class FindingRecipeEvaluation(ABC):
-    status: FindingRecipeSynthesisStatus | None = None
-    rejection_reason: object = ConstantProperty[str]('')
+    status: ClassVar[FindingRecipeSynthesisStatus]
+    rejection_reason = ConstantProperty[str]('')
     recipe_id = ConstantProperty[str]('')
     recipe = ConstantProperty[RefactorRecipe | None](None)
     proposal = ConstantProperty[RefactorRecipe | None](None)
@@ -1849,8 +1849,10 @@ class FindingRecipeEvaluation(ABC):
     def required_evaluation_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no declaration owner')
     @property
     def required_executable_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no executable declaration')
-    def __call__(self): return self
-MissingRecipeEvaluatorEvaluation = FindingRecipeEvaluation(status=FindingRecipeSynthesisStatus.NO_EVALUATOR, rejection_reason=AliasProperty[str]('status.default_reason'))
+@dataclass(frozen=True, kw_only=True)
+class MissingRecipeEvaluatorEvaluation(FindingRecipeEvaluation):
+    status = FindingRecipeSynthesisStatus.NO_EVALUATOR
+    rejection_reason = AliasProperty[str]('status.default_reason')
 @dataclass(frozen=True, kw_only=True)
 class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
     evaluation_declaration_type: type[object]

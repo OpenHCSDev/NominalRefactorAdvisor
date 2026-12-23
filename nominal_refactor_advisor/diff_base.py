@@ -82,13 +82,14 @@ class RuffNameSite(CheckerSite):
     line_text: str
     @property
     def key(self): return (self.path, self.message, self.line_text)
-@dataclass(frozen=True, kw_only=True)
 class RuffTargetVersion:
     @property
-    def arguments(self): return self._fn_arguments(self)
-    _state: tuple[object, ...] = ()
-    _fn_arguments: object = None
-def ExplicitRuffTargetVersion(version: str) -> RuffTargetVersion: return RuffTargetVersion(_state=(version,), _fn_arguments=lambda self: ('--target-version', self._state[0]))
+    def arguments(self): return ()
+@dataclass(frozen=True)
+class ExplicitRuffTargetVersion(RuffTargetVersion):
+    version: str
+    @property
+    def arguments(self): return ('--target-version', self.version)
 @dataclass(frozen=True)
 class RuffInvocation:
     root: Path
@@ -116,8 +117,22 @@ def ruff_unresolved_names(root: Path, relative_paths: Sequence[str], *, target_v
     completed = RuffInvocation(root).run('check', '--isolated', *target_version.arguments, '--no-cache', '--exit-zero', '--select', ','.join(UNRESOLVED_NAME_RULES), '--output-format', 'concise', *relative_paths)
     lines = {path: (root / path).read_text().splitlines() for path in relative_paths}
     return [RuffNameSite(site.path, site.line, site.message, lines[site.path][site.line - 1].strip()) for site in LintFindings.reported(completed.stdout)]
-def UnresolvedNameWritten(diagnostic: RuffNameSite) -> DiffGateFinding: return DiffGateFinding(_state_diffgatefinding=(diagnostic,), pattern_id=PatternId.UNRESOLVED_NAME_WRITTEN, detector_id='unresolved_name_written', title='Diff writes a name nothing binds', why='Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).', capability_gap='import the name, or rename the local that shadows it', capability_tags=(CapabilityTag.FAIL_LOUD_CONTRACTS,), observation_tags=(ObservationTag.PARTIAL_VIEW,), relation=ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy'), _fn_summary=lambda self: f'{self._state_diffgatefinding[0].message}: `{self._state_diffgatefinding[0].line_text}`. It imports cleanly and fails when this line runs.', _fn_evidence=lambda self: (SourceLocation(self._state_diffgatefinding[0].path, self._state_diffgatefinding[0].line, self._state_diffgatefinding[0].line_text),))
-def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]) -> tuple[DiffGateFinding, ...]:
+@dataclass(frozen=True)
+class UnresolvedNameWritten(DiffGateFinding):
+    diagnostic: RuffNameSite
+    pattern_id: ClassVar[PatternId] = PatternId.UNRESOLVED_NAME_WRITTEN
+    detector_id = 'unresolved_name_written'
+    title = 'Diff writes a name nothing binds'
+    why = 'Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).'
+    capability_gap = 'import the name, or rename the local that shadows it'
+    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+    relation = ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy')
+    @property
+    def summary(self): return f'{self.diagnostic.message}: `{self.diagnostic.line_text}`. It imports cleanly and fails when this line runs.'
+    @property
+    def evidence(self): return (SourceLocation(self.diagnostic.path, self.diagnostic.line, self.diagnostic.line_text),)
+def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]) -> tuple[UnresolvedNameWritten, ...]:
     head_paths = frozenset((path for path in changed_files if path.endswith('.py') and (repo_root / path).is_file()))
     projects: dict[Path | None, list[str]] = {}
     for path in sorted(head_paths | base_sources.keys()): projects.setdefault(DeclaredRoot.nearest_pyproject(repo_root / path), []).append(path)
@@ -2124,6 +2139,20 @@ def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, co
 def _installed_nra_version() -> str:
     try: return package_version('nominal-refactor-advisor')
     except PackageNotFoundError: return 'unknown'
+def write_clean_diff_base_receipt(report: DiffBaseReport, requested_paths: Sequence[Path]) -> Path | None:
+    if not report.is_clean_pass(): return None
+    repo_root = Path(report.repo_root).resolve()
+    try:
+        if _run_git(repo_root, ('status', '--porcelain')).strip(): return None
+        head_sha = _run_git(repo_root, ('rev-parse', 'HEAD')).strip()
+    except RuntimeError: return None
+    if not head_sha: return None
+    payload = {'head': head_sha, 'base': report.base_commit, 'new': 0, 'paths': [relative_posix_path(str(path.resolve()), repo_root) for path in requested_paths], 'nra': _installed_nra_version()}
+    receipt_dir = (Path(xdg_state) if (xdg_state := os.environ.get('XDG_STATE_HOME', '').strip()) else Path.home() / '.local' / 'state') / 'nra' / 'receipts'
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    receipt_path = receipt_dir / f'{head_sha}.json'
+    _replace_atomically(receipt_path, (json.dumps(payload, indent=2, sort_keys=True) + '\n').encode('utf-8'))
+    return receipt_path
 def _diff_baseline_store_entry_path(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> Path: return analysis_cache_dir / 'diff-baselines' / (token := key.cache_token)[:2] / f'{token}.pkl'
 def diff_baseline_store_load(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> tuple[RefactorFinding, ...] | None:
     path = _diff_baseline_store_entry_path(analysis_cache_dir, key)

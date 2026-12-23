@@ -702,8 +702,10 @@ class AnnotatedRoot(ReceiverRoot):
     annotation: str
     def declared(self, typing): return self._fn_declared(self, typing) if self._fn_declared is not None else typing.annotation_source_type(self.module_name, self.annotation, OUTSIDE_METHOD)
     def cast_roots(self): return self._fn_cast_roots(self) if self._fn_cast_roots is not None else super().cast_roots()
-def CastRoot(module_name, annotation, value: ReceiverPath) -> AnnotatedRoot: return AnnotatedRoot(module_name=module_name, annotation=annotation, _state=(value,), _fn_cast_roots=lambda self: (self,))
-def MethodAnnotatedRoot(module_name, annotation, class_symbol: str) -> AnnotatedRoot: return AnnotatedRoot(module_name=module_name, annotation=annotation, _state=(class_symbol,), _fn_declared=lambda self, typing: typing.annotation_source_type(self.module_name, self.annotation, AnnotationScope(DeclaredInstance((self._state[0],)))))
+def _castroot_cast_roots(self): return (self,)
+def _methodannotatedroot_declared(self, typing): return typing.annotation_source_type(self.module_name, self.annotation, AnnotationScope(DeclaredInstance((self._state[0],))))
+def CastRoot(module_name, annotation, value: ReceiverPath) -> AnnotatedRoot: return AnnotatedRoot(module_name=module_name, annotation=annotation, _state=(value,), _fn_cast_roots=_castroot_cast_roots)
+def MethodAnnotatedRoot(module_name, annotation, class_symbol: str) -> AnnotatedRoot: return AnnotatedRoot(module_name=module_name, annotation=annotation, _state=(class_symbol,), _fn_declared=_methodannotatedroot_declared)
 def _inheritedparameterroot_declared(self, typing): return typing.inherited_parameter_type(self._state[0], self._state[1], self._state[2], self._state[3])
 def InheritedParameterRoot(class_symbol: str, method_name: str, param_index: int, param_name: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol, method_name, param_index, param_name), _fn_declared=_inheritedparameterroot_declared)
 def _owninstanceroot_declared(self, typing): return DeclaredInstance((self._state[0],))
@@ -787,18 +789,22 @@ class CallStep(ReceiverStep):
 @dataclass(frozen=True)
 class AwaitCallStep(CallStep):
     def applied(self, declared, typing): return declared.awaited_called(typing, self.name)
-ElementStep = ReceiverStep(_fn_applied=lambda declared, typing: declared.element(typing))
+def _elementstep_applied(declared, typing): return declared.element(typing)
+ElementStep = ReceiverStep(_fn_applied=_elementstep_applied)
 @dataclass(frozen=True)
 class IndexStep(ReceiverStep):
     position: int
     def applied(self, declared, typing): return declared.indexed(self.position)
-SubscriptStep = ReceiverStep(_fn_applied=lambda declared, typing: declared.subscripted(typing))
-SliceStep = ReceiverStep(_fn_applied=lambda declared, typing: declared.sliced(typing))
+def _subscriptstep_applied(declared, typing): return declared.subscripted(typing)
+def _slicestep_applied(declared, typing): return declared.sliced(typing)
+SubscriptStep = ReceiverStep(_fn_applied=_subscriptstep_applied)
+SliceStep = ReceiverStep(_fn_applied=_slicestep_applied)
 @dataclass(frozen=True)
 class CollectedStep(ReceiverStep):
     container: str | None
     def applied(self, declared, typing): return DeclaredCollection(declared.element(typing), self.container)
-EnumeratedStep = ReceiverStep(_fn_applied=lambda declared, typing: DeclaredCollection(DeclaredTuple((UndeclaredType('an enumerate count'), declared.element(typing))), container_of(enumerate)))
+def _enumeratedstep_applied(declared, typing): return DeclaredCollection(DeclaredTuple((UndeclaredType('an enumerate count'), declared.element(typing))), container_of(enumerate))
+EnumeratedStep = ReceiverStep(_fn_applied=_enumeratedstep_applied)
 
 @dataclass(frozen=True)
 class ReceiverPath:

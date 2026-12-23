@@ -19,8 +19,6 @@ from nominal_refactor_advisor.semantic_description_length import CompressionCert
 _EvaluationT = TypeVar('_EvaluationT')
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CERTIFIED, HIGH_CONFIDENCE, MEDIUM_CONFIDENCE, STRONG_HEURISTIC, CapabilityTag, CertificationLevel, ConfidenceLevel, ObservationTag
-from dataclasses import KW_ONLY
-from functools import partial
 @dataclass(frozen=True, order=True)
 class NominalDeclarationIdentity(SemanticRecord):
     module_name: str
@@ -298,13 +296,23 @@ class RepeatedMethodMetrics(BehaviorFindingMetrics):
 @dataclass(frozen=True)
 class EnvironmentBooleanDriftMetrics(BehaviorFindingMetrics):
     environment_key: str
-    _: KW_ONLY
-    proven_authority_need: NeededInput | None = None
-    _fn_recipe_rejection_reason: object = None
-    def recipe_rejection_reason(self, authority_symbol: str | None) -> str: return self._fn_recipe_rejection_reason(authority_symbol)
+    proven_authority_need: ClassVar[NeededInput]
+    @abstractmethod
+    def recipe_rejection_reason(self, authority_symbol: str | None) -> str: raise NotImplementedError
 
-def LocalEnvironmentBooleanParserMetrics(environment_key, read_kind: EnvironmentReadKind, token_values: tuple[str, ...], matched_decision: bool, absent_decision: bool | None, absent_source: str | None, *, shared_algorithm_sites=ConstantProperty[int](0), plan_field_names=ConstantProperty[tuple[str, ...]](()), plan_class_names=ConstantProperty[tuple[str, ...]](())) -> EnvironmentBooleanDriftMetrics: return EnvironmentBooleanDriftMetrics(shared_algorithm_sites=shared_algorithm_sites, plan_field_names=plan_field_names, plan_class_names=plan_class_names, environment_key=environment_key, _state=(read_kind, token_values, matched_decision, absent_decision, absent_source), proven_authority_need=NeededInput.PROOF, _fn_recipe_rejection_reason=lambda authority_symbol: 'local environment parser has no source-proven declared authority' if authority_symbol is None else f'candidate authority {authority_symbol!r} is shape-correlated, but its token and absent-state semantics are not proven equivalent')
-FixedKeyEnvironmentAuthorityWrapperMetrics = partial(EnvironmentBooleanDriftMetrics, proven_authority_need=NeededInput.OPERATION, _fn_recipe_rejection_reason=lambda authority_symbol: 'fixed-key wrapper has no source-proven declared authority' if authority_symbol is None else f'removing the fixed-key wrapper around {authority_symbol!r} requires complete call and import reference closure')
+@dataclass(frozen=True)
+class LocalEnvironmentBooleanParserMetrics(EnvironmentBooleanDriftMetrics):
+    read_kind: EnvironmentReadKind
+    token_values: tuple[str, ...]
+    matched_decision: bool
+    absent_decision: bool | None
+    absent_source: str | None
+    proven_authority_need = NeededInput.PROOF
+    def recipe_rejection_reason(self, authority_symbol): return 'local environment parser has no source-proven declared authority' if authority_symbol is None else f'candidate authority {authority_symbol!r} is shape-correlated, but its token and absent-state semantics are not proven equivalent'
+@dataclass(frozen=True)
+class FixedKeyEnvironmentAuthorityWrapperMetrics(EnvironmentBooleanDriftMetrics):
+    proven_authority_need = NeededInput.OPERATION
+    def recipe_rejection_reason(self, authority_symbol): return 'fixed-key wrapper has no source-proven declared authority' if authority_symbol is None else f'removing the fixed-key wrapper around {authority_symbol!r} requires complete call and import reference closure'
 @dataclass(frozen=True)
 class HierarchyCandidateMetrics(BehaviorFindingMetrics):
     duplicate_group_count: int

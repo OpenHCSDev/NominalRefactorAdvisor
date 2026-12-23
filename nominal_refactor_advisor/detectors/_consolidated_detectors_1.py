@@ -724,14 +724,27 @@ class ImportOnlyForModuleNameDetector(FileScopedEscapeDetector[ModuleNameCandida
     finding_spec = restated.spec(PatternId.IMPORT_ONLY_FOR_MODULE_NAME, 'Module imported solely to read `.__name__`', 'verified module-path resolution without eager runtime import', 'a top-level non-stdlib `import` (or `from pkg import submod` naming a scanned module) whose only runtime reads anywhere in the module end in `.__name__`', (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
     def restates(self, site: ModuleNameCandidateSite, context: frozenset[str]) -> bool: return site.is_direct_import or site.target_module in context
     def describe(self, sites: Sequence[ModuleNameCandidateSite], context: frozenset[str]) -> str: return f"{len(sites)} non-stdlib module import(s) are read solely for `.__name__`: {_listed((f'`{site.symbol}` -> `{site.target_module}`' for site in sites))}."
-def _compactoptionalargcall_targets_enclosing_class(self): return bool(self._state[0]) and len(self._state[4]) == 1 and (self._state[4][0] == 'self' and self._state[1] or (self._state[4][0] == 'cls' and self._state[2]))
-def CompactOptionalArgCall(file_path, lineno, symbol, group, detail, enclosing_class_symbol: str, has_self: bool, has_cls: bool, in_init: bool, receiver_parts: tuple[str, ...], method_name: str, passed_keywords: frozenset[str], bound_locals: frozenset[str], bound_init_self_attrs: frozenset[str], excluded_self_attrs: frozenset[str], assigned_locals: frozenset[str], assigned_self_attrs: frozenset[str]) -> RestatingSite: return RestatingSite(file_path=file_path, lineno=lineno, symbol=symbol, group=group, detail=detail, _state=(enclosing_class_symbol, has_self, has_cls, in_init, receiver_parts, method_name, passed_keywords, bound_locals, bound_init_self_attrs, excluded_self_attrs, assigned_locals, assigned_self_attrs), _variant='CompactOptionalArgCall', _fn_targets_enclosing_class=_compactoptionalargcall_targets_enclosing_class)
+@dataclass(frozen=True)
+class CompactOptionalArgCall(RestatingSite):
+    enclosing_class_symbol: str
+    has_self: bool
+    has_cls: bool
+    in_init: bool
+    receiver_parts: tuple[str, ...]
+    method_name: str
+    passed_keywords: frozenset[str]
+    bound_locals: frozenset[str]
+    bound_init_self_attrs: frozenset[str]
+    excluded_self_attrs: frozenset[str]
+    assigned_locals: frozenset[str]
+    assigned_self_attrs: frozenset[str]
+    def targets_enclosing_class(self): return bool(self.enclosing_class_symbol) and len(self.receiver_parts) == 1 and (self.receiver_parts[0] == 'self' and self.has_self or (self.receiver_parts[0] == 'cls' and self.has_cls))
 @dataclass(frozen=True)
 class OmittedOptionalArgProjectionSite(RestatingSite):
     module_name: str
     methods: tuple[_OptionalKwargMethod, ...]
     direct_self_attrs: tuple[tuple[str, frozenset[str]], ...]
-    calls: tuple[RestatingSite, ...]
+    calls: tuple[CompactOptionalArgCall, ...]
 @dataclass(frozen=True)
 class OptionalKwargMethodCatalogSite(RestatingSite):
     methods: tuple[_OptionalKwargMethod, ...]
