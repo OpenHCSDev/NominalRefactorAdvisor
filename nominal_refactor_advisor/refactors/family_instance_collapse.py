@@ -421,7 +421,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             if self.subclasses
             else tuple(OverlapClass.for_symbol(snapshot, sym) for sym in all_direct_syms)
         )
-        NeedsInput.fail_if(len(leaf_objs) < 2, f'`{base.qualname}` needs at least 2 leaf subclasses to collapse to instances (found {len(leaf_objs)}).', NeededInput.PROOF)
+        NeedsInput.fail_if(not leaf_objs, f'`{base.qualname}` has no leaf subclasses to collapse to instances.', NeededInput.PROOF)
 
         base_params = _dataclass_params_for_class(snapshot, base) if has_dc_in_mro else ()
         NeedsInput.fail_if(any(not p.has_default for p in base_params), f'`{base.qualname}` has required dataclass fields without defaults; cannot synthesize singleton instances.', NeededInput.PROOF)
@@ -567,6 +567,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             all_def_t = len(defining) == len(specs)
             bfn = base_fn_by_name.get(mname)
             blam = base_lambda_by_name.get(mname)
+            if (bfn is not None and any(_decorator_leaf_name(d) == 'staticmethod' for d in bfn.decorator_list)) or (blam is not None and blam[2] == 'staticmethod'):
+                raise NeedsInput(f'`{base.qualname}.{mname}` is a `@staticmethod`; cannot convert to instance `_fn_{mname}` dispatch.', NeededInput.PROOF)
             if not all_def_t:
                 base_is_concrete_t = (bfn is not None and not _fn_is_abstract(bfn)) or blam is not None
                 if not base_is_concrete_t and mname not in anc_concrete_methods and mname in unimpl_abstract:
@@ -594,6 +596,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             all_def_b = all(mname in sp.body_methods or mname in sp.trivial_methods for sp in specs)
             bfn_b = base_fn_by_name.get(mname)
             blam_b = base_lambda_by_name.get(mname)
+            if (bfn_b is not None and any(_decorator_leaf_name(d) == 'staticmethod' for d in bfn_b.decorator_list)) or (blam_b is not None and blam_b[2] == 'staticmethod'):
+                raise NeedsInput(f'`{base.qualname}.{mname}` is a `@staticmethod`; cannot convert to instance `_fn_{mname}` dispatch.', NeededInput.PROOF)
             base_is_concrete_b = (bfn_b is not None and not _fn_is_abstract(bfn_b)) or blam_b is not None
             if not all_def_b and not base_is_concrete_b and mname not in anc_concrete_methods and mname in unimpl_abstract:
                 raise NeedsInput(f'Abstract method `{mname}` is missing on some leaves of `{base.qualname}` and has no concrete base default.', NeededInput.PROOF)
@@ -1054,10 +1058,10 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             if reg_owner_is_root:
                 target_fields.append(f'{ro_indent}_spec_capabilities = ()\n')
             target_methods.append(f"{ro_indent}register_instance = classmethod(lambda cls, name, m: (object.__setattr__(m, 'declared_name', name), {ro_name}._registered_instances.append(m), m)[2])\n")
-            if 'members_with' not in reg_owner_fn_by_name:
+            if 'members_with' not in reg_owner_fn_by_name and (not used_df_apis or (used_df_apis & frozenset({'members_with', 'members', 'names', 'member_names', 'declared_names', 'by_name', 'decode', 'member_selected', 'external_names', 'assessment_for'}))):
                 cap_pred = '(isinstance(m, cap) or any(issubclass(c, cap) for c in m._spec_capabilities))' if (has_synth_caps or reg_owner_is_root) else 'isinstance(m, cap)'
                 target_methods.append(f'{ro_indent}members_with = classmethod(lambda cls, cap: (*super({ro_name}, cls).members_with(cap), *(m for m in {ro_name}._registered_instances if isinstance(m, cls) and {cap_pred})))\n')
-            if 'member_named' not in reg_owner_fn_by_name:
+            if 'member_named' not in reg_owner_fn_by_name and (used_df_apis & frozenset({'member_named', 'decode', 'member_selected'})):
                 target_methods.append(f'{ro_indent}member_named = classmethod(lambda cls, name: hit if (hit := next((m for m in {ro_name}._registered_instances if isinstance(m, cls) and m.declared_name == name), None)) is not None else super({ro_name}, cls).member_named(name))\n')
             if used_df_apis & frozenset({'members', 'members_with', 'names', 'member_names', 'declared_names', 'by_name', 'member_named', 'recorded_member', 'decode', 'member_selected', 'external_names', 'assessment_for'}):
                 if 'members' in used_df_apis and 'members' not in reg_owner_fn_by_name:
@@ -1182,15 +1186,6 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         if needs_classvar_imp and 'ClassVar' not in base_bindings.all_bound:
             base_extra_imports.append('from typing import ClassVar')
 
-        emit_dual_class = (needs_dual_method or any(ac.file_path == base.file_path for ac, _, _ in anc_cm_to_dual)) and '_DualMethod' not in base_bindings.all_bound
-        if emit_dual_class and len(specs) < 3:
-            raise NeedsInput(f'`{base.qualname}` needs `_DualMethod` for partial `@classmethod` collapse; requires at least 3 leaves (found {len(specs)}).', NeededInput.PROOF)
-        _DUAL_CLASS_LINES: tuple[str, ...] = (
-            'class _DualMethod:\n',
-            '    def __init__(self, fn): self._fn = fn\n',
-            '    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)\n',
-        )
-        dual_class_lines: tuple[str, ...] = _DUAL_CLASS_LINES if emit_dual_class else ()
         anc_dual_extra_files: list[str] = []
         for ac, _an, _st in anc_cm_to_dual:
             if ac.file_path != base.file_path and ac.file_path not in anc_dual_extra_files:
@@ -1202,10 +1197,25 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     leaf_bindings_cache[ac.file_path] = ab
                 if '_DualMethod' not in ab.all_bound:
                     anc_dual_extra_files.append(ac.file_path)
-        base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(dual_class_lines) + 3 * len(anc_dual_extra_files) + len(added_fields) + len(added_methods) + len(root_added_lines) + len(base_extra_imports)
+        emit_dual_class = (needs_dual_method or any(ac.file_path == base.file_path for ac, _, _ in anc_cm_to_dual)) and '_DualMethod' not in base_bindings.all_bound
+        if emit_dual_class and anc_dual_extra_files:
+            # Base already imports from its ancestor module; import `_DualMethod` instead of stamping a second class!
+            anc_src_mod = parsed_by_path[anc_dual_extra_files[0]].module_name
+            base_extra_imports.append(f'from {anc_src_mod} import _DualMethod')
+            emit_dual_class = False
+        if emit_dual_class and len(specs) < 2:
+            raise NeedsInput(f'`{base.qualname}` needs `_DualMethod` for partial `@classmethod` collapse; requires at least 2 leaves (found {len(specs)}).', NeededInput.PROOF)
+        _DUAL_CLASS_LINES: tuple[str, ...] = (
+            'class _DualMethod:\n',
+            '    def __init__(self, fn): self._fn = fn\n',
+            '    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)\n',
+        )
+        dual_class_lines: tuple[str, ...] = _DUAL_CLASS_LINES if emit_dual_class else ()
+        only_stub = len(base.node.body) == 1 and (isinstance(base.node.body[0], ast.Pass) or (isinstance(base.node.body[0], ast.Expr) and isinstance(base.node.body[0].value, ast.Constant) and base.node.body[0].value.value is Ellipsis))
+        base_raw_delta = sum(len(ls) - (e - s + 1) for s, e, ls in base_raw_spans) - (1 if only_stub and (added_fields or added_methods) else 0)
+        base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(dual_class_lines) + 3 * len(anc_dual_extra_files) + len(added_fields) + len(added_methods) + len(root_added_lines) + len(base_extra_imports) + base_raw_delta
         net_est = base_added_lines_count + total_added_leaf_lines - total_deleted_leaf_lines
-        max_setup_overhead = min(10, len(specs) * 2) if len(specs) >= 3 else 0
-        if net_est > max_setup_overhead:
+        if net_est > 0 or (len(specs) == 1 and net_est >= 0):
             raise NeedsInput(f'collapsing {len(specs)} leaf(ves) of `{base.qualname}` to instances is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
 
         dc_dec_line = f'{base_indent}@dataclass(frozen=True, kw_only=True)\n'
@@ -1231,7 +1241,6 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 dc_dec_line = f'{base_indent}@dataclass(kw_only=True)\n'
 
         is_single_line_base = bool(base.node.body) and base.node.body[0].lineno == base.node.lineno
-        only_stub = len(base.node.body) == 1 and (isinstance(base.node.body[0], ast.Pass) or (isinstance(base.node.body[0], ast.Expr) and isinstance(base.node.body[0].value, ast.Constant) and base.node.body[0].value.value is Ellipsis))
         if is_single_line_base and (added_fields or added_methods or base_raw_spans or needs_dataclass_imp):
             st0 = base.node.body[0]
             cls_line = base_src_lines[base.node.lineno - 1]
