@@ -703,10 +703,15 @@ def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str]
         if base_called:
             if len(child_rec.raw_bases) != 1:
                 continue
-            if (c_dc and not b_dc) or child_other_attrs:
+            if c_dc and not b_dc:
                 continue
             if (child_methods & base_members) or (child_methods & base_anc_methods):
                 continue
+            if child_other_attrs:
+                child_attr_names = {m[0] for m in child_other_attrs}
+                base_anc_all = {m[0] for af in index.c3_mro(base_rec.fqn)[1:] if (a := index.classes_by_fqn.get(af)) is not None for m in a.members}
+                if (child_attr_names & base_members) or (child_attr_names & base_anc_all):
+                    continue
             if child_fields:
                 if not (b_dc and c_dc):
                     continue
@@ -1244,7 +1249,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         if blocked or (not has_reg_kind and not has_reg_src and (base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers)): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and (not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members)) for af in bmro): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and a.is_dataclass_class and any(not dt for _, _, dt in a.dataclass_fields) for af in bmro): continue
-        has_ex_reg = has_reg_kind or has_vf or any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] in ('register', 'register_instance') and m[5] for m in a.members) for af in bmro)
+        has_ex_reg = has_reg_kind or has_vf or any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] in ('register', 'register_instance') for m in a.members) for af in bmro)
         df_names = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
         df_root_rec = next((a for af in reversed(bmro[1:]) if af.rsplit('.', 1)[-1] not in df_names and (a := index.classes_by_fqn.get(af)) is not None and (any(_base_tail(rb) in df_names for rb in a.raw_bases) or a.is_nominal_family)), None)
         if uses_df and not has_ex_reg:
@@ -1292,7 +1297,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         base_oh = (2 if not base.is_dataclass_class else 0) + new_attrs + meth_overhead + (0 if has_call_m else 1) + (4 if uses_df and not has_ex_reg else 0)
         overhead = len(cands) + base_oh + extra_body_lines
         est_net_loc = overhead - del_lines
-        max_allowed_net = 2 if len(cands) == 1 else (8 if len(cands) == 2 else min(24, 4 * len(cands)))
+        max_allowed_net = 1 if len(cands) == 1 else (4 if len(cands) == 2 else min(14, 3 * len(cands)))
         if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
@@ -1388,7 +1393,7 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
         base_oh = (1 if not base.is_dataclass_class else 0) + min(len(cand_extra_f), 1 + len(cand_extra_f)) + len(cand_attrs - base_m_names) + sum(1 if mn in base_m_names else 2 for mn in cand_meths)
         leaf_oh = len(cands)
         est_net_loc = base_oh + leaf_oh - del_lines
-        max_allowed_net = 2 if len(cands) == 1 else (8 if len(cands) == 2 else min(24, 4 * len(cands)))
+        max_allowed_net = 1 if len(cands) == 1 else (4 if len(cands) == 2 else min(14, 3 * len(cands)))
         if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
