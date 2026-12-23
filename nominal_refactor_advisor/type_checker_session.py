@@ -155,14 +155,14 @@ class TypeCheckerTimingLedger:
 # Outside a scan's scope the timing is recorded into a ledger nobody reads.
 TypeCheckerTimingLedger._active = ContextVar('type_checker_timing_ledger', default=TypeCheckerTimingLedger())
 
+@dataclass(frozen=True, kw_only=True)
 class ScannedBuildRequest(ABC):
-    @abstractmethod
-    def settled(self, sources: SourceTexts, path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> ScannedBuild: raise NotImplementedError
+    def settled(self, sources: SourceTexts, path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> ScannedBuild:
+        if self._fn_settled is not None: return self._fn_settled(sources, path_by_module, text_by_module)
+        raise NotImplementedError
+    _fn_settled: object = None
 
-@dataclass(frozen=True)
-class WholeScanRequest(ScannedBuildRequest):
-    def settled(self, sources, path_by_module, text_by_module): return WholeScanBuild()
-
+def WholeScanRequest() -> ScannedBuildRequest: return ScannedBuildRequest(_fn_settled=lambda sources, path_by_module, text_by_module: WholeScanBuild())
 @dataclass(frozen=True)
 class AskedFilesRequest(ScannedBuildRequest):
     paths: frozenset[str]

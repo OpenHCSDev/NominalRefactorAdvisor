@@ -116,19 +116,18 @@ class SourceModuleEntryPremise(CreatedNamespaceDictionary, RecordedNamespace, So
         object.__setattr__(self, 'initial_entries', entries)
         _ = self.context
         self.initial.require_frame(self.frame)
+        if self.registration_name in self.initial.modules_by_name: raise ValueError('Fresh source entry would replace an admitted native module association')
     @cached_property
     def frame(self) -> InitialNativeFrame: return InitialNativeFrame(self, self, self.builtins)
     def prefix(self, position: CompactFlowPosition | None, kernel: CapturedReferenceKernel) -> AdmittedExecutionPrefixABC: return CapturedFlowPrefix(self.context, self.frame, position, kernel=kernel)
     def require_admitted(self, initial: InitialNativeIsland) -> None:
         if initial is not self.initial: raise ValueError('Source namespace belongs to a different entry premise')
     def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None: return self.initial_entries.get(key)
-
-class ImportedSourceModuleEntryPremise(SourceModuleEntryPremise):
     registration_name = AliasProperty[str]('source.module.module_name')
     @classmethod
-    def from_source(cls, source: SourceProductFlowProjection) -> ImportedSourceModuleEntryPremise: return cls.from_standard_source_loader(source, (initial := InitialNativeIsland((builtins, typing, dataclasses, NativeLanguageFeature.module, *OwnerIndependentMethodDecorator.modules()))), initial.namespace_for_storage(vars(builtins)))
+    def from_source(cls, source: SourceProductFlowProjection) -> SourceModuleEntryPremise: return cls.from_standard_source_loader(source, (initial := InitialNativeIsland((builtins, typing, dataclasses, NativeLanguageFeature.module, *OwnerIndependentMethodDecorator.modules()))), initial.namespace_for_storage(vars(builtins)))
     @classmethod
-    def from_standard_source_loader(cls, source: SourceProductFlowProjection, initial: InitialNativeIsland, builtins: NativeNamespace) -> ImportedSourceModuleEntryPremise:
+    def from_standard_source_loader(cls, source: SourceProductFlowProjection, initial: InitialNativeIsland, builtins: NativeNamespace) -> SourceModuleEntryPremise:
         module = source.module
         builtins.require_admitted(initial)
         if (spec := spec_from_file_location(module.module_name, module.file_path, loader=SourceFileLoader(module.module_name, module.file_path), submodule_search_locations=[] if module.is_package_init else None)) is None:
@@ -136,6 +135,3 @@ class ImportedSourceModuleEntryPremise(SourceModuleEntryPremise):
         bindings: dict[NativeDictionaryKey, CapturedReferenceResolution] = {name: NativeTypePremise(type(value)) for name, value in vars(module_from_spec(spec)).items()}
         bindings[cls.bootstrap_binding_name()] = CapturedNativeObject(builtins.storage)
         return cls(source, initial, bindings, builtins)
-    def __post_init__(self, bindings: dict[NativeDictionaryKey, CapturedReferenceResolution], declared_operation_conditions: Iterable[DeclaredOperationCondition]) -> None:
-        super().__post_init__(bindings, declared_operation_conditions)
-        if self.registration_name in self.initial.modules_by_name: raise ValueError('Fresh source entry would replace an admitted native module association')

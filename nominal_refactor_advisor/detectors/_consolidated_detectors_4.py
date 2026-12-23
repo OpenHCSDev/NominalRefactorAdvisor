@@ -308,18 +308,12 @@ class ClassContractSite(RestatingSite):
     def name(self): return self.group.rpartition('.')[2]
     @property
     def states(self): return frozenset((*self.abstract, *self.declared, *self.read))
-@dataclass(frozen=True)
-class DispatchCopySite(RestatingSite):
-    owner_module: str
-    owner: str
-    method: str
-    arms: int
-    def foreign_owner(self): return f'{self.owner_module}.{self.owner}.{self.method}'
+def DispatchCopySite(file_path, lineno, symbol, group, detail, owner_module: str, owner: str, method: str, arms: int, *, _variant='') -> RestatingSite: return RestatingSite(file_path=file_path, lineno=lineno, symbol=symbol, group=group, detail=detail, _variant=_variant, _state=(owner_module, owner, method, arms), _fn_foreign_owner=lambda self: f'{self._state[0]}.{self._state[1]}.{self._state[2]}')
 @dataclass(frozen=True)
 class ClassContractModule(RestatingSiteModule):
     sites: tuple[ClassContractSite, ...]
     imported_modules: tuple[str, ...] = ()
-    dispatch_copies: tuple[DispatchCopySite, ...] = ()
+    dispatch_copies: tuple[RestatingSite, ...] = ()
 _MIN_LADDER_ARMS = 3
 class ClassContractProjectionFamily(NestedClassSiteFamily[ClassContractModule]):
     item_type = ClassContractModule
@@ -328,7 +322,7 @@ class ClassContractProjectionFamily(NestedClassSiteFamily[ClassContractModule]):
     def build_module(cls, parsed_module: ParsedModule, sites: tuple[ClassContractSite, ...]) -> ClassContractModule:
         return ClassContractModule(module_name=parsed_module.module_name, sites=sites, imported_modules=tuple(sorted({node.module for node in ast.walk(parsed_module.module) if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module})), dispatch_copies=tuple(cls._dispatch_copies(parsed_module)))
     @staticmethod
-    def _dispatch_copies(parsed_module: ParsedModule) -> Iterator[DispatchCopySite]:
+    def _dispatch_copies(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         imported_from = {alias.asname or alias.name: node.module for node in parsed_module.module.body if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module for alias in node.names}
         for function in parsed_module.module.body:
             if not isinstance(function, ast.FunctionDef) or (arms := sum((1 for statement in function.body if isinstance(statement, ast.If) and isinstance(statement.body[-1], ast.Return)))) < _MIN_LADDER_ARMS: continue
@@ -371,7 +365,7 @@ def _parallel_contracts(class_index: CompactClassFamilyIndex, contract_modules: 
             ancestors = frozenset((declaration.symbol for declaration in authority.lookup_prefix(site.class_symbol)))
             for foreign in foreign_by_name[site.name]:
                 if foreign.class_symbol not in ancestors and frozenset(foreign.abstract) <= stated: yield ParallelContractSite(site, foreign)
-def _dispatch_copies(contract_modules: Sequence[ClassContractModule]) -> Iterator[DispatchCopySite]:
+def _dispatch_copies(contract_modules: Sequence[ClassContractModule]) -> Iterator[RestatingSite]:
     scanned = frozenset((module.module_name for module in contract_modules))
     for module in contract_modules:
         for copy in module.dispatch_copies:

@@ -15,6 +15,8 @@ from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.family_joins import attach_mro_companion_joins
 from nominal_refactor_advisor.query_verbs.structure import ClassQueryEvidence
 from nominal_refactor_advisor.semantic_match import as_ast
+from dataclasses import KW_ONLY
+from functools import partial
 def _externalancestormember_lines(self): return [f'    {self._state[0]} ({self.location})', f'      {self._state[1]}']
 def ExternalAncestorMember(location, symbol: str, signature: str) -> TextReportRow: return TextReportRow(location=location, _state=(symbol, signature), _fn_lines=_externalancestormember_lines)
 _FIELD_MEMBER_KINDS = frozenset({'field', 'attr', 'slot', 'property', 'classvar'})
@@ -42,16 +44,15 @@ class GenericParamBindingRow(QueryReportRow):
     bound_at: str
     bound: str | None = None
     default: str | None = None
+    _: KW_ONLY
+    _fn__detail_text: object = None
     def render_line(self) -> str:
         detail = f'unspecified; declared at {self.location}'
         if self.bound: detail = f'{detail}; bound: {self.bound}'
         return f'      {self.parameter} = {self.value}  [{detail}]'
-@dataclass(frozen=True)
-class ExplicitGenericParamBinding(GenericParamBindingRow):
-    def _detail_text(self): return f'explicit at {self.bound_at}; declared at {self.location}'
-@dataclass(frozen=True)
-class DefaultedGenericParamBinding(GenericParamBindingRow):
-    def _detail_text(self): return f'defaulted from {self.location}'
+    def _detail_text(self): return self._fn__detail_text(self)
+ExplicitGenericParamBinding = partial(GenericParamBindingRow, _fn__detail_text=lambda self: f'explicit at {self.bound_at}; declared at {self.location}')
+DefaultedGenericParamBinding = partial(GenericParamBindingRow, _fn__detail_text=lambda self: f'defaulted from {self.location}')
 def _mrogenericbasebindings_lines(self): return [f'    {self._state[0]} ({self.location}):', *(row.render_line() for row in self._state[1])]
 def MroGenericBaseBindings(location, base: str, bindings: tuple[GenericParamBindingRow, ...]) -> TextReportRow: return TextReportRow(location=location, _state=(base, bindings), _fn_lines=_mrogenericbasebindings_lines)
 

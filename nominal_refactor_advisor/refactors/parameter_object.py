@@ -23,6 +23,8 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import FamilySuperReads
 from nominal_refactor_advisor.refactors.parameter_rename import all_parameter_names, as_function_node, declaring_class, geometry_for, overriding_declarations, parameter_body_names
 from nominal_refactor_advisor.semantic_match import is_ast
+from dataclasses import KW_ONLY
+from functools import partial
 
 def _scope_directive_visitor(_roots):
     (names): set[str] = set()
@@ -58,26 +60,19 @@ class _ExtractedParameter(ABC):
     annotation_source: str | None
     posonly: bool
     kwonly: bool
-    @abstractmethod
-    def default_suffix(self) -> str: raise NotImplementedError
-    @abstractmethod
-    def advance_default_order(self, seen_default: bool) -> tuple[bool, bool]: raise NotImplementedError
-    @abstractmethod
-    def require_bound(self, bound: Mapping[str, str], file_path: str, line: int, qualname: str) -> None: raise NotImplementedError
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_advance_default_order: object = None
+    _fn_require_bound: object = None
+    _fn_default_suffix: object = None
+    def default_suffix(self) -> str: return self._fn_default_suffix(self)
+    def advance_default_order(self, seen_default: bool) -> tuple[bool, bool]: return self._fn_advance_default_order(seen_default)
+    def require_bound(self, bound: Mapping[str, str], file_path: str, line: int, qualname: str) -> None: return self._fn_require_bound(self, bound, file_path, line, qualname)
     def field_declaration(self) -> str: return f"{self.name}: {self.annotation_source or 'object'}{self.default_suffix()}"
     def method_parameter(self) -> str: return f"{(f'{self.name}: {self.annotation_source}' if self.annotation_source is not None else self.name)}{self.default_suffix()}"
 
-@dataclass(frozen=True)
-class _RequiredParameter(_ExtractedParameter):
-    def default_suffix(self): return ''
-    def advance_default_order(self, seen_default): return (seen_default, seen_default)
-    def require_bound(self, bound, file_path, line, qualname): return (NeedsInput.fail_if(self.name not in bound, f'{file_path}:{line} omits required parameter {self.name!r} in call to `{qualname}`', NeededInput.PROOF), None)[1]
-@dataclass(frozen=True)
-class _DefaultedParameter(_ExtractedParameter):
-    default_source: str
-    def default_suffix(self): return f' = {self.default_source}'
-    def advance_default_order(self, seen_default): return (True, False)
-    def require_bound(self, bound, file_path, line, qualname): return None
+_RequiredParameter = partial(_ExtractedParameter, _fn_advance_default_order=lambda seen_default: (seen_default, seen_default), _fn_require_bound=lambda self, bound, file_path, line, qualname: (NeedsInput.fail_if(self.name not in bound, f'{file_path}:{line} omits required parameter {self.name!r} in call to `{qualname}`', NeededInput.PROOF), None)[1], _fn_default_suffix=lambda self: '')
+def _DefaultedParameter(name, annotation_source, posonly, kwonly, default_source: str) -> _ExtractedParameter: return _ExtractedParameter(name=name, annotation_source=annotation_source, posonly=posonly, kwonly=kwonly, _state=(default_source,), _fn_advance_default_order=lambda seen_default: (True, False), _fn_require_bound=lambda self, bound, file_path, line, qualname: None, _fn_default_suffix=lambda self: f' = {self._state[0]}')
 
 @dataclass(frozen=True, kw_only=True)
 class _CallWrapStrategy(ABC):

@@ -13,6 +13,12 @@ class QueryReportRow(QueryPayload):
 class CallSiteRow(QueryReportRow):
     scope: str
     expr: str
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_line: object = None
+    def line(self):
+        if self._fn_line is not None: return self._fn_line(self)
+        raise AttributeError('line')
 
 @dataclass(frozen=True)
 class TextReportRow(QueryReportRow, ABC):
@@ -32,3 +38,12 @@ class TextReportRow(QueryReportRow, ABC):
 class CapabilityReportRow(QueryReportRow):
     capability: str
     capability_fqn: str
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_adopted_count: object = None
+    _fn_to_payload: object = None
+    @property
+    def adopted_count(self) -> int:
+        if self._fn_adopted_count is not None: return self._fn_adopted_count(self)
+        raise AttributeError('adopted_count')
+    def to_payload(self) -> dict[str, object]: return self._fn_to_payload(self) if self._fn_to_payload is not None else super().to_payload()

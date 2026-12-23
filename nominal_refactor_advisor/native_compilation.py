@@ -32,6 +32,9 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceLineS
 from nominal_refactor_advisor.source_identity import python_source_cache_signature, source_path_text
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
 from nominal_refactor_advisor.value_graph import DataclassGraphNode, DataclassGraphValue, StoredDataclassState
+class _DualMethod:
+    def __init__(self, fn): self._fn = fn
+    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_subscription import InertNativeArgumentWitness
@@ -96,11 +99,17 @@ class OpenNativeFunctionExecution(NativeFunctionExecution):
     violation = AliasProperty[NativeExecutionUnavailable]('reason')
 NativeResolutionT = TypeVar('NativeResolutionT')
 
+@dataclass(frozen=True, kw_only=True)
 class NativeClassCaptureResolverABC(ABC, Generic[NativeResolutionT]):
-    @abstractmethod
-    def _exact_class_capture_resolution(self, capture: ExactNativeClassCapture) -> NativeResolutionT: raise NotImplementedError
-    @abstractmethod
-    def _open_class_capture_resolution(self, capture: OpenNativeClassCapture) -> NativeResolutionT: raise NotImplementedError
+    def _exact_class_capture_resolution(self, capture: ExactNativeClassCapture) -> NativeResolutionT:
+        if self._fn__exact_class_capture_resolution is not None: return self._fn__exact_class_capture_resolution(self, capture)
+        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn__exact_class_capture_resolution: object = None
+    _fn__open_class_capture_resolution: object = None
+    def _open_class_capture_resolution(self, capture: OpenNativeClassCapture) -> NativeResolutionT:
+        if self._fn__open_class_capture_resolution is not None: return self._fn__open_class_capture_resolution(self, capture)
+        raise NotImplementedError
 
 class NativeFrameOrigin(ABC):
     __slots__ = ()
@@ -1125,34 +1134,24 @@ class NativeScopeInventoryABC(ABC):
 
 def _code_has_declaration_child(code: CodeType) -> bool: return any((isinstance(value, CodeType) and (not value.co_name.startswith('<') or _code_has_declaration_child(value)) for value in code.co_consts))
 
+@dataclass(frozen=True, kw_only=True)
 class NativeInventoryPolicy(ABC):
-    __slots__ = ()
-    @classmethod
-    def has_tracked_children(cls, code: CodeType) -> bool: return any((isinstance(value, CodeType) for value in code.co_consts))
-    @classmethod
-    @abstractmethod
-    def includes_scope(cls, has_children: bool, requires_prefix: bool) -> bool: raise NotImplementedError
-    @classmethod
-    @abstractmethod
-    def start_scope(cls, parent: CodeType, primitive_operations: dict[int, NativePrimitiveOperation], observations: list[NativeScopeObservation]) -> NativeDeclarationObservation: raise NotImplementedError
+    _fn_includes_scope: object = None
+    _fn_has_tracked_children: object = None
+    _fn_start_scope: object = None
+    def has_tracked_children(cls, code: CodeType) -> bool:
+        if cls._fn_has_tracked_children is not None: return cls._fn_has_tracked_children(code)
+        return any((isinstance(value, CodeType) for value in code.co_consts))
+    def includes_scope(cls, has_children: bool, requires_prefix: bool) -> bool: return cls._fn_includes_scope(has_children, requires_prefix)
+    def start_scope(cls, parent: CodeType, primitive_operations: dict[int, NativePrimitiveOperation], observations: list[NativeScopeObservation]) -> NativeDeclarationObservation: return cls._fn_start_scope(cls, parent, primitive_operations, observations)
+    def __call__(self): return self
 
-class FullScopeInventory(NativeInventoryPolicy):
-    @classmethod
-    def includes_scope(cls, has_children: bool, requires_prefix: bool) -> bool: return True
-    @classmethod
-    def start_scope(cls, parent: CodeType, primitive_operations: dict[int, NativePrimitiveOperation], observations: list[NativeScopeObservation]) -> NativeDeclarationObservation:
-        prefix = NativeScopeObservation(parent, primitive_operations)
-        observations.append(prefix)
-        return prefix
-
-class DeclarationInventory(NativeInventoryPolicy):
-    @classmethod
-    def has_tracked_children(cls, code): return _code_has_declaration_child(code)
-    @classmethod
-    def includes_scope(cls, has_children, requires_prefix): return has_children or requires_prefix
-    @classmethod
-    def start_scope(cls, parent, primitive_operations, observations): return NativeDeclarationObservation(parent, primitive_operations)
-
+def _fullscopeinventory_start_scope(cls, parent: CodeType, primitive_operations: dict[int, NativePrimitiveOperation], observations: list[NativeScopeObservation]) -> NativeDeclarationObservation:
+    prefix = NativeScopeObservation(parent, primitive_operations)
+    observations.append(prefix)
+    return prefix
+FullScopeInventory = NativeInventoryPolicy(_fn_includes_scope=lambda has_children, requires_prefix: True, _fn_start_scope=_fullscopeinventory_start_scope)
+DeclarationInventory = NativeInventoryPolicy(_fn_includes_scope=lambda has_children, requires_prefix: has_children or requires_prefix, _fn_has_tracked_children=lambda code: _code_has_declaration_child(code), _fn_start_scope=lambda cls, parent, primitive_operations, observations: NativeDeclarationObservation(parent, primitive_operations))
 @dataclass(eq=False, slots=True)
 class NativeCreationInventory(NativeScopeInventoryABC):
     root_code: CodeType
@@ -1377,14 +1376,19 @@ class NativeCreationOperation(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     @abstractmethod
     def advance(cls, backend: CPythonCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: raise NotImplementedError
+    register_instance = classmethod(lambda cls, m: (NativeCreationOperation.__registry__.__setitem__(m.native_name, m), m)[1])
 
+@dataclass(frozen=True, kw_only=True)
 class CreatedNativeFunctionOperation(NativeCreationOperation):
-    __slots__ = ()
-    @classmethod
+    native_name: str
+    _fn__advance_created: object = None
+    @_DualMethod
     def advance(cls, backend: CPythonCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: return None if current is None or current.creation is None else cls._advance_created(backend, current, instruction)
-    @classmethod
-    @abstractmethod
-    def _advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None: raise NotImplementedError
+    @_DualMethod
+    def _advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
+        if isinstance(cls, CreatedNativeFunctionOperation) and cls._fn__advance_created is not None: return cls._fn__advance_created(cls, backend, current, instruction)
+        raise NotImplementedError
+    def __call__(self): return self
 
 class LoadNativeCode(NativeCreationOperation):
     native_name = 'LOAD_CONST'
@@ -1423,23 +1427,17 @@ class AttachNativeFunctionAttribute(CreatedNativeFunctionOperation, NativeFuncti
         current.attachments.append(instruction)
         return current
 
-class PrepareNativeDefinitionApplication(CreatedNativeFunctionOperation):
-    native_name = 'PRECALL'
-    @classmethod
-    def _advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
-        current.application_prelude.append(instruction)
-        return current
-
-class ApplyNativeDefinition(CreatedNativeFunctionOperation):
-    native_name = 'CALL'
-    @classmethod
-    def _advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
-        try: backend.require_definition_application(current.application_prelude, instruction)
-        except ValueError: return None
-        current.applications.append(NativeDefinitionApplicationObservation(instruction, tuple(current.application_prelude)))
-        current.application_prelude.clear()
-        return current
-
+def _preparenativedefinitionapplication__advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
+    current.application_prelude.append(instruction)
+    return current
+PrepareNativeDefinitionApplication = CreatedNativeFunctionOperation.register_instance(CreatedNativeFunctionOperation(native_name='PRECALL', _fn__advance_created=_preparenativedefinitionapplication__advance_created))
+def _applynativedefinition__advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
+    try: backend.require_definition_application(current.application_prelude, instruction)
+    except ValueError: return None
+    current.applications.append(NativeDefinitionApplicationObservation(instruction, tuple(current.application_prelude)))
+    current.application_prelude.clear()
+    return current
+ApplyNativeDefinition = CreatedNativeFunctionOperation.register_instance(CreatedNativeFunctionOperation(native_name='CALL', _fn__advance_created=_applynativedefinition__advance_created))
 class InstallNativeFunction(CreatedNativeFunctionOperation):
     __slots__ = ()
     operation: ClassVar[NativePrimitiveOperation] = NativePrimitiveOperation.STORE_NAME

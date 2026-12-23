@@ -18,7 +18,7 @@ class SourceRewriteTarget(SourceTargetIdentity[str | None], CodemodPayloadRecord
     target_id: str | None = None
     qualname: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), field_name='target_qualname', default=None)
     file_path: str | None = None
-    source_inputs: tuple[SourceOperandOrigin, ...] = ()
+    source_inputs: tuple[CodemodPayloadRecord, ...] = ()
     def __post_init__(self) -> None:
         if self.file_path is not None: object.__setattr__(self, 'file_path', os.fspath(self.file_path))
     @classmethod

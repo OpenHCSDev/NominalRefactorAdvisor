@@ -21,11 +21,6 @@ def ceil_log2_cardinality(cardinality: int) -> int:
     if cardinality < 0: raise ValueError('cardinality must be non-negative')
     return 0 if cardinality <= 1 else (cardinality - 1).bit_length()
 
-def projection_groups(objects: Iterable[ObjectT], projection: Callable[[ObjectT], ValueT]) -> tuple[tuple[ValueT, tuple[ObjectT, ...]], ...]:
-    buckets: dict[ValueT, list[ObjectT]] = {}
-    for item in objects: buckets.setdefault(projection(item), []).append(item)
-    return sorted_tuple(((value, tuple(members)) for value, members in buckets.items()), key=lambda item: repr(item[0]))
-
 @dataclass(frozen=True)
 class RepresentationFiber(Generic[ObjectT, ValueT]):
     representation_value: ValueT

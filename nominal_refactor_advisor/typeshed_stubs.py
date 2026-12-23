@@ -17,13 +17,21 @@ STUB_PROVIDER = 'mypy'
 STDLIB_STUBS = Path('typeshed') / 'stdlib'
 AnswerT = TypeVar('AnswerT')
 
+@dataclass(frozen=True, kw_only=True)
 class StubAnswers(ABC, Generic[AnswerT]):
-    @abstractmethod
-    def declared_in(self, stub: ParsedModule, qualified: str) -> AnswerT: """`stub` is the module a qualified name lives in: its longest stubbed prefix."""
-    @abstractmethod
-    def undeclared(self, qualified: str) -> AnswerT: """No stub module declares the name: it is foreign to the stubs."""
-    @abstractmethod
-    def unstubbed(self, qualified: str, reason: str) -> AnswerT: """The name is the stdlib's, but no typeshed is installed to say what it declares."""
+    def declared_in(self, stub: ParsedModule, qualified: str) -> AnswerT:
+        if self._fn_declared_in is not None: return self._fn_declared_in(stub, qualified)
+        raise NotImplementedError
+    _fn_declared_in: object = None
+    _fn_undeclared: object = None
+    _fn_unstubbed: object = None
+    def undeclared(self, qualified: str) -> AnswerT:
+        if self._fn_undeclared is not None: return self._fn_undeclared(qualified)
+        raise NotImplementedError
+    def unstubbed(self, qualified: str, reason: str) -> AnswerT:
+        if self._fn_unstubbed is not None: return self._fn_unstubbed(qualified, reason)
+        raise NotImplementedError
+    def __call__(self): return self
 
 class StubRoot(ABC):
     @abstractmethod

@@ -25,6 +25,7 @@ from nominal_refactor_advisor.receipts import KeywordCuredReceipt, Receipt, Scor
 from nominal_refactor_advisor.owner_candidates import COMPATIBLE_BASE_REGIME, MINIMUM_SHARED_WEIGHT, BlockOwnerQuestion, IncompatibleBaseRegime, ModuleImportGraph, OwnerCandidate, PickedOwner
 from nominal_refactor_advisor.models import FindingMetrics, ImpactDelta, RefactorFinding
 from nominal_refactor_advisor.source_location import SourceLocation
+from dataclasses import KW_ONLY
 class _DualMethod:
     def __init__(self, fn): self._fn = fn
     def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
@@ -110,33 +111,37 @@ def _composeexisting_guarded_classes(cls, owner: CompactIndexedClass, restating:
     gained = tuple((ancestor for symbol in class_index.ancestor_symbols(owner.symbol) if symbol not in restating_ancestors and (ancestor := class_index.class_for(symbol)) is not None))
     return (owner, *gained)
 ComposeExisting = ExistingClassOverlapMoveABC(value='compose_existing', _fn_checked_construction_classes=lambda first, second, owner: tuple(dict.fromkeys((first, second, owner))), _fn_changed_answers=lambda guarded_class, restating, class_index: AnswersFor.gaining(guarded_class.symbol, (restating.symbol,), class_index), _fn_inherited_checked_symbols=lambda overlap, owner, restating, co_restating: frozenset([composer.symbol for composer in (restating, co_restating) if composer is not None if not any((overlap.first.symbol == composer.symbol and shared.first_owner.symbol == composer.symbol or (overlap.second.symbol == composer.symbol and shared.second_owner.symbol == composer.symbol) for shared in overlap.shared))]), _fn_field_order_receipts=lambda owner, restating, verdicts: verdicts._compose_existing_field_order_receipts(owner, restating), _fn_guarded_classes=_composeexisting_guarded_classes)
+@dataclass(frozen=True, kw_only=True)
 class NewBaseClassOverlapMoveABC(ClassOverlapMove):
     reorders_fields = True
+    value: object | None = None
+    _fn_inherited_checked_symbols: object = None
+    _fn_finish_ladder_candidate: object = None
+    _fn_overlap_owner_candidates: object = None
     @classmethod
     def obligation_classes(cls, owner_symbol, restating_symbols): return tuple(sorted((owner_symbol, *restating_symbols)))
     @classmethod
     def guarded_classes(cls, owner, restating, class_index): return ()
-class PromoteToSharedBase(NewBaseClassOverlapMoveABC):
-    value = 'promote_to_shared_base'
+    def inherited_checked_symbols(self, overlap: ClassBodyOverlap, owner: CompactIndexedClass, restating: CompactIndexedClass, co_restating: CompactIndexedClass | None) -> frozenset[str]: return self._fn_inherited_checked_symbols(overlap, owner, restating, co_restating) if self._fn_inherited_checked_symbols is not None else super().inherited_checked_symbols(overlap, owner, restating, co_restating)
+    def finish_ladder_candidate(self, judged, overlap: ClassBodyOverlap, shape, extractable, members, shared_receipts, caller: ClassOverlapVerdicts, first, second, axis_receipts, differing_receipts) -> ClassOverlapCandidate | None: return self._fn_finish_ladder_candidate(judged, overlap, shape, extractable, members, shared_receipts, caller, first, second, axis_receipts, differing_receipts) if self._fn_finish_ladder_candidate is not None else super().finish_ladder_candidate(judged, overlap, shape, extractable, members, shared_receipts, caller, first, second, axis_receipts, differing_receipts)
+    def overlap_owner_candidates(self, first, second, caller: ClassOverlapVerdicts, extractable: tuple[SharedClassBodyDeclaration, ...]): return self._fn_overlap_owner_candidates(self, first, second, caller, extractable) if self._fn_overlap_owner_candidates is not None else super().overlap_owner_candidates(first, second, caller, extractable)
+    def __call__(self): return self
+PromoteToSharedBase = NewBaseClassOverlapMoveABC(value='promote_to_shared_base')
 
-class ExtractMixin(NewBaseClassOverlapMoveABC):
-    value = 'extract_mixin'
-    @classmethod
-    def inherited_checked_symbols(cls, overlap: ClassBodyOverlap, owner: CompactIndexedClass, restating: CompactIndexedClass, co_restating: CompactIndexedClass | None) -> frozenset[str]: return frozenset()
-    @classmethod
-    def finish_ladder_candidate(cls, judged, overlap: ClassBodyOverlap, shape, extractable, members, shared_receipts, caller: ClassOverlapVerdicts, first, second, axis_receipts, differing_receipts) -> ClassOverlapCandidate | None: return judged
-    @classmethod
-    def overlap_owner_candidates(cls, first, second, caller: ClassOverlapVerdicts, extractable: tuple[SharedClassBodyDeclaration, ...]):
-        owned = tuple((shared for shared in extractable if shared.first_owner.symbol == first.symbol and shared.second_owner.symbol == second.symbol))
-        return () if not owned else caller.owner_question(first, second, tuple((shared.name for shared in owned)), {shared.name: shared.kind.shared_receipt.weight for shared in owned}).candidates()
-
+def _extractmixin_overlap_owner_candidates(cls, first, second, caller: ClassOverlapVerdicts, extractable: tuple[SharedClassBodyDeclaration, ...]):
+    owned = tuple((shared for shared in extractable if shared.first_owner.symbol == first.symbol and shared.second_owner.symbol == second.symbol))
+    return () if not owned else caller.owner_question(first, second, tuple((shared.name for shared in owned)), {shared.name: shared.kind.shared_receipt.weight for shared in owned}).candidates()
+ExtractMixin = NewBaseClassOverlapMoveABC(value='extract_mixin', _fn_inherited_checked_symbols=lambda overlap, owner, restating, co_restating: frozenset(), _fn_finish_ladder_candidate=lambda judged, overlap, shape, extractable, members, shared_receipts, caller, first, second, axis_receipts, differing_receipts: judged, _fn_overlap_owner_candidates=_extractmixin_overlap_owner_candidates)
 FEW_SHARED_DECLARATIONS = 3
 """Below this many shared declarations the overlap is weak evidence of one concept."""
 @dataclass(frozen=True)
 class ReportingFloor:
     weight: float = MINIMUM_SHARED_WEIGHT
     declarations: int = FEW_SHARED_DECLARATIONS
-    def judged_repair(self, reported, first, second): return reported
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_judged_repair: object = None
+    def judged_repair(self, reported, first, second): return self._fn_judged_repair(self, reported, first, second) if self._fn_judged_repair is not None else reported
 
 class PairRepair(NamedTuple):
     move: type[ClassOverlapMove]
@@ -144,12 +149,7 @@ class PairRepair(NamedTuple):
     restating: CompactIndexedClass
     co_restating: CompactIndexedClass | None
 
-@dataclass(frozen=True, kw_only=True)
-class MoveRequest(ReportingFloor):
-    move: type[ClassOverlapMove] = ExtractMixin
-    weight: float = 0.0
-    declarations: int = 1
-    def judged_repair(self, reported, first, second): return PairRepair(self.move, first, second, None)
+def MoveRequest(weight=0.0, declarations=1, *, move: type[ClassOverlapMove] = ExtractMixin) -> ReportingFloor: return ReportingFloor(weight=weight, declarations=declarations, _state=(move,), _fn_judged_repair=lambda self, reported, first, second: PairRepair(self._state[0], first, second, None))
 REPORTED = ReportingFloor()
 NO_FLOOR = ReportingFloor(weight=0.0, declarations=1)
 PART_DECLARATIONS = 2

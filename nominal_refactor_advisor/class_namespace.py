@@ -158,17 +158,13 @@ class SourceEffectSite:
 class SourceEffectOccurrence(ABC):
     effect: ClassNamespaceEffect
     interval: SingleFlowPrefix
-    @abstractmethod
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise NotImplementedError
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_require_closed: object = None
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None: return self._fn_require_closed(self, environment)
 
-@dataclass(frozen=True)
-class OperationEffectOccurrence(SourceEffectOccurrence):
-    operation: SourceFlowOperation
-    def require_closed(self, environment): return (self.effect.require_operation(environment, self.operation), None)[1]
-@dataclass(frozen=True)
-class EvaluationEffectOccurrence(SourceEffectOccurrence):
-    evaluation: SourceFlowEvaluation
-    def require_closed(self, environment): return (self.effect.require_closed(environment), None)[1]
+def OperationEffectOccurrence(effect, interval, operation: SourceFlowOperation) -> SourceEffectOccurrence: return SourceEffectOccurrence(effect=effect, interval=interval, _state=(operation,), _fn_require_closed=lambda self, environment: (self.effect.require_operation(environment, self._state[0]), None)[1])
+def EvaluationEffectOccurrence(effect, interval, evaluation: SourceFlowEvaluation) -> SourceEffectOccurrence: return SourceEffectOccurrence(effect=effect, interval=interval, _state=(evaluation,), _fn_require_closed=lambda self, environment: (self.effect.require_closed(environment), None)[1])
 
 @dataclass(frozen=True)
 class SourceExecutionEffectEvidence:

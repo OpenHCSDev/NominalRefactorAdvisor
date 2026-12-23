@@ -99,6 +99,7 @@ from nominal_refactor_advisor.refactors.return_record import IntroduceReturnReco
 from nominal_refactor_advisor.refactors.parameter_addition import AddParameterOperation
 from nominal_refactor_advisor.refactors.parameter_rename import RenameFunctionParameterOperation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 class _SkippedCodemodClassification:
     verb_name: str
     needed_inputs: tuple[NeededInput, ...]
@@ -691,8 +692,6 @@ def hoist_shared_base_operation(target_path: str | Path, target_class: str, hois
 def hoist_shared_base(target_path: str | Path, target_class: str, hoisted_base_path: str | Path, hoisted_base_class: str, *, prepend: bool=False, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     return run_codemod(hoist_shared_base_operation(target_path, target_class, hoisted_base_path, hoisted_base_class, prepend=prepend), **run_kwargs)
 
-def drop_restated_bases_operation(target_path: str | Path, target_class: str, *, rationale: str='') -> DropRestatedBasesOperation: return DropRestatedBasesOperation(target=_qualified_rewrite_target(target_path, target_class), rationale=rationale)
-
 def delete_unused_declaration_operation(target_path: str | Path, target_symbol: str, *, rationale: str='') -> DeleteUnusedDeclarationOperation: return DeleteUnusedDeclarationOperation(target=_qualified_rewrite_target(target_path, target_symbol), rationale=rationale)
 
 def delete_unused_declaration(target_path: str | Path, target_symbol: str, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult: return run_codemod(delete_unused_declaration_operation(target_path, target_symbol), **run_kwargs)
@@ -1185,7 +1184,7 @@ def _build_push_type_switch_op(args: argparse.Namespace) -> RefactorRecipeOperat
 def _build_merge_parallel_classes_op(args: argparse.Namespace) -> RefactorRecipeOperation:
     keep_file, keep_cls = args.keep.rsplit(':', 1)
     dup_targets = tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.drop))
-    boundary_replacements: list[ParallelBoundaryReplacement] = []
+    boundary_replacements: list[CodemodPayloadRecord] = []
     for raw_spec in args.replace_boundary:
         NeedsInput.fail_if('=' not in raw_spec, f'Invalid `--replace-boundary` value `{raw_spec}`; expected BOUNDARY_FILE:func=REPLACEMENT_FILE:target.', NeededInput.OPERATION)
         lhs, rhs = raw_spec.split('=', 1)

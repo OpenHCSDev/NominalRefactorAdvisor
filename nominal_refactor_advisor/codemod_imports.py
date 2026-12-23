@@ -519,10 +519,13 @@ class RequestedImportBlock:
             previous = statement
         return ''.join(source_parts)
 
+@dataclass(frozen=True, kw_only=True)
 class ImportLayout(ABC):
     def render(self, head: str, alias_sources: tuple[str, ...]) -> str: return line if self.fits_one_line((line := self.one_line(head, alias_sources)), alias_sources) else self.column(head, alias_sources)
-    @abstractmethod
-    def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool: """Whether this layout keeps `line` on one line instead of wrapping to a column."""
+    _fn_fits_one_line: object = None
+    def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool:
+        if self._fn_fits_one_line is not None: return self._fn_fits_one_line(line, alias_sources)
+        raise NotImplementedError
     @staticmethod
     def one_line(head: str, alias_sources: tuple[str, ...]) -> str: return f"{head}{', '.join(alias_sources)}\n"
     @staticmethod
@@ -538,15 +541,14 @@ class ImportLayout(ABC):
     def fitted(cls, file_path: str) -> ImportLayout: return FittedImportLayout(DeclaredRoot.line_length_for(Path(file_path)))
     @classmethod
     def in_string(cls) -> ImportLayout: return OneLineImportLayout()
+    def __call__(self): return self
 
-class OneLineImportLayout(ImportLayout):
-    def fits_one_line(self, line, alias_sources): return True
+OneLineImportLayout = ImportLayout(_fn_fits_one_line=lambda line, alias_sources: True)
 @dataclass(frozen=True)
 class FittedImportLayout(ImportLayout):
     line_length: int
     def fits_one_line(self, line, alias_sources): return len(alias_sources) == 1 or len(line) - 1 <= self.line_length
-class ColumnImportLayout(ImportLayout):
-    def fits_one_line(self, line, alias_sources): return len(alias_sources) == 1
+ColumnImportLayout = ImportLayout(_fn_fits_one_line=lambda line, alias_sources: len(alias_sources) == 1)
 @dataclass(frozen=True)
 class ImportFromSource:
     module_name: str

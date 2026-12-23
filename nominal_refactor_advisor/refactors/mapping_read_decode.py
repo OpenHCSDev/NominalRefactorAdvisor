@@ -75,20 +75,17 @@ def _lazy_get_ast(decoded_var: str, field_name: str, sentinel_expr: str, default
     def _attr() -> ast.Attribute: return ast.Attribute(value=ast.Name(id=decoded_var, ctx=ast.Load()), attr=field_name, ctx=ast.Load())
     return ast.IfExp(test=ast.Compare(left=_attr(), ops=[ast.IsNot()], comparators=[ast.parse(sentinel_expr, mode='eval').body]), body=_attr(), orelse=copy.deepcopy(default_ast))
 
+@dataclass(frozen=True, kw_only=True)
 class _DirectReadAccess:
-    def render_source(self, decoded_var: str, occ: _ReadOccurrence, *, default_source: str='None') -> str: return f'{decoded_var}.{_field_name_for_key(occ.key)}'
-    def render_ast(self, decoded_var: str, occ: _ReadOccurrence, *, default_ast: ast.expr=_NONE_CONST_AST) -> ast.expr: return ast.Attribute(value=ast.Name(id=decoded_var, ctx=ast.Load()), attr=_field_name_for_key(occ.key), ctx=ast.Load())
+    def render_source(self, decoded_var: str, occ: _ReadOccurrence, *, default_source: str='None') -> str: return self._fn_render_source(self, decoded_var, occ, default_source=default_source) if self._fn_render_source is not None else self._base_render_source(decoded_var, occ, default_source=default_source)
+    _state: tuple[object, ...] = ()
+    _fn_render_source: object = None
+    _fn_render_ast: object = None
+    def render_ast(self, decoded_var: str, occ: _ReadOccurrence, *, default_ast: ast.expr=_NONE_CONST_AST) -> ast.expr: return self._fn_render_ast(self, decoded_var, occ, default_ast=default_ast) if self._fn_render_ast is not None else self._base_render_ast(decoded_var, occ, default_ast=default_ast)
+    def _base_render_source(self, decoded_var: str, occ: _ReadOccurrence, *, default_source: str='None') -> str: return f'{decoded_var}.{_field_name_for_key(occ.key)}'
+    def _base_render_ast(self, decoded_var: str, occ: _ReadOccurrence, *, default_ast: ast.expr=_NONE_CONST_AST) -> ast.expr: return ast.Attribute(value=ast.Name(id=decoded_var, ctx=ast.Load()), attr=_field_name_for_key(occ.key), ctx=ast.Load())
 
-@dataclass(frozen=True)
-class _MethodRequireReadAccess(_DirectReadAccess):
-    required_keys: frozenset[str]
-    require_method: str
-    sentinel_expr: str
-    def render_source(self, decoded_var: str, occ: _ReadOccurrence, *, default_source: str='None') -> str:
-        return (f'({decoded_var}.{occ.field_name} if {decoded_var}.{occ.field_name} is not {self.sentinel_expr} else {default_source})' if occ.is_get else f'{decoded_var}.{self.require_method}({occ.field_name!r})') if occ.key in self.required_keys else super().render_source(decoded_var, occ, default_source=default_source)
-    def render_ast(self, decoded_var: str, occ: _ReadOccurrence, *, default_ast: ast.expr=_NONE_CONST_AST) -> ast.expr:
-        return (_lazy_get_ast(decoded_var, occ.field_name, self.sentinel_expr, default_ast) if occ.is_get else ast.Call(func=ast.Attribute(value=ast.Name(id=decoded_var, ctx=ast.Load()), attr=self.require_method, ctx=ast.Load()), args=[ast.Constant(value=occ.field_name)], keywords=[])) if occ.key in self.required_keys else super().render_ast(decoded_var, occ, default_ast=default_ast)
-
+def _MethodRequireReadAccess(required_keys: frozenset[str], require_method: str, sentinel_expr: str) -> _DirectReadAccess: return _DirectReadAccess(_state=(required_keys, require_method, sentinel_expr), _fn_render_source=lambda self, decoded_var, occ, *, default_source='None': (f'({decoded_var}.{occ.field_name} if {decoded_var}.{occ.field_name} is not {self._state[2]} else {default_source})' if occ.is_get else f'{decoded_var}.{self._state[1]}({occ.field_name!r})') if occ.key in self._state[0] else self._base_render_source(decoded_var, occ, default_source=default_source), _fn_render_ast=lambda self, decoded_var, occ, *, default_ast=_NONE_CONST_AST: (_lazy_get_ast(decoded_var, occ.field_name, self._state[2], default_ast) if occ.is_get else ast.Call(func=ast.Attribute(value=ast.Name(id=decoded_var, ctx=ast.Load()), attr=self._state[1], ctx=ast.Load()), args=[ast.Constant(value=occ.field_name)], keywords=[])) if occ.key in self._state[0] else self._base_render_ast(decoded_var, occ, default_ast=default_ast))
 @dataclass(frozen=True, kw_only=True)
 class _BoundaryDecodeCall(ABC):
     def render_statement(self, indent: str, decoded_var: str, subject_expr: str) -> str: return self._fn_render_statement(self, indent, decoded_var, subject_expr)

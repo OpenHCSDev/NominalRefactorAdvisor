@@ -109,20 +109,19 @@ class CheckedCommit:
         return True
 
 
+@dataclass(frozen=True, kw_only=True)
 class LocalCheck(ABC):
     """One CI job's work, run here; `context` is the status its CI job looks for."""
 
-    context: ClassVar[str]
-    modules: ClassVar[tuple[str, ...]] = ()
+    context: str | None = None
+    modules: tuple[str, ...] = ()
+    _fn_passed: object = None
     """What this interpreter must import for the check to mean anything."""
 
     def missing(self) -> tuple[str, ...]:
         return tuple(module for module in self.modules if importlib.util.find_spec(module) is None)
 
-    @abstractmethod
-    def passed(self, commit: CheckedCommit) -> str | None:
-        """The status description when the check passes; None when it fails, after
-        printing why."""
+    def passed(self, commit: CheckedCommit) -> str | None: return self._fn_passed(self, commit)
 
     def run(self, commit: CheckedCommit) -> bool:
         print(f"== {self.context}", flush=True)
@@ -136,37 +135,29 @@ class LocalCheck(ABC):
             commit.recorded.append(self.context)
             print(f"   recorded on {commit.sha[:12]}: {description}")
         return True
+    def __call__(self): return self
 
 
-class MypyGrowth(LocalCheck):
-    context = "local/mypy-growth-gate"
-    modules = ("mypy",)
-
-    def passed(self, commit: CheckedCommit) -> str | None:
-        completed = _run(sys.executable, ".github/scripts/mypy_growth_gate.py", "--base-ref", commit.base)
-        print(completed.stdout + completed.stderr)
-        last = (completed.stdout.strip().splitlines() or ["mypy growth passed"])[0]
-        return last if completed.returncode == 0 else None
-
-
-class DiffGate(LocalCheck):
-    context = "local/nra-diff-gate"
-
-    def passed(self, commit: CheckedCommit) -> str | None:
-        changed = commit.changed_python()
-        if not changed:
-            return "no changed Python files"
-        completed = _run(
-            sys.executable, "-m", PACKAGE, *changed, "--diff-base", commit.base, "--fail-on-new",
-        )
-        summary = next(
-            (line for line in completed.stdout.splitlines() if line.startswith("Changed Python files")),
-            "diff gate passed",
-        )
-        print(diff_gate_report_shown(completed.stdout) + completed.stderr[-2000:])
-        return summary if completed.returncode == 0 else None
-
-
+def _mypygrowth_passed(self, commit: CheckedCommit) -> str | None:
+    completed = _run(sys.executable, ".github/scripts/mypy_growth_gate.py", "--base-ref", commit.base)
+    print(completed.stdout + completed.stderr)
+    last = (completed.stdout.strip().splitlines() or ["mypy growth passed"])[0]
+    return last if completed.returncode == 0 else None
+MypyGrowth = LocalCheck(context="local/mypy-growth-gate", modules=("mypy",), _fn_passed=_mypygrowth_passed)
+def _diffgate_passed(self, commit: CheckedCommit) -> str | None:
+    changed = commit.changed_python()
+    if not changed:
+        return "no changed Python files"
+    completed = _run(
+        sys.executable, "-m", PACKAGE, *changed, "--diff-base", commit.base, "--fail-on-new",
+    )
+    summary = next(
+        (line for line in completed.stdout.splitlines() if line.startswith("Changed Python files")),
+        "diff gate passed",
+    )
+    print(diff_gate_report_shown(completed.stdout) + completed.stderr[-2000:])
+    return summary if completed.returncode == 0 else None
+DiffGate = LocalCheck(context="local/nra-diff-gate", _fn_passed=_diffgate_passed)
 def diff_gate_report_shown(text: str) -> str:
     preamble, *sections = text.split("\n## ")
     new = [section for section in sections if section.startswith("NEW (")]
@@ -175,36 +166,31 @@ def diff_gate_report_shown(text: str) -> str:
     return preamble + "".join(f"\n## {section}" for section in new) + named
 
 
-class DocsAndWheel(LocalCheck):
-    context = "local/docs-and-wheel-smoke"
-    modules = ("sphinx", "build")
-
-    def passed(self, commit: CheckedCommit) -> str | None:
-        with tempfile.TemporaryDirectory() as scratch:
-            work = Path(scratch)
-            steps = (
-                (sys.executable, "-m", "sphinx", "-E", "-q", "-b", "html", "docs/source", str(work / "html")),
-                (sys.executable, "-m", "build", "--wheel", "--outdir", str(work / "dist")),
-                (sys.executable, "-m", "venv", str(work / "venv")),
-            )
-            for step in steps:
-                completed = _run(*step)
-                if completed.returncode != 0:
-                    print(completed.stdout[-3000:] + completed.stderr[-3000:])
-                    return None
-            wheel = next((work / "dist").glob("*.whl"))
-            python = str(work / "venv" / "bin" / "python")
-            for step in (
-                (python, "-m", "pip", "install", "-q", str(wheel)),
-                (python, "-m", PACKAGE, "--help"),
-            ):
-                completed = _run(*step, cwd=work)
-                if completed.returncode != 0:
-                    print(completed.stdout[-3000:] + completed.stderr[-3000:])
-                    return None
-        return f"docs built, {wheel.name} installs and runs"
-
-
+def _docsandwheel_passed(self, commit: CheckedCommit) -> str | None:
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        steps = (
+            (sys.executable, "-m", "sphinx", "-E", "-q", "-b", "html", "docs/source", str(work / "html")),
+            (sys.executable, "-m", "build", "--wheel", "--outdir", str(work / "dist")),
+            (sys.executable, "-m", "venv", str(work / "venv")),
+        )
+        for step in steps:
+            completed = _run(*step)
+            if completed.returncode != 0:
+                print(completed.stdout[-3000:] + completed.stderr[-3000:])
+                return None
+        wheel = next((work / "dist").glob("*.whl"))
+        python = str(work / "venv" / "bin" / "python")
+        for step in (
+            (python, "-m", "pip", "install", "-q", str(wheel)),
+            (python, "-m", PACKAGE, "--help"),
+        ):
+            completed = _run(*step, cwd=work)
+            if completed.returncode != 0:
+                print(completed.stdout[-3000:] + completed.stderr[-3000:])
+                return None
+    return f"docs built, {wheel.name} installs and runs"
+DocsAndWheel = LocalCheck(context="local/docs-and-wheel-smoke", modules=("sphinx", "build"), _fn_passed=_docsandwheel_passed)
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base-ref", default="origin/main")

@@ -33,6 +33,8 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
+from dataclasses import KW_ONLY
+from functools import partial
 StatementList = Sequence[ast.stmt]
 ScopeNode = ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 
@@ -370,18 +372,17 @@ class NameUse:
                 if token.type == tokenize.COMMENT:
                     for word in SPELLED_WORD.findall(token.string): yield (word, NameUseKind.OTHER, token.start[0])
 
+@dataclass(frozen=True, kw_only=True)
 class SiblingTestFilter(ABC):
-    is_empty: ClassVar[bool] = False
-    @abstractmethod
-    def matches(self, path: Path) -> bool: raise NotImplementedError
-@dataclass(frozen=True)
-class AllSiblingTests(SiblingTestFilter):
-    def matches(self, path): return True
+    is_empty: bool = False
+    _fn_matches: object = None
+    def matches(self, path: Path) -> bool:
+        if self._fn_matches is not None: return self._fn_matches(path)
+        raise NotImplementedError
+    def __call__(self): return self
+AllSiblingTests = SiblingTestFilter(_fn_matches=lambda path: True)
 ALL_SIBLING_TESTS = AllSiblingTests()
-@dataclass(frozen=True)
-class EmptySiblingTests(SiblingTestFilter):
-    is_empty: ClassVar[bool] = True
-    def matches(self, path): return False
+EmptySiblingTests = SiblingTestFilter(is_empty=True, _fn_matches=lambda path: False)
 EMPTY_SIBLING_TESTS = EmptySiblingTests()
 
 @dataclass(frozen=True)
@@ -645,24 +646,19 @@ class EnumMemberUse(ABC):
     member: str
     together: tuple[str, ...]
     line: int
-    @abstractmethod
-    def record(self, groups_by_member: dict[str, set[tuple[str, ...]]], alone: set[str]) -> None: raise NotImplementedError
-    @abstractmethod
-    def refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]: raise NotImplementedError
+    _: KW_ONLY
+    _fn_record: object = None
+    _fn_refusals: object = None
+    def record(self, groups_by_member: dict[str, set[tuple[str, ...]]], alone: set[str]) -> None: self._fn_record(self, groups_by_member, alone)
+    def refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]: return self._fn_refusals(self, file_path, folded)
 
-@dataclass(frozen=True)
-class GroupedMemberUse(EnumMemberUse):
-    def record(self, groups_by_member: dict[str, set[tuple[str, ...]]], alone: set[str]) -> None: groups_by_member[self.member].add(self.together)
-    def refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]:
-        missing = [other for other in folded if other not in self.together]
-        if self.member in folded and missing: yield f"{file_path}:{self.line} names `{self.owner}.{self.member}` without {', '.join((f'`{other}`' for other in missing))}"
-
-@dataclass(frozen=True)
-class LoneMemberUse(EnumMemberUse):
-    def record(self, groups_by_member: dict[str, set[tuple[str, ...]]], alone: set[str]) -> None: alone.add(self.member)
-    def refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]:
-        if self.member in folded: yield f'{file_path}:{self.line} names `{self.owner}.{self.member}` outside a grouped test'
-
+def _groupedmemberuse_refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]:
+    missing = [other for other in folded if other not in self.together]
+    if self.member in folded and missing: yield f"{file_path}:{self.line} names `{self.owner}.{self.member}` without {', '.join((f'`{other}`' for other in missing))}"
+GroupedMemberUse = partial(EnumMemberUse, _fn_record=lambda self, groups_by_member, alone: groups_by_member[self.member].add(self.together), _fn_refusals=_groupedmemberuse_refusals)
+def _lonememberuse_refusals(self, file_path: str, folded: tuple[str, ...]) -> Iterator[str]:
+    if self.member in folded: yield f'{file_path}:{self.line} names `{self.owner}.{self.member}` outside a grouped test'
+LoneMemberUse = partial(EnumMemberUse, _fn_record=lambda self, groups_by_member, alone: alone.add(self.member), _fn_refusals=_lonememberuse_refusals)
 def spelled_through(member: ast.Attribute, owner: str) -> bool:
     match member.value:
         case ast.Name(id=spelled) | ast.Attribute(attr=spelled): return spelled == owner

@@ -587,14 +587,8 @@ class StubChase(StubAnswers[ScannedClassLookup]):
     def undeclared(self, qualified: str) -> ScannedClassLookup: return UnscannedName(qualified)
     def unstubbed(self, qualified: str, reason: str) -> ScannedClassLookup: return UnscannedName(qualified)
 
-class StubUnbound(StubAnswers[DeclaredType]):
-    def declared_in(self, stub, qualified): return DeclaredForeignInstance((qualified,)) if stub.module_name == qualified else UndeclaredType(f'`{qualified}` names no class the `{stub.module_name}` stub declares')
-    def undeclared(self, qualified): return DeclaredForeignInstance((qualified,))
-    def unstubbed(self, qualified, reason): return UndeclaredType(reason)
-class StubModules(StubAnswers[tuple[ParsedModule, ...]]):
-    def declared_in(self, stub, qualified): return (stub,)
-    def undeclared(self, qualified): return ()
-    def unstubbed(self, qualified, reason): return ()
+StubUnbound = StubAnswers(_fn_declared_in=lambda stub, qualified: DeclaredForeignInstance((qualified,)) if stub.module_name == qualified else UndeclaredType(f'`{qualified}` names no class the `{stub.module_name}` stub declares'), _fn_undeclared=lambda qualified: DeclaredForeignInstance((qualified,)), _fn_unstubbed=lambda qualified, reason: UndeclaredType(reason))
+StubModules = StubAnswers(_fn_declared_in=lambda stub, qualified: (stub,), _fn_undeclared=lambda qualified: (), _fn_unstubbed=lambda qualified, reason: ())
 def _stub_class_projection_family_collect(parsed_module):
     return [CompactModuleClassProjectionFamily.collect_stub(parsed_module)]
 StubClassProjectionFamily = collected_family('StubClassProjectionFamily', _stub_class_projection_family_collect, item_type=CompactModuleClassProjection, cache_payload_max_bytes=CompactModuleClassProjectionFamily.cache_payload_max_bytes)
@@ -685,7 +679,7 @@ class ReceiverRoot(ABC):
     def awaited_method_call_of(self, path: ReceiverPath, name: str) -> ReceiverPath: return path.then(AwaitCallStep(name))
     def awaited_call_of(self, path: ReceiverPath) -> ReceiverPath: return unresolved("the awaited call's callee is not a declared async callable")
     def call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath: return unresolved("the call's callee is not a declared callable")
-    def cast_roots(self) -> tuple[CastRoot, ...]:
+    def cast_roots(self) -> tuple[AnnotatedRoot, ...]:
         if self._fn_cast_roots is not None: return self._fn_cast_roots(self)
         return ()
     def branch_paths(self, trailing_steps: tuple[ReceiverStep, ...]) -> tuple[ReceiverPath, ...]:
@@ -706,15 +700,10 @@ class ReceiverRoot(ABC):
 class AnnotatedRoot(ReceiverRoot):
     module_name: str
     annotation: str
-    def declared(self, typing): return typing.annotation_source_type(self.module_name, self.annotation, OUTSIDE_METHOD)
-@dataclass(frozen=True)
-class CastRoot(AnnotatedRoot):
-    value: ReceiverPath
-    def cast_roots(self): return (self,)
-@dataclass(frozen=True)
-class MethodAnnotatedRoot(AnnotatedRoot):
-    class_symbol: str
-    def declared(self, typing): return typing.annotation_source_type(self.module_name, self.annotation, AnnotationScope(DeclaredInstance((self.class_symbol,))))
+    def declared(self, typing): return self._fn_declared(self, typing) if self._fn_declared is not None else typing.annotation_source_type(self.module_name, self.annotation, OUTSIDE_METHOD)
+    def cast_roots(self): return self._fn_cast_roots(self) if self._fn_cast_roots is not None else super().cast_roots()
+def CastRoot(module_name, annotation, value: ReceiverPath) -> AnnotatedRoot: return AnnotatedRoot(module_name=module_name, annotation=annotation, _state=(value,), _fn_cast_roots=lambda self: (self,))
+def MethodAnnotatedRoot(module_name, annotation, class_symbol: str) -> AnnotatedRoot: return AnnotatedRoot(module_name=module_name, annotation=annotation, _state=(class_symbol,), _fn_declared=lambda self, typing: typing.annotation_source_type(self.module_name, self.annotation, AnnotationScope(DeclaredInstance((self._state[0],)))))
 def _inheritedparameterroot_declared(self, typing): return typing.inherited_parameter_type(self._state[0], self._state[1], self._state[2], self._state[3])
 def InheritedParameterRoot(class_symbol: str, method_name: str, param_index: int, param_name: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol, method_name, param_index, param_name), _fn_declared=_inheritedparameterroot_declared)
 def _owninstanceroot_declared(self, typing): return DeclaredInstance((self._state[0],))
@@ -772,10 +761,14 @@ def MappingDisplayRoot(key: ReceiverPath, value: ReceiverPath) -> ReceiverRoot: 
 def _unresolvedroot_declared(self, typing): return UndeclaredType(self._state[0])
 def UnresolvedRoot(reason: str) -> ReceiverRoot: return ReceiverRoot(_state=(reason,), _fn_declared=_unresolvedroot_declared)
 
+@dataclass(frozen=True, kw_only=True)
 class ReceiverStep(ABC):
-    @abstractmethod
-    def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType: raise NotImplementedError
+    def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
+        if self._fn_applied is not None: return self._fn_applied(declared, typing)
+        raise NotImplementedError
+    _fn_applied: object = None
     def collect_holder_fields(self, current: DeclaredType, scanned_classes: Mapping[str, CompactIndexedClass], family_fields_for: Callable[[str], tuple[tuple[str, str], ...]], out: list[tuple[str, str]]) -> None: """Record `(holder_symbol, field_name)` pairs through which this step produces a value."""
+    def __call__(self): return self
 
 @dataclass(frozen=True)
 class AttributeStep(ReceiverStep):
@@ -794,26 +787,18 @@ class CallStep(ReceiverStep):
 @dataclass(frozen=True)
 class AwaitCallStep(CallStep):
     def applied(self, declared, typing): return declared.awaited_called(typing, self.name)
-@dataclass(frozen=True)
-class ElementStep(ReceiverStep):
-    def applied(self, declared, typing): return declared.element(typing)
+ElementStep = ReceiverStep(_fn_applied=lambda declared, typing: declared.element(typing))
 @dataclass(frozen=True)
 class IndexStep(ReceiverStep):
     position: int
     def applied(self, declared, typing): return declared.indexed(self.position)
-@dataclass(frozen=True)
-class SubscriptStep(ReceiverStep):
-    def applied(self, declared, typing): return declared.subscripted(typing)
-@dataclass(frozen=True)
-class SliceStep(ReceiverStep):
-    def applied(self, declared, typing): return declared.sliced(typing)
+SubscriptStep = ReceiverStep(_fn_applied=lambda declared, typing: declared.subscripted(typing))
+SliceStep = ReceiverStep(_fn_applied=lambda declared, typing: declared.sliced(typing))
 @dataclass(frozen=True)
 class CollectedStep(ReceiverStep):
     container: str | None
     def applied(self, declared, typing): return DeclaredCollection(declared.element(typing), self.container)
-@dataclass(frozen=True)
-class EnumeratedStep(ReceiverStep):
-    def applied(self, declared, typing): return DeclaredCollection(DeclaredTuple((UndeclaredType('an enumerate count'), declared.element(typing))), container_of(enumerate))
+EnumeratedStep = ReceiverStep(_fn_applied=lambda declared, typing: DeclaredCollection(DeclaredTuple((UndeclaredType('an enumerate count'), declared.element(typing))), container_of(enumerate)))
 
 @dataclass(frozen=True)
 class ReceiverPath:

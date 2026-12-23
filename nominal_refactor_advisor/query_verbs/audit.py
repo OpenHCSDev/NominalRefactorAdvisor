@@ -69,9 +69,9 @@ class UnitReach:
 class Adoption(ABC):
     #: Whether the consumer has the class at all, whether it has it through an MRO, and
     #: whether it names a class it neither declares nor inherits.
-    held: ClassVar[bool] = True
+    held: bool = True
     inherited: bool = False
-    hand_wired: ClassVar[bool] = False
+    hand_wired: bool = False
     style: str | None = None
     meaning: str | None = None
     _state: tuple[object, ...] = ()
@@ -93,37 +93,15 @@ class Adoption(ABC):
         yield Absent()
     @classmethod
     def of(cls, name: str, reach: UnitReach) -> Adoption: return next((member for member in cls.strongest_first(len(reach.held_by_hop) - 1) if member.admits(name, reach)))
+    def __call__(self): return self
 
-@dataclass(frozen=True)
-class Declares(Adoption):
-    style = 'declares'
-    meaning = 'declared by the consumer itself: a class only this consumer owns'
-    mark = ConstantProperty[str]('declares')
-    def admits(self, name, reach): return name in reach.declared
-@dataclass(frozen=True)
-class Inherits(Adoption):
-    inherited = True
-    style = 'inherits'
-    meaning = 'in the MRO of a class the consumer declares'
-    mark = ConstantProperty[str]('inherits')
-    def admits(self, name, reach): return name in reach.held_by_hop[0]
+Declares = Adoption(style='declares', meaning='declared by the consumer itself: a class only this consumer owns', _fn_mark=lambda self: 'declares', _fn_admits=lambda self, name, reach: name in reach.declared)
+Inherits = Adoption(style='inherits', meaning='in the MRO of a class the consumer declares', _fn_mark=lambda self: 'inherits', inherited=True, _fn_admits=lambda self, name, reach: name in reach.held_by_hop[0])
 def _inheritsthrough_mark(self): return f'{self._state[0]} hop'
 def _inheritsthrough_admits(self, name, reach): return name in reach.held_by_hop[self._state[0]]
 def InheritsThrough(hops: int) -> Adoption: return Adoption(_state=(hops,), inherited=True, style='through', meaning='in the MRO of a class reached in that many hops (a trainer or model the consumer names)', _fn_mark=_inheritsthrough_mark, _fn_admits=_inheritsthrough_admits)
-@dataclass(frozen=True)
-class ByHand(Adoption):
-    hand_wired = True
-    style = 'by-hand'
-    meaning = "in no MRO the consumer reaches, while a class it declares restates the class's methods (same names and parameters)"
-    mark = ConstantProperty[str]('by hand')
-    def admits(self, name, reach): return bool(reach.hand_sites_for(name))
-@dataclass(frozen=True)
-class Absent(Adoption):
-    held = False
-    style = 'absent'
-    meaning = 'in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)'
-    mark = ConstantProperty[str]('–')
-    def admits(self, name, reach): return True
+ByHand = Adoption(style='by-hand', meaning="in no MRO the consumer reaches, while a class it declares restates the class's methods (same names and parameters)", _fn_mark=lambda self: 'by hand', hand_wired=True, _fn_admits=lambda self, name, reach: bool(reach.hand_sites_for(name)))
+Absent = Adoption(style='absent', meaning='in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)', _fn_mark=lambda self: '–', held=False, _fn_admits=lambda self, name, reach: True)
 
 @dataclass(frozen=True)
 class AdoptionCells(CapabilityReportRow):
@@ -158,17 +136,7 @@ class ZeroCallerCapabilityMethod(CapabilityReportRow):
     subclass_count: int
     unresolved_external_bases: tuple[str, ...] = ()
 
-@dataclass(frozen=True)
-class CapabilityAdoptionRow(CapabilityReportRow):
-    total_units: int
-    mro_units: tuple[str, ...]
-    ref_units: tuple[str, ...]
-    adopted_units: tuple[str, ...]
-    missing_units: tuple[str, ...]
-    @property
-    def adopted_count(self) -> int: return len(self.adopted_units)
-    def to_payload(self) -> dict[str, object]: return {**super().to_payload(), 'adopted_count': self.adopted_count}
-
+def CapabilityAdoptionRow(location, capability, capability_fqn, total_units: int, mro_units: tuple[str, ...], ref_units: tuple[str, ...], adopted_units: tuple[str, ...], missing_units: tuple[str, ...]) -> CapabilityReportRow: return CapabilityReportRow(location=location, capability=capability, capability_fqn=capability_fqn, _state=(total_units, mro_units, ref_units, adopted_units, missing_units), _fn_adopted_count=lambda self: len(self._state[3]), _fn_to_payload=lambda self: {**super(CapabilityReportRow, self).to_payload(), 'adopted_count': self.adopted_count})
 @dataclass(frozen=True, slots=True)
 class AdoptionMatrixSnapshot:
     unit_mode: str
@@ -178,9 +146,9 @@ class AdoptionMatrixSnapshot:
     capability_count: int
     hops: int
     zero_caller_rows: tuple[ZeroCallerCapabilityMethod, ...]
-    partial_rows: tuple[CapabilityAdoptionRow, ...]
-    full_rows: tuple[CapabilityAdoptionRow, ...]
-    unadopted_rows: tuple[CapabilityAdoptionRow, ...]
+    partial_rows: tuple[CapabilityReportRow, ...]
+    full_rows: tuple[CapabilityReportRow, ...]
+    unadopted_rows: tuple[CapabilityReportRow, ...]
     cell_rows: tuple[AdoptionCells, ...]
     hand_wired_rows: tuple[AdoptionCells, ...]
     sibling_roots: tuple[str, ...] = ()
@@ -412,9 +380,9 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                 unresolved_ext = tuple((base_ref for base_ref in cap_ext_base_refs if base_ref.rsplit('.', 1)[-1] not in (*EXTERNAL_NON_FAMILY_BASES, 'ABC', 'Generic', 'object', 'type') and _external_base_callables(base_ref) is None and (base_ref not in sibling_declared_callables_by_fqn) and (not ('.' in base_ref and (base_ref.split('.', 1)[0], base_ref.rsplit('.', 1)[-1]) in sibling_declared_callables_by_pkg_name))))
                 zero_caller_rows.append(ZeroCallerCapabilityMethod(capability=cap.short_name, capability_fqn=cap.fqn, method=member_name, location=f'{cap_rel}:{lineno}', subclass_count=len(subclasses), unresolved_external_bases=unresolved_ext))
         zero_caller_rows.sort(key=lambda row: (-row.subclass_count, row.capability, row.method))
-        partial_rows: list[CapabilityAdoptionRow] = []
-        full_rows: list[CapabilityAdoptionRow] = []
-        unadopted_rows: list[CapabilityAdoptionRow] = []
+        partial_rows: list[CapabilityReportRow] = []
+        full_rows: list[CapabilityReportRow] = []
+        unadopted_rows: list[CapabilityReportRow] = []
         total_units = len(consumer_unit_names)
         for cap in capability_classes:
             cap_mod = modules_by_name.get(cap.owner_module)

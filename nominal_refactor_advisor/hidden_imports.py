@@ -18,6 +18,7 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 from dataclasses import KW_ONLY
+from nominal_refactor_advisor.import_cycle_cuts import ImportEdgeRecord
 ImportStatement = ast.Import | ast.ImportFrom
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 BUILTIN_NAMES = frozenset(vars(builtins))
@@ -446,7 +447,7 @@ class CompactHiddenImportPlan:
     hub_readers: Mapping[str, tuple[str, ...]]
     paths_by_module: Mapping[str, str]
     hub_reader_lines: Mapping[tuple[str, str], int] = field(default_factory=dict)
-    hub_cut_edges: Mapping[str, tuple[CycleCutEdge, ...]] = field(default_factory=dict)
+    hub_cut_edges: Mapping[str, tuple[ImportEdgeRecord, ...]] = field(default_factory=dict)
     @classmethod
     def require(cls, context: object | None) -> CompactHiddenImportPlan:
         if not isinstance(context, cls): raise TypeError(f'Expected CompactHiddenImportPlan shared context, got {type(context).__name__}')
@@ -589,7 +590,7 @@ class CompactHiddenImportPlan:
                 scope = scope.with_promoted(hidden.bindings)
             if accepted_lines:
                 module_summaries.append(CompactHiddenImportModuleSummary(file_path=projection.file_path, module_name=mod, first_accepted_line=accepted_lines[0], accepted_count=len(accepted_lines), cycle_reaching=tuple(cycle_reaching), unpromotable_count=unpromotable_count))
-        hub_cut_edges: dict[str, tuple[CycleCutEdge, ...]] = {}
+        hub_cut_edges: dict[str, tuple[ImportEdgeRecord, ...]] = {}
         if hub_readers:
             adj_by_mod = {mod_name: frozenset((sorted_mods[i] for i in _iter_bits(adj_mask[idx]))) for idx, mod_name in enumerate(sorted_mods)}
             edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)

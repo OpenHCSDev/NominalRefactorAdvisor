@@ -877,12 +877,15 @@ def _field_name_source_read_by(module: ParsedModule, names: Sequence[ast.expr], 
     return _FieldNames((f'{module.module_name}.{owner.name}', chain[1]))
 
 
+@dataclass(frozen=True, kw_only=True)
 class _LookupNames(ABC):
-    @abstractmethod
     def reaches(self, method: AnsweredMethod) -> bool:
-        """Whether a name this lookup can take spells `method`'s member, or cannot be ruled out."""
-    def spells(self, method: AnsweredMethod) -> bool:
-        return self.reaches(method)
+        if self._fn_reaches is not None: return self._fn_reaches(self, method)
+        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_reaches: object = None
+    _fn_spells: object = None
+    def spells(self, method: AnsweredMethod) -> bool: return self._fn_spells(self, method) if self._fn_spells is not None else self.reaches(method)
     def collect_receiver(self, method: AnsweredMethod, receiver: TypedReceiver, receivers: list[TypedReceiver], unbounded: list[TypedReceiver]) -> None:
         if self.spells(method):
             receivers.append(receiver)
@@ -971,27 +974,14 @@ class _AttributeName(_LookupNames):
     attribute: str
     def spells(self, method): return False
     def reaches(self, method): return method.attribute_may_spell(self.attribute)
-@dataclass(frozen=True)
-class _ConstantName(_LookupNames):
-    file_path: str
-    expressions: tuple[ast.expr, ...]
-    def reaches(self, method): return any(((val := bound_constant_string(method.snapshot, self.file_path, e)) is None or val == method.name for e in self.expressions))
-    def spells(self, method): return any((bound_constant_string(method.snapshot, self.file_path, e) == method.name for e in self.expressions))
+def __constantname_reaches(self, method): return any(((val := bound_constant_string(method.snapshot, self._state[0], e)) is None or val == method.name for e in self._state[1]))
+def _ConstantName(file_path: str, expressions: tuple[ast.expr, ...]) -> _LookupNames: return _LookupNames(_state=(file_path, expressions), _fn_reaches=__constantname_reaches, _fn_spells=lambda self, method: any((bound_constant_string(method.snapshot, self._state[0], e) == method.name for e in self._state[1])))
 class _DeclaredFieldName(_LookupNames):
     def reaches(self, method): return method.is_dataclass_field
 class _EnumeratedFieldName(_DeclaredFieldName):
     def collect_receiver(self, method, receiver, receivers, unbounded): return method.collect_enumerated_lookup(receiver, unbounded) if self.reaches(method) else None
 class _ParsedStringName(_LookupNames):
     def reaches(self, method): return bool(method.spelled_in_strings)
-
-
-def _value_spells_name(value: ast.expr, target_name: str) -> bool:
-    if (literals := CompactValueExpression.project(value).constant_strings):
-        return target_name in literals
-    if not isinstance(value, ast.JoinedStr):
-        return True
-    pattern = ''.join('.*' if isinstance(p, ast.FormattedValue) else ''.join(map(re.escape, CompactValueExpression.project(p).constant_strings)) for p in value.values)
-    return re.fullmatch(pattern, target_name, re.DOTALL) is not None
 
 
 def _function_returns(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Return]:
@@ -1837,41 +1827,36 @@ class TypedReceiver:
 class MethodReference:
     file_path: str
     attribute: ast.Attribute
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_may_pass_keyword: object = None
+    _fn_require_parameter_invocation: object = None
+    _fn_may_bind_signatures: object = None
+    _fn_answer: object = None
     @staticmethod
     def at_attribute(file_path: str, attribute: ast.Attribute, parent: ast.AST | None) -> MethodReference:
         return CalledMethodReference(file_path, attribute, parent) if isinstance(parent, ast.Call) and parent.func is attribute else MethodReference(file_path, attribute)
     @property
     def where(self) -> str:
         return f'{self.file_path}:{self.attribute.lineno}'
-    def may_pass_keyword(self, name: str) -> bool:
+    def may_pass_keyword(self, name: str) -> bool: return self._fn_may_pass_keyword(self, name)
+    def may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool: return self._fn_may_bind_signatures(self, signatures)
+    def require_parameter_invocation(self, where: str) -> ast.Call: return self._fn_require_parameter_invocation(self, where)
+    def answer(self, owner: AnsweredMethod, binding: ReceiverBinding) -> AnsweredUse: return self._fn_answer(self, owner, binding)
+
+
+def _calledmethodreference_may_pass_keyword(self, name: str) -> bool: return bool((kw := CallKeywords.of(self._state[0].keywords)).splats) or name in kw.names
+def _calledmethodreference_may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool:
+    if not signatures:
         return True
-    def may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool:
+    arguments = CompactCallArguments.from_call(self._state[0], lambda v: v)
+    if any(a.is_unpacked for a in arguments.positional) or any(k.is_unpacked for k in arguments.keywords):
         return True
-    def require_parameter_invocation(self, where: str) -> ast.Call:
-        raise NeedsInput(f'{where} needs original super invocation binding', NeededInput.PROOF)
-    def answer(self, owner: AnsweredMethod, binding: ReceiverBinding) -> AnsweredUse:
-        raise ValueError(f'{self.where} uses {owner.name!r} other than by calling it')
-
-
-@dataclass(frozen=True)
-class CalledMethodReference(MethodReference):
-    call: ast.Call
-    def may_pass_keyword(self, name: str) -> bool:
-        return bool((kw := CallKeywords.of(self.call.keywords)).splats) or name in kw.names
-    def may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool:
-        if not signatures:
-            return True
-        arguments = CompactCallArguments.from_call(self.call, lambda v: v)
-        if any(a.is_unpacked for a in arguments.positional) or any(k.is_unpacked for k in arguments.keywords):
-            return True
-        return any(sig.without_leading_parameters(rc).bind(arguments.positional, arguments.keywords).is_exact for sig in signatures for rc in (0, 1))
-    def require_parameter_invocation(self, where: str) -> ast.Call:
-        return self.call
-    def answer(self, owner: AnsweredMethod, binding: ReceiverBinding) -> AnsweredUse:
-        owner.admits(binding, self.where)
-        return MethodCall(self.file_path, self.attribute, self.call)
-
-
+    return any(sig.without_leading_parameters(rc).bind(arguments.positional, arguments.keywords).is_exact for sig in signatures for rc in (0, 1))
+def _calledmethodreference_answer(self, owner: AnsweredMethod, binding: ReceiverBinding) -> AnsweredUse:
+    owner.admits(binding, self.where)
+    return MethodCall(self.file_path, self.attribute, self._state[0])
+def CalledMethodReference(file_path, attribute, call: ast.Call) -> MethodReference: return MethodReference(file_path=file_path, attribute=attribute, _state=(call,), _fn_may_pass_keyword=_calledmethodreference_may_pass_keyword, _fn_require_parameter_invocation=lambda self, where: self._state[0], _fn_may_bind_signatures=_calledmethodreference_may_bind_signatures, _fn_answer=_calledmethodreference_answer)
 @dataclass(frozen=True)
 class AnsweredUse:
     file_path: str

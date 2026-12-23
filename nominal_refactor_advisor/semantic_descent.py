@@ -47,6 +47,7 @@ from nominal_refactor_advisor.source_identity import resolved_source_path_text
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from dataclasses import KW_ONLY
 class _DualMethod:
     def __init__(self, fn): self._fn = fn
     def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
@@ -374,6 +375,9 @@ class AuthorityClaim(CodemodPayloadRecord):
 @dataclass(frozen=True, kw_only=True)
 class AuthorityClaimCarrier(SemanticRecord):
     authority_claim: AuthorityClaim
+    _state: tuple[object, ...] = ()
+    _fn_recipe_for: object = None
+    def recipe_for(self, finding): return self._fn_recipe_for(self, finding)
 @dataclass(frozen=True)
 class AuthorityProofEdge(SemanticRecord):
     edge_kind: AuthorityProofEdgeKind
@@ -829,6 +833,10 @@ class ResolvedDescentCertificate:
 class ResolvedDescentCertificateSelection:
     graph: SemanticDescentGraph
     certificates: tuple[ResolvedDescentCertificate, ...]
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_authority_claim_for_certificate: object = None
+    _fn_authority_claim_resolver: object = None
     @cached_property
     def authority_names(self) -> tuple[str, ...]: return tuple(dict.fromkeys((certificate.authority.name for certificate in self.certificates)))
     @cached_property
@@ -837,8 +845,8 @@ class ResolvedDescentCertificateSelection:
     def authority_kinds(self) -> tuple[SemanticAuthorityKind, ...]: return tuple(dict.fromkeys((resolved.authority.kind for resolved in self.certificates)))
     @cached_property
     def projection_kinds(self) -> tuple[PresentationProjectionKind, ...]: return tuple(dict.fromkeys((resolved.projection.kind for resolved in self.certificates)))
-    def authority_claim_resolver(self) -> AuthorityClaimResolver: return AuthorityClaimResolver(self.graph)
-    def authority_claim_for_certificate(self, certificate: ResolvedDescentCertificate) -> AuthorityClaim: return AuthorityClaim.from_authority(certificate.authority)
+    def authority_claim_resolver(self) -> AuthorityClaimResolver: return self._fn_authority_claim_resolver(self)
+    def authority_claim_for_certificate(self, certificate: ResolvedDescentCertificate) -> AuthorityClaim: return self._fn_authority_claim_for_certificate(certificate)
     @cached_property
     def authority_claims(self) -> tuple[AuthorityClaimResolution, ...]:
         resolutions_by_claim: dict[AuthorityClaim, AuthorityClaimResolution] = {}
@@ -848,12 +856,7 @@ class ResolvedDescentCertificateSelection:
             resolutions_by_claim[resolution.claim] = resolution
         return tuple(resolutions_by_claim.values())
 
-@dataclass(frozen=True)
-class RepositoryBackedDescentCertificateSelection(ResolvedDescentCertificateSelection):
-    repository_graph: SemanticDescentGraph
-    def authority_claim_resolver(self): return AuthorityClaimResolver(self.repository_graph)
-    def authority_claim_for_certificate(self, certificate): return AuthorityClaim(claimed_symbol=certificate.authority.name)
-
+def RepositoryBackedDescentCertificateSelection(graph, certificates, repository_graph: SemanticDescentGraph) -> ResolvedDescentCertificateSelection: return ResolvedDescentCertificateSelection(graph=graph, certificates=certificates, _state=(repository_graph,), _fn_authority_claim_for_certificate=lambda certificate: AuthorityClaim(claimed_symbol=certificate.authority.name), _fn_authority_claim_resolver=lambda self: AuthorityClaimResolver(self._state[0]))
 @dataclass(frozen=True)
 class FindingDescentCertificateAuthority:
     graph: SemanticDescentGraph

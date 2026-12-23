@@ -139,9 +139,13 @@ class SourceModuleSummaryRequest(PendingModuleSummary):
         if query_runtime_identity() != self.inputs.interpreter: raise ValueError('Worker interpreter differs from admitted source context')
         return (self.inputs, self.source_text, b'', self.source_text.parse(self.source_path))
 
+@dataclass(frozen=True, kw_only=True)
 class ModuleCompilationOutcome(ABC):
-    @abstractmethod
-    def record_into(self, request, *, on_compiled, on_skipped): return None
+    def record_into(self, request, *, on_compiled, on_skipped):
+        if self._fn_record_into is not None: return self._fn_record_into(self, request, on_compiled=on_compiled, on_skipped=on_skipped)
+        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_record_into: object = None
 
 @dataclass(frozen=True)
 class ForeignSyntaxSkip(ModuleCompilationOutcome):
@@ -150,11 +154,7 @@ class ForeignSyntaxSkip(ModuleCompilationOutcome):
     reason: str
     def format_notice(self): return f"{(f'{self.source_path}:{self.lineno}' if self.lineno is not None else self.source_path)} ({self.reason})"
     def record_into(self, request, *, on_compiled, on_skipped): return (on_skipped(self), None)[1]
-@dataclass(frozen=True)
-class CompiledModuleSummary(ModuleCompilationOutcome):
-    summary: ModuleSummary
-    syntax: bytes
-    def record_into(self, request, *, on_compiled, on_skipped): return (on_compiled(request, self.summary, self.syntax), None)[1]
+def CompiledModuleSummary(summary: ModuleSummary, syntax: bytes) -> ModuleCompilationOutcome: return ModuleCompilationOutcome(_state=(summary, syntax), _fn_record_into=lambda self, request, *, on_compiled, on_skipped: (on_compiled(request, self._state[0], self._state[1]), None)[1])
 @dataclass(frozen=True)
 class ModuleSummary(PositionedModuleSummary):
     record_factory: partial[QueryModuleRecord]

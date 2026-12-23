@@ -72,43 +72,38 @@ class CompactFunctionBindingKind(AttributedStrEnum):
     @classmethod
     def from_declaration(cls, owner_class: FunctionOwnerClass, decorators: tuple[CompactValueExpression, ...]) -> Self: return next((member for member in cls if member.matches_declaration(owner_class, decorators)))
 
+@dataclass(frozen=True, kw_only=True)
 class CompactFlowOwnerKind(Case):
-    __slots__ = ()
     is_module_scope: bool
     is_function_scope: bool
     is_class_body_scope: bool
-    @classmethod
-    def documentation_statement(cls, statements: list[ast.stmt]) -> ast.Expr | None: return cast(ast.Expr, statements[0]) if statements and is_docstring_statement(statements[0]) else None
-    @classmethod
-    def visit_assignment_annotation(cls, visitor: object, node: ast.AnnAssign, mode: type[ModuleAnnotationEvaluationMode]) -> None: mode.visit_variable_annotation(visitor, node)
-    @classmethod
-    def deferred_binding_resolution(cls, bindings: tuple[CompactBindingSource, ...]) -> CompactBindingSource: return bindings[-1]
-    @classmethod
-    def require_namespace_flow_owner(cls) -> None: raise ValueError('Definition flows must be owned by their declaration')
+    value: object | None = None
+    is_module_scope: bool | None = None
+    is_function_scope: bool | None = None
+    is_class_body_scope: bool | None = None
+    _fn_require_namespace_flow_owner: object = None
+    _fn_documentation_statement: object = None
+    _fn_visit_assignment_annotation: object = None
+    _fn_deferred_binding_resolution: object = None
+    def documentation_statement(cls, statements: list[ast.stmt]) -> ast.Expr | None:
+        if cls._fn_documentation_statement is not None: return cls._fn_documentation_statement(statements)
+        return cast(ast.Expr, statements[0]) if statements and is_docstring_statement(statements[0]) else None
+    def visit_assignment_annotation(cls, visitor: object, node: ast.AnnAssign, mode: type[ModuleAnnotationEvaluationMode]) -> None:
+        if cls._fn_visit_assignment_annotation is not None: return cls._fn_visit_assignment_annotation(visitor, node, mode)
+        mode.visit_variable_annotation(visitor, node)
+    def deferred_binding_resolution(cls, bindings: tuple[CompactBindingSource, ...]) -> CompactBindingSource:
+        if cls._fn_deferred_binding_resolution is not None: return cls._fn_deferred_binding_resolution(bindings)
+        return bindings[-1]
+    def require_namespace_flow_owner(cls) -> None:
+        if cls._fn_require_namespace_flow_owner is not None: return cls._fn_require_namespace_flow_owner()
+        raise ValueError('Definition flows must be owned by their declaration')
+    def __call__(self): return self
 
-class Module(CompactFlowOwnerKind):
-    value = 'module'
-    is_module_scope = True
-    is_function_scope = False
-    is_class_body_scope = False
-    @classmethod
-    def require_namespace_flow_owner(cls): return None
-class ClassBody(CompactFlowOwnerKind):
-    value = 'class_body'
-    is_module_scope = False
-    is_function_scope = False
-    is_class_body_scope = True
-class Function(CompactFlowOwnerKind):
-    value = 'function'
-    is_module_scope = False
-    is_function_scope = True
-    is_class_body_scope = False
-    @classmethod
-    def documentation_statement(cls, statements): return None
-    @classmethod
-    def visit_assignment_annotation(cls, visitor, node, mode): return None
-    @classmethod
-    def deferred_binding_resolution(cls, bindings): return bindings[-1] if len(bindings) == 1 else OpenCompactBindingMutation(CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)
+def _return_none(*_args: object) -> None: return None
+def _function_deferred_binding_resolution(bindings: tuple[CompactBindingSource, ...]) -> CompactBindingSource: return bindings[-1] if len(bindings) == 1 else OpenCompactBindingMutation(CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)
+Module = CompactFlowOwnerKind(value='module', is_module_scope=True, is_function_scope=False, is_class_body_scope=False, _fn_require_namespace_flow_owner=_return_none)
+ClassBody = CompactFlowOwnerKind(value='class_body', is_module_scope=False, is_function_scope=False, is_class_body_scope=True)
+Function = CompactFlowOwnerKind(value='function', is_module_scope=False, is_function_scope=True, is_class_body_scope=False, _fn_documentation_statement=_return_none, _fn_visit_assignment_annotation=_return_none, _fn_deferred_binding_resolution=_function_deferred_binding_resolution)
 
 class CompactBranchPredicateResolverABC(ABC):
     @abstractmethod
@@ -139,20 +134,37 @@ class CompactControlBranchKind(AttributedStrEnum):
 
 NamespaceMemberT = TypeVar('NamespaceMemberT')
 
+@dataclass(frozen=True, kw_only=True)
 class CompactBindingOperationABC(ABC):
-    __slots__ = ()
-    def update_namespace_members(self, names: set[NamespaceMemberT], name: NamespaceMemberT) -> None: names.add(name)
-    def require_previous_binding(self, present: bool) -> None: """Installation permits either an existing or an absent destination slot."""
+    def update_namespace_members(self, names: set[NamespaceMemberT], name: NamespaceMemberT) -> None:
+        if self._fn_update_namespace_members is not None: return self._fn_update_namespace_members(self, names, name)
+        names.add(name)
+    def require_previous_binding(self, present: bool) -> None:
+        if self._fn_require_previous_binding is not None: return self._fn_require_previous_binding(self, present)
+        """Installation permits either an existing or an absent destination slot."""
     def require_plain_store(self) -> None: raise ValueError('Only direct assignment has plain storage semantics')
     def bound_call_result(self, flow: CompactFunctionFlow, binding: CompactMutation, reference: LexicalValueReference) -> CompactFunctionCall | None: return None
-    is_import_binding = False
-    is_definition_binding = False
-    def pending_after(self, context: CompactFlowContext, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> frozenset[CompactBindingVisit[CompactFlowContext]]: return pending | {CompactBindingVisit(context, binding)}
+    is_import_binding: object = False
+    is_definition_binding: object = False
+    _fn_pending_after: object = None
+    _fn_resolve_source: object = None
+    _fn_resolve_definition: object = None
+    _fn_require_previous_binding: object = None
+    _fn_update_namespace_members: object = None
+    _fn_validate_import_origin: object = None
+    def pending_after(self, context: CompactFlowContext, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> frozenset[CompactBindingVisit[CompactFlowContext]]:
+        if self._fn_pending_after is not None: return self._fn_pending_after(context, binding, pending)
+        return pending | {CompactBindingVisit(context, binding)}
     def validate_import_origin(self, origin: ImportedNameOrigin | None) -> None:
+        if self._fn_validate_import_origin is not None: return self._fn_validate_import_origin(self, origin)
         if origin is not None: raise ValueError('Only import mutations carry an imported origin')
-    @abstractmethod
-    def resolve_source(self, resolver: CompactBindingValueResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT: raise NotImplementedError
-    def resolve_definition(self, resolver: CompactDefinitionResolverABC[TargetResolutionT], symbol: str, binding: CompactMutation) -> TargetResolutionT: raise ValueError('Only definition mutations resolve a declaration')
+    def resolve_source(self, resolver: CompactBindingValueResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT:
+        if self._fn_resolve_source is not None: return self._fn_resolve_source(resolver, context, reference, binding, pending)
+        raise NotImplementedError
+    def resolve_definition(self, resolver: CompactDefinitionResolverABC[TargetResolutionT], symbol: str, binding: CompactMutation) -> TargetResolutionT:
+        if self._fn_resolve_definition is not None: return self._fn_resolve_definition(resolver, symbol, binding)
+        raise ValueError('Only definition mutations resolve a declaration')
+    def __call__(self): return self
 
 class CompactValueBindingOperation(CompactBindingOperationABC):
     __slots__ = ()
@@ -164,28 +176,16 @@ class CompactAssignmentBindingOperation(CompactValueBindingOperation):
         matching_calls = tuple((call for call in flow.calls if call.result.binding == reference and binding.reference == reference and (binding.position.branch_path == call.position.branch_path) and (binding.position.statement_index == call.position.statement_index) and call.position.dominates(binding.position)))
         return matching_calls[0] if len(matching_calls) == 1 else None
 
-class CompactDeletionBindingOperation(CompactBindingOperationABC):
-    def require_previous_binding(self, present: bool) -> None:
-        if not present: raise ValueError('Native deletion requires an existing destination binding')
-    def update_namespace_members(self, names: set[NamespaceMemberT], name: NamespaceMemberT) -> None:
-        self.require_previous_binding(name in names)
-        names.remove(name)
-    def resolve_source(self, resolver: CompactBindingValueResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT:
-        return resolver._deleted_binding_resolution(context, reference, binding, pending)
-
-class CompactImportBindingOperation(CompactBindingOperationABC):
-    is_import_binding = True
-    def validate_import_origin(self, origin: ImportedNameOrigin | None) -> None:
-        if origin is None: raise ValueError('Import mutations require their source declaration')
-    def resolve_source(self, resolver: CompactBindingValueResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT:
-        return resolver._imported_name_resolution(context, reference, binding, pending)
-
-class CompactDefinitionBindingOperation(CompactBindingOperationABC):
-    is_definition_binding = True
-    def pending_after(self, context, binding, pending): return pending
-    def resolve_source(self, resolver, context, reference, binding, pending): return resolver._definition_binding_resolution(context, reference, cast(CompactMutation[CompactDefinitionTarget], binding), pending)
-    def resolve_definition(self, resolver, symbol, binding): return (definition := cast(CompactMutation[CompactDefinitionTarget], binding)).target.owner.resolve_definition(resolver, symbol, definition)
-
+def _compactdeletionbindingoperation_require_previous_binding(self, present: bool) -> None:
+    if not present: raise ValueError('Native deletion requires an existing destination binding')
+def _compactdeletionbindingoperation_update_namespace_members(self, names: set[NamespaceMemberT], name: NamespaceMemberT) -> None:
+    self.require_previous_binding(name in names)
+    names.remove(name)
+CompactDeletionBindingOperation = CompactBindingOperationABC(_fn_resolve_source=lambda resolver, context, reference, binding, pending: resolver._deleted_binding_resolution(context, reference, binding, pending), _fn_require_previous_binding=_compactdeletionbindingoperation_require_previous_binding, _fn_update_namespace_members=_compactdeletionbindingoperation_update_namespace_members)
+def _compactimportbindingoperation_validate_import_origin(self, origin: ImportedNameOrigin | None) -> None:
+    if origin is None: raise ValueError('Import mutations require their source declaration')
+CompactImportBindingOperation = CompactBindingOperationABC(is_import_binding=True, _fn_resolve_source=lambda resolver, context, reference, binding, pending: resolver._imported_name_resolution(context, reference, binding, pending), _fn_validate_import_origin=_compactimportbindingoperation_validate_import_origin)
+CompactDefinitionBindingOperation = CompactBindingOperationABC(is_definition_binding=True, _fn_pending_after=lambda context, binding, pending: pending, _fn_resolve_source=lambda resolver, context, reference, binding, pending: resolver._definition_binding_resolution(context, reference, cast(CompactMutation[CompactDefinitionTarget], binding), pending), _fn_resolve_definition=lambda resolver, symbol, binding: (definition := cast(CompactMutation[CompactDefinitionTarget], binding)).target.owner.resolve_definition(resolver, symbol, definition))
 class CompactMutationKind(AttributedStrEnum):
     binding_operation: CompactBindingOperationABC = nonmember(CompactValueBindingOperation())
     ASSIGNMENT = ('assignment', CompactAssignmentBindingOperation())
@@ -606,27 +606,27 @@ class CompactBindingResolverABC(CompactBindingValueResolverABC[TargetResolutionT
     @abstractmethod
     def _installed_alias_resolution(self, resolution: TargetResolutionT, alias: CompactExactValueAlias, context: CompactFlowContext) -> TargetResolutionT: raise NotImplementedError
 
+@dataclass(frozen=True, kw_only=True)
 class CompactBindingSource(ABC):
-    __slots__ = ()
-    @abstractmethod
-    def resolve_binding(self, resolver: CompactBindingResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT: raise NotImplementedError
+    def resolve_binding(self, resolver: CompactBindingResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT:
+        if self._fn_resolve_binding is not None: return self._fn_resolve_binding(self, resolver, context, reference, use_position, pending_bindings)
+        raise NotImplementedError
     mutation = ConstantProperty[CompactMutation | None](None)
     initial_parameter_binding = ConstantProperty(None)
-    @abstractmethod
-    def value_origin(self, flow: CompactFunctionFlow, reference: LexicalValueReference, visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]]) -> CompactValueOriginResolution: raise NotImplementedError
-
-@dataclass(frozen=True, slots=True)
-class ExactCompactBindingMutation(CompactBindingSource):
-    selected_mutation: CompactMutation
-    mutation = AliasProperty[CompactMutation]('selected_mutation')
-    def resolve_binding(self, resolver: CompactBindingResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT:
-        return resolver._selected_binding_resolution(context, reference, self.selected_mutation, use_position, pending_bindings)
+    _state: tuple[object, ...] = ()
+    mutation: object = ConstantProperty[CompactMutation | None](None)
+    _fn_resolve_binding: object = None
+    _fn_value_origin: object = None
     def value_origin(self, flow: CompactFunctionFlow, reference: LexicalValueReference, visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]]) -> CompactValueOriginResolution:
-        mutation = self.selected_mutation
-        possible_origins = flow._possible_alias_origins(reference, flow.mutations_by_root_name[reference.root_name])
-        if (visit := CompactBindingVisit(flow, mutation)) in visited_bindings: return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.CYCLIC_ALIAS)
-        return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.INTERVENING_REBINDING) if (alias := flow.exact_alias_for(mutation)) is None else flow._value_origin_for(alias.source, alias.source_position, visited_bindings | {visit}).through_alias(reference.attribute_path, mutation)
+        if self._fn_value_origin is not None: return self._fn_value_origin(self, flow, reference, visited_bindings)
+        raise NotImplementedError
 
+def _exactcompactbindingmutation_value_origin(self, flow: CompactFunctionFlow, reference: LexicalValueReference, visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]]) -> CompactValueOriginResolution:
+    mutation = self._state[0]
+    possible_origins = flow._possible_alias_origins(reference, flow.mutations_by_root_name[reference.root_name])
+    if (visit := CompactBindingVisit(flow, mutation)) in visited_bindings: return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.CYCLIC_ALIAS)
+    return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.INTERVENING_REBINDING) if (alias := flow.exact_alias_for(mutation)) is None else flow._value_origin_for(alias.source, alias.source_position, visited_bindings | {visit}).through_alias(reference.attribute_path, mutation)
+def ExactCompactBindingMutation(selected_mutation: CompactMutation) -> CompactBindingSource: return CompactBindingSource(_state=(selected_mutation,), mutation=AliasProperty[CompactMutation]('selected_mutation'), _fn_resolve_binding=lambda self, resolver, context, reference, use_position, pending_bindings: resolver._selected_binding_resolution(context, reference, self._state[0], use_position, pending_bindings), _fn_value_origin=_exactcompactbindingmutation_value_origin)
 class UnresolvedCompactBindingSource(CompactBindingSource):
     __slots__ = ()
     @property
@@ -1283,22 +1283,13 @@ class SourceProductFlowProjection:
         reads = self.compact.reference_reads_by_span
         return {node: read for node, site in sites.items() if (read := reads.get(SourceByteSpan.require_node(node))) is not None and read.use is site.event and (read.context.flow.owner is site.owner)}
 
-@dataclass(frozen=True, slots=True)
-class _ClassHeaderCaptureProjection(NativeClassCaptureResolverABC[None]):
-    collector: _CompactFlowCollector
-    node: ast.ClassDef
-    def _exact_class_capture_resolution(self, capture: ExactNativeClassCapture) -> None:
-        # Original admitted class lowering captures the builder and body before
-        # evaluating bases. Generic wrappers preserve that source phase order,
-        # but their actual frame remains the native site's unresolved origin.
-        for site in (capture.builder, capture.creation):
-            event = CompactNativeCapture(site, self.collector._position())
-            self.collector.native_captures.append(event)
-            self.collector._record_operation(self.node, event)
-    def _open_class_capture_resolution(self, capture: OpenNativeClassCapture) -> None:
-        # The declaration retains the reason; absence is no capture/order proof.
-        pass
-
+def __classheadercaptureprojection__exact_class_capture_resolution(self, capture: ExactNativeClassCapture) -> None:
+    for site in (capture.builder, capture.creation):
+        event = CompactNativeCapture(site, self._state[0]._position())
+        self._state[0].native_captures.append(event)
+        self._state[0]._record_operation(self._state[1], event)
+def __classheadercaptureprojection__open_class_capture_resolution(self, capture: OpenNativeClassCapture) -> None: pass
+def _ClassHeaderCaptureProjection(collector: _CompactFlowCollector, node: ast.ClassDef) -> NativeClassCaptureResolverABC[None]: return NativeClassCaptureResolverABC[None](_state=(collector, node), _fn__exact_class_capture_resolution=__classheadercaptureprojection__exact_class_capture_resolution, _fn__open_class_capture_resolution=__classheadercaptureprojection__open_class_capture_resolution)
 def __annotatedassignmentflow_supplied(self, value: SuppliedValue) -> None:
     target = self._state[1].target
     result = self._state[0]._capture_result(value.value, CompactValueDestination.for_assignment((target,)), self._state[1])

@@ -115,18 +115,12 @@ UNRESOLVED_RECEIVER_READ_COVERAGE = ReadCoverage('OPEN', 'receiver/MRO unresolve
 OPEN_FAMILY_READ_COVERAGE = ReadCoverage('OPEN', 'dynamic attributes or unread external ancestry leave family coverage unproved')
 MISSING_FAMILY_READ_COVERAGE = ReadCoverage('UNDECLARED', 'the existing detector finds no member declaration in this receiver family')
 DECLARED_FAMILY_READ_COVERAGE = ReadCoverage('FAMILY DECLARES', 'some class in the receiver family declares this member; not a runtime lookup proof')
-@dataclass(frozen=True)
-class MemberReadCoverage(CallSiteRow):
-    member: str
-    receiver: str
-    mro: tuple[str, ...] = field()
-    coverage: ReadCoverage
-    def line(self): return f"""    [{self.coverage.verdict}] {self.location} {self.expr}: {self.coverage.explanation} ({self.receiver or 'receiver unresolved'}{(f"; MRO: {', '.join(self.mro)}" if self.mro else '')})"""
+def MemberReadCoverage(location, scope, expr, member: str, receiver: str, mro: tuple[str, ...], coverage: ReadCoverage) -> CallSiteRow: return CallSiteRow(location=location, scope=scope, expr=expr, _state=(member, receiver, mro, coverage), _fn_line=lambda self: f"""    [{self._state[3].verdict}] {self.location} {self.expr}: {self._state[3].explanation} ({self._state[1] or 'receiver unresolved'}{(f"; MRO: {', '.join(self._state[2])}" if self._state[2] else '')})""")
 @dataclass(frozen=True)
 class SourceMemberReadCoverage(QueryPayload):
     location: str
     indexed: bool
-    reads: tuple[MemberReadCoverage, ...]
+    reads: tuple[CallSiteRow, ...]
     scope_note: str = field(init=False, default='Ordinary reads selected by this query, using indexed receivers and existing family checks; no runtime lookup or complete union-arm proof. OPEN is not clean. Untyped parameters need an indexed caller or annotation. A clean type check does not prove member coverage.')
     def lines(self, limit=AllRows()): return ['  member-read coverage: OPEN (source lies outside the indexed modules)'] if not self.indexed else [f'  member-read coverage ({len(self.reads)} ordinary indexed reads):', f'    {self.scope_note}', *(read.line() for read in limit.take(self.reads)), *limit.more(len(self.reads), '    ')]
 
@@ -209,7 +203,7 @@ class StaleReferences:
                         if member[0] == prop_name and member[1] == 'property': return True
         return False
     def _family_lacks(self, receiver: str, name: str) -> bool: return False if not (static := self._static_family(receiver)).lacks(name) or not static.scanned.isdisjoint(self._assigned_receivers_for_name(name)) else not self._has_dynamic_assigned_hook(static.scanned)
-    def read_coverage(self, member: str, site: ResolvedFieldAccessTuple) -> MemberReadCoverage:
+    def read_coverage(self, member: str, site: ResolvedFieldAccessTuple) -> CallSiteRow:
         path, line, scope, _mode, hint, _loop, receiver = site
         coverage: ReadCoverage = UNRESOLVED_RECEIVER_READ_COVERAGE
         mro: tuple[str, ...] = ()
@@ -220,7 +214,7 @@ class StaleReferences:
     def source_coverage(self, path: str, first_line: int, last_line: int) -> SourceMemberReadCoverage:
         index = self.index
         by_path = index.accesses_by_path(ReadAccess)
-        reads: list[MemberReadCoverage] = []
+        reads: list[CallSiteRow] = []
         for site in by_path.get(path, ()):
             name, line, scope, _mode, hint, _loop, _receiver, _chain = site
             if not first_line <= line <= last_line or (name.startswith('__') and name.endswith('__')): continue

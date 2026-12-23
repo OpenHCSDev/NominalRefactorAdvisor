@@ -30,6 +30,7 @@ from nominal_refactor_advisor.refactors.class_creation import MroWalk, declared_
 from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites, OverlapClass, obsolete_import_edits, require_static_c3, required_name_imports
 from nominal_refactor_advisor.refactors.restated_overrides import MemberDeletionCreationProof, NamespaceReaders, RestatedOverrideDeletion, next_binder
 from nominal_refactor_advisor.source_location import SourceLocation
+from dataclasses import KW_ONLY
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 _ALLOWED_SIBLING_DECORATORS = frozenset(('override',))
 _ABSTRACT_DECORATORS = frozenset(('abstractmethod',))
@@ -267,10 +268,17 @@ def _method_header_signature(method: FunctionNode, name: str, source_lines: Sequ
     returns_annotations = tuple(declared_annotations(method)) if preserve_return_annotation else ()
     return f"{prefix} {name}({args_src}){(f' -> {ast.unparse(returns_annotations[0])}' if returns_annotations else '')}:"
 
+@dataclass(frozen=True, kw_only=True)
 class MethodKind(ABC):
-    def template_decorators(self, method: FunctionNode) -> tuple[str, ...]: return tuple((ast.unparse(dec) for dec in method.decorator_list if _decorator_terminal_name(dec) not in _ABSTRACT_DECORATORS))
+    def template_decorators(self, method: FunctionNode) -> tuple[str, ...]: return self._fn_template_decorators(self, method) if self._fn_template_decorators is not None else tuple((ast.unparse(dec) for dec in method.decorator_list if _decorator_terminal_name(dec) not in _ABSTRACT_DECORATORS))
+    _fn_sibling_hook_decorators: object = None
+    _fn_template_decorators: object = None
+    _fn_append_template_imports: object = None
+    _fn_effective_for_siblings: object = None
     def hook_decorators(self, abstract_decorators: tuple[str, ...]) -> tuple[str, ...]: return abstract_decorators
-    def sibling_hook_decorators(self, method: FunctionNode) -> tuple[str, ...]: return tuple((ast.unparse(dec) for dec in method.decorator_list))
+    def sibling_hook_decorators(self, method: FunctionNode) -> tuple[str, ...]:
+        if self._fn_sibling_hook_decorators is not None: return self._fn_sibling_hook_decorators(method)
+        return tuple((ast.unparse(dec) for dec in method.decorator_list))
     @classmethod
     def of(cls, owner: OverlapClass, method: FunctionNode, *, allow_abstract: bool) -> MethodKind:
         allowed = _ALLOWED_SIBLING_DECORATORS | _ABSTRACT_DECORATORS | _KIND_DECORATORS if allow_abstract else _ALLOWED_SIBLING_DECORATORS | _KIND_DECORATORS
@@ -280,9 +288,12 @@ class MethodKind(ABC):
             if name in _KIND_DECORATORS: found_kinds.append(name)
         NeedsInput.fail_if(len(found_kinds) > 1, f'`{owner.qualname}.{method.name}` combines multiple method descriptors', NeededInput.PROOF)
         return ClassMethodKind() if found_kinds == ['classmethod'] else PropertyMethodKind() if found_kinds == ['property'] else CachedPropertyMethodKind() if found_kinds == ['cached_property'] else PlainMethodKind()
-    def effective_for_siblings(self, sibling_kinds: Sequence[MethodKind], *, unanswered: bool) -> MethodKind: return self
-    def append_template_imports(self, edits: list[NominalSourceEdit], snapshot: CodemodSourceSnapshot, declaring: OverlapClass, declaring_method: FunctionNode, rationale: str) -> None: """Append any extra imports the hoisted template method needs on `declaring`."""
+    def effective_for_siblings(self, sibling_kinds: Sequence[MethodKind], *, unanswered: bool) -> MethodKind: return self._fn_effective_for_siblings(self, sibling_kinds, unanswered=unanswered) if self._fn_effective_for_siblings is not None else self
+    def append_template_imports(self, edits: list[NominalSourceEdit], snapshot: CodemodSourceSnapshot, declaring: OverlapClass, declaring_method: FunctionNode, rationale: str) -> None:
+        if self._fn_append_template_imports is not None: return self._fn_append_template_imports(self, edits, snapshot, declaring, declaring_method, rationale)
+        """Append any extra imports the hoisted template method needs on `declaring`."""
     def sibling_receipt_kind(self, expected_kind: MethodKind | None=None) -> MethodKind | None: return None
+    def __call__(self): return self
 
 @dataclass(frozen=True)
 class CallableMethodKind(MethodKind):
@@ -293,24 +304,18 @@ class PlainMethodKind(CallableMethodKind): pass
 class ClassMethodKind(CallableMethodKind):
     def hook_decorators(self, abstract_decorators): return ('classmethod', *abstract_decorators)
 
-@dataclass(frozen=True)
-class PropertyMethodKind(MethodKind):
-    def effective_for_siblings(self, sibling_kinds: Sequence[MethodKind], *, unanswered: bool) -> MethodKind:
-        cached = CachedPropertyMethodKind()
-        return cached if unanswered and sibling_kinds and all((kind == cached for kind in sibling_kinds)) else self
-    def sibling_hook_decorators(self, method: FunctionNode) -> tuple[str, ...]: return tuple((ast.unparse(dec) for dec in method.decorator_list if _decorator_terminal_name(dec) != 'property'))
-
-@dataclass(frozen=True)
-class CachedPropertyMethodKind(MethodKind):
-    def template_decorators(self, method: FunctionNode) -> tuple[str, ...]:
-        kept = tuple((ast.unparse(dec) for dec in method.decorator_list if _decorator_terminal_name(dec) not in _ABSTRACT_DECORATORS | {'property'}))
-        return kept if any((_decorator_terminal_name(dec) == 'cached_property' for dec in method.decorator_list)) else ('cached_property', *kept)
-    def sibling_hook_decorators(self, method: FunctionNode) -> tuple[str, ...]: return tuple((ast.unparse(dec) for dec in method.decorator_list if _decorator_terminal_name(dec) != 'cached_property'))
-    def append_template_imports(self, edits: list[NominalSourceEdit], snapshot: CodemodSourceSnapshot, declaring: OverlapClass, declaring_method: FunctionNode, rationale: str) -> None:
-        if any((_decorator_terminal_name(dec) == 'cached_property' for dec in declaring_method.decorator_list)) or ClassBodyModuleScope.for_lines(snapshot.parsed_module_for_source_path(declaring.file_path), (declaring.node.lineno,))[declaring.node.lineno].witness_for('cached_property') is not None:
-            return
-        edits.append(ModuleImportMutation.from_source(file_path=declaring.file_path, import_source='from functools import cached_property\n', scope=ModuleImportScope.RUNTIME, rationale=rationale))
-
+def _propertymethodkind_effective_for_siblings(self, sibling_kinds: Sequence[MethodKind], *, unanswered: bool) -> MethodKind:
+    cached = CachedPropertyMethodKind()
+    return cached if unanswered and sibling_kinds and all((kind == cached for kind in sibling_kinds)) else self
+PropertyMethodKind = MethodKind(_fn_sibling_hook_decorators=lambda method: tuple((ast.unparse(dec) for dec in method.decorator_list if _decorator_terminal_name(dec) != 'property')), _fn_effective_for_siblings=_propertymethodkind_effective_for_siblings)
+def _cachedpropertymethodkind_template_decorators(self, method: FunctionNode) -> tuple[str, ...]:
+    kept = tuple((ast.unparse(dec) for dec in method.decorator_list if _decorator_terminal_name(dec) not in _ABSTRACT_DECORATORS | {'property'}))
+    return kept if any((_decorator_terminal_name(dec) == 'cached_property' for dec in method.decorator_list)) else ('cached_property', *kept)
+def _cachedpropertymethodkind_append_template_imports(self, edits: list[NominalSourceEdit], snapshot: CodemodSourceSnapshot, declaring: OverlapClass, declaring_method: FunctionNode, rationale: str) -> None:
+    if any((_decorator_terminal_name(dec) == 'cached_property' for dec in declaring_method.decorator_list)) or ClassBodyModuleScope.for_lines(snapshot.parsed_module_for_source_path(declaring.file_path), (declaring.node.lineno,))[declaring.node.lineno].witness_for('cached_property') is not None:
+        return
+    edits.append(ModuleImportMutation.from_source(file_path=declaring.file_path, import_source='from functools import cached_property\n', scope=ModuleImportScope.RUNTIME, rationale=rationale))
+CachedPropertyMethodKind = MethodKind(_fn_sibling_hook_decorators=lambda method: tuple((ast.unparse(dec) for dec in method.decorator_list if _decorator_terminal_name(dec) != 'cached_property')), _fn_template_decorators=_cachedpropertymethodkind_template_decorators, _fn_append_template_imports=_cachedpropertymethodkind_append_template_imports)
 def _forwarded_hook_call(method: FunctionNode, hook_name: str, *, extra_params: ExtraHookParams=ExtraHookParams()) -> str:
     args = method.args
     positional = (*args.posonlyargs, *args.args)
@@ -558,12 +563,13 @@ class HookDeclaration:
     body_line: str
     is_abstract: bool = False
     decorator_source: str | None = None
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_render: object = None
     def abstract_decorators(self) -> tuple[str, ...]: return (self.decorator_source,) if self.decorator_source is not None else ()
     def obsolete_declaring_decorators(self, declaring_method: FunctionNode) -> tuple[ast.expr, ...]:
         return () if self.is_abstract else tuple((decorator for decorator in declaring_method.decorator_list if _decorator_terminal_name(decorator) in _ABSTRACT_DECORATORS))
-    def render(self, method: FunctionNode, hook_name: str, indent: str, method_kind: MethodKind, source_lines: Sequence[str], *, extra_params: ExtraHookParams=ExtraHookParams(), preserve_return_annotation: bool=True) -> str:
-        header = _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=preserve_return_annotation)
-        return f"{''.join((f'{indent}@{dec}\n' for dec in method_kind.hook_decorators(self.abstract_decorators())))}{'\n'.join((f'{indent}{line}' if line.strip() else line for line in header.splitlines()))}\n{indent}    {self.body_line}\n"
+    def render(self, method: FunctionNode, hook_name: str, indent: str, method_kind: MethodKind, source_lines: Sequence[str], *, extra_params: ExtraHookParams=ExtraHookParams(), preserve_return_annotation: bool=True) -> str: return self._fn_render(self, method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=preserve_return_annotation)
 
 def AbstractHookDeclaration(decorator_source: str) -> HookDeclaration: return HookDeclaration('...', is_abstract=True, decorator_source=decorator_source)
 NO_OP_HOOK = HookDeclaration('pass')
@@ -572,25 +578,19 @@ NOT_IMPLEMENTED_HOOK = HookDeclaration('raise NotImplementedError')
 RETURN_TRUE_HOOK = HookDeclaration('return True')
 RETURN_FALSE_HOOK = HookDeclaration('return False')
 
-@dataclass(frozen=True)
-class ConcreteMiddleHookDeclaration(HookDeclaration):
-    body_line: str = 'pass'
-    middle: tuple[ast.stmt, ...] = ()
-    source: str = ''
-    expr_replacement: tuple[int, ast.expr, str] | None = None
-    def render(self, method: FunctionNode, hook_name: str, indent: str, method_kind: MethodKind, source_lines: Sequence[str], *, extra_params: ExtraHookParams=ExtraHookParams(), preserve_return_annotation: bool=True) -> str:
-        header = _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=preserve_return_annotation)
-        indented_header = '\n'.join((f'{indent}{line}' if line.strip() else line for line in header.splitlines()))
-        dec_prefix = ''.join((f'{indent}@{dec}\n' for dec in method_kind.hook_decorators(self.abstract_decorators())))
-        inner_indent = f'{indent}    '
-        pieces: list[str] = [f'{dec_prefix}{indented_header}\n']
-        for index, statement in enumerate(self.middle):
-            if self.expr_replacement is not None and index == self.expr_replacement[0]:
-                _idx, target_expr, var_name = self.expr_replacement
-                pieces.append(_render_statement_with_expr_replaced(self.source, statement, target_expr, var_name, inner_indent))
-            else: pieces.append(_statement_source_block(source_lines, statement, inner_indent))
-        return ''.join(pieces)
-
+def _concretemiddlehookdeclaration_render(self, method: FunctionNode, hook_name: str, indent: str, method_kind: MethodKind, source_lines: Sequence[str], *, extra_params: ExtraHookParams = ExtraHookParams(), preserve_return_annotation: bool = True) -> str:
+    header = _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=preserve_return_annotation)
+    indented_header = '\n'.join((f'{indent}{line}' if line.strip() else line for line in header.splitlines()))
+    dec_prefix = ''.join((f'{indent}@{dec}\n' for dec in method_kind.hook_decorators(self.abstract_decorators())))
+    inner_indent = f'{indent}    '
+    pieces: list[str] = [f'{dec_prefix}{indented_header}\n']
+    for index, statement in enumerate(self._state[0]):
+        if self._state[2] is not None and index == self._state[2][0]:
+            _idx, target_expr, var_name = self._state[2]
+            pieces.append(_render_statement_with_expr_replaced(self._state[1], statement, target_expr, var_name, inner_indent))
+        else: pieces.append(_statement_source_block(source_lines, statement, inner_indent))
+    return ''.join(pieces)
+def ConcreteMiddleHookDeclaration(body_line='pass', is_abstract=False, decorator_source=None, middle: tuple[ast.stmt, ...] = (), source: str = '', expr_replacement: tuple[int, ast.expr, str] | None = None) -> HookDeclaration: return HookDeclaration(body_line=body_line, is_abstract=is_abstract, decorator_source=decorator_source, _state=(middle, source, expr_replacement), _fn_render=_concretemiddlehookdeclaration_render)
 @dataclass(frozen=True)
 class HoistedStepExpression:
     var_name: str
@@ -708,28 +708,16 @@ def DirectHookTemplate(forward_return: bool, is_generator: bool) -> SiblingBodyT
 class _SingleImportCheckedStatementTemplate(SiblingBodyTemplate):
     import_checked_stmt: ast.stmt
     def import_checked_statements(self): return (self.import_checked_stmt,)
-@dataclass(frozen=True)
-class ReturnCallTemplate(_SingleImportCheckedStatementTemplate):
-    template_stmt: ast.stmt
-    template_call: ast.Call
-    varying_slot_expr: ast.expr
-    hoist_var_name: str | None = None
-    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return f'{inner_indent}{self.hoist_var_name} = {hook_call}\n{_render_statement_with_expr_replaced(hoist_source, self.template_stmt, self.varying_slot_expr, self.hoist_var_name, inner_indent)}' if self.hoist_var_name is not None else _render_statement_with_expr_replaced(hoist_source, self.template_stmt, self.varying_slot_expr, hook_call, inner_indent)
+    def render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent): return self._fn_render_template_call(self, hoist_source, hoist_source_lines, hook_call, inner_indent)
+def ReturnCallTemplate(import_checked_stmt, template_stmt: ast.stmt, template_call: ast.Call, varying_slot_expr: ast.expr, hoist_var_name: str | None = None) -> _SingleImportCheckedStatementTemplate: return _SingleImportCheckedStatementTemplate(import_checked_stmt=import_checked_stmt, _state=(template_stmt, template_call, varying_slot_expr, hoist_var_name), _fn_render_template_call=lambda self, hoist_source, hoist_source_lines, hook_call, inner_indent: f'{inner_indent}{self._state[3]} = {hook_call}\n{_render_statement_with_expr_replaced(hoist_source, self._state[0], self._state[2], self._state[3], inner_indent)}' if self._state[3] is not None else _render_statement_with_expr_replaced(hoist_source, self._state[0], self._state[2], hook_call, inner_indent))
 
-@dataclass(frozen=True)
-class VariadicReturnCallTemplate(_SingleImportCheckedStatementTemplate):
-    template_call: ast.Call
-    is_return: bool
-    is_await: bool
-    fixed_keywords: tuple[ast.keyword, ...]
-    hoist_var_name: str | None = None
-    def render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
-        func_src = _render_expr_source(hoist_source, self.template_call.func)
-        all_args = ', '.join((f'*{self.hoist_var_name}' if self.hoist_var_name is not None else f'*{hook_call}', *[f'{kw.name}={_render_safe_expr(hoist_source, kw.value)}' for kw in CallKeywords.of(self.fixed_keywords).named]))
-        call_text = f'await {func_src}({all_args})' if self.is_await else f'{func_src}({all_args})'
-        stmt_text = f'return {call_text}' if self.is_return else call_text
-        return f'{inner_indent}{self.hoist_var_name} = {hook_call}\n{inner_indent}{stmt_text}\n' if self.hoist_var_name is not None else f'{inner_indent}{stmt_text}\n'
-
+def _variadicreturncalltemplate_render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
+    func_src = _render_expr_source(hoist_source, self._state[0].func)
+    all_args = ', '.join((f'*{self._state[4]}' if self._state[4] is not None else f'*{hook_call}', *[f'{kw.name}={_render_safe_expr(hoist_source, kw.value)}' for kw in CallKeywords.of(self._state[3]).named]))
+    call_text = f'await {func_src}({all_args})' if self._state[2] else f'{func_src}({all_args})'
+    stmt_text = f'return {call_text}' if self._state[1] else call_text
+    return f'{inner_indent}{self._state[4]} = {hook_call}\n{inner_indent}{stmt_text}\n' if self._state[4] is not None else f'{inner_indent}{stmt_text}\n'
+def VariadicReturnCallTemplate(import_checked_stmt, template_call: ast.Call, is_return: bool, is_await: bool, fixed_keywords: tuple[ast.keyword, ...], hoist_var_name: str | None = None) -> _SingleImportCheckedStatementTemplate: return _SingleImportCheckedStatementTemplate(import_checked_stmt=import_checked_stmt, _state=(template_call, is_return, is_await, fixed_keywords, hoist_var_name), _fn_render_template_call=_variadicreturncalltemplate_render_template_call)
 @dataclass(frozen=True)
 class BoolOpTemplate(SiblingBodyTemplate):
     op: ast.boolop
@@ -807,47 +795,36 @@ def _ordered_named_expr_targets(expr: ast.expr) -> tuple[str, ...]:
         if isinstance(node, ast.NamedExpr) and node.target.id not in names: names.append(node.target.id)
     return tuple(names)
 
+@dataclass(frozen=True)
 class SiblingRewrite(ABC):
     child: OverlapClass
     method: FunctionNode
-    @abstractmethod
-    def edits(self, snapshot: CodemodSourceSnapshot, declaring_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]: raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_edits: object = None
+    def edits(self, snapshot: CodemodSourceSnapshot, declaring_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]: return self._fn_edits(self, snapshot, declaring_file_path, rationale)
 
-@dataclass(frozen=True)
-class DeleteEmptySiblingOverride(SiblingRewrite):
-    child: OverlapClass
-    method: FunctionNode
-    def edits(self, snapshot: CodemodSourceSnapshot, declaring_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
-        deletion = StatementDeletionSource(source=snapshot.sources_by_file_path[self.child.file_path], node=self.child.node, file_path=self.child.file_path)
-        result: list[NominalSourceEdit] = list(deletion.physical_edits(file_path=self.child.file_path, replacements=deletion.replacements_for_statements((self.method,)), rationale=rationale))
-        if self.child.file_path != declaring_file_path: result.extend(obsolete_import_edits(snapshot, self.child.file_path, (self.method,), rationale))
-        return tuple(result)
-
-@dataclass(frozen=True)
-class RewriteSiblingToHook(SiblingRewrite):
-    child: OverlapClass
-    method: FunctionNode
-    hook_body: SiblingHookBody
-    dropped: tuple[ast.stmt, ...]
-    hook_name: str
-    method_kind: MethodKind
-    extra_params: ExtraHookParams = ExtraHookParams()
-    def edits(self, snapshot: CodemodSourceSnapshot, declaring_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
-        source = snapshot.sources_by_file_path[self.child.file_path]
-        source_lines = source.splitlines(keepends=True)
-        body = ClassBodySourceAuthority(self.child.node, source)
-        indent = body.indentation
-        inner_indent = f'{indent}    '
-        start, end = body.geometry.node_span_offsets(SourceNodeSpan(self.method, Include))
-        pieces: list[str] = [f'{indent}@{dec}\n' for dec in self.method_kind.sibling_hook_decorators(self.method)]
-        pieces.extend((f'{indent}{line}\n' if line.strip() else '\n' for line in self.hook_body.render_header(self.method, self.hook_name, source_lines, extra_params=self.extra_params).splitlines()))
-        if (docstring := _leading_docstring_stmt(self.method)) is not None: pieces.append(_statement_source_block(source_lines, docstring, inner_indent))
-        pieces.extend(self.hook_body.render_body(source, source_lines, inner_indent))
-        replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=''.join(pieces))
-        result: list[NominalSourceEdit] = list(body.geometry.physical_edits(file_path=self.child.file_path, replacements=(replacement,), rationale=rationale))
-        if self.child.file_path != declaring_file_path and self.dropped: result.extend(obsolete_import_edits(snapshot, self.child.file_path, self.dropped, rationale))
-        return tuple(result)
-
+def _deleteemptysiblingoverride_edits(self, snapshot: CodemodSourceSnapshot, declaring_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
+    deletion = StatementDeletionSource(source=snapshot.sources_by_file_path[self.child.file_path], node=self.child.node, file_path=self.child.file_path)
+    result: list[NominalSourceEdit] = list(deletion.physical_edits(file_path=self.child.file_path, replacements=deletion.replacements_for_statements((self.method,)), rationale=rationale))
+    if self.child.file_path != declaring_file_path: result.extend(obsolete_import_edits(snapshot, self.child.file_path, (self.method,), rationale))
+    return tuple(result)
+def DeleteEmptySiblingOverride(child: OverlapClass, method: FunctionNode) -> SiblingRewrite: return SiblingRewrite(child=child, method=method, _fn_edits=_deleteemptysiblingoverride_edits)
+def _rewritesiblingtohook_edits(self, snapshot: CodemodSourceSnapshot, declaring_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
+    source = snapshot.sources_by_file_path[self.child.file_path]
+    source_lines = source.splitlines(keepends=True)
+    body = ClassBodySourceAuthority(self.child.node, source)
+    indent = body.indentation
+    inner_indent = f'{indent}    '
+    start, end = body.geometry.node_span_offsets(SourceNodeSpan(self.method, Include))
+    pieces: list[str] = [f'{indent}@{dec}\n' for dec in self._state[3].sibling_hook_decorators(self.method)]
+    pieces.extend((f'{indent}{line}\n' if line.strip() else '\n' for line in self._state[0].render_header(self.method, self._state[2], source_lines, extra_params=self._state[4]).splitlines()))
+    if (docstring := _leading_docstring_stmt(self.method)) is not None: pieces.append(_statement_source_block(source_lines, docstring, inner_indent))
+    pieces.extend(self._state[0].render_body(source, source_lines, inner_indent))
+    replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=''.join(pieces))
+    result: list[NominalSourceEdit] = list(body.geometry.physical_edits(file_path=self.child.file_path, replacements=(replacement,), rationale=rationale))
+    if self.child.file_path != declaring_file_path and self._state[1]: result.extend(obsolete_import_edits(snapshot, self.child.file_path, self._state[1], rationale))
+    return tuple(result)
+def RewriteSiblingToHook(child: OverlapClass, method: FunctionNode, hook_body: SiblingHookBody, dropped: tuple[ast.stmt, ...], hook_name: str, method_kind: MethodKind, extra_params: ExtraHookParams = ExtraHookParams()) -> SiblingRewrite: return SiblingRewrite(child=child, method=method, _state=(hook_body, dropped, hook_name, method_kind, extra_params), _fn_edits=_rewritesiblingtohook_edits)
 @dataclass(frozen=True)
 class _SiblingMethod:
     owner: OverlapClass
@@ -1232,7 +1209,7 @@ class SiblingOverrideStepHoist:
         wrapper_cls, is_await = wrappers[0]
         return (calls, preps, wrapper_cls, is_await)
     @classmethod
-    def _detect_return_call_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[ReturnCallTemplate, tuple[SiblingHookBody, ...]] | None:
+    def _detect_return_call_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[_SingleImportCheckedStatementTemplate, tuple[SiblingHookBody, ...]] | None:
         if (extracted := cls._extract_uniform_call_middles(raw_middles)) is None: return None
         calls, preps, _, _ = extracted
         if _receiver_call_path((first_call := calls[0]).func, receiver_name) not in restated_calls or any((isinstance(arg, ast.Starred) for arg in first_call.args)) or CallKeywords.of(first_call.keywords).splats:
@@ -1268,7 +1245,7 @@ class SiblingOverrideStepHoist:
             if (hoist_var_name := next((name for name in ('_step_value', '_step_arg', '_hook_value') if name not in forbidden), None)) is None: return None
         return (ReturnCallTemplate(template_stmt=raw_middles[0][-1], template_call=first_call, varying_slot_expr=slot_exprs[0], import_checked_stmt=ast.Expr(value=sanitized_call), hoist_var_name=hoist_var_name), ReturningExprHookBody.from_pairs(preps, slot_exprs))
     @classmethod
-    def _detect_variadic_return_call_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[VariadicReturnCallTemplate, tuple[SiblingHookBody, ...]] | None:
+    def _detect_variadic_return_call_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[_SingleImportCheckedStatementTemplate, tuple[SiblingHookBody, ...]] | None:
         if (extracted := cls._extract_uniform_call_middles(raw_middles)) is None: return None
         calls, preps, wrapper_cls, is_await = extracted
         if _receiver_call_path((first_call := calls[0]).func, receiver_name) not in restated_calls or any((any((isinstance(arg, ast.Starred) for arg in call.args)) or CallKeywords.of(call.keywords).splats for call in calls)):

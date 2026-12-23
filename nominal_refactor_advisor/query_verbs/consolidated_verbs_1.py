@@ -13,9 +13,9 @@ from datetime import datetime, timezone
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.codemod_arguments import BindLeadingArgArguments
+from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.dependency_invalidation import SourceDependencyGraph
 from nominal_refactor_advisor.ghost_telemetry import GhostHitRecord, GhostTelemetryStore
-from nominal_refactor_advisor.git_changes import changed_python_paths
 from nominal_refactor_advisor.query_callers import CallerEdge, DefaultFactoryEdge, ReportedKind, StaticCallers, TypedReceiverEdge
 from nominal_refactor_advisor.query_cross_repo import with_sibling_field_uses
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -28,6 +28,18 @@ from nominal_refactor_advisor.query_verbs.sinks import _InterproceduralCallResol
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from pathlib import Path
 from typing import ClassVar
+
+def run_git_authority_run(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]: return subprocess.run(['git', '-C', str(root), *arguments], check=False, capture_output=True, text=True)
+
+
+def git_command_output_success_lines(result: subprocess.CompletedProcess[str]) -> tuple[str, ...]: return () if result.returncode != 0 else tuple(result.stdout.splitlines())
+
+
+def changed_python_paths(root: Path, compare_ref: str='HEAD') -> tuple[str, ...]:
+    if (diff_result := run_git_authority_run(root, 'diff', '--name-only', compare_ref)).returncode != 0: return ()
+    untracked_paths = git_command_output_success_lines(run_git_authority_run(root, 'ls-files', '--others', '--exclude-standard', '*.py'))
+    return sorted_tuple({path for path in (*diff_result.stdout.splitlines(), *untracked_paths) if path.endswith('.py')})
+
 
 @dataclass(frozen=True)
 class _EntryPoint:

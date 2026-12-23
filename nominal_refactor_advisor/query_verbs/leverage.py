@@ -1305,6 +1305,7 @@ _FACTORY_HARD_MRO_EXCLUDED = frozenset({
     'Exception', 'BaseException', 'Protocol', 'NamedTuple', 'TypedDict',
     'AutoRegisterMeta', 'FieldCodec',
     'WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord',
+    'CodemodPayloadRecord', 'DataclassPayloadProjection', 'DataclassJsonReport', 'DataclassJsonRow',
 })
 _FACTORY_DIRECT_ONLY_EXCLUDED = frozenset({
     'WireValue', 'ValueFamily',

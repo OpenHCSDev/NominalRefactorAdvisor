@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
+from dataclasses import KW_ONLY
 _BUILTIN_TYPE_NAMES: frozenset[str] = frozenset({'bool', 'bytearray', 'bytes', 'complex', 'dict', 'float', 'frozenset', 'int', 'list', 'memoryview', 'object', 'set', 'str', 'tuple', 'type'})
 _STDLIB_TYPE_NAMES: frozenset[str] = frozenset({'AbstractSet', 'Annotated', 'Any', 'AsyncGenerator', 'AsyncIterable', 'AsyncIterator', 'Awaitable', 'BinaryIO', 'Callable', 'ChainMap', 'ClassVar', 'Collection', 'Container', 'Coroutine', 'Counter', 'DefaultDict', 'Deque', 'Dict', 'Final', 'FrozenSet', 'Generator', 'Generic', 'Hashable', 'IO', 'Iterable', 'Iterator', 'List', 'Literal', 'LiteralString', 'Mapping', 'Match', 'MutableMapping', 'MutableSequence', 'MutableSet', 'Never', 'NoReturn', 'NoneType', 'Optional', 'OrderedDict', 'ParamSpec', 'Path', 'Pattern', 'Protocol', 'PurePath', 'Reversible', 'Self', 'Sequence', 'Set', 'Sized', 'TextIO', 'Tuple', 'Type', 'TypeGuard', 'TypeIs', 'TypeVar', 'TypeVarTuple', 'Union'})
 _TYPE_PARAM_CONSTRUCTORS: frozenset[str] = frozenset({'ParamSpec', 'TypeVar', 'TypeVarTuple'})
@@ -21,35 +22,34 @@ class ImportEdgeRecord:
     target: str
     lineno: int
     members: tuple[str, ...]
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_to_json_dict: object = None
+    _fn_format_prescription: object = None
+    def to_json_dict(self) -> dict[str, object]:
+        if self._fn_to_json_dict is not None: return self._fn_to_json_dict(self)
+        raise AttributeError('to_json_dict')
+    def format_prescription(self) -> str:
+        if self._fn_format_prescription is not None: return self._fn_format_prescription(self)
+        raise AttributeError('format_prescription')
 @dataclass(frozen=True, slots=True)
 class TopLevelImportEdge(ImportEdgeRecord):
     is_import_from: bool
 
-@dataclass(frozen=True, slots=True)
-class CycleCutEdge(ImportEdgeRecord):
-    source: str
-    is_alias_only: bool
-    cuts_all_paths: bool
-    disconnected_count: int
-    is_bare_or_star: bool
-    is_marker_only: bool = False
-    is_lightweight_only: bool = False
-    is_direct_edge: bool = False
-    def format_prescription(self) -> str:
-        cut_note = ', breaks cycle' if self.cuts_all_paths else ', direct edge' if self.is_direct_edge else ''
-        if self.is_alias_only: tag = f'type-alias only{cut_note}'
-        elif self.is_marker_only: tag = f'marker-class only{cut_note}'
-        elif self.is_lightweight_only: tag = f'type-alias/marker only{cut_note}'
-        elif self.is_bare_or_star: tag = f'module import{cut_note}'
-        else:
-            count = len(self.members)
-            tag = f"{count} {('symbol' if count == 1 else 'symbols')}{cut_note}"
-        if not self.members: return f'`{self.source}:{self.lineno} -> {self.target}` [{tag}]'
-        preview = ', '.join((f'`{name}`' for name in self.members[:3]))
-        if len(self.members) > 3: preview = f'{preview} (+{len(self.members) - 3} more)'
-        return f'`{self.source}:{self.lineno} -> {self.target}` [{tag}: {preview}]'
-    def to_json_dict(self) -> dict[str, object]:
-        return {'source': self.source, 'target': self.target, 'line': self.lineno, 'members': list(self.members), 'is_alias_only': self.is_alias_only, 'is_marker_only': self.is_marker_only, 'is_lightweight_only': self.is_lightweight_only, 'is_direct_edge': self.is_direct_edge, 'cuts_all_paths': self.cuts_all_paths, 'is_bare_or_star': self.is_bare_or_star}
+def _cyclecutedge_format_prescription(self) -> str:
+    cut_note = ', breaks cycle' if self._state[2] else ', direct edge' if self._state[7] else ''
+    if self._state[1]: tag = f'type-alias only{cut_note}'
+    elif self._state[5]: tag = f'marker-class only{cut_note}'
+    elif self._state[6]: tag = f'type-alias/marker only{cut_note}'
+    elif self._state[4]: tag = f'module import{cut_note}'
+    else:
+        count = len(self.members)
+        tag = f"{count} {('symbol' if count == 1 else 'symbols')}{cut_note}"
+    if not self.members: return f'`{self._state[0]}:{self.lineno} -> {self.target}` [{tag}]'
+    preview = ', '.join((f'`{name}`' for name in self.members[:3]))
+    if len(self.members) > 3: preview = f'{preview} (+{len(self.members) - 3} more)'
+    return f'`{self._state[0]}:{self.lineno} -> {self.target}` [{tag}: {preview}]'
+def CycleCutEdge(target, lineno, members, source: str, is_alias_only: bool, cuts_all_paths: bool, disconnected_count: int, is_bare_or_star: bool, is_marker_only: bool = False, is_lightweight_only: bool = False, is_direct_edge: bool = False) -> ImportEdgeRecord: return ImportEdgeRecord(target=target, lineno=lineno, members=members, _state=(source, is_alias_only, cuts_all_paths, disconnected_count, is_bare_or_star, is_marker_only, is_lightweight_only, is_direct_edge), _fn_to_json_dict=lambda self: {'source': self._state[0], 'target': self.target, 'line': self.lineno, 'members': list(self.members), 'is_alias_only': self._state[1], 'is_marker_only': self._state[5], 'is_lightweight_only': self._state[6], 'is_direct_edge': self._state[7], 'cuts_all_paths': self._state[2], 'is_bare_or_star': self._state[4]}, _fn_format_prescription=_cyclecutedge_format_prescription)
 def _is_standalone_marker_class(node: ast.ClassDef) -> bool:
     if node.decorator_list or node.keywords: return False
     for base in node.bases:
@@ -127,7 +127,7 @@ def _bfs_distances(starts: Iterable[str], graph: Mapping[str, Iterable[str]], al
                 queue.append(nxt)
     return distances
 
-def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: Iterable[str], adj: Mapping[str, frozenset[str]], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=3) -> tuple[CycleCutEdge, ...]:
+def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: Iterable[str], adj: Mapping[str, frozenset[str]], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=3) -> tuple[ImportEdgeRecord, ...]:
     sources = frozenset(source_modules)
     targets = frozenset(target_modules)
     if not sources or not targets or (not (fwd := frozenset(_bfs_distances(sources, adj, frozenset(adj)))) & targets): return ()
@@ -173,7 +173,7 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
                 tree_edges.add((u_idx, nlsb.bit_length() - 1))
                 nrem ^= nlsb
         frontier_tree = next_frontier
-    ranked: list[tuple[tuple[int, int, int, int, int, str, int, str], CycleCutEdge]] = []
+    ranked: list[tuple[tuple[int, int, int, int, int, str, int, str], ImportEdgeRecord]] = []
     for u_idx, u in enumerate(between_list):
         if not (u_mask := adj_mask[u_idx]): continue
         rem_v = u_mask
@@ -208,7 +208,7 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
     ranked.sort(key=lambda item: item[0])
     return tuple((edge for _, edge in ranked[:limit]))
 
-def rank_scc_cut_edges(*, scc_modules: Iterable[str], adj: Mapping[str, frozenset[str]], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=5) -> tuple[CycleCutEdge, ...]:
+def rank_scc_cut_edges(*, scc_modules: Iterable[str], adj: Mapping[str, frozenset[str]], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=5) -> tuple[ImportEdgeRecord, ...]:
     if len((between := frozenset(scc_modules))) < 2: return ()
     between_list = sorted(between)
     idx_of = {mod: idx for idx, mod in enumerate(between_list)}
@@ -218,7 +218,7 @@ def rank_scc_cut_edges(*, scc_modules: Iterable[str], adj: Mapping[str, frozense
         for v in adj.get(u, ()):
             if (v_idx := idx_of.get(v)) is not None: mask |= 1 << v_idx
         adj_mask[u_idx] = mask
-    ranked: list[tuple[tuple[int, int, int, str, int, str], CycleCutEdge]] = []
+    ranked: list[tuple[tuple[int, int, int, str, int, str], ImportEdgeRecord]] = []
     for u_idx, u in enumerate(between_list):
         if not (u_mask := adj_mask[u_idx]): continue
         u_bit = 1 << u_idx
@@ -250,10 +250,10 @@ def rank_scc_cut_edges(*, scc_modules: Iterable[str], adj: Mapping[str, frozense
     ranked.sort(key=lambda item: item[0])
     return tuple((edge for _, edge in ranked[:limit]))
 
-def rank_cycle_ring_cut_edges(*, cycle: tuple[str, ...], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=3) -> tuple[CycleCutEdge, ...]:
+def rank_cycle_ring_cut_edges(*, cycle: tuple[str, ...], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=3) -> tuple[ImportEdgeRecord, ...]:
     if len(cycle) < 3: return ()
     seen_pairs: set[tuple[str, str]] = set()
-    ranked: list[tuple[tuple[int, int, str, int, str], CycleCutEdge]] = []
+    ranked: list[tuple[tuple[int, int, str, int, str], ImportEdgeRecord]] = []
     for idx in range(len(cycle) - 1):
         if (pair := (cycle[idx], cycle[idx + 1])) in seen_pairs: continue
         seen_pairs.add(pair)

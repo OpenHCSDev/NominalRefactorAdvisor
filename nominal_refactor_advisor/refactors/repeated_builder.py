@@ -268,11 +268,7 @@ class RepeatedBuilderInvariantFieldPlan:
     constructor_argument: RepeatedBuilderConstructorArgument
     parameter: RepeatedBuilderAuthorityParameter | None = None
     constant_value: ast.AST | None = None
-@dataclass(frozen=True)
-class RepeatedBuilderAuthorityRecipeParts(AuthorityClaimCarrier):
-    operation: DeriveRepeatedBuilderAuthorityOperation
-    derivation: RepeatedBuilderSourceDerivation
-    def recipe_for(self, finding): return RefactorRecipe(recipe_id=f'{finding.stable_id}-extract-builder-authority', reason='Move repeated constructor field mapping behind an owned builder authority.').with_authority_claim(self.authority_claim).with_operation(self.operation)
+def RepeatedBuilderAuthorityRecipeParts(operation: DeriveRepeatedBuilderAuthorityOperation, derivation: RepeatedBuilderSourceDerivation, *, authority_claim) -> AuthorityClaimCarrier: return AuthorityClaimCarrier(authority_claim=authority_claim, _state=(operation, derivation), _fn_recipe_for=lambda self, finding: RefactorRecipe(recipe_id=f'{finding.stable_id}-extract-builder-authority', reason='Move repeated constructor field mapping behind an owned builder authority.').with_authority_claim(self.authority_claim).with_operation(self._state[0]))
 
 class RepeatedBuilderCallFindingRecipeSynthesizer(DelegatedRecipeDeclaration, SourceContextFindingRecipeSynthesizer, ConstructorKwargCollapseConcept):
     def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
@@ -288,7 +284,7 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(DelegatedRecipeDeclaration, So
         if parts is not None: return ExecutableRecipeEvaluation(executable_recipe=parts.recipe_for(finding), evaluation_declaration_type=parts.derivation.executable_declaration_type)
         fold_evaluation, fold_error = self._fold_keywords_evaluation(finding, context, constructor_target, evidence_targets)
         return fold_evaluation if fold_evaluation is not None else self.stopped_evaluation(fold_error) if fold_error is not None else self.stopped_evaluation(primary_error) if primary_error is not None else self.rejected_evaluation('repeated-builder authority extraction found no recipe parts', (NeededInput.OPERATION,))
-    def _derive_authority_parts(self, context: CodemodSelectorContext, evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...], constructor_symbol: str, constructor_target: AstTargetDigest) -> tuple[RepeatedBuilderAuthorityRecipeParts | None, ValueError | None]:
+    def _derive_authority_parts(self, context: CodemodSelectorContext, evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...], constructor_symbol: str, constructor_target: AstTargetDigest) -> tuple[AuthorityClaimCarrier | None, ValueError | None]:
         try:
             projection_target = self.unique_constructor_participant(context, evidence_targets, constructor_symbol)
             operation = DeriveRepeatedBuilderAuthorityOperation(target=SourceRewriteTarget(target_id=constructor_target.target_id), projection_target=SourceRewriteTarget.from_semantic_target(projection_target))

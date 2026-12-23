@@ -28,6 +28,8 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_with
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection, ImportFromModuleName
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from dataclasses import KW_ONLY
+from functools import partial
 
 class Question(ABC):
     def __init__(self, module: ParsedModule, node: ast.AST) -> None: self.site = f'{module.file_path}:{node.lineno}'
@@ -441,45 +443,41 @@ class Branch(ABC):
     def outcome(self, family: Family, leaf: str) -> Outcome: return next((arm for arm in self.arms if arm.guard.decide(family, leaf)), self.tail)
     def members_in(self, family: Family, arm: Arm, members: Iterable[str]) -> tuple[str, ...]: return tuple((member for member in members if self.outcome(family, member) is arm))
     method_name = AliasProperty[str]('function.name')
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    method_name: object = AliasProperty[str]('function.name')
+    _fn_install: object = None
+    _fn_receiver_arguments: object = None
+    _fn_tail_source: object = None
+    _fn_renames: object = None
     @property
     def parameters(self) -> list[str]: return [argument.arg for argument in self.function.args.args[1:]]
     def signature(self) -> str: return _signature(self.method_name, self.function, self.receiver_arguments())
-    def receiver_arguments(self) -> list[str]: return []
-    def renames(self, statements: list[ast.stmt], renamed: set[int]) -> list[tuple[ast.AST, str]]: return []
+    def receiver_arguments(self) -> list[str]: return self._fn_receiver_arguments(self) if self._fn_receiver_arguments is not None else []
+    def renames(self, statements: list[ast.stmt], renamed: set[int]) -> list[tuple[ast.AST, str]]: return self._fn_renames(self, statements, renamed) if self._fn_renames is not None else []
     def body_source(self, rewrite: Rewrite, family: Family, class_name: str, statements: list[ast.stmt]) -> str:
         renames: list[tuple[ast.AST, str]] = [(node, f'self.{forwarded}') for statement in statements for node in ast.walk(statement) if isinstance(node, ast.Attribute) and _is_name(node.value, self.subject) and (forwarded := family.forwarded_field(class_name, node.attr))]
         renames += self.renames(statements, {id(node.value) for node, _ in renames})
         return f'{self.signature()}\n' + textwrap.indent(rewrite.statements_source(self.module, statements, renames), '    ')
-    def tail_source(self, rewrite: Rewrite, family: Family, class_name: str) -> str: return self.body_source(rewrite, family, class_name, self.tail.statements)
-    @abstractmethod
-    def install(self, rewrite: Rewrite, family: Family, holder: Holder, placed: dict[str, Outcome], indent: str) -> dict[str, Outcome]: pass
+    def tail_source(self, rewrite: Rewrite, family: Family, class_name: str) -> str: return self._fn_tail_source(self, rewrite, family, class_name) if self._fn_tail_source is not None else self.body_source(rewrite, family, class_name, self.tail.statements)
+    def install(self, rewrite: Rewrite, family: Family, holder: Holder, placed: dict[str, Outcome], indent: str) -> dict[str, Outcome]: return self._fn_install(self, rewrite, family, holder, placed, indent)
 
-class InFamily(Branch):
-    def install(self, rewrite: Rewrite, family: Family, holder: Holder, placed: dict[str, Outcome], indent: str) -> dict[str, Outcome]:
-        rewrite.replace(self.module, self.function, textwrap.indent(placed.pop(holder.name).source(self, rewrite, family, holder.name), indent).strip())
-        return placed
-
-@dataclass
-class External(Branch):
-    prelude: ast.Assign = field(kw_only=True)
-    method: str = field(kw_only=True)
-    receiver: str = field(kw_only=True)
-    tail_method: str = field(kw_only=True)
-    method_name = AliasProperty[str]('method')
-    def receiver_arguments(self) -> list[str]: return [f'{self.receiver}: {self.owner.name}']
-    def renames(self, statements: list[ast.stmt], renamed: set[int]) -> list[tuple[ast.AST, str]]:
-        names = {self.subject: 'self', 'self': self.receiver}
-        return [(node, names[node.id]) for statement in statements for node in ast.walk(statement) if isinstance(node, ast.Name) and node.id in names and (id(node) not in renamed)]
-    def tail_source(self, rewrite: Rewrite, family: Family, class_name: str) -> str: return f"""{self.signature()}\n    return {f"{self.receiver}.{self.tail_method}({', '.join(self.parameters)})"}\n"""
-    def install(self, rewrite: Rewrite, family: Family, holder: Holder, placed: dict[str, Outcome], indent: str) -> dict[str, Outcome]:
-        geometry = rewrite.geometry(self.module)
-        start = geometry.line_offsets[self.prelude.lineno - 1]
-        end = geometry.node_span_offsets(SourceNodeSpan(self.function))[1]
-        call = f"return {ast.get_source_segment(self.module.source, self.prelude.value)}.{self.method}(self, {', '.join(self.parameters)})"
-        tail = _signature(self.tail_method, self.function, []) + '\n' + textwrap.indent(rewrite.statements_source(self.module, self.tail.statements), '    ')
-        rewrite.span(self.module, start, end, f"{' ' * self.function.body[0].col_offset}{call}\n\n" + textwrap.indent(tail, indent).rstrip('\n'))
-        return placed
-
+def _infamily_install(self, rewrite: Rewrite, family: Family, holder: Holder, placed: dict[str, Outcome], indent: str) -> dict[str, Outcome]:
+    rewrite.replace(self.module, self.function, textwrap.indent(placed.pop(holder.name).source(self, rewrite, family, holder.name), indent).strip())
+    return placed
+InFamily = partial(Branch, _fn_install=_infamily_install)
+def _external_install(self, rewrite: Rewrite, family: Family, holder: Holder, placed: dict[str, Outcome], indent: str) -> dict[str, Outcome]:
+    geometry = rewrite.geometry(self.module)
+    start = geometry.line_offsets[self._state[0].lineno - 1]
+    end = geometry.node_span_offsets(SourceNodeSpan(self.function))[1]
+    call = f"return {ast.get_source_segment(self.module.source, self._state[0].value)}.{self._state[1]}(self, {', '.join(self.parameters)})"
+    tail = _signature(self._state[3], self.function, []) + '\n' + textwrap.indent(rewrite.statements_source(self.module, self.tail.statements), '    ')
+    rewrite.span(self.module, start, end, f"{' ' * self.function.body[0].col_offset}{call}\n\n" + textwrap.indent(tail, indent).rstrip('\n'))
+    return placed
+def _external_renames(self, statements: list[ast.stmt], renamed: set[int]) -> list[tuple[ast.AST, str]]:
+    names = {self.subject: 'self', 'self': self._state[2]}
+    return [(node, names[node.id]) for statement in statements for node in ast.walk(statement) if isinstance(node, ast.Name) and node.id in names and (id(node) not in renamed)]
+def External(module, function, subject, arms, tail, root, owner, *, prelude: ast.Assign, method: str, receiver: str, tail_method: str) -> Branch: return Branch(module=module, function=function, subject=subject, arms=arms, tail=tail, root=root, owner=owner, _state=(prelude, method, receiver, tail_method), method_name=AliasProperty[str]('method'), _fn_install=_external_install, _fn_receiver_arguments=lambda self: [f'{self._state[2]}: {self.owner.name}'], _fn_tail_source=lambda self, rewrite, family, class_name: f"""{self.signature()}\n    return {f"{self._state[2]}.{self._state[3]}({', '.join(self.parameters)})"}\n""", _fn_renames=_external_renames)
 def _signature(name: str, function: ast.FunctionDef, leading: list[str]) -> str: return f"def {name}({', '.join(['self', *leading, *(ast.unparse(argument) for argument in function.args.args[1:])])}){next((f' -> {ast.unparse(declared_annotation)}' for declared_annotation in declared_annotations(function)), '')}:"
 
 def _top_level_enum_import_visitor(_roots: Iterable[ast.AST], module: ParsedModule, enum_module_name: str, enum_name: str):

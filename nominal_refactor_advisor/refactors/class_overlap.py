@@ -1222,17 +1222,14 @@ class CoveringComposition:
         edits.extend(emit_descendant_drop_edits(self.snapshot, tuple(unique_drops.values()), rationale, skip_obsolete_import_paths=frozenset((composer.file_path for composer in self.composers))))
         return tuple(edits)
 
+@dataclass(frozen=True, kw_only=True)
 class OwnerImport(ABC):
-    @abstractmethod
-    def edits(self) -> tuple[ModuleImportMutation, ...]: """The import edits to emit for this owner binding."""
+    def edits(self) -> tuple[ModuleImportMutation, ...]: return self._fn_edits(self)
+    _state: tuple[object, ...] = ()
+    _fn_edits: object = None
 
-@dataclass(frozen=True)
-class OwnerAlreadyBound(OwnerImport):
-    def edits(self): return ()
-@dataclass(frozen=True)
-class OwnerImportNeeded(OwnerImport):
-    mutation: ModuleImportMutation
-    def edits(self): return (self.mutation,)
+def OwnerAlreadyBound() -> OwnerImport: return OwnerImport(_fn_edits=lambda self: ())
+def OwnerImportNeeded(mutation: ModuleImportMutation) -> OwnerImport: return OwnerImport(_state=(mutation,), _fn_edits=lambda self: (self._state[0],))
 
 def owner_import(snapshot: CodemodSourceSnapshot, owner: OverlapClass, composer: OverlapClass, rationale: str) -> OwnerImport:
     if snapshot.class_reference_resolver_for_source_path(composer.file_path).symbol_for_reference(ast.Name(id=(name := owner.name), ctx=ast.Load())) == owner.symbol: return OwnerAlreadyBound()

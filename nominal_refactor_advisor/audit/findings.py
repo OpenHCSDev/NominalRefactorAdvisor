@@ -248,23 +248,20 @@ class ShapeModel(ABC):
     _fn_hand_mapped_count: object = None
     _fn_bypass_count: object = None
     _fn_describe: object = None
-    def describe(self):
-        if self._fn_describe is not None: return self._fn_describe(self)
-        raise NotImplementedError
+    _fn_describe: object = None
+    def describe(self): return self._fn_describe
     def bypass_count(self):
         if self._fn_bypass_count is not None: return self._fn_bypass_count
         return 0
     def hand_mapped_count(self):
         if self._fn_hand_mapped_count is not None: return self._fn_hand_mapped_count
         return 0
+    def __call__(self): return self
 def _modeledby_describe(self): return f'MATCHES {self._state[0]}: a bypass, unless the data is copied into it elsewhere'
 def ModeledBy(model: str) -> ShapeModel: return ShapeModel(_state=(model,), bypasses=True, _fn_bypass_count=1, _fn_describe=_modeledby_describe)
 def _handmapped_describe(self): return f'HAND-MAPPED into {self._state[0]} (check whether that class decodes this data or presents it)'
 def HandMapped(model: str) -> ShapeModel: return ShapeModel(_state=(model,), bypasses=False, hand_mapped=True, _fn_hand_mapped_count=1, _fn_describe=_handmapped_describe)
-@dataclass(frozen=True)
-class Unmodeled(ShapeModel):
-    bypasses = False
-    def describe(self): return 'unmodeled'
+Unmodeled = ShapeModel(bypasses=False, _fn_describe='unmodeled')
 
 @dataclass(frozen=True)
 class RawShape(PerFunctionFinding):

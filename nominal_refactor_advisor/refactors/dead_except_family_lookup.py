@@ -13,8 +13,7 @@ from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImpo
 from nominal_refactor_advisor.semantic_match import as_ast, iter_ast_nodes
 LOOKUP_NAME = 'member_named'
 DEAD_CATCH_NAME = 'KeyError'
-class DefiningDef(DefinedOrAbsent[tuple[CompactIndexedClass, int]]):
-    def defined(self, owner, declaration): return ((owner, declaration.line),)
+DefiningDef = DefinedOrAbsent(_fn_defined=lambda owner, declaration: ((owner, declaration.line),))
 
 def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
     if (node := as_ast(node, ast.Attribute)) is None: return ()
