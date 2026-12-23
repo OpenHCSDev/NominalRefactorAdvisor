@@ -44,6 +44,7 @@ from nominal_refactor_advisor.refactors.collapse_protocol import _ContractBodyIn
 from nominal_refactor_advisor.refactors.collapse_shadow_enum import _module_all_exported_names, extract_enum_key_bindings_from_class_node
 from nominal_refactor_advisor.refactors.collapse_wrapper import screen_single_caller_wrapper_candidate
 from nominal_refactor_advisor.refactors.enum_switch_push import _collect_enum_members, discover_pushable_enum_switches_in_module
+from nominal_refactor_advisor.refactors.dataclass_factory_collapse import is_dataclass_factory_leaf_ast_compatible
 from nominal_refactor_advisor.refactors.family_instance_collapse import is_family_instance_leaf_ast_compatible
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import is_stateless_hollow_enum_candidate_ast
 from nominal_refactor_advisor.refactors.horizontal_collapse import _BOILERPLATE_DUNDER_MEMBERS, _node_accesses_subclasses_dunder, is_hollow_subclass_ast_compatible, normalize_type_annotation_text
@@ -69,10 +70,10 @@ _HOLLOW_ENUM_EXCLUDED_BASES = _NON_COLLAPSIBLE_BASE_NAMES - {DeclaredFamily.__na
 _DECLARED_FAMILY_BLOCKING_CALLS = frozenset({'encode', 'decoded', 'lookup', 'by_name', 'concrete_families', 'adapters', 'within'})
 _SAFE_EXTERNAL_MARKER_BASES = frozenset({'object', 'ABC', 'Generic', 'Protocol'})
 _PARALLEL_CONCEPT_SUFFIXES = ('CliCommand', 'Command', 'Options', 'Result', 'Tool', 'Wire', 'Payload', 'Record', 'Request', 'Response', 'Member', 'Args', 'Event', 'Spec', 'Config', 'State', 'Entry', 'Row', 'Model')
-_SUBSYSTEM_ROLLUP_KINDS = frozenset({'dto_overlap', 'converter_chain', 'motif', 'unrooted_contract', 'shared_members', 'collapse_hollow_to_enum', 'collapse_stateful_leaves_to_enum', 'collapse_family_to_instances', 'collapse_hollow_subclasses', 'collapse_mixin', 'collapse_phantom_abc', 'collapse_wrapper_tower', 'collapse_shadow_enum_strategy'})
+_SUBSYSTEM_ROLLUP_KINDS = frozenset({'dto_overlap', 'converter_chain', 'motif', 'unrooted_contract', 'shared_members', 'collapse_hollow_to_enum', 'collapse_stateful_leaves_to_enum', 'collapse_family_to_instances', 'collapse_dataclass_leaves_to_factory', 'collapse_hollow_subclasses', 'collapse_mixin', 'collapse_phantom_abc', 'collapse_wrapper_tower', 'collapse_shadow_enum_strategy'})
 _DEFAULT_DEAD_MODULE_BUILD_HOOKS = frozenset({'hatch_build.py', 'setup.py', 'conftest.py'})
 _DEFAULT_DEAD_MODULE_NON_PROD_DIRS = frozenset({'docs', 'examples', 'benchmarks', 'tools'})
-_FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration', 'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'collapse-family-to-instances', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain', 'method-to-classvar'})
+_FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration', 'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'collapse-family-to-instances', 'collapse-dataclass-leaves-to-factory', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain', 'method-to-classvar'})
 _ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset({'delete-member', 'inline-forwarder', 'adopt-mixin', 'extract-mixin'})
 _THIN_LEAF_MAX_LOC, _CLASS_DENSE_MIN_CLASSES, _CLASS_DENSE_MAX_AVG_LOC = 15, 25, 35.0
 _THIN_MODULE_MAX_LINES, _THIN_MODULE_MAX_SYMBOLS, _DEFAULT_FULL_MAX_MODULES = 120, 6, 400
@@ -1126,8 +1127,7 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
             leaf_attrs = {m[0] for s in dsubs for m in s.members if not m[5] and m[0] != '__slots__'}
             leaf_meths = {m[0] for s in dsubs for m in s.members if m[5]}
             added_est = len(dsubs) + (2 if leaf_attrs else 0) + len(leaf_attrs) + len(leaf_meths) + (6 if uses_df else 1)
-            max_oh_h = min(10, len(dsubs) * 2) if len(dsubs) >= 3 else 0
-            if added_est - del_lines > max_oh_h: continue
+            if added_est - del_lines > 0: continue
             hollow_fqns.add(base.fqn)
             hollow_rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', -(del_lines - added_est) if del_lines > added_est else -1, -len(dsubs), base_abs, f'nra codemod collapse-hollow-to-enum --root {index.root} {base_rel} {base.local_qualname}', ('collapse-hollow-to-enum', base_abs, base.local_qualname), base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(dsubs)}))
         hollow_rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
@@ -1162,8 +1162,7 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
                 l_meths = {m[0] for s in lrecs for m in s.members if m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS}
                 overhead = (len(lrecs) + 4 + 2 * len(l_attrs) + 2 * len(l_meths)) + (0 if full else 4)
                 est_net_loc = overhead - del_lines
-                max_oh_s = min(10, len(lrecs) * 2) if len(lrecs) >= 3 else 0
-                if net_cls >= 0 or est_net_loc > max_oh_s: continue
+                if net_cls >= 0 or est_net_loc > 0: continue
                 if est_net_loc >= 0: est_net_loc = -1
                 tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in lrecs)
                 rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in lrecs)
@@ -1200,7 +1199,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
             if reg_owner_rec is not base and any(m[0] in ('members_with', 'member_named') and m[5] for m in base.members): continue
         allow_extra_caps = has_reg_kind or uses_df or has_ar
         dsubs = sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: r.fqn)
-        if len(dsubs) < 2: continue
+        if not dsubs: continue
         base_abs = str(index.module_source_path(base.owner_module))
         base_rel = index.relpath(base_abs)
         if subtrees and not matches_subtrees(base_rel, subtrees): continue
@@ -1223,7 +1222,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
             if (sn := snodes.get(s.start_line)) is None: continue
             if is_family_instance_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df or has_ex_reg, allow_extra_caps=allow_extra_caps):
                 cands.append(s)
-        if len(cands) < 2: continue
+        if not cands: continue
         del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in cands)
         base_m_names = {m[0] for m in base.members} | {fn for fn, _, _ in base.dataclass_fields}
         cand_attrs = {m[0] for s in cands for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name')}
@@ -1235,14 +1234,99 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         base_oh = (2 if not base.is_dataclass_class else 0) + new_attrs + meth_overhead + (0 if has_call_m else 1) + (4 if uses_df and not has_ex_reg else 0)
         overhead = len(cands) + base_oh + extra_body_lines
         est_net_loc = overhead - del_lines
-        max_oh_f = min(10, len(cands) * 2) if len(cands) >= 3 else 0
-        if est_net_loc > max_oh_f: continue
+        if est_net_loc > 0 or (len(cands) == 1 and est_net_loc >= 0): continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
         rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in cands[:4])
         is_full = len(cands) == len(dsubs)
         step = ('collapse-family-to-instances', base_abs, base.local_qualname) if is_full else ('collapse-family-to-instances', base_abs, base.local_qualname, '--targets', *tspecs)
         cmd = f"nra codemod collapse-family-to-instances --root {index.root} {base_rel} {base.local_qualname}{('' if is_full else ' --targets ' + ' '.join(rel_t))}"
+        rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', est_net_loc, -len(cands), base_abs, cmd, step, base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(cands), 'total_subclass_count': len(dsubs), 'is_full': is_full}))
+    rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
+    return rows
+
+
+_FACTORY_EXCLUDED_BASE_NAMES = frozenset({
+    'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum',
+    'Exception', 'BaseException', 'Protocol', 'NamedTuple', 'TypedDict',
+    'AutoRegisterMeta', 'WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord',
+    'WireValue', 'FieldCodec', 'ValueFamily',
+})
+
+
+def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *, excluded_base_fqns: frozenset[str] = frozenset(), excluded_leaf_specs: frozenset[str] = frozenset()) -> list[_CollapseRow]:
+    index = ctx.index
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    rows: list[_CollapseRow] = []
+    for base in index.classes_by_fqn.values():
+        if base.is_dynamic_factory or '.' in base.local_qualname or base.fqn in excluded_base_fqns: continue
+        bmro = index.c3_mro(base.fqn)
+        if any(af.rsplit('.', 1)[-1] in _FACTORY_EXCLUDED_BASE_NAMES for af in bmro) or any(_base_tail(rb) in _FACTORY_EXCLUDED_BASE_NAMES for rb in base.raw_bases): continue
+        if base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers: continue
+        if any((a := index.classes_by_fqn.get(af)) is not None and not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members) for af in bmro): continue
+        uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
+        if blocked: continue
+        dsubs = sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: r.fqn)
+        if not dsubs: continue
+        base_abs = str(index.module_source_path(base.owner_module))
+        base_rel = index.relpath(base_abs)
+        if subtrees and not matches_subtrees(base_rel, subtrees): continue
+        base_has_fields = any((a := index.classes_by_fqn.get(af)) is not None and bool(a.dataclass_fields) for af in bmro)
+        bmro_set = frozenset(bmro)
+        cands: list[QueryClassRecord] = []
+        for s in dsubs:
+            if s.is_dynamic_factory or s.is_abstract or index.direct_subclasses.get(s.fqn) or s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names: continue
+            if len(s.raw_bases) > 1:
+                bad_extra = False
+                for eb in s.resolved_bases:
+                    if eb == base.fqn: continue
+                    for anc_eb in index.c3_mro(eb):
+                        if anc_eb in bmro_set or anc_eb.rsplit('.', 1)[-1] in ('object', 'ABC', 'Generic'): continue
+                        ebr = index.classes_by_fqn.get(anc_eb)
+                        if ebr is None or any(m[5] and not (m[0].startswith('__') and m[0].endswith('__')) for m in ebr.members):
+                            bad_extra = True
+                            break
+                        if any(role == 'type_test' for _, _, _, role, _ in index.references_to(ebr.fqn, short_name='')):
+                            bad_extra = True
+                            break
+                    if bad_extra: break
+                if bad_extra: continue
+            sp_abs = str(index.module_source_path(s.owner_module))
+            if f'{sp_abs}:{s.local_qualname}' in excluded_leaf_specs: continue
+            # Fast O(1) skip if leaf is runtime type-tested (isinstance/issubclass/match)
+            if any(role == 'type_test' for _, _, _, role, _ in index.references_to(s.fqn, short_name='')): continue
+            non_dunder_meths = [m[0] for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
+            if len(non_dunder_meths) > 2: continue
+            has_any_fields = bool(s.dataclass_fields) or any((ebr := index.classes_by_fqn.get(eb)) is not None and bool(ebr.dataclass_fields) for eb in s.resolved_bases if eb != base.fqn)
+            if has_any_fields and not non_dunder_meths and (base_has_fields or len(dsubs) < 2): continue
+            ssrc, snodes = _load_class_nodes_by_line(sp_abs, ast_cache)
+            if (sn := snodes.get(s.start_line)) is None: continue
+            if is_dataclass_factory_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df, allow_extra_fields=True, allow_extra_bases=True):
+                cands.append(s)
+        if not cands: continue
+        # If any field-adding leaf has 0 methods, keep only if full uniform-schema collapse; otherwise drop 0-method field-adding leaves
+        has_0m_field_leaf = any(bool(s.dataclass_fields) and not any(m[5] and not (m[0].startswith('__') and m[0].endswith('__')) for m in s.members) for s in cands)
+        if has_0m_field_leaf:
+            first_fnames = tuple(fn for fn, _, _ in cands[0].dataclass_fields)
+            uniform_ok = (len(cands) == len(dsubs) and len(cands) >= 2 and not base_has_fields and bool(first_fnames) and all(tuple(fn for fn, _, _ in s.dataclass_fields) == first_fnames for s in cands[1:]))
+            if not uniform_ok:
+                cands = [s for s in cands if not s.dataclass_fields or any(m[5] and not (m[0].startswith('__') and m[0].endswith('__')) for m in s.members)]
+                if not cands: continue
+        del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in cands)
+        base_m_names = {m[0] for m in base.members} | {fn for fn, _, _ in base.dataclass_fields}
+        cand_attrs = {m[0] for s in cands for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name') and m[0] not in {fn for fn, _, _ in s.dataclass_fields}}
+        cand_meths = {m[0] for s in cands for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))}
+        uses_state = any(bool(s.dataclass_fields) for s in cands) and not (len(cands) == len(dsubs) and len(cands) >= 2 and not base_has_fields and all(tuple(fn for fn, _, _ in s.dataclass_fields) == tuple(fn for fn, _, _ in cands[0].dataclass_fields) for s in cands))
+        base_oh = (1 if not base.is_dataclass_class else 1) + (1 if uses_state else 0) + len(cand_attrs - base_m_names) + sum(1 if mn in base_m_names else 2 for mn in cand_meths)
+        leaf_oh = sum(1 + sum(1 for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))) for s in cands)
+        est_net_loc = base_oh + leaf_oh - del_lines
+        if est_net_loc > 0 or (len(cands) == 1 and est_net_loc >= 0): continue
+        if est_net_loc >= 0: est_net_loc = -1
+        tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
+        rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in cands[:4])
+        is_full = len(cands) == len(dsubs)
+        step = ('collapse-dataclass-leaves-to-factory', base_abs, base.local_qualname) if is_full else ('collapse-dataclass-leaves-to-factory', base_abs, base.local_qualname, '--targets', *tspecs)
+        cmd = f"nra codemod collapse-dataclass-leaves-to-factory --root {index.root} {base_rel} {base.local_qualname}{('' if is_full else ' --targets ' + ' '.join(rel_t))}"
         rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', est_net_loc, -len(cands), base_abs, cmd, step, base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(cands), 'total_subclass_count': len(dsubs), 'is_full': is_full}))
     rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
     return rows
@@ -1970,6 +2054,13 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             if base_spec in dropped or any(ts in dropped for ts in t_specs): continue  # type: ignore[union-attr]
             _add(1, fi.step, 'collapse-family-to-instances', fi.estimated_net_loc, fi.net_classes, 14)
             if fi.extra.get('is_full', True): dropped.add(base_spec)
+            dropped.update(t_specs)  # type: ignore[arg-type]
+        for dfc in (_find_dataclass_factory_collapses(ctx, norm_sub, excluded_base_fqns=hollow_base_fqns, excluded_leaf_specs=frozenset(dropped)) if 'collapse-dataclass-leaves-to-factory' in allowed else ()):
+            base_spec = f'{dfc.file_path}:{dfc.local_qualname}'
+            t_specs = dfc.extra['target_specs']
+            if base_spec in dropped or any(ts in dropped for ts in t_specs): continue  # type: ignore[union-attr]
+            _add(1, dfc.step, 'collapse-dataclass-leaves-to-factory', dfc.estimated_net_loc, dfc.net_classes, 14)
+            if dfc.extra.get('is_full', True): dropped.add(base_spec)
             dropped.update(t_specs)  # type: ignore[arg-type]
         for sl in stateful_enums:
             base_spec = f'{sl.file_path}:{sl.local_qualname}'

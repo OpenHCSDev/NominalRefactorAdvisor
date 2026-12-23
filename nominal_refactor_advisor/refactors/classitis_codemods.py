@@ -25,7 +25,7 @@ from nominal_refactor_advisor.refactors.record_contracts import RecordContractIn
 from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, is_load_context, name_id
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 6
-_MAX_BODY_METHOD_STMTS = 25
+_MAX_BODY_METHOD_STMTS = 45
 _MAX_BODY_METHODS_PER_LEAF = 2
 _MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS = 2
 _DECLARED_FAMILY_STRIPPED_KEYWORDS: frozenset[str] = frozenset({'affix', 'declared_name', 'discovery_package'})
