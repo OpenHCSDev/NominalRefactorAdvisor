@@ -6,6 +6,7 @@ import unicodedata
 import difflib
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from collections import defaultdict
 from collections.abc import Iterator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -37,6 +38,7 @@ from nominal_refactor_advisor.heavy_run_client import heavy_run, HeavyRun
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.refactors.hidden_imports import NormalizeRelativeImportsOperation, PromoteLocalImportsOperation
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
+from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit
 from nominal_refactor_advisor.codemod_scope_validation import CodemodLexicalScopeError
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -395,7 +397,10 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
         wave_skips_before = len(skipped_steps)
         wave_proved_before = len(proved_operations)
         wave_entries: list[tuple[_WaveStepSpec, CodemodPlanDocumentPreflight]] = []
-        wave_touched: set[str] = set()
+        wave_structural: set[str] = set()
+        wave_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
+        wave_touched_classes: set[str] = set()
+        wave_mro: set[str] = set()
         deferred: list[_WaveStepSpec] = []
         handled_multi_doc = False
         for idx, item in enumerate(pending, start=1):
@@ -429,7 +434,7 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
                 handled_multi_doc = True
                 continue
             doc = docs[0]
-            if wave_entries and (declared_paths := doc.declared_target_file_paths(active_snapshot)) and (not declared_paths.isdisjoint(wave_touched)):
+            if wave_structural and (declared_paths := doc.declared_target_file_paths(active_snapshot)) and (not declared_paths.isdisjoint(wave_structural)):
                 deferred.append(item)
                 continue
             derivation_checkpoint = active_snapshot.operation_derivation_checkpoint()
@@ -437,7 +442,6 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
                 preflight = doc.preflight(active_snapshot)
                 preflight.report.require_clean()
                 preflight.validate_rewrites()
-                touched = preflight.touched_file_paths
             except KeyboardInterrupt:
                 active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
                 budget.mark_interrupted(int(signal.SIGINT))
@@ -451,9 +455,13 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
             except Exception as exc:
                 _record_internal_error(item, exc)
                 continue
-            if not wave_entries or touched.isdisjoint(wave_touched):
+            if not wave_entries or preflight.can_compose_with(wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro):
                 wave_entries.append((item, preflight))
-                wave_touched.update(touched)
+                wave_structural.update(preflight.structural_file_paths)
+                for pe in preflight.required_edit_batch.physical_edits:
+                    wave_edits_by_file[pe.file_path].append(pe)
+                wave_touched_classes.update(preflight.touched_class_symbols)
+                wave_mro.update(preflight.affected_mro_symbols)
             else:
                 deferred.append(item)
         if not wave_entries:
@@ -471,7 +479,10 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
             if active_snapshot is group_base: live_entries = list(entries)
             else:
                 live_entries = []
-                rebuilt_touched: set[str] = set()
+                rebuilt_structural: set[str] = set()
+                rebuilt_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
+                rebuilt_touched_classes: set[str] = set()
+                rebuilt_mro: set[str] = set()
                 def _rebuild_entry(entry_item: _WaveStepSpec) -> CodemodPlanDocumentPreflight | None:
                     if not (rebuilt_docs := entry_item[2](active_snapshot)): return None
                     if len(rebuilt_docs) > 1:
@@ -484,12 +495,15 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
                 for entry_item, _old_preflight in entries:
                     rebuilt_ok, rebuilt_pf = _call_step_guarded(entry_item, lambda: _rebuild_entry(entry_item))
                     if not rebuilt_ok or rebuilt_pf is None: continue
-                    rebuilt_files = rebuilt_pf.touched_file_paths
-                    if live_entries and (not rebuilt_files.isdisjoint(rebuilt_touched)):
+                    if live_entries and not rebuilt_pf.can_compose_with(rebuilt_structural, rebuilt_edits_by_file, rebuilt_touched_classes, rebuilt_mro):
                         deferred.append(entry_item)
                         continue
                     live_entries.append((entry_item, rebuilt_pf))
-                    rebuilt_touched.update(rebuilt_files)
+                    rebuilt_structural.update(rebuilt_pf.structural_file_paths)
+                    for pe in rebuilt_pf.required_edit_batch.physical_edits:
+                        rebuilt_edits_by_file[pe.file_path].append(pe)
+                    rebuilt_touched_classes.update(rebuilt_pf.touched_class_symbols)
+                    rebuilt_mro.update(rebuilt_pf.affected_mro_symbols)
                 if not live_entries: return
                 group_base = active_snapshot
             wave_num += 1

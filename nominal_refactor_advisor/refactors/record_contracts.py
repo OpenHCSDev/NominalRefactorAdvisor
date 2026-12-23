@@ -18,6 +18,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 from dataclasses import KW_ONLY
 _SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, repr, type)))
+_STRICT_SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, type)))
 _WIRE_CODEC_NAMES = frozenset({'FieldCodec', 'TypedTable', 'LockedStore'})
 _SCHEMA_ATTRIBUTES = frozenset({'__dict__', '__class__', '__dataclass_fields__', '__dataclass_params__', '__match_args__', '__slots__'})
 _DATACLASS_DEFAULTS = {name: parameter.default for name, parameter in signature(dataclass).parameters.items()}
@@ -145,6 +146,12 @@ class RecordContractIndex:
     def require_base_constructor_preserved(self, symbol: str) -> None:
         for site in self.constructors_by_class.get(symbol, ()):
             raise NeedsInput(f'`{site.file_path}:{site.line}` calls the existing base constructor; a required tag changes that public signature. Keep the base or supply the complete constructor mapping proof.', NeededInput.PROOF)
-    def require_consumers_preserved(self, changed_symbols: frozenset[str]) -> None:
+    def require_consumers_preserved(self, changed_symbols: frozenset[str], *, ignore_formatting: bool = False) -> None:
         for symbol in sorted(changed_symbols):
-            for observation in self.by_class.get(symbol, ()): observation.require_boundary_preserved(self.typing)
+            for observation in self.by_class.get(symbol, ()):
+                if ignore_formatting:
+                    if isinstance(observation, RecordContractObservation) and observation._state == ('a formatted string',):
+                        continue
+                    if isinstance(observation, RecordCallObservation) and observation.callee.qualified_native(self.typing) == native_identity(repr):
+                        continue
+                observation.require_boundary_preserved(self.typing)

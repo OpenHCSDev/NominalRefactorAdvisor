@@ -373,7 +373,15 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
         unique_insertions.sort(key=lambda insertion: (insertion.layer.sort_bucket(indentation=_insertion_indentation(insertion.inserted_lines), attaches_to_following=any((header_line >= insertion.insertion_line for header_line in insertion.enclosing_header_lines))), insertion.declared_member_names if insertion.layer.commutes_within_layer else (), insertion.inserted_lines if insertion.layer.commutes_within_layer else ()))
         coalesced_lines = unique_insertions[0].inserted_lines
         for insertion in unique_insertions[1:]: coalesced_lines = insertion.leading_boundary.coalesce_lines(coalesced_lines, insertion.inserted_lines)
-        return replace(unique_insertions[0], inserted_lines=coalesced_lines, declared_member_names=tuple(sorted(seen_member_names)), enclosing_header_lines=tuple(sorted(seen_enclosing_headers)))
+        deduped_lines: list[str] = []
+        seen_imports: set[str] = set()
+        for line in coalesced_lines:
+            stripped = line.strip()
+            if stripped.startswith(('from ', 'import ')) and not line.startswith((' ', '\t')):
+                if stripped in seen_imports: continue
+                seen_imports.add(stripped)
+            deduped_lines.append(line)
+        return replace(unique_insertions[0], inserted_lines=tuple(deduped_lines), declared_member_names=tuple(sorted(seen_member_names)), enclosing_header_lines=tuple(sorted(seen_enclosing_headers)))
     def inserts_at_same_line(self, left): return left.insertion_line == self.insertion_line
 @dataclass(frozen=True, kw_only=True)
 class OperationFileChangeMixin:
