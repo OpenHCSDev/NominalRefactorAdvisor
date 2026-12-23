@@ -44,24 +44,22 @@ _NON_FIELD_ANNOTATION_NAMES = ('ClassVar', 'InitVar')
 _PROVABLY_NON_NONE_LITERAL_NODES = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr)
 _UNSET = object()
 
+@dataclass(frozen=True, kw_only=True)
 class _FieldDefault(ABC):
-    @abstractmethod
-    def bind_missing(self, field_name: str, file_path: str, line: int) -> ast.expr | None: raise NotImplementedError
+    def bind_missing(self, field_name: str, file_path: str, line: int) -> ast.expr | None:
+        if self._fn_bind_missing is not None: return self._fn_bind_missing(self, field_name, file_path, line)
+        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_bind_missing: object = None
+    _fn_render_param: object = None
     def require_factory_compatible(self, record_qualname: str, field_name: str, factory_name: str, record_file_path: str, record_bound_names: frozenset[str]) -> None: pass
-    def render_param(self, name: str, ann_src: str) -> str: return f'{name}: {ann_src}'
+    def render_param(self, name: str, ann_src: str) -> str: return self._fn_render_param(self, name, ann_src) if self._fn_render_param is not None else f'{name}: {ann_src}'
     def render_factory_prelude(self, name: str) -> tuple[str, ...]: return ()
     def needs_missing_imports(self) -> bool: return False
 
-@dataclass(frozen=True)
-class _RequiredFieldDefault(_FieldDefault):
-    def bind_missing(self, field_name: str, file_path: str, line: int) -> ast.expr | None: raise NeedsInput(f'constructor call at {file_path}:{line} omits required field `{field_name}`', NeededInput.PROOF)
-
-@dataclass(frozen=True)
-class _ExprFieldDefault(_FieldDefault):
-    expr: ast.expr
-    def bind_missing(self, field_name: str, file_path: str, line: int) -> ast.expr | None: return self.expr
-    def render_param(self, name: str, ann_src: str) -> str: return f'{name}: {ann_src} = {ast.unparse(self.expr)}'
-
+def __requiredfielddefault_bind_missing(self, field_name: str, file_path: str, line: int) -> ast.expr | None: raise NeedsInput(f'constructor call at {file_path}:{line} omits required field `{field_name}`', NeededInput.PROOF)
+def _RequiredFieldDefault() -> _FieldDefault: return _FieldDefault(_fn_bind_missing=__requiredfielddefault_bind_missing)
+def _ExprFieldDefault(expr: ast.expr) -> _FieldDefault: return _FieldDefault(_state=(expr,), _fn_bind_missing=lambda self, field_name, file_path, line: self._state[0], _fn_render_param=lambda self, name, ann_src: f'{name}: {ann_src} = {ast.unparse(self._state[0])}')
 @dataclass(frozen=True)
 class _FactoryFieldDefault(_FieldDefault):
     factory: ast.expr

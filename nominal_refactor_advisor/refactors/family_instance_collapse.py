@@ -655,6 +655,12 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     elif sa not in anc_concrete_methods:
                         raise NeedsInput(f'Leaf `{sp.cls_obj.qualname}.{bd_s.name}` calls `super().{sa}` which is not resolved on `{base.qualname}` MRO.', NeededInput.PROOF)
 
+        for aname in attr_order:
+            if aname in base_fn_by_name or aname in seen_concrete_mro or aname in unimpl_abstract:
+                raise NeedsInput(f'`{base.qualname}.{aname}` is already declared as a method/property; cannot inject a colliding dataclass field.', NeededInput.PROOF)
+        for mname in (*triv_only_order, *body_order):
+            if f'_fn_{mname}' in existing_param_names:
+                raise NeedsInput(f'`{base.qualname}` already declares `_fn_{mname}` from an earlier collapse; skip re-dispatching `{mname}`.', NeededInput.PROOF)
         for mname in triv_only_order:
             defining = [sp.trivial_methods[mname] for sp in specs if mname in sp.trivial_methods]
             first_d = defining[0]
@@ -667,8 +673,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             blam = base_lambda_by_name.get(mname)
             if (bfn is not None and any(_decorator_leaf_name(d) == 'staticmethod' for d in bfn.decorator_list)) or (blam is not None and blam[2] == 'staticmethod'):
                 raise NeedsInput(f'`{base.qualname}.{mname}` is a `@staticmethod`; cannot convert to instance `_fn_{mname}` dispatch.', NeededInput.PROOF)
+            base_is_concrete_t = (bfn is not None and not _fn_is_abstract(bfn)) or blam is not None
             if not all_def_t:
-                base_is_concrete_t = (bfn is not None and not _fn_is_abstract(bfn)) or blam is not None
                 if not base_is_concrete_t and mname not in anc_concrete_methods and mname in unimpl_abstract:
                     raise NeedsInput(f'Abstract method `{mname}` is missing on some leaves of `{base.qualname}` and has no concrete base default.', NeededInput.PROOF)
             if (bfn is not None and any(_decorator_leaf_name(d) == 'classmethod' for d in bfn.decorator_list)) or (blam is not None and blam[2] == 'classmethod'):
@@ -676,7 +682,8 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             any_recv = any(d.uses_recv for d in defining) or triv_variadic
             rep = merge_base_method_signature(bfn, first_d, base_parsed.source, force_uses_recv=any_recv) if (bfn is not None and not triv_variadic) else replace(first_d, uses_recv=any_recv)
             refs_sibling_leaf = any(isinstance(sub, ast.Name) and sub.id in surviving_names for d in defining for sub in ast.walk(d.return_expr_node))
-            triv_meta[mname] = (rep, all_def_t, (False if (triv_variadic or refs_sibling_leaf) else all(d.is_constant_value for d in defining)), triv_variadic)
+            all_const_t = False if (triv_variadic or refs_sibling_leaf) else all(d.is_constant_value and not (isinstance(d.return_expr_node, ast.Constant) and d.return_expr_node.value is None) for d in defining)
+            triv_meta[mname] = (rep, all_def_t and not base_is_concrete_t and mname not in anc_concrete_methods, all_const_t, triv_variadic)
 
         body_meta: dict[str, tuple[_BodyMethodDecl, bool, ast.FunctionDef | None, bool]] = {}
         for mname in body_order:
@@ -702,7 +709,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 raise NeedsInput(f'Abstract method `{mname}` is missing on some leaves of `{base.qualname}` and has no concrete base default.', NeededInput.PROOF)
             if (bfn_b is not None and any(_decorator_leaf_name(d) == 'classmethod' for d in bfn_b.decorator_list)) or (blam_b is not None and blam_b[2] == 'classmethod'):
                 cm_triv_names.append(mname)
-            body_meta[mname] = (first_bd, all_def_b, bfn_b if (bfn_b is not None and not _fn_is_abstract(bfn_b)) else None, body_variadic)
+            body_meta[mname] = (first_bd, all_def_b and not base_is_concrete_b and mname not in anc_concrete_methods, bfn_b if (bfn_b is not None and not _fn_is_abstract(bfn_b)) else None, body_variadic)
 
         remaining_abstract = unimpl_abstract - frozenset((*triv_only_order, *body_order))
         if remaining_abstract:

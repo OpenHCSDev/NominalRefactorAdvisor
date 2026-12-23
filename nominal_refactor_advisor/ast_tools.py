@@ -1,5 +1,6 @@
 from __future__ import annotations
 import ast
+import importlib
 import weakref
 import atexit
 import __future__
@@ -939,6 +940,7 @@ class CollectedFamilySpec(CollectedFamily[ShapeItemT]):
         object.__setattr__(self, '__qualname__', self.name)
         object.__setattr__(self, '__name__', self.name)
         CollectedFamily.__registry__[f'{self.module_name}:{self.name}'] = cast(type[CollectedFamily], self)
+    def __reduce__(self) -> tuple[object, ...]: return (_unpickle_collected_family_spec, (self.module_name, self.name))
     def _implementation_owners(self) -> tuple[object, ...]:
         return tuple(fn for fn in (self.collect_fn, self.sites_fn, self.facts_fn, self.source_collector, self.source_demand_collector, self.ast_demand_collector, self.report_presence_predicate, self.report_demand_context_predicate, self.has_focused_targets_fn) if fn is not None)
     def prewarm_full_context_in_focused_scope(self, full_context_user_count: int) -> bool: return self.focused_report_always_full_context or full_context_user_count >= 2
@@ -971,6 +973,12 @@ class CollectedFamilySpec(CollectedFamily[ShapeItemT]):
         assert self.sites_fn is not None
         if self.facts_fn is not None: return [self.item_type(module_name=parsed_module.module_name, sites=tuple(self.sites_fn(parsed_module)), facts=self.facts_fn(parsed_module))]  # type: ignore[call-arg]
         return [self.item_type(module_name=parsed_module.module_name, sites=tuple(self.sites_fn(parsed_module)))]  # type: ignore[call-arg]
+
+def _unpickle_collected_family_spec(module_name: str, name: str) -> object:
+    key = f'{module_name}:{name}'
+    if (existing := CollectedFamily.__registry__.get(key)) is not None: return existing
+    return getattr(importlib.import_module(module_name), name)
+
 
 def collected_family(name: str, collect_fn: Callable[[ParsedModule], list[ShapeItemT]], *, item_type: type[ShapeItemT], module_name: str | None=None, cache_payload_max_bytes: int | None=None, source_collector: Callable[[SourceModule, NativePythonSyntaxIndex], list[object] | None] | None=None, source_demand_collector: Callable[[SourceModule, NativePythonSyntaxIndex, object], list[object] | None] | None=None, ast_demand_collector: Callable[[ParsedModule, object], list[object]] | None=None, report_presence_predicate: Callable[[tuple[object, ...], object], bool] | None=None, report_demand_context_predicate: Callable[[object], bool] | None=None, focused_report_local_only: bool=False, isolate_build_shard: bool=False, focused_report_always_full_context: bool=False, has_focused_targets_fn: Callable[[Sequence[object]], bool] | None=None) -> CollectedFamilySpec[ShapeItemT]:
     return CollectedFamilySpec(name=name, module_name=module_name or collect_fn.__module__, item_type=item_type, collect_fn=collect_fn, cache_payload_max_bytes=cache_payload_max_bytes, source_collector=source_collector, source_demand_collector=source_demand_collector, ast_demand_collector=ast_demand_collector, report_presence_predicate=report_presence_predicate, report_demand_context_predicate=report_demand_context_predicate, focused_report_local_only=focused_report_local_only, isolate_build_shard=isolate_build_shard, focused_report_always_full_context=focused_report_always_full_context, has_focused_targets_fn=has_focused_targets_fn, firstlineno=getattr(getattr(collect_fn, '__code__', None), 'co_firstlineno', 0))

@@ -412,8 +412,6 @@ def _native_environment_module_projection(source_module: SourceModule, syntax_in
             scopes.append(_FunctionScope(parsed_module, syntax_index.function_for(fn_node), synthetic_cls, cls_method_count))
         return [_EnvironmentBooleanModuleProjection.from_scopes(tuple(scopes), aliases)]
     except (SyntaxError, UnicodeDecodeError, ValueError, TypeError): return None
-def __environment_boolean_module_projection_family_report_presence_predicate(items, config):
-    return any((item.parser_sites or item.authorities or item.wrapper_facts for item in items if isinstance(item, _EnvironmentBooleanModuleProjection)))
 def __environment_boolean_module_projection_family_collect(parsed_module):
     return [_EnvironmentBooleanModuleProjection.from_scopes(_function_scopes(parsed_module), _import_aliases_from_module(parsed_module.module))]
 _EnvironmentBooleanModuleProjectionFamily = collected_family('_EnvironmentBooleanModuleProjectionFamily', __environment_boolean_module_projection_family_collect, item_type=_EnvironmentBooleanModuleProjection, source_collector=_native_environment_module_projection)

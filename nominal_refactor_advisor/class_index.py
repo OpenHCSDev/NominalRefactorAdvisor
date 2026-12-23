@@ -43,7 +43,7 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_with
 from nominal_refactor_advisor.public_exports import CompactModulePublicExportContract, CompactPublicNameExposure, module_public_export_contract
 from nominal_refactor_advisor.registration_facets import CompactManualSelectorAxis, CompactManualSubclassRosterRoot, FamilyWalkRoot, NoWalkRoot, _autoregister_registry_key_attr_name, _compact_manual_selector_axes, _compact_manual_subclass_roster_roots, _compact_predicate_selected_methods, _direct_class_assignments, _is_registration_authority, _string_constant, registry_config_walk_root
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.source_entry import ImportedSourceModuleEntryPremise
+from nominal_refactor_advisor.source_entry import SourceModuleEntryPremise
 from nominal_refactor_advisor.value_expression import LexicalValueReference, MappingKeyResolverABC
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection, ConstantProperty
@@ -60,6 +60,7 @@ from nominal_refactor_advisor.source_execution import SourceModuleExecution
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.source_geometry import ClassHeaderSourceSpan as ClassHeaderSourceSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from nominal_refactor_advisor.read_sources import ReadSource
 
 class CompactProductAuthorityViolation(AttributedStrEnum):
     explanation: str
@@ -396,11 +397,17 @@ class DefinedMemberAnswers(ClassMemberAnswersABC[MemberAnswerT]):
     def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactUnannotatedCallable) -> MemberAnswerT: return self.defined(owner, declaration)
 
 DefinedT = TypeVar('DefinedT')
+@dataclass(frozen=True, kw_only=True)
 class DefinedOrAbsent(DefinedMemberAnswers[tuple[DefinedT, ...]]):
     def assigned(self, owner, declaration): return ()
+    _fn_defined: object = None
     def missing(self): return ()
     def ambiguous(self): return ()
     def open(self): return ()
+    def defined(self, owner, declaration):
+        if self._fn_defined is not None: return self._fn_defined(owner, declaration)
+        raise NotImplementedError
+    def __call__(self): return self
 class ProvedUnbound(DefinedMemberAnswers[bool]):
     def defined(self, owner, declaration): return False
     def assigned(self, owner, declaration): return False
@@ -408,9 +415,13 @@ class ProvedUnbound(DefinedMemberAnswers[bool]):
     def ambiguous(self): return False
     def open(self): return False
 
+@dataclass(frozen=True, kw_only=True)
 class ClassMemberLookup(ABC):
-    @abstractmethod
-    def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT: raise NotImplementedError
+    def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
+        if self._fn_answer is not None: return self._fn_answer(answers)
+        raise NotImplementedError
+    _fn_answer: object = None
+    def __call__(self): return self
 
 @dataclass(frozen=True)
 class AssignedClassMember(ClassMemberLookup):
@@ -422,12 +433,9 @@ class CallableClassMember(ClassMemberLookup):
     owner: CompactIndexedClass
     declaration: CompactCallableMemberDeclaration
     def answer(self, answers): return self.declaration.answer(self.owner, answers)
-class MissingClassMember(ClassMemberLookup):
-    def answer(self, answers): return answers.missing()
-class AmbiguousClassMember(ClassMemberLookup):
-    def answer(self, answers): return answers.ambiguous()
-class OpenClassMember(ClassMemberLookup):
-    def answer(self, answers): return answers.open()
+MissingClassMember = ClassMemberLookup(_fn_answer=lambda answers: answers.missing())
+AmbiguousClassMember = ClassMemberLookup(_fn_answer=lambda answers: answers.ambiguous())
+OpenClassMember = ClassMemberLookup(_fn_answer=lambda answers: answers.open())
 
 class CompactDataclassFieldRole(AttributedStrEnum):
     contributes_stored_init_field: bool
@@ -688,11 +696,15 @@ class CompactIndexedClass(ClassDeclaration):
     @property
     def base_resolution_is_complete(self): return self.base_references_are_complete and len(self.resolved_base_symbols) == declared_nominal_base_count(self)
 
+@dataclass(frozen=True, kw_only=True)
 class StarNameSettlement(ABC):
     @staticmethod
     def unshadowed(binding): return NameUnbound() if binding is None else NameUntouched(binding)
+    _variant: str = ''
+    _state: tuple[object, ...] = ()
+    _fn_sort_into: object = None
     def or_settled_by(self, origin, authority, name): return self
-    def sort_into(self, key, settled, unsettled): return (unsettled.append(key), None)[1]
+    def sort_into(self, key, settled, unsettled): return self._fn_sort_into(self, key, settled, unsettled) if self._fn_sort_into is not None else (unsettled.append(key), None)[1]
 class UntouchedSettlement(StarNameSettlement):
     def or_settled_by(self, origin, authority, name): return origin.settlement_in(authority, name, self)
 @dataclass(frozen=True)
@@ -700,11 +712,8 @@ class NameUntouched(UntouchedSettlement):
     own_binding: str
     def sort_into(self, key, settled, unsettled): return (settled.append((key, self.own_binding)), None)[1]
 class NameUnbound(UntouchedSettlement): pass
-class NameUncertain(StarNameSettlement): pass
-@dataclass(frozen=True)
-class NameSettled(StarNameSettlement):
-    binding: str
-    def sort_into(self, key, settled, unsettled): return (settled.append((key, self.binding)), None)[1]
+def NameUncertain() -> StarNameSettlement: return StarNameSettlement(_variant='NameUncertain')
+def NameSettled(binding: str) -> StarNameSettlement: return StarNameSettlement(_state=(binding,), _variant='NameSettled', _fn_sort_into=lambda self, key, settled, unsettled: (settled.append((key, self._state[0])), None)[1])
 
 @dataclass(frozen=True)
 class StarSettlements(Generic[KeyT]):
@@ -1538,7 +1547,7 @@ def nominal_reference_root(reference: ast.AST) -> ast.Name | None:
 def nominal_reference_root_name(reference: ast.AST) -> str | None: return None if (root := nominal_reference_root(reference)) is None else root.id
 
 class ModuleNominalBindingView(ABC):
-    source_entry = staticmethod(ImportedSourceModuleEntryPremise.from_source)
+    source_entry = staticmethod(SourceModuleEntryPremise.from_source)
     @cached_property
     def _source_projections(self) -> dict[int, SourceProductFlowProjection]: return {}
     def source_projection(self, module: ParsedModule) -> SourceProductFlowProjection:
@@ -1582,10 +1591,7 @@ class ClassBodyDeclarationKind(AttributedStrEnum):
     NOOP_METHOD = ('noop_method', OverlapReceiptKind.SHARED_NOOP_METHOD, False, True, False)
     METHOD = ('method', OverlapReceiptKind.SHARED_METHOD, False, True, True)
 
-class AnnotatedDeclarationKind(StatementValueQuestion[ClassBodyDeclarationKind]):
-    def supplied(self, value): return ClassBodyDeclarationKind.DEFAULTED_FIELD
-    def bare(self, value): return ClassBodyDeclarationKind.FIELD
-
+AnnotatedDeclarationKind = StatementValueQuestion(_fn_supplied=lambda self, value: ClassBodyDeclarationKind.DEFAULTED_FIELD, _fn_bare=lambda self, value: ClassBodyDeclarationKind.FIELD)
 def _substitute_receiver_alias(node: ast.AST, alias_name: str, receiver_name: str) -> ast.AST:
     def _rep(n: ast.AST) -> ast.AST | None:
         if not isinstance(n, ast.Name) or n.id != alias_name: return None
@@ -1621,9 +1627,7 @@ class CompactCalledFieldFact(CompactFieldFact):
     bare: ClassBodyDeclarationDigest
     def field_identity(self, identity, bare_identity, field_declarations): return None if field_declarations.declares_bare_field(self.call) is not True else bare_identity(self.bare)
     def resolved_body_declaration(self, identity, module_name, declaration, owner): return owner._field_identity(module_name, declaration, identity)
-class AnnotatedFieldFact(StatementValueQuestion[CompactFieldFact]):
-    def supplied(self, value): return NoFieldFact()
-    def bare(self, value): return CompactBareFieldFact()
+AnnotatedFieldFact = StatementValueQuestion(_fn_supplied=lambda self, value: NoFieldFact(), _fn_bare=lambda self, value: CompactBareFieldFact())
 
 class ClassBodyDeclarationDigest(NamedTuple):
     kind: ClassBodyDeclarationKind
@@ -2517,7 +2521,7 @@ def _compact_class_references(
         )
     )
 
-def _compact_script_scope(source: EmbeddedSource) -> CompactScriptScope: return CompactScriptScope(source.parsed_module.module_name, tuple(module_import_aliases(source.parsed_module).items()), tuple((reference._replace(line=source.holder_line(reference.line)) for reference in _compact_class_references(source.parsed_module))))
+def _compact_script_scope(source: ReadSource) -> CompactScriptScope: return CompactScriptScope(source.parsed_module.module_name, tuple(module_import_aliases(source.parsed_module).items()), tuple((reference._replace(line=source.holder_line(reference.line)) for reference in _compact_class_references(source.parsed_module))))
 
 def _is_none_constant_node(node: ast.AST) -> bool:
     match node:

@@ -110,7 +110,9 @@ class SourceListing(ABC):
     _state: tuple[object, ...] = ()
     _fn_paths: object = None
     def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]: return self._fn_paths(self, discovery)
-WalkedSourceListing = partial(SourceListing, _fn_paths=lambda self, discovery: discovery.walked_paths())
+def _walkedsourcelisting_paths(self: SourceListing, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
+    return discovery.walked_paths()
+WalkedSourceListing = partial(SourceListing, _fn_paths=_walkedsourcelisting_paths)
 
 def _gitsourcelisting_paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
     policy = discovery.source_policy

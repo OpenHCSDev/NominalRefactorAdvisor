@@ -34,23 +34,7 @@ class ConstructionProtocol(TextReportRow):
     @property
     def remedy(self): return f'move the `{self.method}` call into `{self.short}.__init__` (take its argument as a constructor parameter) and delete it from every site'
     def lines(self): return [f'  {self.short} [{self.location}]: {len(self.following)} of {len(self.following) + len(self.skipping)} construction sites call `.{self.method}(...)` right after; {len(self.skipping)} never do', *(f'    calls    {site.text}' for site in self.following), *(f'    skips    {site.text}' for site in self.skipping), f'    Next: {self.remedy}']
-@dataclass(frozen=True)
-class SkippedSetupCall(DiffGateFinding):
-    protocol: ConstructionProtocol
-    site: ConstructionSite
-    pattern_id = PatternId.CONSTRUCTION_SITE_SKIPS_SETUP_CALL
-    detector_id = 'construction_site_skips_setup_call'
-    title = 'Construction site skips the setup call its siblings make'
-    why = 'Other construction sites of this class call one method on the new object before any other use; that call is a step of constructing it, and a site that skips it builds an object the others never see (Paper1 Thm 4.6; IMPL-12).'
-    capability_gap = 'move the call into the constructor so no site can skip it'
-    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.SHARED_ALGORITHM_AUTHORITY)
-    observation_tags = (ObservationTag.METHOD_ROLE,)
-    @property
-    def relation(self): return f'`{self.protocol.short}(...)` is followed by `.{self.protocol.method}(...)` at {len(self.protocol.following)} other site(s)'
-    @property
-    def summary(self): return f"`{self.site.bound} = {self.protocol.short}(...)` in `{self.site.scope}` never calls `.{self.protocol.method}(...)`, which {', '.join((site.text for site in self.protocol.following))} call right after construction; {self.protocol.remedy}."
-    @property
-    def evidence(self): return (SourceLocation(self.site.path, self.site.line, self.site.bound),)
+def SkippedSetupCall(protocol: ConstructionProtocol, site: ConstructionSite) -> DiffGateFinding: return DiffGateFinding(_state_diffgatefinding=(protocol, site), pattern_id=PatternId.CONSTRUCTION_SITE_SKIPS_SETUP_CALL, detector_id='construction_site_skips_setup_call', title='Construction site skips the setup call its siblings make', why='Other construction sites of this class call one method on the new object before any other use; that call is a step of constructing it, and a site that skips it builds an object the others never see (Paper1 Thm 4.6; IMPL-12).', capability_gap='move the call into the constructor so no site can skip it', capability_tags=(CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), observation_tags=(ObservationTag.METHOD_ROLE,), _fn_summary=lambda self: f"`{self._state_diffgatefinding[1].bound} = {self._state_diffgatefinding[0].short}(...)` in `{self._state_diffgatefinding[1].scope}` never calls `.{self._state_diffgatefinding[0].method}(...)`, which {', '.join((site.text for site in self._state_diffgatefinding[0].following))} call right after construction; {self._state_diffgatefinding[0].remedy}.", _fn_evidence=lambda self: (SourceLocation(self._state_diffgatefinding[1].path, self._state_diffgatefinding[1].line, self._state_diffgatefinding[1].bound),), _fn_relation=lambda self: f'`{self._state_diffgatefinding[0].short}(...)` is followed by `.{self._state_diffgatefinding[0].method}(...)` at {len(self._state_diffgatefinding[0].following)} other site(s)')
 
 def construction_protocols(index: RepositoryQueryIndex) -> list[ConstructionProtocol]:
     sites: dict[str, list[tuple[ConstructionSite, str, bool]]] = defaultdict(list)

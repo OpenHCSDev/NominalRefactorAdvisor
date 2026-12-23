@@ -50,6 +50,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.type_checker_session import TypeErrors
 from pathlib import Path
 from typing import ClassVar
+from nominal_refactor_advisor.import_cycle_cuts import ImportEdgeRecord
 
 FALLS_THROUGH = '<falls through>'
 'The branch of a literal a chain names no arm for and has no else: the code after it.'
@@ -545,7 +546,7 @@ class HiddenImportCycleCandidate:
     file_path: str
     readers: tuple[str, ...]
     reader_locations: tuple[SourceLocation, ...] = ()
-    cut_edges: tuple[CycleCutEdge, ...] = ()
+    cut_edges: tuple[ImportEdgeRecord, ...] = ()
 @ScanCache.cached
 def _focused_hidden_import_plan(modules: ParsedModuleSet) -> CompactHiddenImportPlan:
     with suspend_cyclic_gc():

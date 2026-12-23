@@ -30,6 +30,7 @@ from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from pathlib import Path
 from typing import ClassVar, cast
+from nominal_refactor_advisor.import_cycle_cuts import ImportEdgeRecord
 
 @dataclass(frozen=True)
 class _ArgvBuilderHit(QueryReportRow):
@@ -530,7 +531,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
                 break
         rel_file = index.relpath(mod.source_path)
         lines = [f'MODULE {mod.import_name} ({rel_file})', f"  direct upstream ({len(direct_up)}): {(', '.join(direct_up) if direct_up else '(none)')}", f"  direct downstream ({len(direct_down)}): {(', '.join(direct_down[:20]) if direct_down else '(none)')}" + (f' (+{len(direct_down) - 20} more)' if len(direct_down) > 20 else ''), f'  transitive upstream: {len(transitive_up)} modules', f"  direct external roots ({len(mod.external_roots)}): {(', '.join(mod.external_roots) if mod.external_roots else '(none)')}"]
-        cut_edges: tuple[CycleCutEdge, ...] = ()
+        cut_edges: tuple[ImportEdgeRecord, ...] = ()
         cycle_class_payload: dict[str, object] | None = None
         if cycle_scc:
             lines.append(f"  CYCLE SCC ({len(cycle_scc)} modules): {', '.join(cycle_scc)}")

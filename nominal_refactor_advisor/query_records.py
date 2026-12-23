@@ -267,6 +267,7 @@ class LabelledKind(ABC):
 class DeclKind(LabelledKind, metaclass=AutoRegisterMeta):
     """What a top-level declaration binds; symbol records carry the member's `label`."""
     register_instance = classmethod(lambda cls, m: (DeclKind.__registry__.__setitem__(m.label, m), m)[1])
+    register_instance = classmethod(lambda cls, m: (DeclKind.__registry__.__setitem__(m.label, m), m)[1])
 
 @dataclass(frozen=True, kw_only=True)
 class CallableDecl(DeclKind):
@@ -276,11 +277,12 @@ FunctionDecl = CallableDecl.register_instance(CallableDecl(label='function'))
 AsyncFunctionDecl = CallableDecl.register_instance(CallableDecl(label='async_function'))
 class ClassDecl(DeclKind):
     label = 'class'
-class ValueDecl(DeclKind): pass
-class AssignmentDecl(ValueDecl):
-    label = 'assignment'
-class TypeAliasDecl(ValueDecl):
-    label = 'type_alias'
+@dataclass(frozen=True, kw_only=True)
+class ValueDecl(DeclKind):
+    label: str
+    def __call__(self): return self
+AssignmentDecl = ValueDecl.register_instance(ValueDecl(label='assignment'))
+TypeAliasDecl = ValueDecl.register_instance(ValueDecl(label='type_alias'))
 @dataclass(frozen=True, slots=True)
 class QuerySymbolRecord(QueryDeclaration):
     decl_kind: str
@@ -291,15 +293,18 @@ class QuerySymbolRecord(QueryDeclaration):
     @classmethod
     def binding(cls, *, owner_module, name, line_span, free_names, decl_kind, call_sig): return cls(fqn=f'{owner_module}.{name}', owner_module=owner_module, local_qualname=name, line_span=line_span, doc_summary='', decorator_names=(), free_names=free_names, decl_kind=decl_kind, call_sig=call_sig, registered_owner='', source_start_line=line_span[0])
 
-class AccessMode(LabelledKind, metaclass=AutoRegisterMeta): """How one recorded field access touches its member; access records carry its `label`."""
+class AccessMode(LabelledKind, metaclass=AutoRegisterMeta):
+    """How one recorded field access touches its member; access records carry its `label`."""
+    register_instance = classmethod(lambda cls, m: (AccessMode.__registry__.__setitem__(m.label, m), m)[1])
 
 class DeclareAccess(AccessMode):
     label = 'declare'
-class UseAccess(AccessMode): pass
-class WriteAccess(UseAccess):
-    label = 'write'
-class ReadAccess(UseAccess):
-    label = 'read'
+@dataclass(frozen=True, kw_only=True)
+class UseAccess(AccessMode):
+    label: str
+    def __call__(self): return self
+WriteAccess = UseAccess.register_instance(UseAccess(label='write'))
+ReadAccess = UseAccess.register_instance(UseAccess(label='read'))
 
 @dataclass(frozen=True)
 class ForeignValueAdapter(ForeignTypeRegistration, ABC, metaclass=AutoRegisterMeta):

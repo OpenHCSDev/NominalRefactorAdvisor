@@ -45,16 +45,13 @@ class ScannedClasses:
             if member.name == field_name: return f'owner {where} declares `{field_name}: {member.annotation_expression}`'
         return f'owner {where} declares no `{field_name}` directly'
 
+@dataclass(frozen=True, kw_only=True)
 class EnclosingClassScope(ABC):
-    @abstractmethod
-    def owns(self, symbol: str) -> bool: raise NotImplementedError
-class NoEnclosingClassScope(EnclosingClassScope):
-    def owns(self, symbol): return False
-@dataclass(frozen=True)
-class ScannedEnclosingClassScope(EnclosingClassScope):
-    classes: ScannedClasses
-    enclosing_symbol: str
-    def owns(self, symbol): return self.classes.is_ancestor_or_self(self.enclosing_symbol, symbol)
+    def owns(self, symbol: str) -> bool: return self._fn_owns(self, symbol)
+    _state: tuple[object, ...] = ()
+    _fn_owns: object = None
+def NoEnclosingClassScope() -> EnclosingClassScope: return EnclosingClassScope(_fn_owns=lambda self, symbol: False)
+def ScannedEnclosingClassScope(classes: ScannedClasses, enclosing_symbol: str) -> EnclosingClassScope: return EnclosingClassScope(_state=(classes, enclosing_symbol), _fn_owns=lambda self, symbol: self._state[0].is_ancestor_or_self(self._state[1], symbol))
 _NO_ENCLOSING_CLASS_SCOPE = NoEnclosingClassScope()
 @dataclass(frozen=True)
 class ProbeOwnerContext:

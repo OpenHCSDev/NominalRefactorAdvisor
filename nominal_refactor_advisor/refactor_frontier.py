@@ -41,10 +41,6 @@ def codemod_detector_ids() -> frozenset[str]:
     covered_types = synthesizers | frozenset((target for synth in synthesizers if issubclass(synth, FindingRecipeSynthesizer) for target in synth.target_detector_types()))
     return frozenset((detector_id for detector in detectors if detector in covered_types and (detector_id := detector.effective_detector_id()) is not None))
 
-def build_refactor_search(root: Path, *, config: DetectorConfig, cache_dir: Path | None=None, use_parse_cache: bool=True, budget: SearchBudget=SearchBudget(), introspection: IntrospectionSource=NoTrace(), analysis_workers: int=1) -> RefactorPlanFrontier:
-    search = RefactorSearch((root,), config, budget, introspection)
-    with ScanCache.scope():
-        return RefactorPlanFrontier.from_scan((scan := CodemodWorkflowScan.parsed((root,), config, cache_dir=cache_dir, use_parse_cache=use_parse_cache, analysis_workers=analysis_workers)), root, lookahead=(search.turn(scan, search.score(scan), budget.depth),))
 FRONTIER_ACTION_PREVIEW_LIMIT = 5
 
 @dataclass(frozen=True)

@@ -82,24 +82,22 @@ class IntrospectionTrace:
         return cls.decoded(json.loads(path.read_text(encoding="utf-8")))
 
 
+@dataclass(kw_only=True)
 class Recording(ABC):
     """What one test run does about introspection: record it, or nothing."""
+    _fn_finish: object = None
 
-    @abstractmethod
     def finish(self) -> None:
+        if self._fn_finish is not None: return self._fn_finish(self)
         raise NotImplementedError
 
     def pytest_unconfigure(self, config: pytest.Config) -> None:
         self.finish()
+    def __call__(self): return self
 
 
-class IdleRecording(Recording):
-    """The run was not asked for a trace."""
-
-    def finish(self) -> None:
-        """Nothing was installed."""
-
-
+def _idlerecording_finish(self) -> None: """Nothing was installed."""
+IdleRecording = Recording(_fn_finish=_idlerecording_finish)
 @dataclass
 class IntrospectionRecorder(Recording):
     """Wraps the introspection entry points for one run and counts what reaches them."""
@@ -189,21 +187,6 @@ def recording_for(out: Path | None, prefixes: tuple[str, ...]) -> Recording:
     recorder = IntrospectionRecorder(prefixes, out)
     recorder.install()
     return recorder
-
-
-def pytest_addoption(parser: pytest.Parser) -> None:
-    group = parser.getgroup("introspection-trace")
-    group.addoption(
-        "--introspection-trace-out",
-        type=Path,
-        help="Write which project functions introspected which project classes here.",
-    )
-    group.addoption(
-        "--introspection-trace-prefix",
-        action="append",
-        default=[],
-        help="A module prefix that is the project (repeatable).",
-    )
 
 
 def pytest_configure(config: pytest.Config) -> None:

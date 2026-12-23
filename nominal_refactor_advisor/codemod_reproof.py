@@ -57,7 +57,7 @@ class SourceReprovedOperation(RefactorRecipeOperation):
     def current_source_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return super().declared_architecture_guard_rules(context)
     preflight_passed_message: ClassVar[str] = ''
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
-        if not (message := type(self).preflight_passed_message): return super().preflight_reports(context)
+        if not (message := self.preflight_passed_message): return super().preflight_reports(context)
         try: self.source_edits(context)
         except CodemodOperationPreflightError as error: return (error.report,)
         return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message=message, detail=SourceReproofDiagnostic(self.target, ())),)

@@ -35,9 +35,9 @@ class ExactDataclassDecorator:
         if (source := source_segments.segment_for_node(decorator)) is None or '\n' in source or comment_lines.intersects(decorator): raise ValueError('Dataclass decorator source is not losslessly reusable')
         return cls(frozen, source)
 
-class DefaultFreeField(StatementValueQuestion[None]):
-    def supplied(self, value: SuppliedValue) -> None: raise ValueError('Promoted dataclass fields must be default-free names')
-    def bare(self, value: NoStatementValue) -> None: pass
+def _defaultfreefield_supplied(self, value: SuppliedValue) -> None: raise ValueError('Promoted dataclass fields must be default-free names')
+def _defaultfreefield_bare(self, value: NoStatementValue) -> None: pass
+DefaultFreeField = StatementValueQuestion(_fn_supplied=_defaultfreefield_supplied, _fn_bare=_defaultfreefield_bare)
 DEFAULT_FREE_FIELD = DefaultFreeField()
 
 @dataclass(frozen=True)

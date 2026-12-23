@@ -116,22 +116,24 @@ class FamilyCollectionProjectionSpec(CodemodPayloadRecord):
     symbol: str
 _INLINE_PROJECTION_SUFFIXES = frozenset((':for', ':return', ':if'))
 _ENUM_BASE_NAMES = frozenset(('Enum', 'StrEnum', 'IntEnum'))
+@dataclass(frozen=True, kw_only=True)
 class _CollectionShape(ABC):
     def allows_unknown_order(self, *, order_independent: bool) -> bool: return order_independent
+    _fn_wrap_expr: object = None
+    _fn_comprehension_expr: object = None
     def matches_items(self, items: tuple[str, ...], expected: tuple[str, ...], *, order_independent: bool=False) -> bool: return len(items) == len(expected) and set(items) == set(expected) if order_independent else items == expected
-    @abstractmethod
-    def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str: raise NotImplementedError
-    @abstractmethod
-    def comprehension_expr(self, generator_clause: str) -> str: raise NotImplementedError
+    def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str:
+        if self._fn_wrap_expr is not None: return self._fn_wrap_expr(base_expr, already_tuple=already_tuple)
+        raise NotImplementedError
+    def comprehension_expr(self, generator_clause: str) -> str:
+        if self._fn_comprehension_expr is not None: return self._fn_comprehension_expr(generator_clause)
+        raise NotImplementedError
+    def __call__(self): return self
 class _UnorderedCollectionShape(_CollectionShape):
     def allows_unknown_order(self, *, order_independent): return True
     def matches_items(self, items, expected, *, order_independent=False): return len(items) == len(expected) and set(items) == set(expected)
-class _TupleShape(_CollectionShape):
-    def wrap_expr(self, base_expr, *, already_tuple): return base_expr if already_tuple else f'tuple({base_expr})'
-    def comprehension_expr(self, generator_clause): return f'tuple({generator_clause})'
-class _ListShape(_CollectionShape):
-    def wrap_expr(self, base_expr, *, already_tuple): return f'list({base_expr})'
-    def comprehension_expr(self, generator_clause): return f'[{generator_clause}]'
+_TupleShape = _CollectionShape(_fn_wrap_expr=lambda base_expr, *, already_tuple: base_expr if already_tuple else f'tuple({base_expr})', _fn_comprehension_expr=lambda generator_clause: f'tuple({generator_clause})')
+_ListShape = _CollectionShape(_fn_wrap_expr=lambda base_expr, *, already_tuple: f'list({base_expr})', _fn_comprehension_expr=lambda generator_clause: f'[{generator_clause}]')
 class _SetShape(_UnorderedCollectionShape):
     def wrap_expr(self, base_expr, *, already_tuple): return f'set({base_expr})'
     def comprehension_expr(self, generator_clause): return f'{{{generator_clause}}}'
@@ -161,8 +163,8 @@ class _ClosedFamilyModel(ABC):
     def derive_keys_expr(self, shape: _CollectionShape) -> str: return shape.wrap_expr(self.keys_expr(), already_tuple=self.keys_already_tuple)
     def derive_classes_expr(self, shape: _CollectionShape) -> str: return shape.wrap_expr(self.classes_expr(), already_tuple=self.classes_already_tuple)
     def derive_uniform_dict_expr(self, const_repr: str) -> str: return f'{{key: {const_repr} for key in {self.keys_expr()}}}'
-    def derive_canonical_dict_expr(self, dict_keys: tuple[str, ...], const_repr: str) -> str | None: return self.derive_uniform_dict_expr(const_repr) if dict_keys == self.ordered_keys() else None
-    def derive_canonical_keys_expr(self, shape: _CollectionShape, items: tuple[str, ...], *, order_independent: bool=False) -> str | None: return self.derive_keys_expr(shape) if shape.matches_items(items, self.ordered_keys(), order_independent=order_independent) else None
+    def derive_canonical_dict_expr(self, dict_keys: tuple[str, ...], const_repr: str) -> str | None: return self._fn_derive_canonical_dict_expr(dict_keys, const_repr) if self._fn_derive_canonical_dict_expr is not None else self.derive_uniform_dict_expr(const_repr) if dict_keys == self.ordered_keys() else None
+    def derive_canonical_keys_expr(self, shape: _CollectionShape, items: tuple[str, ...], *, order_independent: bool=False) -> str | None: return self._fn_derive_canonical_keys_expr(shape, items, order_independent=order_independent) if self._fn_derive_canonical_keys_expr is not None else self.derive_keys_expr(shape) if shape.matches_items(items, self.ordered_keys(), order_independent=order_independent) else None
     def derive_uniform_class_dict_expr(self, const_repr: str) -> str: return f'{{member: {const_repr} for member in {self.classes_expr()}}}'
     def derive_class_names_expr(self, shape: _CollectionShape) -> str: return shape.comprehension_expr(f'member.__name__ for member in {self.classes_expr()}')
     def accepts_collection_shape(self, shape: _CollectionShape, *, order_independent: bool) -> bool: return not self.cross_file_order_unknown or shape.allows_unknown_order(order_independent=order_independent)
@@ -181,22 +183,21 @@ class _ClosedFamilyModel(ABC):
     _state: tuple[object, ...] = ()
     _fn_keys_expr: object = None
     _fn_classes_expr: object = None
+    _fn_derive_canonical_dict_expr: object = None
+    _fn_derive_canonical_keys_expr: object = None
     def keys_expr(self) -> str:
+        if self._fn_keys_expr is not None: return self._fn_keys_expr
         if self._fn_keys_expr is not None: return self._fn_keys_expr(self)
         raise NotImplementedError
     def classes_expr(self) -> str:
+        if self._fn_classes_expr is not None: return self._fn_classes_expr(self)
         if self._fn_classes_expr is not None: return self._fn_classes_expr(self)
         raise NotImplementedError
 _AutoRegisterFamilyModel = partial(_ClosedFamilyModel, _fn_keys_expr=lambda self: f'{self.authority_name}.__registry__', _fn_classes_expr=lambda self: f'{self.authority_name}.__registry__.values()')
 def __initsubclassregistryfamilymodel_keys_expr(self): return f'{self.authority_name}.{self._state[0]}'
 def __initsubclassregistryfamilymodel_classes_expr(self): return f'{self.authority_name}.{self._state[0]}.values()'
 def _InitSubclassRegistryFamilyModel(*, authority_name, authority_file_path, members, last_member_end_line_by_file, member_class_names, member_file_paths, cross_file_order_unknown=False, registry_attr: str = '') -> _ClosedFamilyModel: return _ClosedFamilyModel(authority_name=authority_name, authority_file_path=authority_file_path, members=members, last_member_end_line_by_file=last_member_end_line_by_file, member_class_names=member_class_names, member_file_paths=member_file_paths, cross_file_order_unknown=cross_file_order_unknown, _state=(registry_attr,), _fn_keys_expr=__initsubclassregistryfamilymodel_keys_expr, _fn_classes_expr=__initsubclassregistryfamilymodel_classes_expr)
-@dataclass(frozen=True, kw_only=True)
-class _DirectSubclassesFamilyModel(_ClosedFamilyModel):
-    def derive_canonical_dict_expr(self, dict_keys, const_repr): return None
-    def derive_canonical_keys_expr(self, shape, items, *, order_independent=False): return None
-    def keys_expr(self): return ''
-    def classes_expr(self): return f'{self.authority_name}.__subclasses__()'
+_DirectSubclassesFamilyModel = partial(_ClosedFamilyModel, _fn_derive_canonical_dict_expr=lambda dict_keys, const_repr: None, _fn_derive_canonical_keys_expr=lambda shape, items, *, order_independent=False: None, _fn_keys_expr='', _fn_classes_expr=lambda self: f'{self.authority_name}.__subclasses__()')
 @dataclass(frozen=True, kw_only=True)
 class _DeclaredFamilyBaseModel(_ClosedFamilyModel):
     classes_already_tuple = ConstantProperty[bool](True)

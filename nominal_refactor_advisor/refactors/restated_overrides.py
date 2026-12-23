@@ -1090,32 +1090,25 @@ def _argannotationslot__replace_param_list(self, args: ast.arguments, updated: l
 ArgAnnotationSlot = partial(_IndexedParamAnnotationSlot, _prefix='arg', _fn__param_list=lambda args: args.args, _fn__replace_param_list=_argannotationslot__replace_param_list)
 @dataclass(frozen=True)
 class _OptionalSingleArgSlot(HeaderAnnotationSlot):
-    _label: ClassVar[str]
+    _label: str | None = None
+    _fn__single_arg: object = None
+    _fn__replace_single_arg: object = None
     def __str__(self) -> str: return self._label
     def align_sibling_slot(self, aligner: object) -> None: aligner.require_uniform(self)
-    @abstractmethod
-    def _single_arg(self, args: ast.arguments) -> ast.arg | None: raise NotImplementedError
-    @abstractmethod
-    def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None: raise NotImplementedError
+    def _single_arg(self, args: ast.arguments) -> ast.arg | None: return self._fn__single_arg(args)
+    def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None: return self._fn__replace_single_arg(self, args, updated)
     def annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None: return None if (arg := self._single_arg(statement.args)) is None else annotations[0] if (annotations := declared_annotations(arg)) else None
     def set_annotation_on(self, statement: ast.FunctionDef | ast.AsyncFunctionDef, replacement: ast.expr | None) -> None:
         if (arg := self._single_arg(statement.args)) is None: return
         copied = copy.copy(arg)
         copied.annotation = replacement
         self._replace_single_arg(statement.args, copied)
+    def __call__(self): return self
 
-@dataclass(frozen=True)
-class VarArgAnnotationSlot(_OptionalSingleArgSlot):
-    _label: ClassVar[str] = 'vararg'
-    def _single_arg(self, args: ast.arguments) -> ast.arg | None: return args.vararg
-    def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None: args.vararg = updated
-
-@dataclass(frozen=True)
-class KwArgAnnotationSlot(_OptionalSingleArgSlot):
-    _label: ClassVar[str] = 'kwarg'
-    def _single_arg(self, args: ast.arguments) -> ast.arg | None: return args.kwarg
-    def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None: args.kwarg = updated
-
+def _varargannotationslot__replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None: args.vararg = updated
+VarArgAnnotationSlot = _OptionalSingleArgSlot(_label='vararg', _fn__single_arg=lambda args: args.vararg, _fn__replace_single_arg=_varargannotationslot__replace_single_arg)
+def _kwargannotationslot__replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None: args.kwarg = updated
+KwArgAnnotationSlot = _OptionalSingleArgSlot(_label='kwarg', _fn__single_arg=lambda args: args.kwarg, _fn__replace_single_arg=_kwargannotationslot__replace_single_arg)
 @dataclass(frozen=True)
 class KwOnlyAnnotationSlot(HeaderAnnotationSlot):
     name: str

@@ -23,7 +23,7 @@ from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.native_call import NativeDecoratorContract, CallAuthority, DefaultObjectConstruction, NativeDataclassDefinitionApplication, NativeDescriptorArgumentABC, NativeDescriptorResult, NativePythonFunctionSource, SignatureCallAuthorityABC
 from nominal_refactor_advisor.product_flow import AttributeResultValue, CompactAttributeTarget, CompactBranchPredicateResolverABC, CompactBindingValueResolverABC, CompactBindingVisit, CompactCallableReferenceUse, CompactClassDeclaration, CompactCompilerOperandUse, CompactDefinitionResolverABC, CompactDefinitionSource, CompactDefinitionTarget, CompactDescriptorAccess, CompactEvaluatedAssignment, CompactEvaluatedResult, CompactFlowContext, CompactFlowPosition, CompactFlowValue, CompactFunctionCall, CompactFunctionDeclaration, CompactFunctionTargetResolutionViolation, CompactImportTarget, CompactItemTarget, CompactLexicalBindingTargetABC, CompactMutation, CompactMutationResolverABC, CompactNativeCapture, CompactPositionedReference, CompactSubscription, CompactTupleValue, CompactValueUse, CompactValueDestinationKind, CompilerOperandValue, CompilerStoredValue, ForwardedResultValue, InitialCompactParameterBinding, SourceFlowEvaluation, SourceFlowEvent, SourceFlowOperation, SourceProductFlowProjection, SubscriptionResultValue, source_product_flow_projection
 from nominal_refactor_advisor.registry_identity import AutoRegisterClassAuthority
-from nominal_refactor_advisor.source_entry import SourceDefinitionAvailabilityABC, ImportedSourceModuleEntryPremise, SourceImportEffects, SourceMemberImportAuthorityABC, SourceExecutionEntryABC, SourceModuleEntryPremise
+from nominal_refactor_advisor.source_entry import SourceDefinitionAvailabilityABC, SourceImportEffects, SourceMemberImportAuthorityABC, SourceExecutionEntryABC, SourceModuleEntryPremise
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.value_expression import FunctionExpression, LexicalValueReference, LiteralExpressionEffects, OpaqueValueExpression
 from nominal_refactor_advisor.native_compilation import NativeFrameOrigin
@@ -2106,7 +2106,7 @@ class SourceModuleExecution(SourceExecutionABC):
     @cached_property
     def initial_contents(self) -> SourceModuleEntryContents: return SourceModuleEntryContents(self)
     @classmethod
-    def from_source(cls, source: SourceProductFlowProjection) -> SourceModuleExecution: return cls(ImportedSourceModuleEntryPremise.from_source(source))
+    def from_source(cls, source: SourceProductFlowProjection) -> SourceModuleExecution: return cls(SourceModuleEntryPremise.from_source(source))
     def __post_init__(self) -> None:
         if not isinstance(self.entry, SourceModuleEntryPremise): raise TypeError('Source execution requires an actual source entry premise')
     @classmethod

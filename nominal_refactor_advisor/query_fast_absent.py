@@ -68,44 +68,38 @@ class _ImportResolutionContext:
         return '.'.join((*prefix, remainder)) if remainder else '.'.join(prefix)
 _REPO_IMPORT_CONTEXT = _ImportResolutionContext(module_name='', is_package_init=False)
 
+@dataclass(frozen=True, kw_only=True)
 class _ImportFilter(ABC):
-    @abstractmethod
-    def match_from_import(self, names_blob): return None
-    @abstractmethod
-    def allows_plain_import(self, root_mod, alias): return None
-    @abstractmethod
-    def with_base_identifiers(self, base_idents): return None
-    @abstractmethod
-    def mark_visited(self, mod_name, visited_all, visited_names): return None
+    def match_from_import(self, names_blob): return self._fn_match_from_import(self, names_blob)
+    _state: tuple[object, ...] = ()
+    _fn_mark_visited: object = None
+    _fn_allows_plain_import: object = None
+    _fn_with_base_identifiers: object = None
+    _fn_match_from_import: object = None
+    def allows_plain_import(self, root_mod, alias): return self._fn_allows_plain_import(self, root_mod, alias)
+    def with_base_identifiers(self, base_idents): return self._fn_with_base_identifiers(self, base_idents)
+    def mark_visited(self, mod_name, visited_all, visited_names): return self._fn_mark_visited(self, mod_name, visited_all, visited_names)
 
-class _AllImportsFilter(_ImportFilter):
-    def match_from_import(self, names_blob: str) -> tuple[bool, _ImportFilter]: return (True, self)
-    def allows_plain_import(self, root_mod: str, alias: str) -> bool: return True
-    def with_base_identifiers(self, base_idents: set[str]) -> _ImportFilter: return self
-    def mark_visited(self, mod_name: str, visited_all: set[str], visited_names: dict[str, set[str]]) -> bool:
-        if mod_name in visited_all: return False
-        visited_all.add(mod_name)
-        return True
-
-@dataclass(frozen=True)
-class _NamedImportsFilter(_ImportFilter):
-    names: frozenset[str]
-    def match_from_import(self, names_blob: str) -> tuple[bool, _ImportFilter]:
-        if '*' in names_blob: return (True, _ALL_IMPORTS)
-        if not self.names: return (False, self)
-        matched: set[str] = set()
-        for part in names_blob.strip('() \t\r\n').split(','):
-            if not (tokens := part.strip().split()): continue
-            orig = tokens[0]
-            if (tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else orig) in self.names or orig in self.names: matched.add(orig)
-        return (False, self) if not matched else (True, _NamedImportsFilter(frozenset(matched)))
-    def allows_plain_import(self, root_mod: str, alias: str) -> bool: return alias in self.names or root_mod in self.names
-    def with_base_identifiers(self, base_idents: set[str]) -> _ImportFilter: return self if not base_idents else _NamedImportsFilter(self.names | base_idents)
-    def mark_visited(self, mod_name: str, visited_all: set[str], visited_names: dict[str, set[str]]) -> bool:
-        if mod_name in visited_all: return False
-        if self.names.issubset((seen_set := visited_names.setdefault(mod_name, set()))): return False
-        seen_set.update(self.names)
-        return True
+def __allimportsfilter_mark_visited(self, mod_name: str, visited_all: set[str], visited_names: dict[str, set[str]]) -> bool:
+    if mod_name in visited_all: return False
+    visited_all.add(mod_name)
+    return True
+def _AllImportsFilter() -> _ImportFilter: return _ImportFilter(_fn_mark_visited=__allimportsfilter_mark_visited, _fn_allows_plain_import=lambda self, root_mod, alias: True, _fn_with_base_identifiers=lambda self, base_idents: self, _fn_match_from_import=lambda self, names_blob: (True, self))
+def __namedimportsfilter_mark_visited(self, mod_name: str, visited_all: set[str], visited_names: dict[str, set[str]]) -> bool:
+    if mod_name in visited_all: return False
+    if self._state[0].issubset((seen_set := visited_names.setdefault(mod_name, set()))): return False
+    seen_set.update(self._state[0])
+    return True
+def __namedimportsfilter_match_from_import(self, names_blob: str) -> tuple[bool, _ImportFilter]:
+    if '*' in names_blob: return (True, _ALL_IMPORTS)
+    if not self._state[0]: return (False, self)
+    matched: set[str] = set()
+    for part in names_blob.strip('() \t\r\n').split(','):
+        if not (tokens := part.strip().split()): continue
+        orig = tokens[0]
+        if (tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else orig) in self._state[0] or orig in self._state[0]: matched.add(orig)
+    return (False, self) if not matched else (True, _NamedImportsFilter(frozenset(matched)))
+def _NamedImportsFilter(names: frozenset[str]) -> _ImportFilter: return _ImportFilter(_state=(names,), _fn_mark_visited=__namedimportsfilter_mark_visited, _fn_allows_plain_import=lambda self, root_mod, alias: alias in self._state[0] or root_mod in self._state[0], _fn_with_base_identifiers=lambda self, base_idents: self if not base_idents else _NamedImportsFilter(self._state[0] | base_idents), _fn_match_from_import=__namedimportsfilter_match_from_import)
 _ALL_IMPORTS = _AllImportsFilter()
 _EMPTY_NAMED_IMPORTS = _NamedImportsFilter(frozenset())
 

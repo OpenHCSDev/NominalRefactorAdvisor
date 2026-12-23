@@ -30,6 +30,7 @@ from nominal_refactor_advisor.source_identity import python_source_cache_signatu
 from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex, SourceTargetSpan
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from functools import partial
+from dataclasses import KW_ONLY
 @dataclass
 class TokenDelimiterScanState:
     depth: int = 0
@@ -63,31 +64,30 @@ class SourceTokenDelimiter:
             return tok_end > rel_end and state.depth == 0
         return False
 
+@dataclass(frozen=True, kw_only=True)
 class SourceNodeDecoratorPolicy(Case):
     includes_decorators: bool
-    @classmethod
+    value: object | None = None
+    includes_decorators: bool | None = None
+    _fn_node_start_line: object = None
+    _fn_validate_replacement: object = None
+    _fn_region_start: object = None
+    _fn_start_line: object = None
     def validate_replacement(cls, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if cls._fn_validate_replacement is not None: return cls._fn_validate_replacement(node)
         if node.decorator_list: raise ValueError('Replacement decorators require a decorator-inclusive source region')
-    @classmethod
-    def start_line(cls, node: ast.stmt) -> int: return node.lineno
-    @classmethod
-    def region_start(cls, node: Callable[[], ast.stmt]) -> int | None: return None
-    @classmethod
-    def node_start_line(cls, node, self): return self.decorated_node_start_line(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else node.lineno
-class Exclude(SourceNodeDecoratorPolicy):
-    value = 'exclude'
-    includes_decorators = False
-    @classmethod
-    def node_start_line(cls, node, self): return node.lineno
-class Include(SourceNodeDecoratorPolicy):
-    value = 'include'
-    includes_decorators = True
-    @classmethod
-    def validate_replacement(cls, node): return None
-    @classmethod
-    def region_start(cls, node): return cls.start_line(node())
-    @classmethod
-    def start_line(cls, node): return statement_start_line(node)
+    def start_line(cls, node: ast.stmt) -> int:
+        if cls._fn_start_line is not None: return cls._fn_start_line(node)
+        return node.lineno
+    def region_start(cls, node: Callable[[], ast.stmt]) -> int | None:
+        if cls._fn_region_start is not None: return cls._fn_region_start(cls, node)
+        return None
+    def node_start_line(cls, node, self):
+        if cls._fn_node_start_line is not None: return cls._fn_node_start_line(node, self)
+        return self.decorated_node_start_line(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else node.lineno
+    def __call__(self): return self
+Exclude = SourceNodeDecoratorPolicy(value='exclude', includes_decorators=False, _fn_node_start_line=lambda node, self: node.lineno)
+Include = SourceNodeDecoratorPolicy(value='include', includes_decorators=True, _fn_validate_replacement=lambda node: None, _fn_region_start=lambda cls, node: cls.start_line(node()), _fn_start_line=lambda node: statement_start_line(node))
 @dataclass(frozen=True, kw_only=True)
 class ReplacementSource:
     replacement_source: str
@@ -610,17 +610,16 @@ class SourceTextPatch:
 class SourceNodeSpan:
     node: ast.stmt
     decorator_policy: type[SourceNodeDecoratorPolicy] = Exclude
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_end_line: object = None
     @property
     def start_line(self): return self.decorator_policy.start_line(self.node)
     @property
-    def end_line(self): return self.node.end_lineno or self.node.lineno
+    def end_line(self): return self._fn_end_line(self)
     @property
     def line_span(self): return SourceLineSpan(start_line=self.start_line, end_line=self.end_line)
-@dataclass(frozen=True)
-class ExtendedNodeSpan(SourceNodeSpan):
-    through: ast.stmt = field(kw_only=True)
-    @property
-    def end_line(self): return self.through.end_lineno or self.through.lineno
+def ExtendedNodeSpan(node, decorator_policy=Exclude, *, through: ast.stmt) -> SourceNodeSpan: return SourceNodeSpan(node=node, decorator_policy=decorator_policy, _state=(through,), _fn_end_line=lambda self: self._state[0].end_lineno or self._state[0].lineno)
 
 @dataclass(frozen=True)
 class SourceRetainedSpanIndex:

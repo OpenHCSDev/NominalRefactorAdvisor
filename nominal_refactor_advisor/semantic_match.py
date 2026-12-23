@@ -225,8 +225,6 @@ def return_call(statement: ast.stmt) -> ast.Call | None: return as_ast(return_va
 def call_argument_match(call: ast.Call, *, argument_name: str | None=None, required: bool=False, argument_count: int | None=None, allow_keywords: bool=True) -> CallArgumentMatch | None:
     return None if not allow_keywords and call.keywords or (argument_count is not None and len(call.args) != argument_count) else CallArgumentMatch(None, tuple(call.args)) if argument_name is None and (not required) else Maybe.of(single_item(call.args)).project(lambda argument: argument if argument_name is None or name_id(argument) == argument_name else None).map(lambda argument: CallArgumentMatch(argument, tuple(call.args))).unwrap_or_none()
 
-def collection_literal(node: ast.AST, *, collection_types: tuple[type[ast.Tuple], type[ast.List], type[ast.Set]]=(ast.Tuple, ast.List, ast.Set)) -> CollectionLiteral | None: return None if not isinstance(node, collection_types) else CollectionLiteral(node, tuple(node.elts))
-
 def name_id(node: ast.AST | None) -> str | None: return None if (name := as_ast(node, ast.Name)) is None else name.id
 
 def constant_value(node: ast.AST | None) -> object | None: return None if (constant := as_ast(node, ast.Constant)) is None else constant.value

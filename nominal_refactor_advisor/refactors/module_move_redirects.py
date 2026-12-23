@@ -30,6 +30,7 @@ from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from dataclasses import KW_ONLY
 
 @dataclass(frozen=True)
 class FilesReachingModule:
@@ -347,11 +348,16 @@ class _DestinationOwners(_AliasOwners):
 @dataclass(frozen=True)
 class _ModuleObjectBinding(ABC):
     alias: ast.alias
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_follows: object = None
+    _fn_replacements: object = None
+    _fn_mutations: object = None
     @property
     def binding(self): return self.alias.asname or self.alias.name
-    def follows(self, owner, owners): return True
-    def replacements(self, geometry, owner): return ()
-    def mutations(self, file_path, owner): return ()
+    def follows(self, owner, owners): return self._fn_follows(owner, owners) if self._fn_follows is not None else True
+    def replacements(self, geometry, owner): return self._fn_replacements(self, geometry, owner) if self._fn_replacements is not None else ()
+    def mutations(self, file_path, owner): return self._fn_mutations(self, file_path, owner) if self._fn_mutations is not None else ()
 
 @dataclass(frozen=True)
 class _ImportedModuleAlias(_ModuleObjectBinding):
@@ -361,17 +367,9 @@ class _ImportedModuleAlias(_ModuleObjectBinding):
         start, end = geometry.required_node_offsets(self.alias)
         return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'{owner} as {self.binding}'),)
 
-@dataclass(frozen=True)
-class _FromImportedModule(_ModuleObjectBinding):
-    statement: ast.ImportFrom
-    _state: tuple[object, ...] = ()
-    _fn_replacements: object = None
-    _fn_mutations: object = None
-    def follows(self, owner: str, owners: _AliasOwners) -> bool: return owner == owners.whole_module_home
-    def replacements(self, geometry: SourceTextGeometry, owner: str) -> tuple[SourceTextSpanReplacement, ...]: return self._fn_replacements(geometry, owner)
-    def mutations(self, file_path, owner): return self._fn_mutations(self, file_path, owner)
+def _FromImportedModule(alias, statement: ast.ImportFrom, _state: tuple[object, ...] = (), _fn_replacements: object = None, _fn_mutations: object = None) -> _ModuleObjectBinding: return _ModuleObjectBinding(alias=alias, _state=(statement, _state, _fn_replacements, _fn_mutations), _fn_follows=lambda owner, owners: owner == owners.whole_module_home, _fn_replacements=lambda self, geometry, owner: self._state[2](geometry, owner), _fn_mutations=lambda self, file_path, owner: self._state[3](self, file_path, owner))
 def __fromimportedmoduleamong_mutations(self, file_path, owner): return (ModuleImportMutation.remove_names(file_path=file_path, module_name=self.statement.module or '', names=(self.alias.name,), scope=self._state[0], rationale='The module it names moved.'), ModuleImportMutation.from_source(file_path=file_path, import_source=_from_import(owner, self.binding) + '\n', scope=self._state[0], rationale='The module moved here whole.'))
-def _FromImportedModuleAmong(alias, statement, scope: ModuleImportScope) -> _FromImportedModule: return _FromImportedModule(alias=alias, statement=statement, _state=(scope,), _fn_replacements=lambda geometry, owner: (), _fn_mutations=__fromimportedmoduleamong_mutations)
+def _FromImportedModuleAmong(alias, statement, scope: ModuleImportScope) -> _ModuleObjectBinding: return _FromImportedModule(alias=alias, statement=statement, _state=(scope,), _fn_replacements=lambda geometry, owner: (), _fn_mutations=__fromimportedmoduleamong_mutations)
 
 def _from_import(owner: str, binding: str) -> str:
     package, _, leaf = owner.rpartition('.')

@@ -6,8 +6,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjection, DefinedOrAbsent
 from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary, HandedParameter
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-class DeclaringClass(DefinedOrAbsent[str]):
-    def defined(self, owner, declaration): return (owner.symbol,)
+DeclaringClass = DefinedOrAbsent(_fn_defined=lambda owner, declaration: (owner.symbol,))
 
 @dataclass(frozen=True)
 class FieldOrderReads:

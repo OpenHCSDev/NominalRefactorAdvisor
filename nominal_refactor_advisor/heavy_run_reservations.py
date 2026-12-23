@@ -13,6 +13,10 @@ from typing import Any, ClassVar
 from zmqruntime.messages import ProcessIdentity
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
+from dataclasses import KW_ONLY
+class _DualMethod:
+    def __init__(self, fn): self._fn = fn
+    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
 @dataclass(frozen=True)
 class HostMemory:
     available_kib: int
@@ -32,25 +36,29 @@ class HostMemory:
     def spare_kib(self): return self.spare_kib_with_reserve(self.reserve_share, HeavyAuditLane.min_reserve_kib)
 @dataclass(frozen=True)
 class AdmissionBudget:
-    def required_spare_kib(self, lane, requested_kib, *, has_active_counted): return requested_kib
-@dataclass(frozen=True)
-class ForecastAdmissionBudget(AdmissionBudget):
-    def required_spare_kib(self, lane, requested_kib, *, has_active_counted): return lane.required_budget_kib(requested_kib, has_active_counted=has_active_counted)
+    def required_spare_kib(self, lane, requested_kib, *, has_active_counted): return self._fn_required_spare_kib(lane, requested_kib, has_active_counted=has_active_counted)
+    _fn_required_spare_kib: object = None
+    def __call__(self): return self
+def _forecast_required_spare_kib(lane: AdmissionLane, requested_kib: int, *, has_active_counted: bool) -> int:
+    return lane.required_budget_kib(requested_kib, has_active_counted=has_active_counted)
+ForecastAdmissionBudget = AdmissionBudget(_fn_required_spare_kib=_forecast_required_spare_kib)
 
 @dataclass(frozen=True)
 class AdmissionLane(ABC):
-    lane_name: ClassVar[str]
-    priority: ClassVar[int]
-    aging_promotion_seconds: ClassVar[float] = 0.0
-    max_jobs: ClassVar[int]
-    reserve_share: ClassVar[float]
-    min_reserve_kib: ClassVar[int] = 0
-    idle_admit_cap_kib: ClassVar[int] = 0
+    lane_name: str | None = None
+    priority: int | None = None
+    aging_promotion_seconds: float = 0.0
+    max_jobs: int | None = None
+    reserve_share: float | None = None
+    min_reserve_kib: int = 0
+    idle_admit_cap_kib: int = 0
     cold_fallback_cap_kib: ClassVar[int] = 1572864
     shares_repo_peak_history: ClassVar[bool] = True
     cold_base_kib: ClassVar[int] = 0
     cold_per_module_kib: ClassVar[int] = 0
     cold_max_kib: ClassVar[int] = 0
+    _: KW_ONLY
+    _fn_channel_for: object = None
     @contextmanager
     def local_guard(self) -> Iterator[None]: yield
     def permits_second_slot(self, available_kib: int, min_available_kib: int) -> bool: return available_kib >= min_available_kib
@@ -58,11 +66,12 @@ class AdmissionLane(ABC):
     def cohort_module_bucket(self, module_count: int) -> int: return 1 << max(8, (max(1, module_count) - 1).bit_length())
     def workload_identity(self, domain: str, module_count: int, exact_identity: Callable[[], str]) -> str: return exact_identity()
     def select_backend(self, backends: Any) -> Any: return backends.zygote_backend
-    @classmethod
+    @_DualMethod
     def slot_limit(cls) -> int: return max(1, min(cls.max_jobs, (os.cpu_count() or 2) - 1))
     def effective_for(self, forecast_kib: int) -> AdmissionLane: return self
-    @abstractmethod
-    def channel_for(self, repository: str, directory: str) -> str: raise NotImplementedError
+    def channel_for(self, repository: str, directory: str) -> str:
+        if self._fn_channel_for is not None: return self._fn_channel_for(repository, directory)
+        raise NotImplementedError
     def effective_reserve_kib(self, memory: HostMemory) -> int: return memory.effective_reserve_kib(self.reserve_share, self.min_reserve_kib)
     def budget_kib(self, memory: HostMemory) -> int: return memory.spare_kib_with_reserve(self.reserve_share, self.min_reserve_kib)
     def effective_priority(self, waited_seconds: float) -> float: return float(self.priority) if self.aging_promotion_seconds <= 0.0 else max(0.0, float(self.priority) - max(waited_seconds, 0.0) / self.aging_promotion_seconds)
@@ -71,16 +80,10 @@ class AdmissionLane(ABC):
     def required_budget_kib(self, forecast_kib: int, *, has_active_counted: bool) -> int: return min(forecast_kib, self.idle_admit_cap_kib) if not has_active_counted and self.idle_admit_cap_kib > 0 else forecast_kib
     def permits_claim(self, channel: str, forecast_kib: int, live: tuple[MemoryReservation, ...], memory: HostMemory, *, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         return False if len((same_pool := tuple((item for item in live if self.shares_slot_pool_with(item.lane))))) >= self.slot_limit() or any((item.channel == channel for item in same_pool)) else self.budget_kib(memory) - self.reserved_growth_kib(live) >= budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
-@dataclass(frozen=True)
-class HeavyAuditLane(AdmissionLane):
-    lane_name: ClassVar[str] = 'heavy-audit'
-    priority: ClassVar[int] = 2
-    aging_promotion_seconds: ClassVar[float] = 180.0
-    max_jobs: ClassVar[int] = 3
-    reserve_share: ClassVar[float] = HostMemory.reserve_share
-    min_reserve_kib: ClassVar[int] = 3145728
-    idle_admit_cap_kib: ClassVar[int] = 1048576
-    def channel_for(self, repository, directory): return repository
+    def __call__(self): return self
+def _heavy_audit_channel_for(repository: str, directory: str) -> str:
+    return repository
+HeavyAuditLane = AdmissionLane(lane_name='heavy-audit', priority=2, aging_promotion_seconds=180.0, max_jobs=3, reserve_share=HostMemory.reserve_share, min_reserve_kib=3145728, idle_admit_cap_kib=1048576, _fn_channel_for=_heavy_audit_channel_for)
 
 @dataclass(frozen=True)
 class IsolatedWorktreeLane(AdmissionLane):

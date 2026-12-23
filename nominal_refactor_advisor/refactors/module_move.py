@@ -975,7 +975,7 @@ class _ModuleIdentityStrings:
     owners: Mapping[str, str]
     successor_path: str | None
     retained_calls: frozenset[str] = frozenset()
-    source_inputs: tuple[SourceOperandOrigin, ...] = ()
+    source_inputs: tuple[CodemodPayloadRecord, ...] = ()
     @property
     def module_pattern(self) -> re.Pattern[str]: return re.compile(f'(?<![\\w.]){re.escape(self.source_module_name)}(?:([.:])(\\w+))?(?!\\w)')
     @property

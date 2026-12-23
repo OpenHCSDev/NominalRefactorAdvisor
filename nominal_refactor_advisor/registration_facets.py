@@ -166,10 +166,13 @@ def _registry_family_key_attr_name(node: ast.AST | None) -> str | None:
 
 def _registry_config_keyword(node: ast.AST | None, keyword_name: str) -> ast.AST | None: return None if not isinstance(node, ast.Call) or _terminal_reference_name(node.func) != 'RegistryConfig' else values[0] if len((values := tuple((keyword.value for keyword in node.keywords if keyword.arg == keyword_name)))) == 1 else None
 
+@dataclass(frozen=True, kw_only=True)
 class FamilyWalkRoot(ABC):
-    __slots__ = ()
-    @abstractmethod
-    def leaving_reason(self, source: str, destination: str) -> str | None: pass
+    _state: tuple[object, ...] = ()
+    _fn_leaving_reason: object = None
+    def leaving_reason(self, source: str, destination: str) -> str | None:
+        if self._fn_leaving_reason is not None: return self._fn_leaving_reason(self, source, destination)
+        raise NotImplementedError
     def collect_walk_references(self, enumerated): pass
     def registers_file_without_import(self, file_path: str) -> bool: return False
 @dataclass(frozen=True, slots=True)
@@ -186,10 +189,7 @@ class PackageWalkRoot(FamilyWalkRoot):
     def leaving_reason(self, source: str, destination: str) -> str | None: return None if not self.walks(source) or self.walks(destination) else f"it walks {self.package}'s {('tree' if self.recursive else 'direct modules (the walk is flat)')}, and {destination} is outside it"
     def collect_walk_references(self, enumerated): enumerated.add(self)
     def registers_file_without_import(self, file_path: str) -> bool: return self.walks_file_path(file_path)
-@dataclass(frozen=True)
-class UnresolvedWalkRoot(FamilyWalkRoot):
-    expression: str
-    def leaving_reason(self, source, destination): return f'it walks the package `{self.expression}`, which is not a static value'
+def UnresolvedWalkRoot(expression: str) -> FamilyWalkRoot: return FamilyWalkRoot(_state=(expression,), _fn_leaving_reason=lambda self, source, destination: f'it walks the package `{self._state[0]}`, which is not a static value')
 
 def static_module_name(node: ast.AST | None, parsed_module: ParsedModule) -> str | None:
     identity = parsed_module.module_path_identity

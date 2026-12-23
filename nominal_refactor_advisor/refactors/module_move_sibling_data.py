@@ -69,16 +69,15 @@ class _ModuleSiblingData(ABC):
 _NoSiblingCarry = partial(_ModuleSiblingData, _fn_carry=lambda self, context, operation: ())
 def __carriedsiblingdata_carry(self, context, operation): return (*(change for source, destination, text in self._state[0] for change in TextFileCarryEnd.carry(operation, source_path=source, destination_path=destination, text=text)), *path_edits(context, operation, tuple(((source, destination) for source, destination, _text in self._state[0]))))
 def _CarriedSiblingData(stays, files: tuple[tuple[str, str, str], ...]) -> _ModuleSiblingData: return _ModuleSiblingData(stays=stays, _state=(files,), _fn_carry=__carriedsiblingdata_carry)
+@dataclass(frozen=True, kw_only=True)
 class _LocationRead(ABC):
     @property
-    def sibling_names(self): return frozenset()
+    def sibling_names(self): return self._fn_sibling_names(self) if self._fn_sibling_names is not None else frozenset()
+    _state: tuple[object, ...] = ()
+    _fn_sibling_names: object = None
     @property
     def package_reads(self): return frozenset()
-@dataclass(frozen=True)
-class _SiblingRead(_LocationRead):
-    name: str
-    @property
-    def sibling_names(self): return frozenset((self.name,))
+def _SiblingRead(name: str) -> _LocationRead: return _LocationRead(_state=(name,), _fn_sibling_names=lambda self: frozenset((self._state[0],)))
 
 @dataclass(frozen=True)
 class _TopPackageRead(_LocationRead):

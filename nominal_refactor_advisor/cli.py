@@ -862,8 +862,7 @@ class CliCommand(ParsedAnalysisInvocation, metaclass=AutoRegisterMeta):
             parser.error(cls.selection_error_message)
         return selected_types[0] if selected_types else None
     @classmethod
-    @abstractmethod
-    def requested(cls, args: argparse.Namespace) -> bool: raise NotImplementedError
+    def requested(cls, args: argparse.Namespace) -> bool: return False
     @classmethod
     def require_execution_mode(cls, parser: argparse.ArgumentParser, mode: CodemodExecutionMode) -> None:
         if not mode.accepted_by(cls): parser.error('selected CLI command does not accept codemod execution modes')
@@ -888,7 +887,6 @@ class CliCommand(ParsedAnalysisInvocation, metaclass=AutoRegisterMeta):
     def requires_source_snapshot(cls) -> bool: return False
     @classmethod
     def resolve_scan_outcome(cls, args: argparse.Namespace, cold_scan_analysis: ColdScanAnalysis, default_outcome: Callable[[], ScanAnalysisOutcome]) -> ScanAnalysisOutcome: return default_outcome()
-    @abstractmethod
     def run(self) -> int: raise NotImplementedError
     @classmethod
     def reject_unexpected_plan_input(cls, parser: argparse.ArgumentParser) -> None: parser.error('selected CLI command does not consume --codemod-plan')

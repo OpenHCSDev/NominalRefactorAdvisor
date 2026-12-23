@@ -67,8 +67,7 @@ class NamedElsewhere:
     modules_by_name: dict[str, frozenset[str]]
     attr_reads_by_name: dict[str, int]
     def admits(self, site): return site.admitted_by(self.modules_by_name, self.attr_reads_by_name)
-class _CallableFamilyOwner(DefinedOrAbsent[str]):
-    def defined(self, owner, declaration): return (owner.symbol,)
+_CallableFamilyOwner = DefinedOrAbsent(_fn_defined=lambda owner, declaration: (owner.symbol,))
 
 class SingleSiteFamilyDetector(CompactClassIndexMultiProjectionDetector, RestatedFactDetector[NamedElsewhere, SingleSiteFamilySite]):
     module_projection_family = SingleSiteFamilySiteFamily

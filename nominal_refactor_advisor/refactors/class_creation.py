@@ -415,19 +415,15 @@ class BuiltinContainer:
     owner: CompactIndexedClass
     line: int
 
+@dataclass(frozen=True, kw_only=True)
 class DirectSubclassEffect(ABC):
-    @abstractmethod
-    def preserves_truth(self, proof): return None
+    def preserves_truth(self, proof): return self._fn_preserves_truth(self, proof)
+    _state: tuple[object, ...] = ()
+    _fn_preserves_truth: object = None
 
-class UnknownDirectSubclassEffect(DirectSubclassEffect):
-    def preserves_truth(self, proof): return False
-
-@dataclass(frozen=True)
-class ReplacementDirectSubclassEffect(DirectSubclassEffect):
-    replacement: CompactIndexedClass
-    def preserves_truth(self, proof: ClassCreationProof) -> bool:
-        return False if (changed := proof.changed_direct_bases_for_membership()) is None or self.replacement.symbol == proof.composer.symbol or proof.class_index.class_for(self.replacement.symbol) is None else False if self.replacement.file_path == proof.composer.file_path and proof.class_node(self.replacement).lineno > proof.class_node(proof.composer).lineno else changed <= frozenset(self.replacement.resolved_base_symbols)
-
+def UnknownDirectSubclassEffect() -> DirectSubclassEffect: return DirectSubclassEffect(_fn_preserves_truth=lambda self, proof: False)
+def _replacementdirectsubclasseffect_preserves_truth(self, proof: ClassCreationProof) -> bool: return False if (changed := proof.changed_direct_bases_for_membership()) is None or self._state[0].symbol == proof.composer.symbol or proof.class_index.class_for(self._state[0].symbol) is None else False if self._state[0].file_path == proof.composer.file_path and proof.class_node(self._state[0]).lineno > proof.class_node(proof.composer).lineno else changed <= frozenset(self._state[0].resolved_base_symbols)
+def ReplacementDirectSubclassEffect(replacement: CompactIndexedClass) -> DirectSubclassEffect: return DirectSubclassEffect(_state=(replacement,), _fn_preserves_truth=_replacementdirectsubclasseffect_preserves_truth)
 @dataclass(frozen=True)
 class ClassCreationProof:
     snapshot: CodemodSourceSnapshot

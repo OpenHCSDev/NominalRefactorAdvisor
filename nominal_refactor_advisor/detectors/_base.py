@@ -1573,7 +1573,7 @@ def _manual_record_registration_shape(method: NamedFunctionNode) -> tuple[str, s
     key_fields = tuple((kw.name for kw in ckw.named if ast.unparse(kw.value) == key_expr))
     return (key_expr, key_fields[0], tuple(ckw.names)) if len(key_fields) == 1 else None
 
-def _manual_keyed_record_table_group_candidates(module: ParsedModule, config: DetectorConfig) -> tuple[ManualKeyedRecordTableGroupCandidate, ...]:
+def _manual_keyed_record_table_group_candidates(module: ParsedModule, config: DetectorConfig) -> tuple[KeyedRecordInfrastructureCandidate, ...]:
     classes: list[ManualKeyedRecordTableClassCandidate] = []
     for node in module.module.body:
         if not isinstance(node, ast.ClassDef) or not _is_dataclass_class(node) or (not _is_empty_dict_expr(_direct_assignments(node).get('_registry'))): continue
@@ -1939,21 +1939,27 @@ class DerivedWrapperSpecShadowCandidate(EvidenceLocationsWitnessCandidate):
     builder_names: tuple[str, ...]
     witness_name = AliasProperty[str]('derived_family_name')
 
+@dataclass(frozen=True, kw_only=True)
 class KeyedRecordInfrastructureCandidate(ABC):
 
     @property
-    @abstractmethod
     def finding_summary(self) -> str:
-        raise NotImplementedError
+        if self._fn_finding_summary is not None: return self._fn_finding_summary(self)
+        raise AttributeError('finding_summary')
+    _state: tuple[object, ...] = ()
+    _fn_finding_summary: object = None
+    _fn_finding_evidence: object = None
+    _fn_finding_metrics: object = None
 
     @property
-    @abstractmethod
     def finding_evidence(self) -> tuple[SourceLocation, ...]:
-        raise NotImplementedError
+        if self._fn_finding_evidence is not None: return self._fn_finding_evidence(self)
+        raise AttributeError('finding_evidence')
 
     @property
-    @abstractmethod
-    def finding_metrics(self) -> MappingMetrics: raise NotImplementedError
+    def finding_metrics(self) -> MappingMetrics:
+        if self._fn_finding_metrics is not None: return self._fn_finding_metrics(self)
+        raise AttributeError('finding_metrics')
 @dataclass(frozen=True)
 class ModuleKeyedSelectionHelperCandidate(EvidenceLocationsWitnessCandidate, KeyedRecordInfrastructureCandidate):
     rule_class_name: str
@@ -2161,23 +2167,10 @@ class ManualKeyedRecordTableClassCandidate(ClassLineWitnessCandidate):
     lookup_method_name: str
     lookup_style: RegistryLookupStyle
 
-@dataclass(frozen=True)
-class ManualKeyedRecordTableGroupCandidate(KeyedRecordInfrastructureCandidate):
-    file_path: str
-    classes: tuple[ManualKeyedRecordTableClassCandidate, ...]
-
-    @property
-    def finding_summary(self) -> str:
-        return f"Record tables {', '.join((i.class_name for i in self.classes[:6]))} each repeat `_registry`, `{self.classes[0].register_method_name}`, and `{', '.join(sorted({i.lookup_method_name for i in self.classes[:6]}))}` around key fields {', '.join(sorted({i.key_field_name for i in self.classes[:6]}))}."
-
-    @property
-    def finding_evidence(self) -> tuple[SourceLocation, ...]:
-        return tuple((i.evidence for i in self.classes[:6]))
-
-    @property
-    def finding_metrics(self) -> MappingMetrics:
-        fnames = sorted_tuple({i.key_field_name for i in self.classes})
-        return MappingMetrics.from_field_names(mapping_site_count=len(self.classes), mapping_name='keyed_record_table', field_names=fnames, identity_field_names=fnames)
+def _manualkeyedrecordtablegroupcandidate_finding_metrics(self) -> MappingMetrics:
+    fnames = sorted_tuple({i.key_field_name for i in self._state[1]})
+    return MappingMetrics.from_field_names(mapping_site_count=len(self._state[1]), mapping_name='keyed_record_table', field_names=fnames, identity_field_names=fnames)
+def ManualKeyedRecordTableGroupCandidate(file_path: str, classes: tuple[ManualKeyedRecordTableClassCandidate, ...]) -> KeyedRecordInfrastructureCandidate: return KeyedRecordInfrastructureCandidate(_state=(file_path, classes), _fn_finding_summary=lambda self: f"Record tables {', '.join((i.class_name for i in self._state[1][:6]))} each repeat `_registry`, `{self._state[1][0].register_method_name}`, and `{', '.join(sorted({i.lookup_method_name for i in self._state[1][:6]}))}` around key fields {', '.join(sorted({i.key_field_name for i in self._state[1][:6]}))}.", _fn_finding_evidence=lambda self: tuple((i.evidence for i in self._state[1][:6])), _fn_finding_metrics=_manualkeyedrecordtablegroupcandidate_finding_metrics)
 @dataclass(frozen=True)
 class ManualStructuralRecordMechanicsClassCandidate(ClassLineWitnessCandidate):
     base_names: tuple[str, ...]

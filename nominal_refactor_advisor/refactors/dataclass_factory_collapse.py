@@ -70,6 +70,7 @@ _BLOCKED_BASE_NAMES: frozenset[str] = frozenset({
     'Exception', 'BaseException', 'Protocol', 'NamedTuple', 'TypedDict',
     'AutoRegisterMeta', 'FieldCodec',
     'WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord',
+    'CodemodPayloadRecord', 'DataclassPayloadProjection', 'DataclassJsonReport', 'DataclassJsonRow',
 })
 _DIRECT_ONLY_BLOCKED_BASE_NAMES: frozenset[str] = frozenset({
     'WireValue', 'ValueFamily',
@@ -479,6 +480,8 @@ def _private_field_external_read_reason(
                     return f'`{fp}:{rd.lineno}` reads `.{fname}` on `{base_simple}`-typed receiver `{rd.recv_name}`; cannot keep private in `_state`.'
                 if rd.recv_name and rd.recv_name[:1].isupper() and rd.recv_name != base_simple:
                     continue
+                if not rd.recv_ann_names:
+                    return f'`{fp}:{rd.lineno}` reads `.{fname}` on unannotated receiver `{rd.recv_name}` in module mentioning `{leaf_name}`/`{base_simple}`; cannot keep private in `_state`.'
                 if leaf_name in rd.scope_mentions:
                     if rd.recv_ann_names and base_simple not in rd.recv_ann_names and leaf_name not in rd.recv_ann_names:
                         continue
@@ -1290,6 +1293,12 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                             anc_concrete_methods.add(st.name)
 
         triv_only_order = [m for m in triv_order if m not in body_order]
+        for aname in attr_order:
+            if aname in base_fn_by_name or aname in anc_concrete_methods or aname in unimpl_abstract:
+                raise NeedsInput(f'`{base.qualname}.{aname}` is already declared as a method/property; cannot inject a colliding dataclass field.', NeededInput.PROOF)
+        for mname in (*triv_only_order, *body_order):
+            if f'_fn_{mname}' in existing_param_names:
+                raise NeedsInput(f'`{base.qualname}` already declares `_fn_{mname}` from an earlier collapse; skip re-dispatching `{mname}`.', NeededInput.PROOF)
         triv_meta: dict[str, tuple[TrivialReturnMethodDecl, bool, bool, bool]] = {}
         for mname in triv_only_order:
             bfn_chk = base_fn_by_name.get(mname)
@@ -1304,14 +1313,14 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             all_def = len(decls) == len(specs)
             surv_names = frozenset(sp.simple_name for sp in specs)
             refs_sib = any(isinstance(sub, ast.Name) and sub.id in surv_names for d in decls for sub in ast.walk(d.return_expr_node))
-            all_const = (False if (is_var_t or refs_sib) else all(d.is_constant_value for d in decls))
+            all_const = (False if (is_var_t or refs_sib) else all(d.is_constant_value and not (isinstance(d.return_expr_node, ast.Constant) and d.return_expr_node.value is None) for d in decls))
             bfn = base_fn_by_name.get(mname)
             base_is_concrete = bfn is not None and not _fn_is_abstract(bfn)
             if not all_def and not base_is_concrete and mname not in anc_concrete_methods and mname in unimpl_abstract:
                 raise NeedsInput(f'Abstract method `{mname}` is missing on some leaves of `{base.qualname}`.', NeededInput.PROOF)
             any_recv = any(d.uses_recv for d in decls) or is_var_t
             merged = merge_base_method_signature(bfn, first_d, base_parsed.source, force_uses_recv=any_recv) if (bfn is not None and not is_var_t) else replace(first_d, uses_recv=any_recv)
-            triv_meta[mname] = (merged, all_def, all_const, is_var_t)
+            triv_meta[mname] = (merged, all_def and not base_is_concrete and mname not in anc_concrete_methods, all_const, is_var_t)
 
         body_meta: dict[str, tuple[_BodyMethodDecl, bool, ast.FunctionDef | None, bool]] = {}
         for mname in body_order:
@@ -1343,7 +1352,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             base_is_concrete_b = bfn_b is not None and not _fn_is_abstract(bfn_b)
             if not all_def_b and not base_is_concrete_b and mname not in anc_concrete_methods and mname in unimpl_abstract:
                 raise NeedsInput(f'Abstract method `{mname}` is missing on some leaves of `{base.qualname}`.', NeededInput.PROOF)
-            body_meta[mname] = (first_bd, all_def_b, bfn_b if base_is_concrete_b else None, body_variadic)
+            body_meta[mname] = (first_bd, all_def_b and not base_is_concrete_b and mname not in anc_concrete_methods, bfn_b if base_is_concrete_b else None, body_variadic)
 
         remaining_abstract = unimpl_abstract - frozenset((*triv_only_order, *body_order))
         if remaining_abstract:
