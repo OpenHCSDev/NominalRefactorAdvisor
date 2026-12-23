@@ -39,7 +39,7 @@ _FAST_SUBCOMMANDS: dict[str, Callable[[Sequence[str]], int]] = {
     'query': lambda argv: _run_module_entry('query', 'run_query_argv', argv, as_tuple=True, use_heavy_run=True),
     'verify': lambda argv: _run_module_entry('verify', 'run_verify_argv', argv),
     'install': lambda argv: _run_module_entry('runtime_install', 'run_install_argv', argv),
-    'update': lambda argv: _run_module_entry('runtime_update', 'run_update_argv', argv),
+    'update': lambda argv: _run_module_entry('runtime_install', 'run_update_argv', argv),
     'bootstrap': lambda argv: _run_module_entry('runtime_install', 'run_bootstrap_argv', argv),
     'publish-skills': lambda argv: _run_module_entry('runtime_install', 'run_publish_skills_argv', argv),
     'runtime': _run_runtime,
