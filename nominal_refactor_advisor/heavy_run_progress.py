@@ -182,7 +182,9 @@ class ResidentQueuedProgress(QueuedProgress):
     def summary(self) -> dict[str, object]:
         return {**super().summary(), 'lane': self.lane.lane_name, 'ahead': self.ahead, 'active_workers': self.active_workers, 'worker_count': self.worker_count, **self.blocker.summary_fields(), 'occupying': [holder.summary() for holder in self.occupying], 'memory_reservations': [holder.summary() for holder in self.memory_reservations]}
 
-def QueuedMemoryProgress(forecast_kib: int, host_budget_kib: int, reserved_growth_kib: int, lane: AdmissionLane = HeavyAuditLane()) -> QueuedProgress: return QueuedProgress(_state=(forecast_kib, host_budget_kib, reserved_growth_kib, lane), _fn_description=lambda self: f'{super(QueuedProgress, self).description} [{self._state[3].lane_name}]; at queue entry: forecast {self._state[0]} KiB (including initial-fork floor), host budget {self._state[1]} KiB (after reserve), remaining reservations {self._state[2]} KiB, memory shortfall {max(0, self._state[0] + self._state[2] - self._state[1])} KiB', _fn_summary=lambda self: {**super(QueuedProgress, self).summary(), 'lane': self._state[3].lane_name})
+def _queuedmemoryprogress_description(self) -> str: return f'{super(QueuedProgress, self).description} [{self._state[3].lane_name}]; at queue entry: forecast {self._state[0]} KiB (including initial-fork floor), host budget {self._state[1]} KiB (after reserve), remaining reservations {self._state[2]} KiB, memory shortfall {max(0, self._state[0] + self._state[2] - self._state[1])} KiB'
+def _queuedmemoryprogress_summary(self) -> dict[str, object]: return {**super(QueuedProgress, self).summary(), 'lane': self._state[3].lane_name}
+def QueuedMemoryProgress(forecast_kib: int, host_budget_kib: int, reserved_growth_kib: int, lane: AdmissionLane = HeavyAuditLane()) -> QueuedProgress: return QueuedProgress(_state=(forecast_kib, host_budget_kib, reserved_growth_kib, lane), _fn_description=_queuedmemoryprogress_description, _fn_summary=_queuedmemoryprogress_summary)
 @dataclass(frozen=True)
 class RunningProgress(HeavyRunProgress):
     label = 'RUNNING'

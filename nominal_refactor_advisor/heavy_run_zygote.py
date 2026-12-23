@@ -752,9 +752,13 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
 def run_zygote[Request, Answer](zygote_end: Connection, run: Callable[[Request], Answer], failed: Callable[[str], Answer], warm: Callable[[], None], *, spawn_channel: socket.socket | None=None, spawn_resident: Callable[[int], None] | None=None) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGUSR1, signal.SIGUSR2})
+    exit_code = 0
     try:
         warm()
         Zygote(NonBlockingConnection(zygote_end), run, failed, spawn_channel=spawn_channel, spawn_resident=spawn_resident).serve()
+    except BaseException:
+        traceback.print_exc()
+        exit_code = 1
     finally:
         flush_family_sqlite_stores()
-        os._exit(0)
+        os._exit(exit_code)
