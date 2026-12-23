@@ -23,7 +23,7 @@ from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, kw
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportAlias, ImportBoundNameProjection
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, StatementValues
-from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, CollectedFamilySpec, FocusedSiteModuleFamilyMixin, ModuleSyntaxIndex, ParsedModule, PythonModuleInputs, SourceModule, _site_items_have_sites
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, CollectedFamilySpec, ModuleSyntaxIndex, ParsedModule, PythonModuleInputs, SourceModule, _site_items_have_sites
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -55,13 +55,20 @@ class SiteModuleFamily(ShapeFamily[RestatingSiteModuleT]):
     @staticmethod
     def site(parsed_module: ParsedModule, node: ast.expr | ast.stmt | ast.arg | ast.alias, symbol: str, group: str, detail: tuple[str, ...]) -> RestatingSite: return RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=symbol, group=group, detail=detail)
 
-class RestatingSiteFamily(FocusedSiteModuleFamilyMixin, SiteModuleFamily[RestatingSiteModuleT]):
+class RestatingSiteFamily(SiteModuleFamily[RestatingSiteModuleT]):
+    focused_report_local_only = True
     _registry_skip = True
     item_type = RestatingSiteModule
     @classmethod
     def build_module(cls, parsed_module, sites): return cls.item_type(module_name=parsed_module.module_name, sites=sites)
     @classmethod
     def collect(cls, parsed_module): return [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]
+
+    @classmethod
+    def resolved_cache_payload_max_bytes(cls, default): return default if cls.cache_payload_max_bytes is None else cls.cache_payload_max_bytes
+
+    @classmethod
+    def has_focused_report_targets(cls, items): return any((bool(item.sites) for item in items))
 
 def restating_site(parsed_module: ParsedModule, node: ast.expr | ast.stmt | ast.arg | ast.alias, symbol: str, group: str, detail: tuple[str, ...]) -> RestatingSite:
     return RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=symbol, group=group, detail=detail)

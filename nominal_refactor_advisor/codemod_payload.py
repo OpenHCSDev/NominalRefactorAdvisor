@@ -226,9 +226,12 @@ class BooleanPayloadValueCodec(PayloadValueCodec[bool]):
 
 @dataclass(frozen=True)
 class NonNegativeIntegerPayloadValueCodec(PayloadValueCodec[IntegerPayloadValueT], Generic[IntegerPayloadValueT]):
-    @abstractmethod
-    def value_when_missing(self, field_name: str) -> IntegerPayloadValueT: raise NotImplementedError
-    def serialize_missing(self) -> JsonValue: raise TypeError('integer payload codec requires a non-negative integer')
+    def value_when_missing(self, field_name: str) -> IntegerPayloadValueT: return self._fn_value_when_missing(self, field_name)
+    _fn_serialize_missing: object = None
+    _fn_value_when_missing: object = None
+    def serialize_missing(self) -> JsonValue:
+        if self._fn_serialize_missing is not None: return self._fn_serialize_missing()
+        raise TypeError('integer payload codec requires a non-negative integer')
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> IntegerPayloadValueT:
         if (value := payload.get(field_name)) is None: return self.value_when_missing(field_name)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0: raise ValueError(f'Expected non-negative integer field {field_name!r}')
@@ -237,15 +240,10 @@ class NonNegativeIntegerPayloadValueCodec(PayloadValueCodec[IntegerPayloadValueT
         if value is None: return self.serialize_missing()
         if isinstance(value, bool) or not isinstance(value, int) or value < 0: raise TypeError('integer payload codec requires a non-negative integer')
         return value
-@dataclass(frozen=True)
-class IntegerPayloadValueCodec(NonNegativeIntegerPayloadValueCodec[int | None]):
-    def value_when_missing(self, field_name): return None
-    def serialize_missing(self): return None
+IntegerPayloadValueCodec = NonNegativeIntegerPayloadValueCodec(_fn_serialize_missing=lambda: None, _fn_value_when_missing=lambda self, field_name: None)
 
-@dataclass(frozen=True)
-class RequiredIntegerPayloadValueCodec(NonNegativeIntegerPayloadValueCodec[int]):
-    def value_when_missing(self, field_name: str) -> int: raise ValueError(f'Expected non-negative integer field {field_name!r}')
-
+def _requiredintegerpayloadvaluecodec_value_when_missing(self, field_name: str) -> int: raise ValueError(f'Expected non-negative integer field {field_name!r}')
+RequiredIntegerPayloadValueCodec = NonNegativeIntegerPayloadValueCodec(_fn_value_when_missing=_requiredintegerpayloadvaluecodec_value_when_missing)
 def _objectpayloadvaluecodec_serialize(self, value: object) -> JsonValue:
     if not isinstance(value, Mapping): raise TypeError('object payload codec requires a mapping value')
     return JsonObject(value)

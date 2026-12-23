@@ -99,7 +99,6 @@ class DirectedGraph(Generic[ValueT]):
 class UndirectedGraph(Generic[ObjectT]):
     vertices: tuple[ObjectT, ...]
     edges: tuple[VertexIndexEdge, ...]
-    is_transitive: object = None
     @property
     def edge_count(self) -> int: return len(self.edges)
     def adjacent(self, left: int, right: int) -> bool: return (edge := VertexIndexEdge.from_distinct_indices(left, right)) is not None and edge in self.edges
@@ -130,7 +129,9 @@ class UndirectedGraph(Generic[ObjectT]):
     def clique_components(self) -> tuple[tuple[ObjectT, ...], ...]: return tuple((tuple((self.vertices[index] for index in component)) for component in self._connected_component_indices() if all((self.adjacent(left, right) for left, right in combinations(component, 2)))))
     @property
     def components_are_cliques(self) -> bool: return len(self.clique_components) == len(self.connected_components)
-ConfusabilityGraph = partial(UndirectedGraph[ObjectT], is_transitive=AliasProperty[bool]('components_are_cliques'))
+    @property
+    def is_transitive(self) -> bool: return self.components_are_cliques
+ConfusabilityGraph = UndirectedGraph
 
 @dataclass(frozen=True)
 class FiniteAxisSystem(Generic[ObjectT, AxisT]):

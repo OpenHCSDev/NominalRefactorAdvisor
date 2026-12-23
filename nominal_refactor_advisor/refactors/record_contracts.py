@@ -39,7 +39,8 @@ class RecordContractObservation(ABC):
     _: KW_ONLY
     _state: tuple[object, ...] = ()
     _fn_require_boundary_preserved: object = None
-    def carried_symbols(self, typing): return frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
+    _fn_carried_symbols: object = None
+    def carried_symbols(self, typing): return self._fn_carried_symbols(self, typing) if self._fn_carried_symbols is not None else frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
     def constructor_symbols(self, typing): return ()
     def unprojected_symbols(self, typing): return frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
     def require_boundary_preserved(self, typing):
@@ -48,10 +49,10 @@ class RecordContractObservation(ABC):
 @dataclass(frozen=True)
 class RecordCallable:
     path: ReceiverPath
-    def qualified_native(self, typing): return ''
-@dataclass(frozen=True)
-class ImportedRecordCallable(RecordCallable):
-    def qualified_native(self, typing): return self.path.qualified_reference(typing)
+    _: KW_ONLY
+    _fn_qualified_native: object = None
+    def qualified_native(self, typing): return self._fn_qualified_native(self, typing) if self._fn_qualified_native is not None else ''
+def ImportedRecordCallable(*args, **kwargs) -> RecordCallable: return RecordCallable(*args, _fn_qualified_native=lambda self, typing: self.path.qualified_reference(typing), **kwargs)
 
 @dataclass(frozen=True)
 class RecordCallObservation(RecordContractObservation):
@@ -75,19 +76,12 @@ def _recordescapeobservation_require_boundary_preserved(self, typing: DeclaredRe
 def RecordEscapeObservation(file_path, line, values, boundary: str) -> RecordContractObservation: return RecordContractObservation(file_path=file_path, line=line, values=values, _state=(boundary,), _fn_require_boundary_preserved=_recordescapeobservation_require_boundary_preserved)
 def _recordlayoutobservation_require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None: raise NeedsInput(f'`{self.file_path}:{self.line}` reads record protocol `{self._state[0]}`; a generated tag changes the original record contract.', NeededInput.SOURCE_CHANGE)
 def RecordLayoutObservation(file_path, line, values, attribute: str) -> RecordContractObservation: return RecordContractObservation(file_path=file_path, line=line, values=values, _state=(attribute,), _fn_require_boundary_preserved=_recordlayoutobservation_require_boundary_preserved)
-@dataclass(frozen=True)
-class RecordDecoratorObservation(RecordContractObservation):
-    class_symbol: str
-    callee: RecordCallable
-    positional_count: int
-    changed_options: tuple[str, ...]
-    unprojected_options: tuple[str, ...]
-    def carried_symbols(self, typing: DeclaredReceiverTyping) -> frozenset[str]: return frozenset({self.class_symbol})
-    def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
-        NeedsInput.fail_if(self.callee.qualified_native(typing) != native_identity(dataclass), f'`{self.file_path}:{self.line}` has an uncaptured class decorator; its constructor and record protocols must be preserved before tagging.', NeededInput.PROOF)
-        NeedsInput.fail_if(self.callee.path.reference_name() != dataclass.__name__ or self.positional_count, f'`{self.file_path}:{self.line}` needs normalized dataclass constructor/decorator binding before tagging.', NeededInput.PROOF)
-        NeedsInput.fail_if(self.changed_options, f'The owner renderer drops dataclass options {self.changed_options}; keep the variants until those declared protocols are preserved.', NeededInput.SOURCE_CHANGE)
-        NeedsInput.fail_if(self.unprojected_options, f'Dataclass options {self.unprojected_options} need their actual declared values before tagging.', NeededInput.PROOF)
+def _recorddecoratorobservation_require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
+    NeedsInput.fail_if(self._state[1].qualified_native(typing) != native_identity(dataclass), f'`{self.file_path}:{self.line}` has an uncaptured class decorator; its constructor and record protocols must be preserved before tagging.', NeededInput.PROOF)
+    NeedsInput.fail_if(self._state[1].path.reference_name() != dataclass.__name__ or self._state[2], f'`{self.file_path}:{self.line}` needs normalized dataclass constructor/decorator binding before tagging.', NeededInput.PROOF)
+    NeedsInput.fail_if(self._state[3], f'The owner renderer drops dataclass options {self._state[3]}; keep the variants until those declared protocols are preserved.', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if(self._state[4], f'Dataclass options {self._state[4]} need their actual declared values before tagging.', NeededInput.PROOF)
+def RecordDecoratorObservation(file_path, line, values, class_symbol: str, callee: RecordCallable, positional_count: int, changed_options: tuple[str, ...], unprojected_options: tuple[str, ...]) -> RecordContractObservation: return RecordContractObservation(file_path=file_path, line=line, values=values, _state=(class_symbol, callee, positional_count, changed_options, unprojected_options), _fn_carried_symbols=lambda self, typing: frozenset({self._state[0]}), _fn_require_boundary_preserved=_recorddecoratorobservation_require_boundary_preserved)
 
 class RecordSyntaxCollector(ReceiverPathBuilder):
     uncertain_globals: frozenset[str]

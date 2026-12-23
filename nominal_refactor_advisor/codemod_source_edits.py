@@ -467,21 +467,17 @@ class TextFileCarryEnd(TextFileChange):
 TextFileCreation = partial(TextFileCarryEnd, _fn_rewrite=lambda self: TextFileRewrite(file_path=self.file_path, before=AbsentFileText(), after=PresentFileText(self.text)))
 TextFileRemoval = partial(TextFileCarryEnd, _fn_rewrite=lambda self: TextFileRewrite(file_path=self.file_path, before=PresentFileText(self.text), after=AbsentFileText()))
 
+@dataclass(frozen=True, kw_only=True)
 class FileText(ABC):
-    @abstractmethod
-    def sources(self, file_path): return None
-    @abstractmethod
-    def required_text(self, path): return None
+    def sources(self, file_path): return self._fn_sources(self, file_path)
+    _state: tuple[object, ...] = ()
+    _fn_sources: object = None
+    _fn_required_text: object = None
+    _fn_identity: object = None
+    def required_text(self, path): return self._fn_required_text(self, path)
     @property
-    @abstractmethod
-    def identity(self): return None
-@dataclass(frozen=True)
-class PresentFileText(FileText):
-    text: str
-    def sources(self, file_path): return {file_path: self.text}
-    def required_text(self, path): return self.text
-    @property
-    def identity(self): return f'present\x00{self.text}'
+    def identity(self): return self._fn_identity(self)
+def PresentFileText(text: str) -> FileText: return FileText(_state=(text,), _fn_sources=lambda self, file_path: {file_path: self._state[0]}, _fn_required_text=lambda self, path: self._state[0], _fn_identity=lambda self: f'present\x00{self._state[0]}')
 
 @dataclass(frozen=True)
 class AbsentFileText(FileText):

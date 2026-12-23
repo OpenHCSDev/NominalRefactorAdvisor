@@ -10,9 +10,10 @@ from typing import ClassVar
 from nominal_refactor_advisor.audit.family import Family, snake_case
 from nominal_refactor_advisor.audit.lexical import ModuleScope
 
+@dataclass(frozen=True, kw_only=True)
 class MechanismOwners(ABC):
-    @abstractmethod
-    def owns_mechanism(self, path): return None
+    def owns_mechanism(self, path): return self._fn_owns_mechanism(path)
+    _fn_owns_mechanism: object = None
 
 class Measure(Family, ABC, root=True): pass
 

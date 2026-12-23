@@ -304,9 +304,11 @@ class ForkPointSeed:
     base: TextState
     inputs: PythonModuleInputs
 
+@dataclass(frozen=True, kw_only=True)
 class _SeedOutcome(ABC):
-    @abstractmethod
-    def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild: """Reap the child and publish its result."""
+    def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild: return self._fn_apply(self, seeding)
+    _state: tuple[object, ...] = ()
+    _fn_apply: object = None
 
 @dataclass(frozen=True)
 class _SeedReady(_SeedOutcome):
@@ -319,14 +321,11 @@ class _SeedReady(_SeedOutcome):
         logger.info('type errors: cached baseline %s ready (%.1f s; child reaped, total %.1f s)', seeding.key.fork_point[:8], self.built_seconds, perf_counter() - seeding.started)
         return ReadyWarmBuild(seeding.key, None, self.baseline_db, self.errors_path, anchor_meta=self.anchor_meta)
 
-@dataclass(frozen=True)
-class _SeedFailed(_SeedOutcome):
-    detail: str
-    def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild:
-        logger.warning('type errors: baseline %s failed:\n%s', seeding.key.fork_point[:8], self.detail)
-        seeding.terminate_child('baseline seed failed')
-        return FailedWarmBuild(self.detail)
-
+def __seedfailed_apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild:
+    logger.warning('type errors: baseline %s failed:\n%s', seeding.key.fork_point[:8], self._state[0])
+    seeding.terminate_child('baseline seed failed')
+    return FailedWarmBuild(self._state[0])
+def _SeedFailed(detail: str) -> _SeedOutcome: return _SeedOutcome(_state=(detail,), _fn_apply=__seedfailed_apply)
 def _say(message: str) -> None:
     print(f'nra: type errors: {message}', file=sys.stderr, flush=True)
     logger.info('type errors: %s', message)
@@ -404,14 +403,19 @@ def _child_fork_point_compared(key: ForkPointKey, head_state: tuple[tuple[str, s
 
 _FORK_POINT_COMPARED_CHILD = f'import os, pickle, sys; from {__name__} import {_child_fork_point_compared.__name__}; sys.stdout.buffer.write(pickle.dumps({_child_fork_point_compared.__name__}(*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)'
 
+@dataclass(kw_only=True)
 class ForkPointBuild(ABC):
-    needs_seed: ClassVar[bool] = False
+    needs_seed: bool = False
+    _fn_resolve_brokered: object = None
+    _fn_start_compared: object = None
+    _fn_compared: object = None
+    _fn_resolve_brokered_start: object = None
     def progress(self, key: ForkPointKey) -> HeavyRunProgress: return WaitingOnSeedProgress(key.fork_point)
     def memory_kib(self) -> int: return 0
     def reply_to(self, send: Callable[[object], None]) -> bool: return False
-    @abstractmethod
-    def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: """Fresh head errors and baseline errors under the exact build key."""
+    def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: return self._fn_compared(self, key, head, base, baseline_inputs=baseline_inputs)
     def start_compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison:
+        if self._fn_start_compared is not None: return self._fn_start_compared(self, key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish)
         try:
             head_errors, base_errors, _ = self.compared(key, head, base, baseline_inputs=baseline_inputs)
             return ReadyTypeComparison(head_errors, base_errors)
@@ -419,33 +423,34 @@ class ForkPointBuild(ABC):
             if on_finish is not None: on_finish()
     def seeded_for(self, seed: ForkPointSeed, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self
     def start_seeding(self, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self
-    def resolve_brokered(self, key: ForkPointKey, head: SourceState, base: SourceState, request_seed: Callable[[], ForkPointBuild], *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: return self.compared(key, head, base, baseline_inputs=baseline_inputs)
-    def resolve_brokered_start(self, key: ForkPointKey, head: SourceState, base: SourceState, start_seed: Callable[[], Callable[[], ForkPointBuild]], *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison:
-        return self.start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish)
+    def resolve_brokered(self, key: ForkPointKey, head: SourceState, base: SourceState, request_seed: Callable[[], ForkPointBuild], *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
+        if self._fn_resolve_brokered is not None: return self._fn_resolve_brokered(key, head, base, request_seed, baseline_inputs=baseline_inputs)
+        return self.compared(key, head, base, baseline_inputs=baseline_inputs)
+    def resolve_brokered_start(self, key: ForkPointKey, head: SourceState, base: SourceState, start_seed: Callable[[], Callable[[], ForkPointBuild]], *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison: return self._fn_resolve_brokered_start(self, key, head, base, start_seed, baseline_inputs=baseline_inputs, on_finish=on_finish) if self._fn_resolve_brokered_start is not None else self.start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish)
     def append_waitable(self, waitables: list[Connection]) -> None: """Append the seed's readiness pipe while serving."""
     def advance_ready(self) -> ForkPointBuild: return self
     def dropped(self, why: str) -> ForkPointBuild: return self
+    def __call__(self): return self
 
-class NeverWarm(ForkPointBuild):
-    def start_compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison:
-        if (stored := ForkPointBaselineCache.for_key(key).load()) is not None:
-            if isinstance((started := stored.start_incremental_head(head, base)), TypeErrors):
-                if on_finish is not None: on_finish()
-                return ReadyTypeComparison(started, stored.base_errors)
-            return PendingIncrementalComparison(started, stored.base_errors, on_finish=on_finish)
-        TypeErrors.require_available()
-        child = PendingTypeErrorsChild(_FORK_POINT_COMPARED_CHILD, pickle.dumps((key, head.state, base.state, PythonModuleInputs.current() if baseline_inputs is None else baseline_inputs)), "fork-point type-error comparison's")
-        if on_finish is not None: on_finish()
-        def _wait() -> tuple[TypeErrors, TypeErrors]:
-            head_map, base_map = pickle.loads(child.wait_bytes())
-            return (TypeErrors(head_map), TypeErrors(base_map))
-        return PendingTypeComparison(_wait, child.terminate, ready_fn=child.ready)
-    def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
-        if baseline_inputs is not None:
-            with baseline_inputs.activated(): stored = ForkPointBaselineCache.for_key(key).ensure_in_child(base)
-        else: stored = ForkPointBaselineCache.for_key(key).ensure_in_child(base)
-        return (stored.head_errors(head, base, baseline_inputs=baseline_inputs), stored.base_errors, None)
-
+def _neverwarm_start_compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None = None, on_finish: Callable[[], None] | None = None) -> PendingTypeComparison:
+    if (stored := ForkPointBaselineCache.for_key(key).load()) is not None:
+        if isinstance((started := stored.start_incremental_head(head, base)), TypeErrors):
+            if on_finish is not None: on_finish()
+            return ReadyTypeComparison(started, stored.base_errors)
+        return PendingIncrementalComparison(started, stored.base_errors, on_finish=on_finish)
+    TypeErrors.require_available()
+    child = PendingTypeErrorsChild(_FORK_POINT_COMPARED_CHILD, pickle.dumps((key, head.state, base.state, PythonModuleInputs.current() if baseline_inputs is None else baseline_inputs)), "fork-point type-error comparison's")
+    if on_finish is not None: on_finish()
+    def _wait() -> tuple[TypeErrors, TypeErrors]:
+        head_map, base_map = pickle.loads(child.wait_bytes())
+        return (TypeErrors(head_map), TypeErrors(base_map))
+    return PendingTypeComparison(_wait, child.terminate, ready_fn=child.ready)
+def _neverwarm_compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None = None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
+    if baseline_inputs is not None:
+        with baseline_inputs.activated(): stored = ForkPointBaselineCache.for_key(key).ensure_in_child(base)
+    else: stored = ForkPointBaselineCache.for_key(key).ensure_in_child(base)
+    return (stored.head_errors(head, base, baseline_inputs=baseline_inputs), stored.base_errors, None)
+NeverWarm = ForkPointBuild(_fn_start_compared=_neverwarm_start_compared, _fn_compared=_neverwarm_compared)
 class FailedWarmBuild(ForkPointBuild):
     def __init__(self, detail: str) -> None: self.detail = detail
     def progress(self, key: ForkPointKey) -> HeavyRunProgress: return FailedSeedProgress(key.fork_point, self.detail)
@@ -463,25 +468,22 @@ class PendingWarmBuild(NoWarmBuild):
     def __init__(self, seed: ForkPointSeed) -> None: self.seed = seed
     def start_seeding(self, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self.seeded_for(self.seed, close_in_child)
 
-class WarmBuildSeedRequired(ForkPointBuild):
-    needs_seed = True
-    def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: raise RuntimeError('A seed-required reply must supply its seed before comparison')
-    def resolve_brokered(self, key: ForkPointKey, head: SourceState, base: SourceState, request_seed: Callable[[], ForkPointBuild], *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: return request_seed().compared(key, head, base, baseline_inputs=baseline_inputs)
-    def resolve_brokered_start(self, key: ForkPointKey, head: SourceState, base: SourceState, start_seed: Callable[[], Callable[[], ForkPointBuild]], *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison:
-        receive_build = start_seed()
-        finished = False
-        def _release_once() -> None:
-            nonlocal finished
-            if not finished:
-                finished = True
-                if on_finish is not None: on_finish()
-        def _wait() -> tuple[TypeErrors, TypeErrors]:
-            try: return receive_build().start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=_release_once).wait()
-            except BaseException:
-                _release_once()
-                raise
-        return PendingTypeComparison(_wait, _release_once, ready_fn=lambda: False)
-
+def _warmbuildseedrequired_compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None = None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: raise RuntimeError('A seed-required reply must supply its seed before comparison')
+def _warmbuildseedrequired_resolve_brokered_start(self, key: ForkPointKey, head: SourceState, base: SourceState, start_seed: Callable[[], Callable[[], ForkPointBuild]], *, baseline_inputs: PythonModuleInputs | None = None, on_finish: Callable[[], None] | None = None) -> PendingTypeComparison:
+    receive_build = start_seed()
+    finished = False
+    def _release_once() -> None:
+        nonlocal finished
+        if not finished:
+            finished = True
+            if on_finish is not None: on_finish()
+    def _wait() -> tuple[TypeErrors, TypeErrors]:
+        try: return receive_build().start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=_release_once).wait()
+        except BaseException:
+            _release_once()
+            raise
+    return PendingTypeComparison(_wait, _release_once, ready_fn=lambda: False)
+WarmBuildSeedRequired = ForkPointBuild(needs_seed=True, _fn_resolve_brokered=lambda key, head, base, request_seed, *, baseline_inputs=None: request_seed().compared(key, head, base, baseline_inputs=baseline_inputs), _fn_compared=_warmbuildseedrequired_compared, _fn_resolve_brokered_start=_warmbuildseedrequired_resolve_brokered_start)
 class SeedingWarmBuild(ForkPointBuild):
     def __init__(self, key: ForkPointKey, pid: int, ready_pipe: Connection, started: float) -> None:
         self.key = key

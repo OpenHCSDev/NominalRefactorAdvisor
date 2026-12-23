@@ -80,6 +80,7 @@ from nominal_refactor_advisor.runtime_dependency_sources import distribution_nam
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from functools import partial
+from dataclasses import KW_ONLY
 
 _REQ_NAME_RE = re.compile('^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
 _MAX_SIBLING_PARENT_ENTRIES = 64
@@ -177,13 +178,14 @@ class SiblingConsumerRepository(ABC):
     entry_points: tuple[tuple[str, str, str], ...]
     top_packages: frozenset[str]
     with_hint: str
-    @abstractmethod
-    def preferred_over(self, existing): return None
+    _: KW_ONLY
+    _fn_preferred_over: object = None
+    _fn_entry_point_location: object = None
+    _fn_is_covered: object = None
+    def preferred_over(self, existing): return self._fn_preferred_over(existing)
     @property
-    @abstractmethod
-    def entry_point_location(self): return None
-    @abstractmethod
-    def is_covered(self, covered_project_names, covered_repos, covered_top_packages): return None
+    def entry_point_location(self): return self._fn_entry_point_location(self)
+    def is_covered(self, covered_project_names, covered_repos, covered_top_packages): return self._fn_is_covered(self, covered_project_names, covered_repos, covered_top_packages)
     def build_reference(self, *, module, name, file_path, lineno, reason): return CrossRepoConsumerReference(module=module, name=name, file_path=file_path, lineno=lineno, consumer_repo=self.display_name, reason=reason, with_hint=self.with_hint)
 @dataclass(frozen=True)
 class CheckoutConsumerRepository(SiblingConsumerRepository):
@@ -200,12 +202,7 @@ class CheckoutConsumerRepository(SiblingConsumerRepository):
     entry_point_location = AliasProperty[str]('pyproject_location')
     def is_covered(self, covered_project_names: frozenset[str], covered_repos: frozenset[Path], covered_top_packages: frozenset[str]) -> bool:
         return True if self.project_name in covered_project_names else any((self.repo_root == covered or self.repo_root.is_relative_to(covered) or covered.is_relative_to(self.repo_root) for covered in covered_repos))
-@dataclass(frozen=True)
-class InstalledConsumerRepository(SiblingConsumerRepository):
-    def preferred_over(self, existing): return existing
-    @property
-    def entry_point_location(self): return f'{self.project_name} entry-points'
-    def is_covered(self, covered_project_names, covered_repos, covered_top_packages): return True if self.project_name in covered_project_names else bool(self.top_packages) and self.top_packages.issubset(covered_top_packages)
+InstalledConsumerRepository = partial(SiblingConsumerRepository, _fn_preferred_over=lambda existing: existing, _fn_entry_point_location=lambda self: f'{self.project_name} entry-points', _fn_is_covered=lambda self, covered_project_names, covered_repos, covered_top_packages: True if self.project_name in covered_project_names else bool(self.top_packages) and self.top_packages.issubset(covered_top_packages))
 def _top_packages_for_checkout(source_roots: tuple[Path, ...]) -> frozenset[str]:
     packages: set[str] = set()
     for root in source_roots:
@@ -1905,7 +1902,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
     recipe_id = AliasProperty[str]('executable_recipe.recipe_id')
     recipe = AliasProperty[RefactorRecipe]('executable_recipe')
     _state: tuple[object, ...] = ()
-    planning_horizon: object = ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.NONE)
+    planning_horizon: FindingRecipePlanningHorizon = FindingRecipePlanningHorizon.NONE
     _fn_gated_by_authority_claim: object = None
     _fn_gated_by_effective_claims: object = None
     @property
@@ -1940,7 +1937,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
             return self.rejected_by_preflight(CodemodPlanPreflightReport((CodemodOperationPreflightReport(operation=self.executable_recipe.operations[0].operation_key() if self.executable_recipe.operations else self.executable_recipe.recipe_id, status=CodemodPreflightStatus.FAILED, message=f'Recipe failed post-edit lexical-scope proof: {error}', detail=RecipeEditConflictPreflightDetail(recipe_id=self.executable_recipe.recipe_id, conflict_reason=str(error)), needs=(NeededInput.OPERATION,)),)))
         return self if has_effective_rewrites else IneffectiveRecipeEvaluation(executable_recipe=self.executable_recipe, evaluation_declaration_type=self.evaluation_declaration_type)
     def gated_by_effective_claims(self, context): return self._fn_gated_by_effective_claims(self, context) if self._fn_gated_by_effective_claims is not None else super().gated_by_effective_claims(context)
-CurrentSnapshotBatchCandidateEvaluation = partial(ExecutableRecipeEvaluation, planning_horizon=ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.CURRENT_SNAPSHOT))
+CurrentSnapshotBatchCandidateEvaluation = partial(ExecutableRecipeEvaluation, planning_horizon=FindingRecipePlanningHorizon.CURRENT_SNAPSHOT)
 @dataclass(frozen=True, kw_only=True)
 class NonPlanningExecutableRecipeEvaluation(ExecutableRecipeEvaluation):
     @property

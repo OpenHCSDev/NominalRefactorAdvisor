@@ -27,12 +27,12 @@ class CompactPublicNameExposure(AttributedStrEnum):
     @property
     def introduces_uncertainty(self) -> bool: return self is type(self).UNRESOLVED
 
+@dataclass(frozen=True, kw_only=True)
 class CompactModulePublicExportContract(ABC):
-    __slots__ = ()
-    @abstractmethod
-    def exposure_for(self, name: str) -> CompactPublicNameExposure: raise NotImplementedError
-    @abstractmethod
-    def blocked_relocations(self, moved_names: tuple[str, ...]) -> tuple[str, ...]: raise NotImplementedError
+    _fn_exposure_for: object = None
+    _fn_blocked_relocations: object = None
+    def exposure_for(self, name: str) -> CompactPublicNameExposure: return self._fn_exposure_for(name)
+    def blocked_relocations(self, moved_names: tuple[str, ...]) -> tuple[str, ...]: return self._fn_blocked_relocations(moved_names)
 @dataclass(frozen=True, slots=True)
 class CompactImplicitPublicExportContract(CompactModulePublicExportContract, SingletonValue):
     def exposure_for(self, name): return CompactPublicNameExposure.PRIVATE if name.startswith('_') else CompactPublicNameExposure.PUBLIC
@@ -44,10 +44,9 @@ class CompactExplicitPublicExportContract(CompactModulePublicExportContract):
     def from_declaration(cls, declaration): return None if (names := declaration.exported_names) is None else cls(names)
     def exposure_for(self, name): return CompactPublicNameExposure.PUBLIC if name in self.exported_names else CompactPublicNameExposure.PRIVATE
     def blocked_relocations(self, moved_names): return () if '__all__' in moved_names and frozenset(self.exported_names) <= frozenset(moved_names) else tuple((name for name in moved_names if name in self.exported_names))
-@dataclass(frozen=True)
-class CompactUnresolvedPublicExportContract(CompactModulePublicExportContract):
-    def exposure_for(self, name): return CompactPublicNameExposure.UNRESOLVED
-    def blocked_relocations(self, moved_names): return moved_names
+def _unresolved_export_exposure(name: str) -> CompactPublicNameExposure: return CompactPublicNameExposure.UNRESOLVED
+def _unresolved_blocked_relocations(moved_names: tuple[str, ...]) -> tuple[str, ...]: return moved_names
+CompactUnresolvedPublicExportContract = partial(CompactModulePublicExportContract, _fn_exposure_for=_unresolved_export_exposure, _fn_blocked_relocations=_unresolved_blocked_relocations)
 
 def _module_scope_name_reference_collector_fn(_target: ast.AST, name: str) -> list[ast.Name]:
     references: list[ast.Name] = []

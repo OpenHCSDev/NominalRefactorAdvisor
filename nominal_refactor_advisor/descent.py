@@ -414,11 +414,11 @@ class Holder:
     name = AliasProperty[str]('node.name')
     field_name = AliasProperty[str]('field.target.id')
 
+@dataclass(kw_only=True)
 class Outcome(ABC):
-    @abstractmethod
-    def source(self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str) -> str: raise NotImplementedError
-class Abstract(Outcome):
-    def source(self, branch, rewrite, family, class_name): return f'@abstractmethod\n{branch.signature()}\n    ...\n'
+    def source(self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str) -> str: return self._fn_source(branch, rewrite, family, class_name)
+    _fn_source: object = None
+def Abstract() -> Outcome: return Outcome(_fn_source=lambda branch, rewrite, family, class_name: f'@abstractmethod\n{branch.signature()}\n    ...\n')
 @dataclass(eq=False)
 class Arm(Outcome):
     node: ast.If

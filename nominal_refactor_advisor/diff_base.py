@@ -82,14 +82,13 @@ class RuffNameSite(CheckerSite):
     line_text: str
     @property
     def key(self): return (self.path, self.message, self.line_text)
+@dataclass(frozen=True, kw_only=True)
 class RuffTargetVersion:
     @property
-    def arguments(self): return ()
-@dataclass(frozen=True)
-class ExplicitRuffTargetVersion(RuffTargetVersion):
-    version: str
-    @property
-    def arguments(self): return ('--target-version', self.version)
+    def arguments(self): return self._fn_arguments(self) if self._fn_arguments is not None else ()
+    _state: tuple[object, ...] = ()
+    _fn_arguments: object = None
+def ExplicitRuffTargetVersion(version: str) -> RuffTargetVersion: return RuffTargetVersion(_state=(version,), _fn_arguments=lambda self: ('--target-version', self._state[0]))
 @dataclass(frozen=True)
 class RuffInvocation:
     root: Path
@@ -1284,22 +1283,8 @@ class _LocatedGateFinding(DiffGateFinding):
     def summary(self):
         if self._fn_summary is not None: return self._fn_summary(self)
         raise AttributeError('summary')
-@dataclass(frozen=True)
-class NewTopLevelImportCycle(_LocatedGateFinding):
-    importer: str
-    cycle_text: str
-    cut_note: str
-    pattern_id = PatternId.HIDDEN_IMPORT_CYCLE
-    detector_id = 'top_level_import_cycle'
-    title = 'Diff introduces a new top-level circular import'
-    why = 'Promoting a cycle-closing import to module top-level turns a hidden cycle into a live load-time ImportError whenever Python executes an ancestor package or cycle hub before the target finishes initializing.'
-    capability_gap = 'a shared lower module below both cycle endpoints that loads neither'
-    relation_context = 'top-level runtime import added in a changed module closing a cycle not mutually reachable at the base revision'
-    capability_tags = (CapabilityTag.PROVENANCE,)
-    observation_tags = (ObservationTag.PARTIAL_VIEW,)
-    @property
-    def summary(self) -> str:
-        return f'`{self.importer}` adds a top-level import closing a runtime import cycle: `{self.cycle_text}`. {init_layering}{self.cut_note}' if (init_layering := _package_init_cycle_layering_advice(self.cycle_text)) is not None else f'`{self.importer}` adds a top-level import closing a runtime import cycle: `{self.cycle_text}`. Cut the cycle by moving shared declarations below both modules instead of hoisting a cycle-closing import.{self.cut_note}'
+def _newtoplevelimportcycle_summary(self) -> str: return f'`{self._state[0]}` adds a top-level import closing a runtime import cycle: `{self._state[1]}`. {init_layering}{self._state[2]}' if (init_layering := _package_init_cycle_layering_advice(self._state[1])) is not None else f'`{self._state[0]}` adds a top-level import closing a runtime import cycle: `{self._state[1]}`. Cut the cycle by moving shared declarations below both modules instead of hoisting a cycle-closing import.{self._state[2]}'
+def NewTopLevelImportCycle(location, importer: str, cycle_text: str, cut_note: str) -> _LocatedGateFinding: return _LocatedGateFinding(location=location, _state=(importer, cycle_text, cut_note), pattern_id=PatternId.HIDDEN_IMPORT_CYCLE, detector_id='top_level_import_cycle', title='Diff introduces a new top-level circular import', why='Promoting a cycle-closing import to module top-level turns a hidden cycle into a live load-time ImportError whenever Python executes an ancestor package or cycle hub before the target finishes initializing.', capability_gap='a shared lower module below both cycle endpoints that loads neither', relation_context='top-level runtime import added in a changed module closing a cycle not mutually reachable at the base revision', capability_tags=(CapabilityTag.PROVENANCE,), observation_tags=(ObservationTag.PARTIAL_VIEW,), _fn_summary=_newtoplevelimportcycle_summary)
 def _package_init_cycle_layering_advice(cycle_text: str) -> str | None:
     if len((nodes := [part.strip() for part in cycle_text.split('->') if part.strip()])) < 3: return None
     for pkg, high_mod in zip(nodes, nodes[1:]):
@@ -2139,20 +2124,6 @@ def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, co
 def _installed_nra_version() -> str:
     try: return package_version('nominal-refactor-advisor')
     except PackageNotFoundError: return 'unknown'
-def write_clean_diff_base_receipt(report: DiffBaseReport, requested_paths: Sequence[Path]) -> Path | None:
-    if not report.is_clean_pass(): return None
-    repo_root = Path(report.repo_root).resolve()
-    try:
-        if _run_git(repo_root, ('status', '--porcelain')).strip(): return None
-        head_sha = _run_git(repo_root, ('rev-parse', 'HEAD')).strip()
-    except RuntimeError: return None
-    if not head_sha: return None
-    payload = {'head': head_sha, 'base': report.base_commit, 'new': 0, 'paths': [relative_posix_path(str(path.resolve()), repo_root) for path in requested_paths], 'nra': _installed_nra_version()}
-    receipt_dir = (Path(xdg_state) if (xdg_state := os.environ.get('XDG_STATE_HOME', '').strip()) else Path.home() / '.local' / 'state') / 'nra' / 'receipts'
-    receipt_dir.mkdir(parents=True, exist_ok=True)
-    receipt_path = receipt_dir / f'{head_sha}.json'
-    _replace_atomically(receipt_path, (json.dumps(payload, indent=2, sort_keys=True) + '\n').encode('utf-8'))
-    return receipt_path
 def _diff_baseline_store_entry_path(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> Path: return analysis_cache_dir / 'diff-baselines' / (token := key.cache_token)[:2] / f'{token}.pkl'
 def diff_baseline_store_load(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> tuple[RefactorFinding, ...] | None:
     path = _diff_baseline_store_entry_path(analysis_cache_dir, key)

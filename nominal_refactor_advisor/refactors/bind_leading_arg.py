@@ -214,11 +214,7 @@ class _AboveTheBase:
         checkout = Path.cwd()
         return tuple((str(package.parent.relative_to(checkout)) for pattern in self.SOURCE_LAYOUTS for package in sorted(checkout.glob(pattern.format(package=top))) if (package / '__init__.py').is_file()))[:1]
 
-@dataclass(frozen=True)
-class _BindingShapeReads(FamilySuperReads):
-    signatures: tuple[CompactFunctionSignature, ...] = ()
-    def references(self) -> list[TypedReceiver]: return [receiver for receiver in super().references() if receiver.may_bind_signatures(self.signatures)]
-
+def _BindingShapeReads(snapshot, source_class, method, signatures: tuple[CompactFunctionSignature, ...] = ()) -> FamilySuperReads: return FamilySuperReads(snapshot=snapshot, source_class=source_class, method=method, _state=(signatures,), _fn_references=lambda self: [receiver for receiver in super(FamilySuperReads, self).references() if receiver.may_bind_signatures(self._state[0])])
 @dataclass(frozen=True, kw_only=True)
 class BindLeadingArgOperation(RepositorySourceReprovedOperation):
     parameter: str

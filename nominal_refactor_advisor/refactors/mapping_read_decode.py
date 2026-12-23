@@ -108,42 +108,37 @@ class _ExprGuardStep:
     negative_tests: tuple[ast.expr, ...] = ()
     def proves_key_present(self, canonical_subject: str, key: str) -> bool: return any((_test_proves_key_present(expr, canonical_subject, key) for expr in self.positive_tests)) or any((_test_proves_key_absent(expr, canonical_subject, key) for expr in self.negative_tests))
 
+@dataclass(frozen=True, kw_only=True)
 class _DecodeScopeSite(ABC):
-    @abstractmethod
-    def is_occ_presence_guarded(self, occ: _ReadOccurrence, canonical_subject: str) -> bool: raise NotImplementedError
-    @abstractmethod
-    def validate_expr_default_hoist(self, spec: MappingReadSiteSpec, key: str, first_get: _ReadOccurrence, default_node: ast.expr, loaded_names: frozenset[str], uncond_all_ids: set[int]) -> None: raise NotImplementedError
-    @abstractmethod
-    def build_site_edits(self, geometry: SourceTextGeometry, spec: MappingReadSiteSpec, scope_plan: _ScopedDecodePlan, decode_call: _BoundaryDecodeCall, read_access: _DirectReadAccess, rationale: str) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]: raise NotImplementedError
+    def is_occ_presence_guarded(self, occ: _ReadOccurrence, canonical_subject: str) -> bool: return self._fn_is_occ_presence_guarded(occ, canonical_subject)
+    _state: tuple[object, ...] = ()
+    _fn_is_occ_presence_guarded: object = None
+    _fn_validate_expr_default_hoist: object = None
+    _fn_build_site_edits: object = None
+    def validate_expr_default_hoist(self, spec: MappingReadSiteSpec, key: str, first_get: _ReadOccurrence, default_node: ast.expr, loaded_names: frozenset[str], uncond_all_ids: set[int]) -> None: return self._fn_validate_expr_default_hoist(self, spec, key, first_get, default_node, loaded_names, uncond_all_ids)
+    def build_site_edits(self, geometry: SourceTextGeometry, spec: MappingReadSiteSpec, scope_plan: _ScopedDecodePlan, decode_call: _BoundaryDecodeCall, read_access: _DirectReadAccess, rationale: str) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]: return self._fn_build_site_edits(self, geometry, spec, scope_plan, decode_call, read_access, rationale)
 
-@dataclass(frozen=True)
-class _StatementDecodeSite(_DecodeScopeSite):
-    insert_stmt: ast.stmt
-    container_body: tuple[ast.stmt, ...]
-    lca_depth: int
-    first_idx: int
-    def is_occ_presence_guarded(self, occ: _ReadOccurrence, canonical_subject: str) -> bool: return _occurrence_is_presence_guarded(occ, canonical_subject)
-    def validate_expr_default_hoist(self, spec: MappingReadSiteSpec, key: str, first_get: _ReadOccurrence, default_node: ast.expr, loaded_names: frozenset[str], uncond_all_ids: set[int]) -> None:
-        NeedsInput.fail_if(_stmts_modify_any_name((intervening := self.container_body[self.first_idx:first_get.stmt_chain[self.lca_depth - 1][2]]), loaded_names), f'key {key!r} default reads a variable modified before `{spec.subject_expr}.get({key!r}, ...)`', NeededInput.SOURCE_CHANGE)
-        if any((isinstance(node, ast.Call | ast.Subscript) for node in ast.walk(default_node))):
-            is_pure_read = _is_pure_hoistable_expr(default_node)
-            NeedsInput.fail_if(id(first_get.node) not in uncond_all_ids or (not is_pure_read and any((isinstance(node, ast.Call) for stmt in intervening for node in ast.walk(stmt)))), f'key {key!r} expression default cannot be hoisted safely before intervening calls or branches', NeededInput.SOURCE_CHANGE)
-    def build_site_edits(self, geometry: SourceTextGeometry, spec: MappingReadSiteSpec, scope_plan: _ScopedDecodePlan, decode_call: _BoundaryDecodeCall, read_access: _DirectReadAccess, rationale: str) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
-        insert_line = _stmt_start_line(geometry, self.insert_stmt)
-        insertion = SourceInsertion(file_path=spec.file_path, insertion_line=insert_line, inserted_lines=SourceTargetEditor.source_lines(decode_call.render_statement(geometry.line_indent(geometry.line_anchor_offset(insert_line)), scope_plan.decoded_var, spec.subject_expr)), declared_member_names=(scope_plan.decoded_var,), rationale=rationale)
-        occ_spans = [(geometry.required_node_offsets(occ.node), occ) for occ in scope_plan.occurrences]
-        def _render_occ(occ: _ReadOccurrence) -> str:
-            default_src = 'None'
-            if (def_offsets := occ.default_expr_offsets(geometry)) is not None:
-                def_start, def_end = def_offsets
-                nested = [(c_span, c_occ) for c_span, c_occ in occ_spans if c_occ is not occ and c_span[0] >= def_start and (c_span[1] <= def_end)]
-                direct_children = [(c_span, c_occ) for c_span, c_occ in nested if not any((o_occ is not c_occ and o_span[0] <= c_span[0] and (o_span[1] >= c_span[1]) and (o_span != c_span) for o_span, o_occ in nested))]
-                raw_def = geometry.source[def_start:def_end]
-                for c_span, c_occ in sorted(direct_children, key=lambda item: item[0][0], reverse=True): raw_def = raw_def[:c_span[0] - def_start] + _render_occ(c_occ) + raw_def[c_span[1] - def_start:]
-                default_src = raw_def
-            return read_access.render_source(scope_plan.decoded_var, occ, default_source=default_src)
-        return ([insertion], [SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=_render_occ(occ)) for (start, end), occ in [(span, occ) for span, occ in occ_spans if not any((o_occ is not occ and o_span[0] <= span[0] and (o_span[1] >= span[1]) and (o_span != span) for o_span, o_occ in occ_spans))]])
-
+def __statementdecodesite_validate_expr_default_hoist(self, spec: MappingReadSiteSpec, key: str, first_get: _ReadOccurrence, default_node: ast.expr, loaded_names: frozenset[str], uncond_all_ids: set[int]) -> None:
+    NeedsInput.fail_if(_stmts_modify_any_name((intervening := self._state[1][self._state[3]:first_get.stmt_chain[self._state[2] - 1][2]]), loaded_names), f'key {key!r} default reads a variable modified before `{spec.subject_expr}.get({key!r}, ...)`', NeededInput.SOURCE_CHANGE)
+    if any((isinstance(node, ast.Call | ast.Subscript) for node in ast.walk(default_node))):
+        is_pure_read = _is_pure_hoistable_expr(default_node)
+        NeedsInput.fail_if(id(first_get.node) not in uncond_all_ids or (not is_pure_read and any((isinstance(node, ast.Call) for stmt in intervening for node in ast.walk(stmt)))), f'key {key!r} expression default cannot be hoisted safely before intervening calls or branches', NeededInput.SOURCE_CHANGE)
+def __statementdecodesite_build_site_edits(self, geometry: SourceTextGeometry, spec: MappingReadSiteSpec, scope_plan: _ScopedDecodePlan, decode_call: _BoundaryDecodeCall, read_access: _DirectReadAccess, rationale: str) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
+    insert_line = _stmt_start_line(geometry, self._state[0])
+    insertion = SourceInsertion(file_path=spec.file_path, insertion_line=insert_line, inserted_lines=SourceTargetEditor.source_lines(decode_call.render_statement(geometry.line_indent(geometry.line_anchor_offset(insert_line)), scope_plan.decoded_var, spec.subject_expr)), declared_member_names=(scope_plan.decoded_var,), rationale=rationale)
+    occ_spans = [(geometry.required_node_offsets(occ.node), occ) for occ in scope_plan.occurrences]
+    def _render_occ(occ: _ReadOccurrence) -> str:
+        default_src = 'None'
+        if (def_offsets := occ.default_expr_offsets(geometry)) is not None:
+            def_start, def_end = def_offsets
+            nested = [(c_span, c_occ) for c_span, c_occ in occ_spans if c_occ is not occ and c_span[0] >= def_start and (c_span[1] <= def_end)]
+            direct_children = [(c_span, c_occ) for c_span, c_occ in nested if not any((o_occ is not c_occ and o_span[0] <= c_span[0] and (o_span[1] >= c_span[1]) and (o_span != c_span) for o_span, o_occ in nested))]
+            raw_def = geometry.source[def_start:def_end]
+            for c_span, c_occ in sorted(direct_children, key=lambda item: item[0][0], reverse=True): raw_def = raw_def[:c_span[0] - def_start] + _render_occ(c_occ) + raw_def[c_span[1] - def_start:]
+            default_src = raw_def
+        return read_access.render_source(scope_plan.decoded_var, occ, default_source=default_src)
+    return ([insertion], [SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=_render_occ(occ)) for (start, end), occ in [(span, occ) for span, occ in occ_spans if not any((o_occ is not occ and o_span[0] <= span[0] and (o_span[1] >= span[1]) and (o_span != span) for o_span, o_occ in occ_spans))]])
+def _StatementDecodeSite(insert_stmt: ast.stmt, container_body: tuple[ast.stmt, ...], lca_depth: int, first_idx: int) -> _DecodeScopeSite: return _DecodeScopeSite(_state=(insert_stmt, container_body, lca_depth, first_idx), _fn_is_occ_presence_guarded=lambda occ, canonical_subject: _occurrence_is_presence_guarded(occ, canonical_subject), _fn_validate_expr_default_hoist=__statementdecodesite_validate_expr_default_hoist, _fn_build_site_edits=__statementdecodesite_build_site_edits)
 @dataclass(frozen=True)
 class _CompDecodeSite(_DecodeScopeSite):
     comp_node: _ComprehensionNode

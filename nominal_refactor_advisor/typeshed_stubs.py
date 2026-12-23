@@ -33,9 +33,10 @@ class StubAnswers(ABC, Generic[AnswerT]):
         raise NotImplementedError
     def __call__(self): return self
 
+@dataclass(frozen=True, kw_only=True)
 class StubRoot(ABC):
-    @abstractmethod
-    def answer(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT: """The answer for the stub module a qualified name lives in, or for its absence."""
+    def answer(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT: return self._fn_answer(qualified, answers)
+    _fn_answer: object = None
 
 @dataclass(frozen=True)
 class DecodedStubModule(ParsedModule):
@@ -69,10 +70,7 @@ class InstalledStubRoot(StubRoot):
         stub.__dict__.pop('module', None)
         return stub
 
-@dataclass(frozen=True)
-class AbsentStubRoot(StubRoot):
-    def answer(self, qualified, answers): return answers.unstubbed(qualified, f'no typeshed stubs installed for `{root}`') if (root := qualified.partition('.')[0]) in sys.stdlib_module_names else answers.undeclared(qualified)
-
+def AbsentStubRoot() -> StubRoot: return StubRoot(_fn_answer=lambda qualified, answers: answers.unstubbed(qualified, f'no typeshed stubs installed for `{root}`') if (root := qualified.partition('.')[0]) in sys.stdlib_module_names else answers.undeclared(qualified))
 @cache
 def installed_stub_root() -> StubRoot: return AbsentStubRoot() if (spec := importlib.util.find_spec(STUB_PROVIDER)) is None or not spec.submodule_search_locations else AbsentStubRoot() if not (directory := (Path(next(iter(spec.submodule_search_locations))) / STDLIB_STUBS)).is_dir() else InstalledStubRoot(directory.resolve())
 

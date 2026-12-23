@@ -77,20 +77,17 @@ class ParseCacheDirectory:
     def semantic_descent_cache_dir(self): return None if not self.use_parse_cache or self.parse_cache_dir is None else advisor_cache_layout.semantic_descent_sibling(self.parse_cache_dir)
     def semantic_hash_store(self, *, schema_version): return DISABLED_SEMANTIC_HASH_STORE if not self.use_parse_cache or self.parse_cache_dir is None else SqliteSemanticHashStore(cache_dir=self.parse_cache_dir, schema_version=schema_version)
 
+@dataclass(frozen=True, kw_only=True)
 class SemanticHashStore(ABC):
-    @abstractmethod
-    def load_many(self, source_signatures): return None
-    @abstractmethod
-    def load_one(self, source_signature): return None
-    @abstractmethod
-    def store_many(self, entries): return None
+    def load_many(self, source_signatures): return self._fn_load_many(source_signatures)
+    _fn_load_many: object = None
+    _fn_load_one: object = None
+    _fn_store_many: object = None
+    def load_one(self, source_signature): return self._fn_load_one(source_signature)
+    def store_many(self, entries): return self._fn_store_many(self, entries)
 
-@dataclass(frozen=True)
-class DisabledSemanticHashStore(SemanticHashStore):
-    def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]: return {}
-    def load_one(self, source_signature: str) -> str | None: return None
-    def store_many(self, entries: Sequence[tuple[str, str]]) -> None: del entries
-
+def _disabledsemantichashstore_store_many(self, entries: Sequence[tuple[str, str]]) -> None: del entries
+def DisabledSemanticHashStore() -> SemanticHashStore: return SemanticHashStore(_fn_load_many=lambda source_signatures: {}, _fn_load_one=lambda source_signature: None, _fn_store_many=_disabledsemantichashstore_store_many)
 DISABLED_SEMANTIC_HASH_STORE: SemanticHashStore = DisabledSemanticHashStore()
 
 @dataclass(frozen=True)

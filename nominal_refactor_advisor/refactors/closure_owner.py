@@ -116,11 +116,12 @@ class _Closure:
         for site in sites:
             if site.id in _CLASS_CELL_NAMES: raise NeedsInput(f"{where}:{site.lineno} closure `{node.name}` uses `{site.id}`, which reads the enclosing class's cell", NeededInput.SOURCE_CHANGE)
         return cls(node=node, reads=frozenset((site.id for site in sites)) - own.nonlocal_names, rebinds=frozenset(own.nonlocal_names), references=sites)
+@dataclass(frozen=True, kw_only=True)
 class _Enclosure(ABC):
-    @abstractmethod
-    def top(self, enclosing): return None
-    @abstractmethod
-    def qualname(self, enclosing): return None
+    def top(self, enclosing): return self._fn_top(enclosing)
+    _fn_top: object = None
+    _fn_qualname: object = None
+    def qualname(self, enclosing): return self._fn_qualname(enclosing)
     def attribute(self, name): return name
     def annotation(self, name): return None
 @dataclass(frozen=True)
@@ -130,10 +131,7 @@ class _ClassEnclosure(_Enclosure):
     def qualname(self, enclosing): return f'{self.node.name}.{enclosing.name}'
     def attribute(self, name): return snake_case(self.node.name) if name == 'self' else name
     def annotation(self, name): return self.node.name if name == 'self' else None
-@dataclass(frozen=True)
-class _ModuleEnclosure(_Enclosure):
-    def top(self, enclosing): return enclosing
-    def qualname(self, enclosing): return enclosing.name
+def _ModuleEnclosure() -> _Enclosure: return _Enclosure(_fn_top=lambda enclosing: enclosing, _fn_qualname=lambda enclosing: enclosing.name)
 
 @dataclass(frozen=True)
 class _Carve:

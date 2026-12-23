@@ -12,22 +12,21 @@ class CoordinatorDraining(RuntimeError):
         self.published = published
     def published_runtime(self) -> RuntimeRef: return RuntimeRef(self.published.resolve(strict=True))
 
+@dataclass(frozen=True, kw_only=True)
 class CoordinatorLifetime:
     @classmethod
     def running(cls) -> CoordinatorLifetime:
         runtime = RuntimeRef.running()
         layout = RuntimeLayout.default()
         return PublishedCoordinator(runtime.root, layout.current) if runtime.root.is_relative_to(layout.runtimes.resolve()) else cls()
-    def refreshed(self) -> CoordinatorLifetime: return self
+    _state: tuple[object, ...] = ()
+    _fn_refreshed: object = None
+    def refreshed(self) -> CoordinatorLifetime: return self._fn_refreshed(self) if self._fn_refreshed is not None else self
     def require_admission(self) -> None: return
     def keep_alive(self, *, active: bool, lingering: bool) -> bool: return active or lingering
 
-@dataclass(frozen=True)
-class PublishedCoordinator(CoordinatorLifetime):
-    root: Path
-    current: Path
-    def refreshed(self): return DrainingCoordinator(self.root, published) if (published := self.current.resolve(strict=True)) != self.root else self
-
+def _publishedcoordinator_refreshed(self): return DrainingCoordinator(self._state[0], published) if (published := self._state[1].resolve(strict=True)) != self._state[0] else self
+def PublishedCoordinator(root: Path, current: Path) -> CoordinatorLifetime: return CoordinatorLifetime(_state=(root, current), _fn_refreshed=_publishedcoordinator_refreshed)
 @dataclass(frozen=True)
 class DrainingCoordinator(CoordinatorLifetime):
     root: Path

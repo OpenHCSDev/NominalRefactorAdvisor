@@ -14,6 +14,7 @@ from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.refactors.answered_method import AnsweredField, AnsweredUse, attribute_lookup_callee_name
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 
 def _text_annotation_probe(annotation: ast.expr) -> bool | None:
     optional = None
@@ -42,7 +43,7 @@ class CarriedMember:
 @dataclass(frozen=True)
 class CarrierField:
     snapshot: CodemodSourceSnapshot
-    answered: AnsweredField
+    answered: AnsweredMethod
     family: ResolvedClassTarget
     @cached_property
     def family_symbol(self) -> str: return self.family.required_symbol(self.snapshot)

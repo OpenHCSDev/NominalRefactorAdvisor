@@ -846,19 +846,11 @@ class AutoRegisteredModuleShapeSpec(SharedRegistryRootBase, ModuleShapeSpec[Shap
     @classmethod
     def registered_specs(cls) -> tuple[AutoRegisteredModuleShapeSpec, ...]: return tuple((spec_type() for spec_type in REGISTERED_TYPE_LINEAGE.direct_registered_types(cls, registry_base=AutoRegisteredModuleShapeSpec)))
 
-class FocusedSiteModuleFamilyMixin:
-    focused_report_local_only = True
-    @classmethod
-    def resolved_cache_payload_max_bytes(cls, default): return default if cls.cache_payload_max_bytes is None else cls.cache_payload_max_bytes
-    @classmethod
-    def has_focused_report_targets(cls, items): return any((bool(item.sites) for item in items))
 
 def _site_items_have_sites(items: tuple[object, ...], config: object) -> bool:
     del config
     return any(bool(item.sites) for item in items)  # type: ignore[attr-defined]
 
-class PresenceSiteModuleFamilyMixin:
-    report_presence_predicate = staticmethod(_site_items_have_sites)
 
 class CollectedFamily(SharedRegistryRootBase, Generic[ShapeItemT], ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[CollectedFamily]]] = {}
@@ -2472,17 +2464,16 @@ class CollectedItemProjection:
 
 COLLECTED_ITEM_PROJECTION = CollectedItemProjection()
 
+@dataclass(frozen=True, kw_only=True)
 class _LiteralDispatchScope(ABC):
-    execution_level: ClassVar[StructuralExecutionLevel]
+    execution_level: StructuralExecutionLevel | None = None
     scope_owner: str | None = None
-    @abstractmethod
-    def symbol_name(self, suffix: str) -> str: raise NotImplementedError
+    _fn_symbol_name: object = None
+    def symbol_name(self, suffix: str) -> str: return self._fn_symbol_name(suffix)
     @classmethod
     def for_enclosing_name(cls, name: str | None) -> _LiteralDispatchScope: return _MODULE_LITERAL_DISPATCH_SCOPE if name is None else _FunctionLiteralDispatchScope(name)
 
-class _ModuleLiteralDispatchScope(_LiteralDispatchScope):
-    execution_level = StructuralExecutionLevel.MODULE_BODY
-    def symbol_name(self, suffix): return f'<module>{suffix}'
+def _ModuleLiteralDispatchScope() -> _LiteralDispatchScope: return _LiteralDispatchScope(execution_level=StructuralExecutionLevel.MODULE_BODY, _fn_symbol_name=lambda suffix: f'<module>{suffix}')
 @dataclass(frozen=True)
 class _FunctionLiteralDispatchScope(_LiteralDispatchScope):
     scope_owner: str

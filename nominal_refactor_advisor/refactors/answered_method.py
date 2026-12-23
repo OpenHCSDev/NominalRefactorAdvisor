@@ -90,9 +90,13 @@ class AnsweredMethod:
     snapshot: CodemodSourceSnapshot
     source_class: ResolvedClassTarget
     method: ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign | ast.Assign
+    _: KW_ONLY
+    _fn_name: object = None
+    _fn_answer: object = None
     "The member's declaration in the class body."
     @property
     def name(self) -> str:
+        if self._fn_name is not None: return self._fn_name(self)
         match self.method:
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
                 return name
@@ -203,8 +207,7 @@ class AnsweredMethod:
         return self.named_class(file_path, receiver.id, scopes) if isinstance(receiver, ast.Name) else None
     def admits(self, binding: ReceiverBinding, where: str) -> None:
         """Raise for a call whose receiver would change what the method means: it needs input."""
-    def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse:
-        return site.answer(self, binding)
+    def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse: return self._fn_answer(self, site, binding) if self._fn_answer is not None else site.answer(self, binding)
     def answering_calls(self, *, prevalidate_use: Callable[[AnsweredUse], object] | None=None) -> tuple[AnsweredUse, ...]:
         return self.answered_uses(self.reaching(self.references(), prevalidate_use=prevalidate_use))
     def answered_uses(self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]], *, additional: Sequence[AnsweredUse]=()) -> tuple[AnsweredUse, ...]:
@@ -1870,11 +1873,15 @@ class MethodCall(AnsweredUse):
     node = AliasProperty[ast.expr]('call')
 
 
+@dataclass(frozen=True, kw_only=True)
 class FamilySuperReads(AnsweredMethod):
     def bound_class(self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...]) -> ClassBinding | None:
         return ClassBinding(self.symbol) if ExpressionReference.decoded(receiver).callee.attribute_chain == ('super',) else super().bound_class(receiver, file_path, enclosing, scopes)
+    _state: tuple[object, ...] = ()
+    _fn_references: object = None
     def super_read(self, receiver: TypedReceiver) -> TypedReceiver:
         return receiver
+    def references(self) -> list[TypedReceiver]: return self._fn_references(self) if self._fn_references is not None else super().references()
 
 
 @dataclass(frozen=True)
@@ -1913,19 +1920,15 @@ class AnsweredProperty(AnsweredMethod):
         return AnsweredUse(site.file_path, site.attribute)
 
 
-@dataclass(frozen=True)
-class AnsweredField(AnsweredMethod):
-    @property
-    def name(self) -> str:
-        assert isinstance(self.method, ast.AnnAssign) and isinstance(self.method.target, ast.Name)
-        return self.method.target.id
-    def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse:
-        if isinstance(site.attribute.ctx, ast.Del):
-            raise ValueError(f'{site.where} deletes the field {self.name!r}')
-        self.admits(binding, site.where)
-        return AnsweredUse(site.file_path, site.attribute)
-
-
+def _answeredfield_name(self) -> str:
+    assert isinstance(self.method, ast.AnnAssign) and isinstance(self.method.target, ast.Name)
+    return self.method.target.id
+def _answeredfield_answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse:
+    if isinstance(site.attribute.ctx, ast.Del):
+        raise ValueError(f'{site.where} deletes the field {self.name!r}')
+    self.admits(binding, site.where)
+    return AnsweredUse(site.file_path, site.attribute)
+def AnsweredField(*args, **kwargs) -> AnsweredMethod: return AnsweredMethod(*args, _fn_name=_answeredfield_name, _fn_answer=_answeredfield_answer, **kwargs)
 def attribute_lookup_callee_name(func: ast.expr) -> str | None:
     match func:
         case ast.Name(id=name) | ast.Attribute(attr=name):

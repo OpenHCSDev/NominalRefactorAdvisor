@@ -36,6 +36,7 @@ from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration
 # Hooks through which a class or module answers any attribute name.
 
 @dataclass(frozen=True)
@@ -175,7 +176,7 @@ class _ProductMemberAnswers(ClassMemberAnswersABC[_CompactClassMemberResolution]
     def assigned(self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration) -> _CompactClassMemberResolution: return _ResolvedClassMember(owner, declaration)
     def annotated_property(self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty) -> _CompactClassMemberResolution: return self.missing()
     def annotated_method(self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod) -> _CompactClassMemberResolution: return self.missing()
-    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactUnannotatedCallable) -> _CompactClassMemberResolution: return self.missing()
+    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration) -> _CompactClassMemberResolution: return self.missing()
     def missing(self) -> _CompactClassMemberResolution: return _ClassMemberViolation(CompactFunctionTargetResolutionViolation.MISSING_DECLARATION)
     def ambiguous(self) -> _CompactClassMemberResolution: return _ClassMemberViolation(CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)
     def open(self) -> _CompactClassMemberResolution: return _ClassMemberViolation(CompactFunctionTargetResolutionViolation.INCOMPLETE_RECEIVER_FAMILY)
@@ -240,12 +241,12 @@ class CompactFunctionCallIdentity:
     @classmethod
     def from_resolution(cls, resolution): return cls(resolution.context.owner_symbol, resolution.call.position)
 
+@dataclass(frozen=True, kw_only=True)
 class CallableSignatureAuthority(ABC):
-    @abstractmethod
-    def parameter_names(self, declaration: CompactFunctionDeclaration) -> frozenset[str]: raise NotImplementedError
+    def parameter_names(self, declaration: CompactFunctionDeclaration) -> frozenset[str]: return self._fn_parameter_names(declaration)
+    _fn_parameter_names: object = None
 
-class PlainCallableSignatureAuthority(CallableSignatureAuthority):
-    def parameter_names(self, declaration): return declaration.call_signature.plain_required_names
+def PlainCallableSignatureAuthority() -> CallableSignatureAuthority: return CallableSignatureAuthority(_fn_parameter_names=lambda declaration: declaration.call_signature.plain_required_names)
 PLAIN_CALLABLE_SIGNATURE_AUTHORITY = PlainCallableSignatureAuthority()
 
 @dataclass(frozen=True)

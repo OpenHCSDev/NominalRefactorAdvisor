@@ -31,8 +31,6 @@ def _is_test_only_finding(finding: RefactorFinding) -> bool: return bool(finding
 
 def _run_git_command(start_path: Path, *arguments: str) -> subprocess.CompletedProcess: return subprocess.run(['git', '-C', str(start_path), *arguments], check=False, capture_output=True, text=True)
 
-def _git_root(start_path: Path) -> Path: return start_path.resolve() if (result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0 else Path(result.stdout.strip()).resolve()
-
 @dataclass(frozen=True)
 class RefactorEvidenceEconomics(DataclassJsonReport):
     finding_count: int = 0
@@ -158,8 +156,3 @@ class RepositoryChangeBudget(DataclassJsonReport):
     @staticmethod
     def category_for_path(path: str) -> str:
         return 'tests' if (normalized := path.replace('\\', '/')).startswith('tests/') or '/tests/' in normalized else 'detectors' if normalized.startswith('nominal_refactor_advisor/detectors/') else 'advisor_backend' if normalized.startswith('nominal_refactor_advisor/') else 'docs' if normalized.startswith('docs/') else 'generated' if normalized.startswith('build/') or normalized.startswith('dist/') or '.egg-info/' in normalized else 'other'
-
-def _scan_modules_for_proof(label: str, path: Path, modules: ParsedModuleSet, config: DetectorConfig, scan_budget_seconds: float) -> ScanEconomicsProof:
-    started = perf_counter()
-    findings = analyze_modules(modules, config)
-    return ScanEconomicsProof.from_findings_and_plans(label=label, path=path, elapsed_seconds=perf_counter() - started, scan_budget_seconds=scan_budget_seconds, findings=findings, plans=build_refactor_plans(findings, path))

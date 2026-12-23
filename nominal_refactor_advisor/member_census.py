@@ -27,6 +27,7 @@ from nominal_refactor_advisor.observation_shapes import DeclaredClassScope
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from dataclasses import KW_ONLY
 CensusFamilyKind = StrEnum('CensusFamilyKind', {'FOREIGN_MODULE': 'foreign_module', 'ENUM': 'enum', 'CLASS': 'class'}, module=__name__)
 @dataclass(frozen=True)
 class CensusConsumer(SemanticRecord):
@@ -84,19 +85,15 @@ class MemberOwner(ABC):
     covered: frozenset[str]
     method_names: frozenset[str]
     definitions: frozenset[tuple[str, str]]
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_called_by: object = None
     def defines(self, module_name: str, symbol: str) -> bool: return any((module_name == owner_module and (symbol == qualname or symbol.startswith(f'{qualname}.')) for owner_module, qualname in self.definitions))
     def covers(self, members: frozenset[str]) -> bool: return members <= self.covered
     def names_any(self, members: frozenset[str]) -> bool: return bool(members & self.covered)
-    @abstractmethod
-    def called_by(self, call: CalledMethod) -> bool: raise NotImplementedError
-@dataclass(frozen=True)
-class ClassOwner(MemberOwner):
-    aliases: frozenset[str]
-    def called_by(self, call): return call.method_name in self.method_names and call.receiver_qualified_name in self.aliases
-@dataclass(frozen=True)
-class EnumOwner(MemberOwner):
-    simple_name: str
-    def called_by(self, call): return call.method_name in self.method_names and self.simple_name in call.receiver_chain
+    def called_by(self, call: CalledMethod) -> bool: return self._fn_called_by(self, call)
+def ClassOwner(kind, name, covered, method_names, definitions, aliases: frozenset[str]) -> MemberOwner: return MemberOwner(kind=kind, name=name, covered=covered, method_names=method_names, definitions=definitions, _state=(aliases,), _fn_called_by=lambda self, call: call.method_name in self.method_names and call.receiver_qualified_name in self._state[0])
+def EnumOwner(kind, name, covered, method_names, definitions, simple_name: str) -> MemberOwner: return MemberOwner(kind=kind, name=name, covered=covered, method_names=method_names, definitions=definitions, _state=(simple_name,), _fn_called_by=lambda self, call: call.method_name in self.method_names and self._state[0] in call.receiver_chain)
 @dataclass(frozen=True)
 class MemberObservation:
     kind: CensusFamilyKind

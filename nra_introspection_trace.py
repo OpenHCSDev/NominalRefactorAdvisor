@@ -187,13 +187,3 @@ def recording_for(out: Path | None, prefixes: tuple[str, ...]) -> Recording:
     recorder = IntrospectionRecorder(prefixes, out)
     recorder.install()
     return recorder
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    config.pluginmanager.register(
-        recording_for(
-            config.getoption("--introspection-trace-out"),
-            tuple(config.getoption("--introspection-trace-prefix")),
-        ),
-        "nra-introspection-recording",
-    )

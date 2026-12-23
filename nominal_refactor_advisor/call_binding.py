@@ -80,9 +80,7 @@ class DefaultedUnannotatedParameter(DefaultedFunctionParameter, UnannotatedParam
 class UndefaultedAnnotatedParameter(UndefaultedFunctionParameter, AnnotatedParameter): pass
 @dataclass(frozen=True, slots=True)
 class UndefaultedUnannotatedParameter(UndefaultedFunctionParameter, UnannotatedParameter): pass
-class ParameterRecord(ParameterDefaultQuestion[CompactFunctionParameter]):
-    def defaulted(self, source): return CompactFunctionParameter.declared_by(source.argument, source.kind).defaulted()
-    def undefaulted(self, source): return CompactFunctionParameter.declared_by(source.argument, source.kind)
+def ParameterRecord() -> ParameterDefaultQuestion[CompactFunctionParameter]: return ParameterDefaultQuestion[CompactFunctionParameter](_fn_defaulted=lambda source: CompactFunctionParameter.declared_by(source.argument, source.kind).defaulted(), _fn_undefaulted=lambda source: CompactFunctionParameter.declared_by(source.argument, source.kind))
 PARAMETER_RECORD = ParameterRecord()
 @dataclass(frozen=True, slots=True)
 class CompactBoundCallArgument(Generic[CallValueT]):

@@ -186,6 +186,8 @@ def _extract_factory_leaf_parts(
         fields, field_err = _extract_dc_fields_only(node, source)
         if field_err:
             return None
+        if any(f.name.startswith('_fn_') or f.name == '_state' or f.name.startswith('_state_') or f.name == '_variant' or f.name.startswith('_variant_') for f in fields):
+            return None
         if fields and not allow_extra_fields:
             return None
     source_lines = source.splitlines()
@@ -1749,6 +1751,19 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     kw_added_fields.append(fline)
             else:
                 kw_added_fields.append(fline)
+
+        if needs_dataclass_imp:
+            attr_set = frozenset(attr_order)
+            for st_b in base.node.body:
+                if (
+                    isinstance(st_b, ast.AnnAssign)
+                    and isinstance(st_b.target, ast.Name)
+                    and st_b.value is not None
+                    and st_b.target.id not in attr_set
+                    and st_b.target.id not in existing_param_names
+                ):
+                    cv_val = ast.unparse(st_b.value)
+                    base_raw_spans.append((st_b.lineno, st_b.end_lineno or st_b.lineno, (f'{body_indent}{st_b.target.id} = {cv_val}\n',)))
 
         for mname in (*triv_only_order, *body_order):
             if f'_fn_{mname}' not in existing_param_names:

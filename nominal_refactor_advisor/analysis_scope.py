@@ -57,18 +57,18 @@ class ReportRootSelection:
     def includes_parent(self, candidate: Path) -> bool: return any((self._by_path[path].includes(candidate) for path in candidate.parents if path in self._by_path))
     def intersects(self, root: ReportRoot) -> bool: return self.includes(root.path) or root.contains_selected_root(self)
 
+@dataclass(frozen=True, kw_only=True)
 class InvocationScope(ABC):
     @classmethod
     def current(cls) -> InvocationScope: return _INVOCATION_SCOPE.get()
+    _fn_resolve: object = None
     @contextmanager
     def activated(self) -> Iterator[None]:
         token = _INVOCATION_SCOPE.set(self)
         try: yield
         finally: _INVOCATION_SCOPE.reset(token)
-    @abstractmethod
-    def resolve(self, build: Callable[[], AnalysisPathScope]) -> AnalysisPathScope: ...
-class FilesystemInvocationScope(InvocationScope):
-    def resolve(self, build): return build()
+    def resolve(self, build: Callable[[], AnalysisPathScope]) -> AnalysisPathScope: return self._fn_resolve(build)
+FilesystemInvocationScope = partial(InvocationScope, _fn_resolve=lambda build: build())
 _INVOCATION_SCOPE: ContextVar[InvocationScope] = ContextVar('nra_invocation_scope', default=FilesystemInvocationScope())
 @dataclass(frozen=True)
 class UncoveredContextRoot:

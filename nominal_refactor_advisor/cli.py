@@ -748,35 +748,35 @@ class MarkdownReportRenderer:
             lines.extend(self.search_moves(move.following, indent + '   '))
         return lines
 MARKDOWN_RENDERER = MarkdownReportRenderer()
+@dataclass(frozen=True, kw_only=True)
 class CliExecutionOptions(ABC):
-    @abstractmethod
-    def resolve(self, invocation): return None
-    @abstractmethod
-    def select_command(self, invocation): return None
+    def resolve(self, invocation): return self._fn_resolve(self, invocation)
+    _fn_select_command: object = None
+    _fn_resolve: object = None
+    def select_command(self, invocation): return self._fn_select_command(invocation)
+    def __call__(self): return self
 class NativeSourceCliCommand:
     @classmethod
     def execution_options_type(cls): return SubmittedNativeCliExecutionOptions
-@dataclass(frozen=True)
-class ParsedCliExecutionOptions(CliExecutionOptions):
-    def select_command(self, invocation: CliCommand) -> type[CliCommand] | None: return CliCommand.selected_type(invocation.parser, invocation.args)
-    def resolve(self, invocation: CliCommand) -> SubmittedCliExecutionOptions:
-        parser, args = (invocation.parser, invocation.args)
-        _require_at_most_one_stdin(parser, (('--codemod-plan', (args.codemod_plan,)), ('--codemod-resolve-selector', (args.codemod_resolve_selector,)), ('--codemod-target-source', (args.codemod_target_source,))))
-        try: profile = JsonPayloadProfile.from_cli_value(args.json_payload)
-        except ValueError as error: parser.error(str(error))
-        include_overlap = args.include_structural_overlap if args.include_structural_overlap is not None else (profile.sections.default_structural_overlap if args.json else False)
-        mode = CodemodExecutionMode.from_namespace(args, parser)
-        selected_cmd = invocation.selected_command_type or CliCommand
-        selected_cmd.validate_invocation(invocation)
-        sequence = selected_cmd.scan_plan_sequence(args)
-        config = DetectorConfig.from_namespace(args)
-        policy = PythonSourcePathPolicy.for_roots((*invocation.requested_paths, *args.context_roots), include_tests=args.include_tests or (invocation.selected_command_type is None and mode.exact_recipe_execution(sequence, projects_findings=args.codemod_project_findings)))
-        if (selected := invocation.selected_command_type) is not None:
-            config = selected.scan_detector_config(args, config)
-            policy = selected.scan_policy(args, policy, invocation.analysis_roots, config)
-        root = invocation.cache_root
-        resolved_cache_dir = None if not args.use_parse_cache else (args.cache_dir if args.cache_dir is not None else default_parse_cache_dir())
-        return (selected or NativeSourceCliCommand).execution_options_type()(config, policy, mode, sequence, profile, include_overlap, args.json, ParseCacheDirectory(parse_cache_dir=resolved_cache_dir, use_parse_cache=args.use_parse_cache), args.analysis_workers, selected, RepositoryChangeBudget.from_git_diff(root, compare_ref=args.compare_ref) if args.include_change_budget else None, None if args.codemod_owner_picks is None else OwnerPicks.read(args.codemod_owner_picks))
+def _parsedcliexecutionoptions_resolve(self, invocation: CliCommand) -> SubmittedCliExecutionOptions:
+    parser, args = (invocation.parser, invocation.args)
+    _require_at_most_one_stdin(parser, (('--codemod-plan', (args.codemod_plan,)), ('--codemod-resolve-selector', (args.codemod_resolve_selector,)), ('--codemod-target-source', (args.codemod_target_source,))))
+    try: profile = JsonPayloadProfile.from_cli_value(args.json_payload)
+    except ValueError as error: parser.error(str(error))
+    include_overlap = args.include_structural_overlap if args.include_structural_overlap is not None else (profile.sections.default_structural_overlap if args.json else False)
+    mode = CodemodExecutionMode.from_namespace(args, parser)
+    selected_cmd = invocation.selected_command_type or CliCommand
+    selected_cmd.validate_invocation(invocation)
+    sequence = selected_cmd.scan_plan_sequence(args)
+    config = DetectorConfig.from_namespace(args)
+    policy = PythonSourcePathPolicy.for_roots((*invocation.requested_paths, *args.context_roots), include_tests=args.include_tests or (invocation.selected_command_type is None and mode.exact_recipe_execution(sequence, projects_findings=args.codemod_project_findings)))
+    if (selected := invocation.selected_command_type) is not None:
+        config = selected.scan_detector_config(args, config)
+        policy = selected.scan_policy(args, policy, invocation.analysis_roots, config)
+    root = invocation.cache_root
+    resolved_cache_dir = None if not args.use_parse_cache else (args.cache_dir if args.cache_dir is not None else default_parse_cache_dir())
+    return (selected or NativeSourceCliCommand).execution_options_type()(config, policy, mode, sequence, profile, include_overlap, args.json, ParseCacheDirectory(parse_cache_dir=resolved_cache_dir, use_parse_cache=args.use_parse_cache), args.analysis_workers, selected, RepositoryChangeBudget.from_git_diff(root, compare_ref=args.compare_ref) if args.include_change_budget else None, None if args.codemod_owner_picks is None else OwnerPicks.read(args.codemod_owner_picks))
+ParsedCliExecutionOptions = CliExecutionOptions(_fn_select_command=lambda invocation: CliCommand.selected_type(invocation.parser, invocation.args), _fn_resolve=_parsedcliexecutionoptions_resolve)
 @dataclass(frozen=True)
 class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
     detector_config: DetectorConfig

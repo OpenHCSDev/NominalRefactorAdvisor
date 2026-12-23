@@ -164,9 +164,11 @@ class SearchBudget(SemanticRecord):
     max_targets: int = field(default=100, metadata={'cli_help': 'skip a concept with more targets than this'})
     workers: int = field(default=0, metadata={'cli_help': 'how many concepts to play at the same time; 0 chooses by processors and free memory, as --analysis-workers does'})
 
+@dataclass(frozen=True, kw_only=True)
 class SearchWorkerBudget(ABC):
-    @abstractmethod
-    def available(self) -> int: raise NotImplementedError
+    def available(self) -> int: return self._fn_available(self)
+    _state: tuple[object, ...] = ()
+    _fn_available: object = None
     @contextmanager
     def scope(self) -> Iterator[None]:
         token = _ACTIVE_SEARCH_WORKER_BUDGET.set(self)
@@ -175,10 +177,7 @@ class SearchWorkerBudget(ABC):
     @staticmethod
     def current() -> SearchWorkerBudget: return _ACTIVE_SEARCH_WORKER_BUDGET.get()
 
-@dataclass(frozen=True)
-class FixedSearchWorkerBudget(SearchWorkerBudget):
-    workers: int = 1
-    def available(self): return max(1, self.workers)
+def FixedSearchWorkerBudget(workers: int = 1) -> SearchWorkerBudget: return SearchWorkerBudget(_state=(workers,), _fn_available=lambda self: max(1, self._state[0]))
 _ACTIVE_SEARCH_WORKER_BUDGET: ContextVar[SearchWorkerBudget] = ContextVar('nra_search_worker_budget', default=FixedSearchWorkerBudget())
 
 @dataclass(frozen=True)

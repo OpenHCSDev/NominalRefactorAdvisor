@@ -27,6 +27,8 @@ from nominal_refactor_advisor.source_entry import SourceDefinitionAvailabilityAB
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.value_expression import FunctionExpression, LexicalValueReference, LiteralExpressionEffects, OpaqueValueExpression
 from nominal_refactor_advisor.native_compilation import NativeFrameOrigin
+from nominal_refactor_advisor.native_compilation import NativeClassCapture
+from nominal_refactor_advisor.native_compilation import NativeClassPrologue
 SourceDefinitionNodeT = TypeVar('SourceDefinitionNodeT', bound=ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
 
 class SourceNativeFrameResolver(ABC):
@@ -233,7 +235,7 @@ class _UnboundEntryParameter(ParameterDefaultQuestion[CapturedReferenceResolutio
         value = self.execution.capture_value(source.default)
         value.require_closed()
         return value
-    def undefaulted(self, source: UndefaultedParameterSource) -> CapturedReferenceResolution: raise ValueError('Function entry has no bound parameter value')
+    def undefaulted(self, source: FunctionParameterSource) -> CapturedReferenceResolution: raise ValueError('Function entry has no bound parameter value')
 
 class SourceFunctionActivationABC(ClassArgumentTransportABC):
     environment: NativeReferenceEnvironment
@@ -1497,7 +1499,7 @@ class SourceClassBodyEntryABC(SourceDefinitionEntry[ast.ClassDef], QualifiedDecl
     initial = AliasProperty[InitialNativeIsland]('execution.initial')
     @cached_property
     def capture(self) -> ExactNativeClassCapture: return self.context.flow.owner.capture.resolve(self)
-    def _open_class_capture_resolution(self, capture: OpenNativeClassCapture) -> ExactNativeClassCapture: raise ValueError('Native class capture remains unproved')
+    def _open_class_capture_resolution(self, capture: NativeClassCapture) -> ExactNativeClassCapture: raise ValueError('Native class capture remains unproved')
     def capture_operation(self, native_site: NativeCaptureSite) -> SourceFlowOperation:
         if len((sites := tuple((site for site in self.execution.source.operations if site.node is self.node and site.owner is self.operation.owner and isinstance(site.event, CompactNativeCapture) and (site.event.site is native_site))))) != 1:
             raise ValueError('Native class capture has no unique source operation')
@@ -1530,7 +1532,7 @@ class SourceClassBodyEntryABC(SourceDefinitionEntry[ast.ClassDef], QualifiedDecl
     def _exact_class_prologue_resolution(self, prologue: ExactNativeClassPrologue) -> dict[NativeDictionaryKey, CapturedReferenceResolution]:
         for value in prologue.values: self.native_value(value).require_closed()
         return dict((resolved for binding in prologue.bindings if (resolved := binding.resolve(self)) is not None))
-    def _open_class_prologue_resolution(self, prologue: OpenNativeClassPrologue) -> dict[NativeDictionaryKey, CapturedReferenceResolution]: raise ValueError('Native class prologue remains unproved')
+    def _open_class_prologue_resolution(self, prologue: NativeClassPrologue) -> dict[NativeDictionaryKey, CapturedReferenceResolution]: raise ValueError('Native class prologue remains unproved')
     def _cell_store_resolution(self, binding: NativeBindingTransfer) -> None: self.capture.prologue.require_fresh_cell_store(binding)
     def _cell_creation_resolution(self, binding: NativeBindingTransfer) -> None:
         # The native MAKE_CELL receipt creates frame-owned storage, not a key

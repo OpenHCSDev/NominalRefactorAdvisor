@@ -48,12 +48,15 @@ from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.owner_candidates import OwnerCandidate, OwnerCost, OwnerReceiptKind, SymbolOwnerCandidateABC, ranked
 from nominal_refactor_advisor.receipts import Receipt
 from nominal_refactor_advisor.refactor_concepts import ConstructorKwargCarrierProjectionConcept, ConstructorKwargCollapseConcept, RefactorConcept
-from nominal_refactor_advisor.semantic_descent import AuthorityClaimCarrier, SemanticAuthorityKind
+from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_match import AstNameTemplateMatch, Maybe, single_item
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty, CollectionAttributeProjection
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim
+from nominal_refactor_advisor.json_reports import SemanticRecord
+from dataclasses import field
 
 def _repeated_builder_value_source(geometry: SourceTextGeometry, value: ast.expr) -> str | None: return geometry.segment_for_node(value)
 
@@ -269,7 +272,10 @@ class RepeatedBuilderInvariantFieldPlan:
     parameter: RepeatedBuilderAuthorityParameter | None = None
     constant_value: ast.AST | None = None
 @dataclass(frozen=True)
-class RepeatedBuilderAuthorityRecipeParts(AuthorityClaimCarrier):
+class RepeatedBuilderAuthorityRecipeParts(SemanticRecord):
+    authority_claim: AuthorityClaim = field(kw_only=True)
+    _state: tuple[object, ...] = field(default=(), kw_only=True)
+    _fn_recipe_for: object = field(default=None, kw_only=True)
     operation: DeriveRepeatedBuilderAuthorityOperation
     derivation: RepeatedBuilderSourceDerivation
     def recipe_for(self, finding): return RefactorRecipe(recipe_id=f'{finding.stable_id}-extract-builder-authority', reason='Move repeated constructor field mapping behind an owned builder authority.').with_authority_claim(self.authority_claim).with_operation(self.operation)
