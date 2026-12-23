@@ -73,8 +73,8 @@ _PARALLEL_CONCEPT_SUFFIXES = ('CliCommand', 'Command', 'Options', 'Result', 'Too
 _SUBSYSTEM_ROLLUP_KINDS = frozenset({'dto_overlap', 'converter_chain', 'motif', 'unrooted_contract', 'shared_members', 'collapse_hollow_to_enum', 'collapse_stateful_leaves_to_enum', 'collapse_family_to_instances', 'collapse_dataclass_leaves_to_factory', 'collapse_hollow_subclasses', 'collapse_mixin', 'collapse_phantom_abc', 'collapse_wrapper_tower', 'collapse_shadow_enum_strategy'})
 _DEFAULT_DEAD_MODULE_BUILD_HOOKS = frozenset({'hatch_build.py', 'setup.py', 'conftest.py'})
 _DEFAULT_DEAD_MODULE_NON_PROD_DIRS = frozenset({'docs', 'examples', 'benchmarks', 'tools'})
-_FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration', 'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'collapse-family-to-instances', 'collapse-dataclass-leaves-to-factory', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain', 'method-to-classvar'})
-_ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset({'delete-member', 'inline-forwarder', 'adopt-mixin', 'extract-mixin'})
+_FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration', 'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-sole-subclass', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'collapse-family-to-instances', 'collapse-dataclass-leaves-to-factory', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain', 'method-to-classvar'})
+_ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset({'inline-forwarder', 'delete-member', 'adopt-mixin', 'extract-mixin'})
 _THIN_LEAF_MAX_LOC, _CLASS_DENSE_MIN_CLASSES, _CLASS_DENSE_MAX_AVG_LOC = 15, 25, 35.0
 _THIN_MODULE_MAX_LINES, _THIN_MODULE_MAX_SYMBOLS, _DEFAULT_FULL_MAX_MODULES = 120, 6, 400
 _PhaseT = TypeVar('_PhaseT')
@@ -677,7 +677,7 @@ def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str]
         child_rec = dsubs[0]
         if child_rec.is_dynamic_factory or '.' in child_rec.local_qualname or child_rec.fqn in seen_children:
             continue
-        if _class_has_non_collapsible_ancestor(index, child_rec, allow_unreg_df=False, allow_protocol=True, allow_exception=True):
+        if _class_has_non_collapsible_ancestor(index, child_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True):
             continue
         if any(m[0] == '__init_subclass__' for m in child_rec.members) or any(mk in child_rec.short_name for mk in _OPEN_COLLAPSE_EXCLUSION_MARKERS):
             continue
@@ -784,6 +784,58 @@ def _find_dead_classes(ctx: _LeverageContext, subtrees: Sequence[str], *, dead_m
         cloc = max(c.stop_line - c.start_line + 1, 1)
         srefs, srepos = ctx.sibling_for_class(c.fqn, c.short_name)
         rows.append(NetNegativeCollapseItem(f'{rel}:{c.start_line}', -cloc, -1, 'dead_class', c.local_qualname, f'unreferenced non-registered class (0 subclasses, 0 callers, {cloc}L)', f'nra query symbol {c.fqn} --root {index.root} --include-tests', sibling_refs=srefs, sibling_repos=srepos))
+    rows.sort(key=lambda r: (r.estimated_net_loc, r.location))
+    return rows
+
+
+def _find_dead_functions(ctx: _LeverageContext, subtrees: Sequence[str], *, dead_module_names: frozenset[str], excluded_specs: frozenset[str]) -> list[_CollapseRow]:
+    index = ctx.index
+    entry_points = ProjectEntryPoints.declared_for(Path(m.source_path) for m in index.modules)
+    ref_names: set[str] = set()
+    ref_fqns: set[str] = set()
+    for repo in (index, *ctx.siblings):
+        for mod in repo.modules:
+            for ln, tfqn in mod.top_import_bindings:
+                ref_fqns.add(tfqn); ref_names.add(ln); ref_names.add(tfqn.rsplit('.', 1)[-1])
+            for _, target in mod.symbol_local_imports:
+                ref_fqns.add(target); ref_names.add(target.rsplit('.', 1)[-1])
+        for calls in repo.call_sites_by_path.values():
+            for leaf, dotted, *_ in calls:
+                if leaf: ref_names.add(leaf)
+                if '.' in dotted:
+                    ref_names.add(dotted.split('.', 1)[0]); ref_names.add(dotted.rsplit('.', 1)[-1])
+        for refs in repo.references_by_path.values():
+            for sf, *_ in refs:
+                ref_fqns.add(sf); ref_names.add(sf.rsplit('.', 1)[-1])
+        for accs in repo.field_accesses_by_path.values():
+            for a in accs:
+                if a[0]: ref_names.add(a[0])
+    safe_decs = frozenset({'lru_cache', 'cache', 'overload', 'deprecated', 'override'})
+    rows: list[_CollapseRow] = []
+    for mod in index.modules:
+        if mod.import_name in dead_module_names or entry_points.protects(mod.import_name): continue
+        abs_path = str(mod.source_path)
+        rel = index.relpath(abs_path)
+        if subtrees and not matches_subtrees(rel, subtrees): continue
+        if (parsed := _parse_module_source_safe(abs_path)) is None: continue
+        tree = parsed[1]
+        exports = _module_all_exported_names(tree)
+        # Collect all AST Load/Attribute references inside this module outside each function's own body
+        mod_name_counts: Counter[str] = Counter()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load): mod_name_counts[n.id] += 1
+            elif isinstance(n, ast.Attribute): mod_name_counts[n.attr] += 1
+        for st in tree.body:
+            if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)): continue
+            fname = st.name
+            if fname.startswith('__') and fname.endswith('__'): continue
+            if fname in ('main', 'cli') or fname in exports or f'{abs_path}:{fname}' in excluded_specs: continue
+            if any(_base_tail(ast.unparse(d.func if isinstance(d, ast.Call) else d)) not in safe_decs for d in st.decorator_list): continue
+            fqn = f'{mod.import_name}.{fname}'
+            if fqn in ref_fqns or fname in ref_names: continue
+            if mod_name_counts[fname] > 0: continue
+            floc = max((st.end_lineno or st.lineno) - st.lineno + 1, 1)
+            rows.append(_CollapseRow(f'{rel}:{st.lineno}', -floc, 0, abs_path, f'nra codemod delete-unused-declaration --root {index.root} {rel} {fname}', ('delete-unused-declaration', abs_path, fname), fqn, fname, extra={'func_loc': floc}))
     rows.sort(key=lambda r: (r.estimated_net_loc, r.location))
     return rows
 
@@ -934,7 +986,8 @@ def _find_phantom_abc_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) 
             if cn is None or _has_dataclass_decorator(cn): res = (False, is_proto, frozenset(), frozenset())
             else:
                 insp = _ContractBodyInspector.inspect(cn)
-                res = (False, False, frozenset(), frozenset()) if not is_proto and (insp.has_concrete_method or insp.has_concrete_state or not (insp.required_methods or insp.required_attrs)) else (True, is_proto, frozenset(insp.required_methods), frozenset(insp.required_attrs))
+                allow_empty = bool(index.all_subclasses(rec.fqn))
+                res = (False, False, frozenset(), frozenset()) if not is_proto and (insp.has_concrete_method or insp.has_concrete_state or (not allow_empty and not (insp.required_methods or insp.required_attrs))) else (True, is_proto, frozenset(insp.required_methods), frozenset(insp.required_attrs))
         contract_cache[rec.fqn] = res
         return res
     mro_cache: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
@@ -987,7 +1040,7 @@ def _find_phantom_abc_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) 
         if non_base_cnt.get(c.fqn, 0) == 0 and not ctx.importers_by_fqn.get(c.fqn):
             _add('dead', '', True); continue
         req_all = req_m | req_a
-        if len(req_all) >= 2 and req_m or len(req_a) >= 3:
+        if (len(req_all) >= 1 and req_m) or len(req_a) >= 2:
             sat = [cand for cand in index.classes_by_fqn.values() if cand.fqn != c.fqn and not any(_base_tail(rb) == 'Protocol' for rb in cand.raw_bases) and (mm := _mro_members(cand.fqn)) and req_all.issubset(mm[0]) and req_m.issubset(mm[1])]
             sat_fqns = frozenset(r.fqn for r in sat)
             sroots = [r for r in sat if not any(a in sat_fqns for a in index.c3_mro(r.fqn)[1:])]
@@ -1184,7 +1237,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         has_reg_kind = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == 'register_kind' and m[5] for m in a.members) for af in bmro)
         uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
         has_ar = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__registry_key__' for m in a.members) for af in bmro)
-        if blocked and (has_vf or has_ar):
+        if blocked and (has_vf or has_ar or uses_df):
             excl = _HOLLOW_ENUM_EXCLUDED_BASES - ({'ValueFamily', 'WireValue'} if has_vf else set()) - ({'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry'} if has_ar else set())
             blocked = any(af.rsplit('.', 1)[-1] in excl for af in bmro)
         if blocked or (not has_reg_kind and (base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers)): continue
@@ -1234,7 +1287,8 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         base_oh = (2 if not base.is_dataclass_class else 0) + new_attrs + meth_overhead + (0 if has_call_m else 1) + (4 if uses_df and not has_ex_reg else 0)
         overhead = len(cands) + base_oh + extra_body_lines
         est_net_loc = overhead - del_lines
-        if est_net_loc > 0 or (len(cands) == 1 and est_net_loc >= 0): continue
+        max_allowed_net = 0 if len(cands) == 1 else (3 if len(cands) == 2 else min(14, 3 * len(cands)))
+        if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
         rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in cands[:4])
@@ -1257,6 +1311,7 @@ _FACTORY_EXCLUDED_BASE_NAMES = frozenset({
 def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *, excluded_base_fqns: frozenset[str] = frozenset(), excluded_leaf_specs: frozenset[str] = frozenset()) -> list[_CollapseRow]:
     index = ctx.index
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    type_tested_fqns = frozenset(sf for refs in index.references_by_path.values() for sf, _, _, role, _ in refs if role == 'type_test')
     rows: list[_CollapseRow] = []
     for base in index.classes_by_fqn.values():
         if base.is_dynamic_factory or '.' in base.local_qualname or base.fqn in excluded_base_fqns: continue
@@ -1286,7 +1341,7 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
                         if ebr is None or any(m[5] and not (m[0].startswith('__') and m[0].endswith('__')) for m in ebr.members):
                             bad_extra = True
                             break
-                        if any(role == 'type_test' for _, _, _, role, _ in index.references_to(ebr.fqn, short_name='')):
+                        if ebr.fqn in type_tested_fqns:
                             bad_extra = True
                             break
                     if bad_extra: break
@@ -1294,7 +1349,7 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
             sp_abs = str(index.module_source_path(s.owner_module))
             if f'{sp_abs}:{s.local_qualname}' in excluded_leaf_specs: continue
             # Fast O(1) skip if leaf is runtime type-tested (isinstance/issubclass/match)
-            if any(role == 'type_test' for _, _, _, role, _ in index.references_to(s.fqn, short_name='')): continue
+            if s.fqn in type_tested_fqns: continue
             non_dunder_meths = [m[0] for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
             if len(non_dunder_meths) > 2: continue
             has_any_fields = bool(s.dataclass_fields) or any((ebr := index.classes_by_fqn.get(eb)) is not None and bool(ebr.dataclass_fields) for eb in s.resolved_bases if eb != base.fqn)
@@ -1320,7 +1375,8 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
         base_oh = (1 if not base.is_dataclass_class else 1) + (1 if uses_state else 0) + len(cand_attrs - base_m_names) + sum(1 if mn in base_m_names else 2 for mn in cand_meths)
         leaf_oh = sum(1 + sum(1 for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))) for s in cands)
         est_net_loc = base_oh + leaf_oh - del_lines
-        if est_net_loc > 0 or (len(cands) == 1 and est_net_loc >= 0): continue
+        max_allowed_net = 0 if len(cands) == 1 else (3 if len(cands) == 2 else min(14, 3 * len(cands)))
+        if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
         rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in cands[:4])
@@ -1449,34 +1505,76 @@ def _find_parallel_class_merges(ctx: _LeverageContext, subtrees: Sequence[str], 
     return rows
 
 
-def _is_plain_alias_forwarder_ast(cls_node: ast.ClassDef, method_name: str, target_method: str) -> bool:
-    fn = next((s for s in cls_node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name == method_name), None)
-    if fn is None: return False
+def _is_inlinable_method_forwarder_ast(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     decs = [d.id if isinstance(d, ast.Name) else d.attr if isinstance(d, ast.Attribute) else '' for d in fn.decorator_list]
-    if any(d not in {'classmethod', 'property'} for d in decs) or ('classmethod' in decs and 'property' in decs): return False
+    if any(d not in {'classmethod', 'staticmethod', 'property'} for d in decs) or len(decs) > 1: return False
     is_prop = 'property' in decs
+    is_static = 'staticmethod' in decs
     args = fn.args
+    if args.vararg or args.kwarg or args.posonlyargs or (not is_static and not args.args): return False
     body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
-    if args.vararg or args.kwarg or args.posonlyargs or not args.args or len(body) != 1 or not isinstance(body[0], (ast.Return, ast.Expr)): return False
+    if len(body) != 1 or not isinstance(body[0], (ast.Return, ast.Expr)): return False
     val: ast.expr | None = body[0].value
     if isinstance(fn, ast.AsyncFunctionDef): val = val.value if isinstance(val, ast.Await) else None
     if val is None: return False
-    sn = args.args[0].arg
+    sn = args.args[0].arg if args.args else ''
     if is_prop:
         if len(args.args) != 1 or args.kwonlyargs: return False
-        match val:
-            case ast.Attribute(value=ast.Name(id=r), attr=a) | ast.Call(func=ast.Attribute(value=ast.Name(id=r), attr=a), args=[], keywords=[]) if r == sn and a == target_method: return True
+        cur: ast.expr = val
+        if isinstance(cur, ast.Call) and not cur.keywords and len(cur.args) == 1 and isinstance(cur.func, ast.Name) and cur.func.id == 'str':
+            cur = cur.args[0]
+        if not isinstance(cur, ast.Attribute): return False
+        while isinstance(cur, ast.Attribute): cur = cur.value
+        return isinstance(cur, ast.Name) and cur.id == sn
+    if isinstance(val, ast.Attribute) and not decs and len(args.args) == 1 and not args.kwonlyargs and isinstance(body[0], ast.Return):
+        cur = val
+        while isinstance(cur, ast.Attribute): cur = cur.value
+        return isinstance(cur, ast.Name) and cur.id == sn
+    if not isinstance(val, ast.Call): return False
+    if any(isinstance(n, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await, ast.IfExp, ast.BoolOp)) for n in ast.walk(val)):
         return False
-    if not (isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute) and isinstance(val.func.value, ast.Name) and val.func.value.id == sn and val.func.attr == target_method): return False
-    pnames = [a.arg for a in (*args.args[1:], *args.kwonlyargs)]
-    pset = set(pnames)
-    fwd = [a.id for a in val.args if isinstance(a, ast.Name) and a.id in pset] + [kw.value.id for kw in val.keywords if kw.arg is not None and isinstance(kw.value, ast.Name) and kw.value.id in pset]
-    return len(fwd) == len(val.args) + len(val.keywords) == len(pnames) and len(set(fwd)) == len(pnames)
+    cur = val.func
+    while isinstance(cur, ast.Attribute): cur = cur.value
+    if not isinstance(cur, ast.Name): return False
+    pnames = [a.arg for a in (*args.args[0 if is_static else 1:], *args.kwonlyargs)]
+    reads = [n.id for n in ast.walk(val) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
+    if any(reads.count(p) != 1 for p in pnames): return False
+    if not is_static and reads.count(sn) > 1: return False
+    if 'classmethod' in decs and reads.count(sn) == 1:
+        if not (isinstance(val.func, ast.Attribute) and isinstance(val.func.value, ast.Name) and val.func.value.id == sn):
+            return False
+    return True
+
+
+def _is_inlinable_standalone_forwarder_ast(fn: ast.FunctionDef | ast.AsyncFunctionDef, *, allow_single_expr: bool = False) -> bool:
+    if fn.decorator_list or fn.args.vararg or fn.args.kwarg: return False
+    body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+    if len(body) != 1 or not isinstance(body[0], (ast.Return, ast.Expr)): return False
+    val: ast.expr | None = body[0].value
+    if isinstance(fn, ast.AsyncFunctionDef): val = val.value if isinstance(val, ast.Await) else None
+    if val is None: return False
+    if isinstance(val, ast.Call):
+        if any(isinstance(n, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await, ast.IfExp, ast.BoolOp)) for n in ast.walk(val)):
+            return False
+        cur: ast.expr = val.func
+        while isinstance(cur, ast.Attribute): cur = cur.value
+        if not isinstance(cur, ast.Name): return False
+        pnames = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)]
+        first_pos = pnames[0] if pnames else ''
+        if isinstance(val.func, ast.Attribute) and cur.id in set(pnames) and cur.id != first_pos:
+            return False
+        reads = [n.id for n in ast.walk(val) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
+        return all(reads.count(p) == 1 for p in pnames)
+    if allow_single_expr and isinstance(fn, ast.FunctionDef) and isinstance(body[0], ast.Return):
+        if any(isinstance(n, (ast.Yield, ast.YieldFrom, ast.Await, ast.NamedExpr, ast.Lambda)) for n in ast.walk(val)):
+            return False
+        return True
+    return False
 
 
 def _find_pure_forwarders(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[_CollapseRow]:
     index = ctx.index
-    sym_loc = {(m.import_name, s.local_qualname): (s.start_line, max(s.stop_line - s.start_line + 1, 2)) for m in index.modules for s in m.symbols}
+    entry_points = ProjectEntryPoints.declared_for(Path(m.source_path) for m in index.modules)
     sib_over: set[tuple[str, str]] = set()
     for sib in ctx.siblings:
         for sc in sib.classes_by_fqn.values():
@@ -1487,18 +1585,67 @@ def _find_pure_forwarders(ctx: _LeverageContext, subtrees: Sequence[str]) -> lis
             for b in sc.resolved_bases:
                 for n, ows in owners.items():
                     if any(o != b for o in ows): sib_over.add((b, n))
-    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    # Track repo-wide name ref counts to identify single-caller private top-level functions
+    repo_name_refs: Counter[str] = Counter()
+    for mod in index.modules:
+        if (parsed := _parse_module_source_safe(mod.source_path)) is None: continue
+        for n in ast.walk(parsed[1]):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load): repo_name_refs[n.id] += 1
+            elif isinstance(n, ast.Attribute): repo_name_refs[n.attr] += 1
+            elif isinstance(n, ast.ImportFrom):
+                for a in n.names: repo_name_refs[a.name] += 1
     rows: list[_CollapseRow] = []
-    for ffqn, (target, fb) in index.answered_from.items():
-        if fb != 'no fallback (an alias)' or '.' not in ffqn: continue
-        cfqn, mname = ffqn.rsplit('.', 1)
-        if mname.startswith('__') or (cr := index.classes_by_fqn.get(cfqn)) is None or cr.is_dynamic_factory or index.method_owner(cfqn, mname, skip_self=True) is not None or _class_has_opaque_external_base(index, cr) or (cfqn, mname) in sib_over: continue
-        if any(af != cfqn and (ar := index.classes_by_fqn.get(af)) is not None and any(m[0] == mname for m in ar.members) for s in index.all_subclasses(cfqn) for af in index.c3_mro(s.fqn)): continue
+    seen_steps: set[tuple[str, ...]] = set()
+    # 1. Standalone top-level pass-through functions & 1-caller single-expr private functions
+    for mod in index.modules:
+        if entry_points.protects(mod.import_name): continue
+        abs_path = str(mod.source_path)
+        rel = index.relpath(abs_path)
+        if subtrees and not matches_subtrees(rel, subtrees): continue
+        if (parsed := _parse_module_source_safe(abs_path)) is None: continue
+        tree = parsed[1]
+        exports = _module_all_exported_names(tree)
+        for st in tree.body:
+            if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)): continue
+            fname = st.name
+            if fname.startswith('__') and fname.endswith('__'): continue
+            if fname in ('main', 'cli') or fname in exports: continue
+            fqn = f'{mod.import_name}.{fname}'
+            if fqn in ctx.sib_fqns or fname in ctx.sib_names: continue
+            is_priv_1ref = fname.startswith('_') and repo_name_refs[fname] == 1
+            if not _is_inlinable_standalone_forwarder_ast(st, allow_single_expr=is_priv_1ref): continue
+            if repo_name_refs[fname] == 0: continue  # leave to delete-unused-declaration
+            floc = max((st.end_lineno or st.lineno) - st.lineno + 1, 2)
+            step = ('inline-forwarder', abs_path, fname)
+            if step in seen_steps: continue
+            seen_steps.add(step)
+            rows.append(_CollapseRow(f'{rel}:{st.lineno}', -floc, 0, abs_path, f'nra codemod inline-forwarder --root {index.root} {rel} {fname}', step, fqn, fname, extra={'method_name': fname, 'target_method': ''}))
+    # 2. Class pass-through methods, @classmethod, @staticmethod, attribute aliases, and @property aliases
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    for cr in index.classes_by_fqn.values():
+        if cr.is_dynamic_factory or '.' in cr.local_qualname or _class_has_opaque_external_base(index, cr): continue
+        if any(_base_tail(rb) == 'Protocol' for rb in cr.raw_bases): continue
         ap = str(index.module_source_path(cr.owner_module))
         rel = index.relpath(ap)
-        if subtrees and not matches_subtrees(rel, subtrees) or (cn := _load_class_nodes_by_line(ap, ast_cache)[1].get(cr.start_line)) is None or not _is_plain_alias_forwarder_ast(cn, mname, target): continue
-        sl, mloc = sym_loc.get((cr.owner_module, f'{cr.local_qualname}.{mname}'), (cr.start_line, 3))
-        rows.append(_CollapseRow(f'{rel}:{sl}', -mloc, 0, ap, f'nra codemod inline-forwarder --root {index.root} {rel} {cr.local_qualname} {mname}', ('inline-forwarder', ap, cr.local_qualname, mname), cfqn, cr.local_qualname, extra={'method_name': mname, 'target_method': target}))
+        if subtrees and not matches_subtrees(rel, subtrees): continue
+        if (cn := _load_class_nodes_by_line(ap, ast_cache)[1].get(cr.start_line)) is None: continue
+        subs = index.all_subclasses(cr.fqn)
+        sub_mro_members: set[str] = set()
+        for s in subs:
+            for af in index.c3_mro(s.fqn):
+                if af != cr.fqn and (ar := index.classes_by_fqn.get(af)) is not None:
+                    for m in ar.members: sub_mro_members.add(m[0])
+        for st in cn.body:
+            if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)): continue
+            mname = st.name
+            if mname.startswith('__') or (cr.fqn, mname) in sib_over or mname in sub_mro_members: continue
+            if index.method_owner(cr.fqn, mname, skip_self=True) is not None: continue
+            if not _is_inlinable_method_forwarder_ast(st): continue
+            mloc = max((st.end_lineno or st.lineno) - st.lineno + 1, 2)
+            step = ('inline-forwarder', ap, cr.local_qualname, mname)
+            if step in seen_steps: continue
+            seen_steps.add(step)
+            rows.append(_CollapseRow(f'{rel}:{st.lineno}', -mloc, 0, ap, f'nra codemod inline-forwarder --root {index.root} {rel} {cr.local_qualname} {mname}', step, cr.fqn, cr.local_qualname, extra={'method_name': mname, 'target_method': ''}))
     rows.sort(key=lambda r: (r.estimated_net_loc, r.cls_fqn, str(r.extra['method_name'])))
     return rows
 
@@ -2007,12 +2154,17 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             _add(1, ph.step, 'collapse-phantom-abc', ph.estimated_net_loc, ph.net_classes, 14 if ph.extra['resolution_kind'] == 'dead' else 12 if ph.extra['same_file'] else 8)
             dropped.add(f'{ph.file_path}:{ph.local_qualname}')
         if 'delete-unused-declaration' in allowed:
-            for dc in _find_dead_classes(ctx, norm_sub, dead_module_names=frozenset(d.module_name for d in dead_mods), excluded_specs=frozenset(dropped)):
+            dead_mod_names = frozenset(d.module_name for d in dead_mods)
+            for dc in _find_dead_classes(ctx, norm_sub, dead_module_names=dead_mod_names, excluded_specs=frozenset(dropped)):
                 rel_p = dc.location.rsplit(':', 1)[0]
                 abs_p = str((index.root / rel_p).resolve())
                 if f'{abs_p}:{dc.title}' in dropped: continue
                 _add(1, ('delete-unused-declaration', abs_p, dc.title), 'delete-unused-declaration', dc.estimated_net_loc, dc.net_classes, 15)
                 dropped.add(f'{abs_p}:{dc.title}')
+            for df in _find_dead_functions(ctx, norm_sub, dead_module_names=dead_mod_names, excluded_specs=frozenset(dropped)):
+                if f'{df.file_path}:{df.local_qualname}' in dropped: continue
+                _add(1, df.step, 'delete-unused-declaration', df.estimated_net_loc, 0, 14)
+                dropped.add(f'{df.file_path}:{df.local_qualname}')
         if 'drop-restated-bases' in allowed:
             seen_restated_files: set[str] = set()
             for c in index.classes_by_fqn.values():

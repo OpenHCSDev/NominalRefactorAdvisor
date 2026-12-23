@@ -597,6 +597,20 @@ def _scan_and_rewrite_factory_leaf_refs(
                     for kw in node.keywords:
                         _visit(kw.value)
                     return
+                if fn_name == 'field':
+                    for a in node.args:
+                        _visit(a)
+                    for kw in node.keywords:
+                        if kw.arg == 'default_factory' and isinstance(kw.value, ast.Name) and kw.value.id in active_names:
+                            continue
+                        _visit(kw.value)
+                    return
+                if fn_name in ('defaultdict', 'map') and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in active_names:
+                    for a in node.args[1:]:
+                        _visit(a)
+                    for kw in node.keywords:
+                        _visit(kw.value)
+                    return
                 visit_children(node, _visit)
             case ast.Attribute():
                 if isinstance(node.value, ast.Name) and node.value.id in active_names:
@@ -1568,7 +1582,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         base_raw_delta = sum(len(ls) - (e - s + 1) for s, e, ls in base_raw_spans) - (1 if only_stub and (added_fields or added_methods) else 0)
         base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(added_fields) + len(added_methods) + len(base_extra_imports) + extra_leaf_partial_imps + base_raw_delta
         net_est = base_added_lines_count + total_added_leaf_lines - total_deleted_leaf_lines
-        if net_est > 0 or (len(specs) == 1 and net_est >= 0):
+        max_allowed_net = 0 if len(specs) == 1 else (3 if len(specs) == 2 else min(14, 3 * len(specs)))
+        if net_est > max_allowed_net:
             raise NeedsInput(f'collapsing {len(specs)} leaf(ves) of `{base.qualname}` to factories is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
 
         dc_dec_line = f'{base_indent}@dataclass(frozen=True, kw_only=True)\n' if target_base_frozen else f'{base_indent}@dataclass(kw_only=True)\n'

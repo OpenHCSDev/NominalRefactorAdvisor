@@ -180,9 +180,13 @@ def _child_identity_refusals(snapshot: CodemodSourceSnapshot, base: OverlapClass
             for anc_node in site.source.parsed_module.syntax_index.parent_index.ancestors(site.node):
                 if isinstance(anc_node, ast.ClassDef):
                     for b in anc_node.bases:
-                        if (bsym := resolver.symbol_for_node(b)) is not None and bsym != child_sym:
-                            if bsym == base_sym or base_sym in index.ancestor_symbols(bsym):
-                                refusals.append(f'{site.location} `{anc_node.name}` already lists `{ast.unparse(b)}` beside `{child.qualname}`; redirecting would duplicate `{base.qualname}`')
+                        bsym = resolver.symbol_for_node(b)
+                        if bsym == child_sym:
+                            continue
+                        if bsym is None or bsym not in index.classes_by_symbol:
+                            refusals.append(f'{site.location} `{anc_node.name}` lists dynamic/unresolved base `{ast.unparse(b)}` beside `{child.qualname}`; redirecting to `{base.qualname}` cannot prove C3 MRO')
+                        elif bsym == base_sym or base_sym in index.ancestor_symbols(bsym):
+                            refusals.append(f'{site.location} `{anc_node.name}` already lists `{ast.unparse(b)}` beside `{child.qualname}`; redirecting would duplicate `{base.qualname}`')
                     break
     # 3. Check __name__/__qualname__/__module__ reads on child
     child_simple = child.facts.simple_name
@@ -378,6 +382,13 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
         if (id_refusals := _child_identity_refusals(snapshot, base, child)):
             raise NeedsInput('; '.join(dict.fromkeys(id_refusals)), NeededInput.SOURCE_CHANGE)
 
+        # Check if `base` has dynamic subclasses (e.g. `_bases=(..., Base, ...)` or 3-arg `type(..., (Base,), ...)`)
+        for site in ClassReferenceSites(snapshot, frozenset((base.symbol,))).sites:
+            p = site.parent
+            if isinstance(p, ast.Tuple):
+                gp = site.source.parsed_module.syntax_index.parent_by_node.get(p)
+                if (isinstance(gp, ast.keyword) and gp.arg in ('_bases', 'bases')) or (isinstance(gp, ast.Call) and name_id(gp.func) == 'type' and len(gp.args) == 3 and gp.args[1] is p):
+                    raise NeedsInput(f'{site.location} dynamically subclasses `{base.qualname}`; `{child.qualname}` is not its sole subclass.', NeededInput.SOURCE_CHANGE)
         # Check base construction status
         base_is_constructed = _base_is_directly_constructed_or_escaped(snapshot, base, child)
         base_source, child_source = snapshot.sources_by_file_path[base.file_path], snapshot.sources_by_file_path[child.file_path]
