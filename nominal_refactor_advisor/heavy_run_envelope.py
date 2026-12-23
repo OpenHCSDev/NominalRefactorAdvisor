@@ -93,6 +93,7 @@ class HeavyRequest(AdmittedInLane, ABC):
     queue_timeout_seconds: float | None = field(default_factory=lambda: _env_positive_float('NRA_QUEUE_TIMEOUT_SECONDS'))
     execution_timeout_seconds: float | None = field(default_factory=lambda: _env_positive_float('NRA_EXECUTION_TIMEOUT_SECONDS'))
     cancels_on_caller_exit = ConstantProperty[bool](False)
+    def queue_deadline_from(self, now: float) -> float | None: return None if self.queue_timeout_seconds is None else now + self.queue_timeout_seconds
     def caller_exited(self) -> bool: return self.caller.is_alive() is False
     resource_directory = AliasProperty[str]('cwd')
     @abstractmethod
