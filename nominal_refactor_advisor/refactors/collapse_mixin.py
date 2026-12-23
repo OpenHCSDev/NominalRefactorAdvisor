@@ -338,9 +338,35 @@ def _ancestor_init_subclass_is_non_enumerating(snapshot: CodemodSourceSnapshot, 
     return fn is not None and init_subclass_is_non_enumerating(fn)
 
 
+def _has_inherited_unimplemented_abstract(snapshot: CodemodSourceSnapshot, mixin: OverlapClass) -> bool:
+    try:
+        mro = snapshot.class_overlap_verdicts.linearized(mixin.symbol)
+    except (ValueError, NeedsInput):
+        return False
+    seen_concrete: set[str] = set()
+    by_sym = snapshot.overlap_class_index.classes_by_symbol
+    for sym in mro:
+        if sym not in by_sym:
+            continue
+        ac = OverlapClass.for_symbol(snapshot, sym)
+        for st in ac.node.body:
+            if isinstance(st, ast.FunctionDef):
+                is_abs = any((isinstance(d, ast.Name) and d.id == 'abstractmethod') or (isinstance(d, ast.Attribute) and d.attr == 'abstractmethod') for d in st.decorator_list)
+                if is_abs:
+                    if st.name not in seen_concrete:
+                        return True
+                else:
+                    seen_concrete.add(st.name)
+            elif isinstance(st, ast.Assign) and isinstance(st.value, ast.Call) and ((isinstance(st.value.func, ast.Name) and st.value.func.id == 'abstractmethod') or (isinstance(st.value.func, ast.Attribute) and st.value.func.attr == 'abstractmethod')):
+                for tgt in st.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id not in seen_concrete:
+                        return True
+    return False
+
+
 def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, *, allow_declared_family: bool = False, allow_value_family: bool = False) -> str:
     assigned_names, assigned_values = _class_body_assignments(mixin.node.body)
-    is_unreg = mixin.facts.is_abstract or ('declared_name' in assigned_values and _is_none_const(assigned_values['declared_name'])) or any(kw.arg == 'declared_name' and _is_none_const(kw.value) for kw in mixin.node.keywords)
+    is_unreg = mixin.facts.is_abstract or ('declared_name' in assigned_values and _is_none_const(assigned_values['declared_name'])) or any(kw.arg == 'declared_name' and _is_none_const(kw.value) for kw in mixin.node.keywords) or _has_inherited_unimplemented_abstract(snapshot, mixin)
     allow_df = allow_declared_family or is_unreg
     reg_bases = (_REGISTERING_FAMILY_BASE_NAMES - _DECLARED_FAMILY_BASE_NAMES) if allow_df else _REGISTERING_FAMILY_BASE_NAMES
     if allow_value_family:
@@ -883,18 +909,39 @@ def _plan_cooperative_super_inlines(mixin: OverlapClass, mixin_source: str, owne
             st_stack.extend(ast.iter_child_nodes(cur))
         NeedsInput.fail_if(super_cnt != 1, refusal, NeededInput.PROOF)
         matched_stmt = matched_call = None
+        match_kind = ''
+        assign_target_src = ''
         for b_st in owner_fn.body:
-            t = b_st.value if isinstance(b_st, ast.Expr) else None
-            if is_async: t = t.value if isinstance(t, ast.Await) else None
+            if isinstance(b_st, ast.Expr):
+                t = b_st.value.value if (is_async and isinstance(b_st.value, ast.Await)) else b_st.value
+                mk = 'expr'
+            elif isinstance(b_st, ast.Return) and b_st.value is not None:
+                t = b_st.value.value if (is_async and isinstance(b_st.value, ast.Await)) else b_st.value
+                mk = 'return'
+            elif isinstance(b_st, ast.Assign) and len(b_st.targets) == 1 and isinstance(b_st.targets[0], ast.Name):
+                t = b_st.value.value if (is_async and isinstance(b_st.value, ast.Await)) else b_st.value
+                mk = 'assign'
+            else:
+                continue
             if isinstance(t, ast.Call) and isinstance(t.func, ast.Attribute) and t.func.attr == owner_fn.name and isinstance(t.func.value, ast.Call) and name_id(t.func.value.func) == 'super' and not t.func.value.args and not t.func.value.keywords:
-                matched_stmt, matched_call = b_st, t; break
+                matched_stmt, matched_call, match_kind = b_st, t, mk
+                if mk == 'assign' and isinstance(b_st, ast.Assign) and isinstance(b_st.targets[0], ast.Name):
+                    assign_target_src = b_st.targets[0].id
+                break
         NeedsInput.fail_if(matched_stmt is None or matched_call is None, refusal, NeededInput.PROOF)
+        body_stmts = [st for i, st in enumerate(mixin_fn.body) if not _is_docstring_or_pass(st, i)]
+        trailing_ret = body_stmts[-1] if (match_kind in ('return', 'assign') and body_stmts and isinstance(body_stmts[-1], ast.Return) and body_stmts[-1].value is not None) else None
+        if match_kind in ('return', 'assign'):
+            NeedsInput.fail_if(trailing_ret is None, refusal, NeededInput.PROOF)
         mixin_written: set[str] = set()
-        m_stack: list[ast.AST] = list(mixin_fn.body)
+        m_stack: list[ast.AST] = list(body_stmts)
         while m_stack:
             if isinstance((cur := m_stack.pop()), (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
                 mixin_written.add(cur.name); continue
-            NeedsInput.fail_if(isinstance(cur, (ast.Return, ast.Yield, ast.YieldFrom, ast.Nonlocal, ast.Global)), refusal, NeededInput.PROOF)
+            if isinstance(cur, ast.Return):
+                NeedsInput.fail_if(cur is not trailing_ret, refusal, NeededInput.PROOF)
+            else:
+                NeedsInput.fail_if(isinstance(cur, (ast.Yield, ast.YieldFrom, ast.Nonlocal, ast.Global)), refusal, NeededInput.PROOF)
             if isinstance(cur, ast.Name) and is_write_context(cur.ctx): mixin_written.add(cur.id)
             m_stack.extend(ast.iter_child_nodes(cur))
         args = mixin_fn.args
@@ -924,7 +971,6 @@ def _plan_cooperative_super_inlines(mixin: OverlapClass, mixin_source: str, owne
             if isinstance(cur, ast.Name): owner_all.add(cur.id)
             o_stack.extend(ast.iter_child_nodes(cur))
         NeedsInput.fail_if(bool(mixin_written & owner_all), refusal, NeededInput.PROOF)
-        body_stmts = [st for i, st in enumerate(mixin_fn.body) if not _is_docstring_or_pass(st, i)]
         read_counts: dict[str, int] = {}
         r_stack: list[ast.AST] = list(body_stmts)
         while r_stack:
@@ -956,8 +1002,22 @@ def _plan_cooperative_super_inlines(mixin: OverlapClass, mixin_source: str, owne
                     raw_b = block[ln - bs_ln].encode('utf-8')
                     for c0, c1, txt in sorted(reps, key=lambda x: x[0], reverse=True): raw_b = raw_b[:c0] + txt.encode('utf-8') + raw_b[c1:]
                     block[ln - bs_ln] = raw_b.decode('utf-8')
+            if bs_ln == mixin_fn.lineno and block:
+                raw_first = block[0].encode('utf-8')[body_stmts[0].col_offset:].decode('utf-8')
+                block[0] = raw_first if raw_first.endswith('\n') else f'{raw_first}\n'
+            if match_kind == 'assign' and trailing_ret is not None:
+                ret_idx = trailing_ret.lineno - bs_ln
+                ret_line = block[ret_idx]
+                ret_pos = ret_line.find('return ')
+                NeedsInput.fail_if(ret_pos < 0, refusal, NeededInput.PROOF)
+                block[ret_idx] = ret_line[:ret_pos] + f'{assign_target_src} = ' + ret_line[ret_pos + 7:]
             spliced.extend(_apply_type_param_substitutions(reindent_source_lines(block, stmt_indent), type_param_subs))
         elif len(owner_fn.body) == 1: spliced.append(f'{stmt_indent}pass\n')
+        # Handle single-line owner_fn (`def foo(self): return super().foo()`) cleanly
+        if matched_stmt.lineno == owner_fn.lineno:
+            o_hdr = owner_lines[owner_fn.lineno - 1].encode('utf-8')[:matched_stmt.col_offset].decode('utf-8').rstrip() + '\n'
+            o_body_indent = ' ' * (owner_fn.col_offset + 4)
+            spliced = [o_hdr, *reindent_source_lines(spliced, o_body_indent)]
         inline_spans.append((statement_start_line(matched_stmt), matched_stmt.end_lineno or matched_stmt.lineno, tuple(spliced)))
         inlined_stmts.extend(body_stmts)
     return (tuple(inline_spans), tuple(inlined_stmts))

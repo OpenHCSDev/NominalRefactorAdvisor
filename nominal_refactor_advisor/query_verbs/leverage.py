@@ -498,6 +498,15 @@ def _is_non_enumerating_init_subclass_rec(index: RepositoryQueryIndex, rec: Quer
 
 def _class_is_unregistered_df_intermediate(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> bool:
     if cls_rec.is_abstract: return True
+    seen_concrete: set[str] = set()
+    for af in index.c3_mro(cls_rec.fqn):
+        if (ar := index.classes_by_fqn.get(af)) is None: continue
+        for mn, _mk, _ml, _dt, is_abs, is_call in ar.members:
+            if not is_call: continue
+            if is_abs:
+                if mn not in seen_concrete: return True
+            else:
+                seen_concrete.add(mn)
     if not (src_path := index.module_source_path(cls_rec.owner_module)): return False
     _, by_line = _load_class_nodes_by_line(src_path)
     if (cnode := by_line.get(cls_rec.start_line)) is None: return False
@@ -574,7 +583,6 @@ def _single_consumer_preflight_incompatible(ctx: _LeverageContext, cls_rec: Quer
     index = ctx.index
     if not _is_class_stmt_line(index, cls_rec) or not _is_class_stmt_line(index, sole_child): return True
     mm, cm = cls_rec.members, sole_child.members
-    if any(m[0] == '__init__' and m[5] for m in mm) and any(m[0] == '__init__' and m[5] for m in cm): return True
     m_methods, c_methods, c_all = {m[0] for m in mm if m[5]}, {m[0] for m in cm if m[5]}, {m[0] for m in cm}
     other_concrete = {m[0] for b in sole_child.resolved_bases if b != cls_rec.fqn for af in index.c3_mro(b) if (a := index.classes_by_fqn.get(af)) is not None for m in a.members if m[5] and not m[4]}
     folded = {m[0] for m in mm if m[0] != '__slots__' and m[0] not in c_all and not (m[4] and m[0] in other_concrete)}
@@ -594,11 +602,11 @@ def _single_consumer_preflight_incompatible(ctx: _LeverageContext, cls_rec: Quer
                     continue
                 anc_m = {m[0] for m in anc.members} | (_DATACLASS_GENERATED_DUNDERS if anc.is_dataclass_class else set())
                 if folded & anc_m: return True
-    if cls_rec.fqn in ctx.super_methods_by_class or (m_methods & ctx.super_methods_by_class.get(sole_child.fqn, set())): return True
+                if ctx.super_methods_by_class.get(cls_rec.fqn, set()) & anc_m: return True
     if any(m_methods & ctx.super_methods_by_class.get(af, set()) for b in sole_child.resolved_bases if b != cls_rec.fqn for af in index.c3_mro(b)): return True
     if any(m[0] in c_methods and m[1] not in ('method', 'classmethod', 'staticmethod', 'property') for m in mm if m[5]): return True
     m_dc, c_dc = bool(cls_rec.dataclass_flags and cls_rec.dataclass_flags[0]), bool(sole_child.dataclass_flags and sole_child.dataclass_flags[0])
-    if (m_dc and c_dc and cls_rec.dataclass_flags[:2] != sole_child.dataclass_flags[:2]) or (c_dc and not m_dc and any(m[1] in ('field', 'classvar') for m in mm)) or (m_dc and not c_dc and any(m[1] in ('field', 'classvar') or m[0] in _DATACLASS_GENERATED_DUNDERS for m in cm)): return True
+    if (m_dc and c_dc and cls_rec.dataclass_flags[:2] != sole_child.dataclass_flags[:2]) or (c_dc and not m_dc and any(m[1] == 'field' for m in mm)) or (m_dc and not c_dc and any(m[1] == 'field' or m[0] in _DATACLASS_GENERATED_DUNDERS for m in cm)): return True
     if (any(m[1] in ('field', 'attr') for m in mm) or cls_rec.dataclass_fields) and (m_dc or c_dc):
         for b in sole_child.resolved_bases:
             if b == cls_rec.fqn: break
@@ -1051,9 +1059,13 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
             lpairs = [(sn, ssrc) for s in dsubs for ssrc, snodes in (_load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache),) if (sn := snodes.get(s.start_line)) is not None]
             if len(lpairs) != len(dsubs) or not is_stateless_hollow_enum_candidate_ast(bnode, bsrc, lpairs): continue
             tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in dsubs)
-            est = sum(max(s.stop_line - s.start_line + 1, 2) for s in dsubs)
+            del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in dsubs)
+            leaf_attrs = {m[0] for s in dsubs for m in s.members if not m[5] and m[0] != '__slots__'}
+            leaf_meths = {m[0] for s in dsubs for m in s.members if m[5]}
+            added_est = len(dsubs) + (2 if leaf_attrs else 0) + len(leaf_attrs) + len(leaf_meths) + (6 if uses_df else 1)
+            if added_est > del_lines: continue
             hollow_fqns.add(base.fqn)
-            hollow_rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', -max(est + len(dsubs) - 4, 2), -len(dsubs), base_abs, f'nra codemod collapse-hollow-to-enum --root {index.root} {base_rel} {base.local_qualname}', ('collapse-hollow-to-enum', base_abs, base.local_qualname), base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(dsubs)}))
+            hollow_rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', -(del_lines - added_est) if del_lines > added_est else -1, -len(dsubs), base_abs, f'nra codemod collapse-hollow-to-enum --root {index.root} {base_rel} {base.local_qualname}', ('collapse-hollow-to-enum', base_abs, base.local_qualname), base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(dsubs)}))
         hollow_rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
     stateful_rows: list[_CollapseRow] = []
     if want_stateful:
@@ -1081,10 +1093,12 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
                 full = len(lrecs) == len(dsubs) and all(len(loaded[i][1].bases) == 1 for i in q_idx)
                 if not full and len(lrecs) < 3: continue
                 net_cls = -(len(lrecs) - (1 if full else 2))
-                est = sum(max(s.stop_line - s.start_line + 1, 2) for s in lrecs)
-                overhead = (len(lrecs) + 3) if full else (len(lrecs) + 6)
-                est_net_loc = -(est - overhead)
-                if net_cls >= 0 or (est_net_loc > 0 and len(lrecs) < 4): continue
+                del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in lrecs)
+                l_attrs = {m[0] for s in lrecs for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name')}
+                l_meths = {m[0] for s in lrecs for m in s.members if m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS}
+                overhead = (len(lrecs) + 4 + 2 * len(l_attrs) + 2 * len(l_meths)) + (0 if full else 4)
+                est_net_loc = overhead - del_lines
+                if net_cls >= 0 or est_net_loc > 0: continue
                 if est_net_loc >= 0: est_net_loc = -1
                 tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in lrecs)
                 rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in lrecs)
@@ -1111,6 +1125,9 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         if any((a := index.classes_by_fqn.get(af)) is not None and (not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members)) for af in bmro): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and a.is_dataclass_class and any(not dt for _, _, dt in a.dataclass_fields) for af in bmro): continue
         has_ex_reg = has_reg_kind or has_vf or any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] in ('register', 'register_instance') and m[5] for m in a.members) for af in bmro)
+        df_names = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
+        has_df_root_anc = uses_df and any((a := index.classes_by_fqn.get(af)) is not None and (any(_base_tail(rb) in df_names for rb in a.raw_bases) or a.is_nominal_family) for af in bmro[1:] if af.rsplit('.', 1)[-1] not in df_names)
+        if uses_df and not has_ex_reg and has_df_root_anc: continue
         allow_extra_caps = has_reg_kind or (uses_df and not has_ex_reg)
         dsubs = sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: r.fqn)
         if len(dsubs) < 2: continue
@@ -1118,19 +1135,37 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
         base_rel = index.relpath(base_abs)
         if subtrees and not matches_subtrees(base_rel, subtrees): continue
         cands: list[QueryClassRecord] = []
+        bmro_set = frozenset(bmro)
         for s in dsubs:
             if s.is_dynamic_factory or s.is_abstract or index.direct_subclasses.get(s.fqn) or s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names: continue
-            if any(eb != base.fqn and (ebr := index.classes_by_fqn.get(eb)) is not None and (any(m[5] for m in ebr.members) or ebr.is_dataclass_class) for eb in s.resolved_bases):
-                continue
+            bad_extra = False
+            for eb in s.resolved_bases:
+                if eb == base.fqn: continue
+                for anc_eb in index.c3_mro(eb):
+                    if anc_eb in bmro_set or anc_eb.rsplit('.', 1)[-1] in ('object', 'ABC', 'Generic'): continue
+                    ebr = index.classes_by_fqn.get(anc_eb)
+                    if ebr is None or ebr.is_dataclass_class or any(m[0] not in ('__slots__',) for m in ebr.members):
+                        bad_extra = True
+                        break
+                if bad_extra: break
+            if bad_extra: continue
             ssrc, snodes = _load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache)
             if (sn := snodes.get(s.start_line)) is None: continue
             if is_family_instance_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df or has_ex_reg, allow_extra_caps=allow_extra_caps):
                 cands.append(s)
         if len(cands) < 2: continue
         del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in cands)
-        overhead = len(cands) + (4 if has_reg_kind else 6)
-        est_net_loc = -(del_lines - overhead)
-        if est_net_loc > 0 and len(cands) < 4: continue
+        base_m_names = {m[0] for m in base.members} | {fn for fn, _, _ in base.dataclass_fields}
+        cand_attrs = {m[0] for s in cands for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name')}
+        cand_meths = {m[0] for s in cands for m in s.members if m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS}
+        new_attrs = len(cand_attrs - base_m_names)
+        meth_overhead = sum(1 if mn in base_m_names else 2 for mn in cand_meths)
+        extra_body_lines = sum(max(len(s.members) - 1, 0) for s in cands if any(m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS for m in s.members) and (s.stop_line - s.start_line + 1) >= 6)
+        has_call_m = has_vf or any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__call__' and m[5] for m in a.members) for af in bmro)
+        base_oh = (2 if not base.is_dataclass_class else 0) + new_attrs + meth_overhead + (0 if has_call_m else 1) + (4 if uses_df and not has_ex_reg else 0)
+        overhead = len(cands) + base_oh + extra_body_lines
+        est_net_loc = overhead - del_lines
+        if est_net_loc > 0: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
         rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in cands[:4])

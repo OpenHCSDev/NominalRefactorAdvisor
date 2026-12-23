@@ -1323,7 +1323,7 @@ class ChainCodemodVerb(CodemodCliVerb):
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument('--step', action='append', default=[], help="Codemod step to execute in order, e.g. --step 'collapse-mixin pkg/a.py Mixin'")
         parser.add_argument('--plan', default=None, help="Path to JSON file (or '-' for stdin) containing a list of step strings/arg arrays")
-        parser.add_argument('--verify-net-negative', action='store_true', help='Refuse to apply unless the combined transaction diff is strictly net-negative LOC')
+        parser.add_argument('--verify-net-negative', '--require-compression', dest='verify_net_negative', action='store_true', help='Refuse to apply unless the combined transaction diff is strictly net-negative LOC')
         parser.add_argument('--skip-unproved', action='store_true', help='Skip chain steps that fail preflight or lexical scope on the current state and apply all remaining proved steps in simultaneous disjoint waves')
         parser.add_argument('--rounds', type=int, default=None, help='Maximum sequential collapse rounds with in-memory leverage re-discovery between rounds (default: 1, or 5 with --fixpoint)')
         parser.add_argument('--fixpoint', action='store_true', help='Re-discover cascading net-negative collapse targets in-memory after each round (up to 5 rounds unless --rounds N is given) before writing once to disk')
